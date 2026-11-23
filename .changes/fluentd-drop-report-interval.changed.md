@@ -1,0 +1,1 @@
+The Fluentd exporter configured by [`observability.fluentd`](doc/operations/configuration.rst#observability-export) now reports dropped records at most once per `drop_report_interval` (default `1min`) per collector, instead of once every 65536 drops.

@@ -93,7 +93,8 @@ namespace
 
     void write(const ccf::logger::LogLine& line) override
     {
-      if (line.msg.find("trace events") != std::string::npos)
+      if (
+        line.msg.find("records since its previous report") != std::string::npos)
         ++reports;
       if (line.msg.find("Failed to close Fluentd socket") != std::string::npos)
         ++close_errors;
@@ -338,6 +339,26 @@ TEST_CASE("Trace configuration has no arbitrary producer or capacity ceiling")
   endpoint.max_queued_bytes = "10MB";
   endpoint.max_record_bytes = "1MB";
   CHECK_NOTHROW(Sink::validate(endpoint));
+  endpoint.drop_report_interval = ccf::ds::TimeString("0s");
+  CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
+}
+
+TEST_CASE("Fluentd drop reports are rate-limited by time")
+{
+  using namespace std::chrono_literals;
+  using Reporter = ccf::tracing::FluentdSink::DropReporter;
+  const auto start = std::chrono::steady_clock::time_point{} + 1h;
+  Reporter reporter(1min, start);
+  CHECK_FALSE(reporter.due(5, start + 1min - 1ns).has_value());
+  CHECK(reporter.due(5, start + 1min) == 5);
+  CHECK_FALSE(reporter.due(7, start + 1min + 30s).has_value());
+  CHECK(reporter.due(7, start + 2min) == 2);
+  CHECK_FALSE(reporter.due(7, start + 10min).has_value());
+  CHECK(reporter.due(8, start + 10min) == 1);
+  CHECK_FALSE(reporter.has_unreported(8));
+
+  Reporter forever(std::chrono::microseconds::max(), start);
+  CHECK_FALSE(forever.due(1, start + 1000h).has_value());
 }
 
 TEST_CASE("Fluentd settings round-trip through the operator configuration")
@@ -363,6 +384,7 @@ TEST_CASE("Fluentd settings round-trip through the operator configuration")
   CHECK(
     config.observability.fluentd[0].max_record_bytes.count_bytes() ==
     size_t{1} * 1024 * 1024);
+  CHECK(config.observability.fluentd[0].drop_report_interval.count_s() == 60);
   CHECK(
     config.observability.fluentd[0].tag_prefix_allow_list ==
     std::vector<std::string>{"ccf.log"});
@@ -376,6 +398,8 @@ TEST_CASE("Fluentd settings round-trip through the operator configuration")
   config.observability.fluentd[0].max_queued_records = 17;
   config.observability.fluentd[0].max_queued_bytes = "4242B";
   config.observability.fluentd[0].max_record_bytes = "1024B";
+  config.observability.fluentd[0].drop_report_interval =
+    ccf::ds::TimeString("1h");
   config.observability.fluentd[0].tag_prefix_allow_list = {
     "ccf.cft", "ccf.sho"};
   config.observability.fluentd[1].tag_prefix_allow_list.clear();
@@ -389,6 +413,9 @@ TEST_CASE("Fluentd settings round-trip through the operator configuration")
   CHECK(
     roundtrip.at("observability").at("fluentd")[0].at("max_record_bytes") ==
     "1024B");
+  CHECK(
+    roundtrip.at("observability").at("fluentd")[0].at("drop_report_interval") ==
+    "1h");
   CHECK(
     roundtrip.at("observability")
       .at("fluentd")[0]
@@ -581,6 +608,8 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   endpoint.max_queued_records = 3;
   endpoint.max_queued_bytes = "64KB";
   endpoint.max_record_bytes = "24KB";
+  // Drop reports are exported too, so keep them out of this test's queues.
+  endpoint.drop_report_interval = ccf::ds::TimeString("1h");
   endpoint.tag_prefix_allow_list = {
     "ccf.sho",
     "ccf.request",
@@ -1142,7 +1171,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   bool allocation_failed = false;
   try
   {
-    for (size_t i = 0; i < Sink::DROP_REPORT_INTERVAL * 2; ++i)
+    for (size_t i = 0; i < 2 * 65536; ++i)
       Sink::enqueue("ccf.request", payload);
     for (size_t i = 0; i < 32; ++i)
       Sink::enqueue("ccf.request", payload);
@@ -1153,13 +1182,10 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   }
   forbid_allocation = false;
   CHECK_FALSE(allocation_failed);
-  CHECK(Sink::dropped_count() >= Sink::DROP_REPORT_INTERVAL * 2);
-  const auto report_deadline =
-    std::chrono::steady_clock::now() + std::chrono::seconds(1);
-  while (logs->reports < 2 &&
-         std::chrono::steady_clock::now() < report_deadline)
-    std::this_thread::yield();
-  CHECK(logs->reports == 2);
+  CHECK(Sink::dropped_count() >= 2 * 65536);
+  // Reporting is time-based, so even many drops are not reported yet.
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  CHECK(logs->reports == 0);
   const auto drops_before_unbound = Sink::dropped_count();
   bool unbound_pushed = false;
   bool unbound_full_pushed = true;
@@ -1171,8 +1197,14 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
         unbound_reentrant_enqueue = Sink::enqueue("ccf.request", payload);
         out.assign(payload.begin(), payload.end());
       });
-    const auto before = allocations;
-    unbound_full_pushed = Sink::enqueue("ccf.request", payload);
+    // Fill the unbound queue, whatever else the consumer has logged to it.
+    size_t before = 0;
+    for (size_t i = 0; i < endpoint.max_queued_records && unbound_full_pushed;
+         ++i)
+    {
+      before = allocations;
+      unbound_full_pushed = Sink::enqueue("ccf.request", payload);
+    }
     unbound_allocations = allocations - before;
   });
   unbound.join();
@@ -1212,7 +1244,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   CHECK(
     allocations_after_shutdown_enqueue == allocations_before_shutdown_enqueue);
   CHECK(Sink::dropped_count() == drops_before_shutdown + 11);
-  CHECK(logs->reports == 2);
+  CHECK(logs->reports == 0);
   CHECK_FALSE(wrong_thread);
   close(peer);
   close(listener);

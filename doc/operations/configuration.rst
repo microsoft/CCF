@@ -159,6 +159,10 @@ All three limits must be greater than zero, and ``max_record_bytes`` must be les
 Unbound producers share one additional queue with the same limits.
 A queue that has reached either queue limit drops new records under either policy, without formatting or encoding them; encoded records exceeding ``max_record_bytes`` are also dropped; larger limits use more memory.
 
+Optional ``drop_report_interval`` on each array entry, a duration such as ``1min`` or ``1h``, defaults to ``1min``.
+Each collector logs at most one failure-level report per interval, giving the number of records dropped since its previous report and in total.
+No report is logged while no records are dropped, and drops since the last report are not logged at shutdown, which reports the total instead.
+
 Both policies retain one in-flight record for bounded send retries after disconnect, dropping it if repeated sends after reconnecting fail so subsequent records are not blocked; delivery is not guaranteed and retries can produce duplicates.
 Shutdown attempts to drain all collectors for up to two seconds, then drops remaining records; blocked console output can delay shutdown.
 

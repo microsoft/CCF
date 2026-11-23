@@ -19,6 +19,7 @@
 #include <limits>
 #include <memory>
 #include <netdb.h>
+#include <optional>
 #include <poll.h>
 #include <span>
 #include <stdexcept>
@@ -58,8 +59,49 @@ namespace ccf::tracing
 
   public:
     using Endpoint = ccf::FluentdConfig;
-    static constexpr uint64_t DROP_REPORT_INTERVAL = 65536;
     static constexpr size_t MAX_PENDING_SEND_FAILURES = 3;
+
+    // Rate-limits drop reports to at most one per interval. Only the consumer
+    // uses this, so producers count drops without reading the clock.
+    class DropReporter
+    {
+      std::chrono::steady_clock::duration interval;
+      std::chrono::steady_clock::time_point last_report;
+      uint64_t reported = 0;
+
+    public:
+      DropReporter(
+        std::chrono::microseconds interval,
+        std::chrono::steady_clock::time_point now) :
+        // Clamp so that very long intervals cannot overflow the clock.
+        interval(
+          std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::min<std::chrono::microseconds>(
+              interval,
+              std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::duration::max())))),
+        last_report(now)
+      {}
+
+      [[nodiscard]] bool has_unreported(uint64_t total) const
+      {
+        return total != reported;
+      }
+
+      // Returns the drops since the previous report if a report is due.
+      std::optional<uint64_t> due(
+        uint64_t total, std::chrono::steady_clock::time_point now)
+      {
+        if (!has_unreported(total) || now - last_report < interval)
+        {
+          return std::nullopt;
+        }
+        const auto since = total - reported;
+        reported = total;
+        last_report = now;
+        return since;
+      }
+    };
 
     static size_t validate(const Endpoint& endpoint, size_t producers = 1)
     {
@@ -85,6 +127,11 @@ namespace ccf::tracing
       {
         throw std::invalid_argument(
           "Trace max_record_bytes must be less than half of max_queued_bytes");
+      }
+      if (std::chrono::microseconds(endpoint.drop_report_interval).count() <= 0)
+      {
+        throw std::invalid_argument(
+          "Fluentd drop_report_interval must be greater than zero");
       }
       unsigned port = 0;
       const auto* end = endpoint.port.data() + endpoint.port.size();
@@ -142,6 +189,7 @@ namespace ccf::tracing
       };
 
       const std::vector<std::string> tag_prefix_allow_list;
+      const std::string name;
       sockaddr_storage address = {};
       socklen_t address_size = 0;
       Endpoint::Delivery delivery;
@@ -153,7 +201,8 @@ namespace ccf::tracing
       bool connected CCF_GUARDED_BY(mutex) = false;
       std::chrono::steady_clock::time_point deadline CCF_GUARDED_BY(mutex);
       std::chrono::steady_clock::time_point retry_after CCF_GUARDED_BY(mutex);
-      uint64_t reported = 0;
+      // Consumer-only.
+      DropReporter drop_reporter;
       // Set while the consumer sleeps and this transport can drain, so
       // producers must wake it. Like io_uring's IORING_SQ_NEED_WAKEUP.
       std::atomic<bool> needs_wakeup = false;
@@ -166,7 +215,11 @@ namespace ccf::tracing
 
       Transport(const Endpoint& endpoint, size_t producers) :
         tag_prefix_allow_list(endpoint.tag_prefix_allow_list),
+        name(std::format("{}:{}", endpoint.host, endpoint.port)),
         delivery(endpoint.delivery),
+        drop_reporter(
+          std::chrono::microseconds(endpoint.drop_report_interval),
+          std::chrono::steady_clock::now()),
         reader(queues)
       {
         const auto size = validate(endpoint, producers);
@@ -247,13 +300,20 @@ namespace ccf::tracing
       void report_drops()
       {
         const auto total = dropped.load(std::memory_order_relaxed);
-        const auto crossings = total / DROP_REPORT_INTERVAL;
-        while (reported < crossings)
+        // Only read the clock when there is something to report.
+        if (!drop_reporter.has_unreported(total))
         {
-          ++reported;
+          return;
+        }
+        const auto since =
+          drop_reporter.due(total, std::chrono::steady_clock::now());
+        if (since.has_value())
+        {
           LOG_FAIL_FMT(
-            "Dropped {} trace events (observed {})",
-            reported * DROP_REPORT_INTERVAL,
+            "Fluentd exporter {} dropped {} records since its previous report "
+            "({} total)",
+            name,
+            *since,
             total);
         }
       }
