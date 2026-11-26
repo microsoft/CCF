@@ -297,6 +297,17 @@ namespace ccf::node
           .msg = "Node is already open, ignoring iamopen request"};
       }
 
+      if (sm_state.value() == recovery_decision_protocol::StateMachine::JOINING)
+      {
+        LOG_INFO_FMT(
+          "Node is already joining, ignoring IAmOpen from {}",
+          in.info.location.name);
+        return ErrorDetails{
+          .status = HTTP_STATUS_BAD_REQUEST,
+          .code = ccf::errors::InvalidNodeState,
+          .msg = "Node is already joining, ignoring iamopen request"};
+      }
+
       LOG_TRACE_FMT(
         "Recovery-decision-protocol: receive IAmOpen from {}",
         in.info.location.name);

@@ -1346,6 +1346,11 @@ TEST_CASE("Recovery trace quorum open complete")
   CHECK(n1.receive_iamopen(n2).status == HTTP_STATUS_NO_CONTENT);
   CHECK(n0.current_sm_state() == StateMachine::JOINING);
   CHECK(n1.current_sm_state() == StateMachine::JOINING);
+  // The restart is only requested once JOINING is committed
+  CHECK(n0.fix.runtime_control.restart_count == 0);
+  CHECK(n1.fix.runtime_control.restart_count == 0);
+  n0.fix.network.tables->compact(n0.fix.network.tables->current_version());
+  n1.fix.network.tables->compact(n1.fix.network.tables->current_version());
   CHECK(n0.fix.runtime_control.restart_count == 1);
   CHECK(n1.fix.runtime_control.restart_count == 1);
 
@@ -1435,6 +1440,8 @@ TEST_CASE("Recovery trace voting zero votes timeout failover")
   n1.run_retry();
   CHECK(n0.receive_iamopen(n1).status == HTTP_STATUS_NO_CONTENT);
   CHECK(n0.current_sm_state() == StateMachine::JOINING);
+  CHECK(n0.fix.runtime_control.restart_count == 0);
+  n0.fix.network.tables->compact(n0.fix.network.tables->current_version());
   CHECK(n0.fix.runtime_control.restart_count == 1);
   n0.run_retry();
   CHECK(n0.retry_task->is_cancelled());
@@ -1620,6 +1627,80 @@ TEST_CASE("Recovery trace protocol rejections")
   CHECK(n2.current_sm_state() == StateMachine::OPEN);
   n2.run_retry();
   CHECK(n2.retry_task->is_cancelled());
+}
+
+TEST_CASE("Recovery decision restart is only requested by a committed JOINING")
+{
+  drain_main_job_board();
+
+  const std::vector<sealing_recovery::Location> locations = {
+    {"node0", "127.0.0.1:8200"}, {"node1", "127.0.0.1:8201"}};
+  const auto prev_cert =
+    make_self_signed_cert(ccf::crypto::make_ec_key_pair(), "CN=PrevRestart");
+  VirtualRecoveryNode n0(locations, 0, {2, 5}, prev_cert);
+  VirtualRecoveryNode n1(locations, 1, {2, 10}, prev_cert);
+  // Installs the global hook which requests the restart
+  n0.start();
+  auto& tables = *n0.fix.network.tables;
+
+  SUBCASE("An IAmOpen which conflicts requests no restart")
+  {
+    // Runs as the IAmOpen handler does, up to its commit
+    auto tx = tables.create_tx();
+    auto* sm_state =
+      tx.rw<SMState>(Tables::RECOVERY_DECISION_PROTOCOL_SM_STATE);
+    REQUIRE(sm_state->get() == StateMachine::GOSSIPING);
+    sm_state->put(StateMachine::JOINING);
+    tx.rw<ChosenNode>(Tables::RECOVERY_DECISION_PROTOCOL_CHOSEN_NODE)
+      ->put("node1");
+    tx.rw<NodeInfoMap>(Tables::RECOVERY_DECISION_PROTOCOL_NODES)
+      ->put("node1", {n1.request_info(), {}});
+    AdvanceTrace trace;
+    n0.fix.rdp().advance(tx, false, trace);
+    CHECK(trace.restart);
+    CHECK(n0.fix.runtime_control.restart_count == 0);
+
+    // A transaction which opens this node commits first
+    n0.fix.commit_sm_state(StateMachine::OPENING, StateMachine::VOTING);
+    CHECK(tx.commit() == ccf::kv::CommitResult::FAIL_CONFLICT);
+    tables.compact(tables.current_version());
+    CHECK(n0.fix.runtime_control.restart_count == 0);
+  }
+
+  SUBCASE("A JOINING which is rolled back requests no restart")
+  {
+    const auto before = tables.current_txid();
+    REQUIRE(n0.receive_iamopen(n1).status == HTTP_STATUS_NO_CONTENT);
+    CHECK(n0.current_sm_state() == StateMachine::JOINING);
+    tables.rollback(before, before.view + 1);
+    tables.compact(tables.current_version());
+    CHECK(n0.current_sm_state() == StateMachine::GOSSIPING);
+    CHECK(n0.fix.runtime_control.restart_count == 0);
+  }
+
+  SUBCASE("A second IAmOpen while JOINING is ignored")
+  {
+    const auto third_locations = std::vector<sealing_recovery::Location>{
+      {"node0", "127.0.0.1:8200"},
+      {"node1", "127.0.0.1:8201"},
+      {"node2", "127.0.0.1:8202"}};
+    VirtualRecoveryNode m0(third_locations, 0, {2, 5}, prev_cert);
+    VirtualRecoveryNode m1(third_locations, 1, {2, 10}, prev_cert);
+    VirtualRecoveryNode m2(third_locations, 2, {2, 10}, prev_cert);
+    m0.start();
+
+    REQUIRE(m0.receive_iamopen(m1).status == HTTP_STATUS_NO_CONTENT);
+    CHECK(m0.current_sm_state() == StateMachine::JOINING);
+    CHECK(m0.receive_iamopen(m2).status == HTTP_STATUS_BAD_REQUEST);
+
+    auto& m0_tables = *m0.fix.network.tables;
+    m0_tables.compact(m0_tables.current_version());
+    CHECK(m0.fix.runtime_control.restart_count == 1);
+    auto ro = m0_tables.create_read_only_tx();
+    CHECK(
+      ro.ro<ChosenNode>(Tables::RECOVERY_DECISION_PROTOCOL_CHOSEN_NODE)
+        ->get() == "node1");
+  }
 }
 
 int main(int argc, char** argv)
