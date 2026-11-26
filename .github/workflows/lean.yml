@@ -31,6 +31,8 @@ on:
       - ".github/actions/install-lean/**"
       # Checked by lean-mathlib-equivalence.yml.
       - "!lean/mathlib-equivalence/**"
+      # Checked by lean-kv-rust.yml.
+      - "!lean/kv-rust/**"
   workflow_dispatch:
 
 concurrency:
@@ -432,8 +434,8 @@ jobs:
           import pathlib
 
           expected = {"consensus", "common", "consistency", "disaster-recovery", "kv"}
-          # Checked by lean-mathlib-equivalence.yml.
-          separate = {"mathlib-equivalence"}
+          # Checked by lean-mathlib-equivalence.yml and lean-kv-rust.yml.
+          separate = {"mathlib-equivalence", "kv-rust"}
           actual = {config.parent.name for config in pathlib.Path("lean").glob("*/lakefile.toml")} - separate
           if actual != expected:
               raise SystemExit(
