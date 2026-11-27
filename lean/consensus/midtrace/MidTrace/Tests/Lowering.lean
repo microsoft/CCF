@@ -25,28 +25,6 @@ private def check (build : GM (Array Tm)) (expected : Array Tm) (initial : LStat
     throw (IO.userError s!"got {repr actual}, expected {repr expected}")
   return ls
 
-private def gaps : IO Unit := do
-  let build := do
-    let terms ← declareArr (.arr .int) (some 2) (some 2) (gapUniform := true)
-    let flags ← declareArr (.arr .bool) (some 0) (some 1)
-    let rows ← declareArr (.arr (.arr .int)) (some 0) (some 20)
-    let ok ← foldAll (.int 1) (.int 99) fun k => do eqK (← select terms k) 2
-    let total ← scan .int (.int 0) fun k acc => do addT acc (← select terms k)
-    let indices ← foldSum (.int 1) (.int 99) (fun _ => pure (.bool true)) pure
-    return #[
-      ok,
-      ← select total (.int 99),
-      ← select flags (.int 1),
-      ← select (← select rows (.int 1)) (.int 0),
-      ← select (← select rows (.int 0)) (.int 1),
-      indices
-    ]
-  let ls ←
-    check build #[.bool true, .int 198, .bool false, .int 0, .int 0, .int 4950]
-      { explicit := #[(0, 0)], fill := .literal }
-  unless ls.probed > 0 do
-    throw (IO.userError "expected a summarized gap")
-
 private def overwrites : IO Unit := do
   let build := do
     let base ← zeroArr (.arr .int)
@@ -68,7 +46,6 @@ private def overwrites : IO Unit := do
   let expected := #[.int 2, .int 0, .int 3, .int 10, .int 3, .int 10]
   discard <| check build expected
 
-#eval gaps
 #eval overwrites
 
 #eval
@@ -87,33 +64,6 @@ private def overwrites : IO Unit := do
     unless enc.selectors.size == 1 && enc.selectors.contains id do
       throw (IO.userError "only the explicit branch choice should be probed")
 
-#eval
-  show IO Unit from do
-    let (term, ir) :=
-      (do
-        let rows ← declareArr (.arr (.arr .int)) (some 2) (some 20)
-        select (← select rows (.int 0)) (.int 1)).run
-        {}
-    let (_, enc) := runLM ir (discard <| lowerS {} term) { explicit := #[(0, 0)] } {}
-    unless enc.unsupported.any
-            (·.2.endsWith "zero gap fill outside array bounds [2, 20]") do
-      throw (IO.userError "expected out-of-bounds literal fill to be rejected")
-
--- A failed speculative read must not memoize its placeholder for a later real read.
-#eval
-  show IO Unit from do
-    let (term, ir) :=
-      (do
-        select (← declareArr (.arr .int)) (← declare false)
-        : GM Tm).run
-        {}
-    let action : LM Unit := do
-      discard <| attempt (lowerS {} term)
-      discard <| lowerS {} term
-    let (_, enc) := runLM ir action {} {}
-    unless enc.unsupported.isSome do
-      throw (IO.userError "failed probe masked unsupported read")
-
 -- An unbounded term may equal any literal, however large.
 #eval
   show IO Unit from do
@@ -127,14 +77,15 @@ private def overwrites : IO Unit := do
     unless eq != .bool false && enc.falsified.isNone && x == .int big do
       throw (IO.userError "large literal folded as out of bounds")
 
--- Reading a constant-1 lambda at an unbounded index above IDX_INF must report unsupported,
+-- Reading a constant-1 lambda at an unbounded large index must report unsupported,
 -- not collapse the range to empty and return 0.
 #eval
   show IO Unit from do
+    let big : Int := 4611686018427387905
     let (term, ir) :=
       (do
         let ones ← lam .int fun _ => pure (.int 1)
-        let i ← declare false (some (IDX_INF + 1)) none
+        let i ← declare false (some big) none
         select ones i
         : GM Tm).run
         {}
@@ -142,30 +93,32 @@ private def overwrites : IO Unit := do
     unless enc.unsupported.isSome do
       throw
         (IO.userError
-          s!"expected unsupported for unbounded read above IDX_INF, got {repr val}")
+          s!"expected unsupported for unbounded read above 2^62, got {repr val}")
 
--- A store at an unbounded index above IDX_INF must not be skipped by a read above IDX_INF.
+-- A store at an unbounded large index must not be skipped by a read above it.
 #eval
   show IO Unit from do
+    let big : Int := 4611686018427387905
     let (term, ir) :=
       (do
         let base ← zeroArr (.arr .int)
-        let j ← declare false (some (IDX_INF + 1)) none
+        let j ← declare false (some big) none
         let arr ← store base j (.int 7)
-        select arr (.int (IDX_INF + 2))
+        select arr (.int (big + 1))
         : GM Tm).run
         {}
     let ((val, _), enc) := (((lowerS {} term).run ir).run {}).run {}
     if val == .int 0 && enc.unsupported.isNone then
-      throw (IO.userError "store above IDX_INF was wrongly skipped")
+      throw (IO.userError "store above 2^62 was wrongly skipped")
 
--- Folding with an unbounded upper bound above IDX_INF must report unsupported, not empty.
+-- Folding with an unbounded upper bound above 2^62 must report unsupported, not empty.
 #eval
   show IO Unit from do
+    let big : Int := 4611686018427387905
     let (term, ir) :=
       (do
-        let lo ← declare false (some (IDX_INF + 1)) none
-        let hi ← declare false (some (IDX_INF + 1)) none
+        let lo ← declare false (some big) none
+        let hi ← declare false (some big) none
         foldAll lo hi fun _ => pure (.bool false)
         : GM Tm).run
         {}
@@ -173,6 +126,6 @@ private def overwrites : IO Unit := do
     unless enc.unsupported.isSome do
       throw
         (IO.userError
-          s!"expected unsupported for unbounded fold above IDX_INF, got {repr val}")
+          s!"expected unsupported for unbounded fold above 2^62, got {repr val}")
 
 end Consensus.MidTrace.Tests

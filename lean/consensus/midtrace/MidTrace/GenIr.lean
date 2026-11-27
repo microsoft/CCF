@@ -60,8 +60,8 @@ inductive Op where
   /-- A scalar unknown with bounds (`none` is unbounded); only explicit branch selectors
   get backbone probes. -/
   | var (lo hi : Option Int) (selector : Bool := false)
-  /-- Scalar cells at any depth have these bounds. `gapUniform` opts out of literal fill. -/
-  | arrVar (lo hi : Option Int) (gapUniform : Bool)
+  /-- Scalar cells at any depth have these bounds. -/
+  | arrVar (lo hi : Option Int)
   /-- The array whose cells are all `0`, `false` or `zero`. -/
   | zero (srt : Srt)
   /-- A bound index (or accumulator) variable: `bvar level boolean`. Binders
@@ -185,8 +185,8 @@ def declareBool : GM Tm := declare true
 def declareNat : GM Tm := declare false (some 0)
 
 /-- An unknown array of sort `srt`, whose scalar cells lie in `[lo, hi]`. -/
-def declareArr (srt : Srt) (lo hi : Option Int := none) (gapUniform := false) : GM Tm :=
-  fresh (.arrVar lo hi gapUniform) srt
+def declareArr (srt : Srt) (lo hi : Option Int := none) : GM Tm :=
+  fresh (.arrVar lo hi) srt
 
 def zeroArr (srt : Srt) : GM Tm := mk (.zero srt) #[] srt
 
@@ -429,7 +429,7 @@ def showHi (hi : Option Int) : String := hi.elim "inf" toString
 def Op.name : Op → String
   | .var lo hi selector =>
       s!"{if selector then "selector" else "var"}[{showLo lo},{showHi hi}]"
-  | .arrVar lo hi d => s!"arrVar[{showLo lo},{showHi hi}; gap={d}]"
+  | .arrVar lo hi => s!"arrVar[{showLo lo},{showHi hi}]"
   | .zero _ => "zero"
   | .bvar => "bvar"
   | .not => "not"

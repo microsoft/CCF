@@ -145,10 +145,7 @@ def entryRecord (c : Ctx) (term : Tm) (content : EntryContent) : Array Tm :=
 /-- Keep the base arrays for witness decoding. Mask unused variant fields in the
 symbolic log so equality of records is precisely equality of entries. -/
 def declareLogWithBases (c : Ctx) (len : Tm) : GM (SList × Array Tm) := do
-  let fields ←
-    c.entrySrts.mapIdxM
-      fun i s =>
-        declareArr (.arr s) (some 0) (gapUniform := i == E_TERM)
+  let fields ← c.entrySrts.mapM fun s => declareArr (.arr s) (some 0)
   let sig := fields[E_SIG]!
   let has := fields[E_HAS_CFG]!
   let arrs ←

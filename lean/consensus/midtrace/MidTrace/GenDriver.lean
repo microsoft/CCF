@@ -25,7 +25,6 @@ structure Settings where
   refine : Bool := true
   retry : Nat := 4
   backbone : Nat := 0
-  gaps : Option GapFill := some .literal
   invariant : Bool := true
   dump : Option String := none
   irDump : Option String := none
@@ -37,10 +36,8 @@ structure Env where
   c : Ctx
   L : Nat
   settings : Settings
-  explicit : Array (Int × Int)
 
-/-! Only log indices and lengths bound `L` and pick explicit intervals; terms, request IDs
-and node IDs are not indices. -/
+/-! Only log indices and lengths bound `L`; terms, request IDs and node IDs are not indices. -/
 
 private def packetPoints : Packet → List Nat
   | .appendEntries p => [p.prev_idx, p.idx, p.leader_commit_idx]
@@ -67,19 +64,6 @@ private def points : Replay.Instruction → List Nat
   | .action (.local _ (.initAsBackup es)) _ => [es.length]
   | .action (.local ..) _ => []
 
-def explicitIntervals (mentioned : Array Nat) (slack : Nat) : Array (Int × Int) :=
-  Id.run do
-    let mut out : Array (Int × Int) := #[(0, 1 + slack)]
-    for k in mentioned.qsort (· < ·) do
-      let (a, b) := out.back!
-      let lo : Int := k - (slack : Int)
-      let hi : Int := k + slack
-      if lo - b - 1 <= SMALL then
-        out := out.pop.push (a, max b hi)
-      else
-        out := out.push (lo, hi)
-    return out
-
 @[no_expose]
 def makeEnv (header : Replay.Header) (suffix : Array Group) (settings : Settings) : Env :=
   let nums := suffix.flatMap fun g => g.instructions.flatMap fun i => (points i).toArray
@@ -87,9 +71,7 @@ def makeEnv (header : Replay.Header) (suffix : Array Group) (settings : Settings
     header,
     c := ⟨header.declared.length⟩,
     settings,
-    L := nums.foldl max 0 + settings.slack,
-    explicit :=
-      if settings.gaps.isSome then explicitIntervals nums settings.slack else #[]
+    L := nums.foldl max 0 + settings.slack
   }
 
 /-- The backing arrays are retained separately from the masked arrays used by the model. -/
@@ -500,7 +482,6 @@ private def build (e : Env) (suffix : Array Group) : Ir × Sys :=
     return (ir, sys)
 
 private structure Valuation where
-  explicit : Array (Int × Int)
   memo : Std.HashMap Nat Val
   cells : Std.HashMap (Nat × Int) Tm
   values : Std.HashMap Nat Int
@@ -525,7 +506,7 @@ private def Valuation.log (v : Valuation) (n : Nat) (log : SList) (bases : Array
     let mut prev := Model.BOOTSTRAP_TERM
     let off := (v.scalar log.off).toNat
     for k in [off:off + (v.scalar log.len).toNat] do
-      let key := cellKey v.explicit k
+      let key : Int := k
       let field (i : Nat) (fallback : Int := 0) : Int :=
         match bases[i]! with
         | .ref id => (v.cells[(id, key)]?.map v.smt).getD fallback
@@ -617,7 +598,7 @@ private def witness (session : Smt.Session) (ir : Ir) (ls : LState) (sys : Sys)
     match ← session.values ids with
     | .ok values => pure values
     | .error why => return .error why
-  let v : Valuation := ⟨ls.explicit, ls.memo, cells, values⟩
+  let v : Valuation := ⟨ls.memo, cells, values⟩
   let n := sys.initial.size
   return .ok
     {
@@ -646,8 +627,6 @@ structure Outcome where
   smtLines : Nat := 0
   probes : Nat := 0
   pinned : Nat := 0
-  gapProbed : Nat := 0
-  gapEnumerated : Nat := 0
   foldPoints : Nat := 0
 
 private def flush (session : Smt.Session) (enc : Smt.Enc) (sent : Nat) : IO Nat := do
@@ -674,7 +653,7 @@ private def solve (session : Smt.Session) (e : Env) (ir : Ir) (sys : Sys)
   let start ← IO.monoMsNow
   session.send preamble
   let mut enc : Smt.Enc := { refine := e.settings.refine }
-  let mut ls : LState := { explicit := e.explicit, fill := e.settings.gaps.getD .literal }
+  let mut ls : LState := {}
   let mut sent := 0
   let mut next := e.settings.backbone
   let mut probes := 0
@@ -728,8 +707,6 @@ private def solve (session : Smt.Session) (e : Env) (ir : Ir) (sys : Sys)
         probeMs,
         lowerMs := (← IO.monoMsNow) - start - probeMs,
         smtLines := enc.out.size,
-        gapProbed := ls.probed,
-        gapEnumerated := ls.enumerated.size,
         foldPoints := ls.points
     }
   if e.settings.dump.isSome then
@@ -775,17 +752,9 @@ private def runOnce (header : Replay.Header) (suffix : Array Group) (settings : 
     : IO Outcome := do
   let t ← IO.monoMsNow
   let (compressed, seams) := compressGroups suffix settings.slack
-  let solveSettings := if seams.isEmpty then settings else { settings with gaps := none }
-  let e := makeEnv header compressed solveSettings
+  let e := makeEnv header compressed settings
   let (ir, sys) := build e compressed
-  let gapPolicy :=
-    if !seams.isEmpty then
-      "compressed"
-    else
-      match settings.gaps with
-      | some .literal => "literal"
-      | some .uniform => "uniform"
-      | none => "off"
+  let gapPolicy := if !seams.isEmpty then "compressed" else "off"
   let assumptions : Assumptions :=
     {
       Q := settings.Q,
@@ -860,8 +829,6 @@ def run (header : Replay.Header) (suffix : Array Group) (settings : Settings := 
       smtLines := first.smtLines + relaxed.smtLines,
       probes := first.probes + relaxed.probes,
       pinned := first.pinned + relaxed.pinned,
-      gapProbed := first.gapProbed + relaxed.gapProbed,
-      gapEnumerated := first.gapEnumerated + relaxed.gapEnumerated,
       foldPoints := first.foldPoints + relaxed.foldPoints
   }
 

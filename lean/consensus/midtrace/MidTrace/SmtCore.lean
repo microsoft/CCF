@@ -118,9 +118,6 @@ structure Enc where
   unsupported : Option (Nat × String) := none
   /-- Branch selectors explicitly marked for backbone probes. -/
   selectors : Std.HashSet Nat := {}
-  /-- A probe variable whose undecided comparisons with literals are recorded in `hits`. -/
-  watch : Option Nat := none
-  hits : Array Int := #[]
 
 abbrev M := StateM Enc
 
@@ -330,14 +327,6 @@ def orL (items : List Tm) : M Tm := do
 def impliesT (a b : Tm) : M Tm := do
   orL [← notT a, b]
 
-/-- Records an undecided comparison of the watched probe with a literal. -/
-def noteHit (a b : Tm) : M Unit := do
-  let some p := (← get).watch | return
-  match a, b with
-  | .ref x, .int k | .int k, .ref x =>
-      if x == p then modify fun enc => { enc with hits := enc.hits.push k }
-  | _, _ => pure ()
-
 /-- `a <= b` -/
 def le (a b : Tm) : M Tm := do
   let (a, b) ←
@@ -360,7 +349,6 @@ def le (a b : Tm) : M Tm := do
     | .ref x, .int k => Shape.le x k
     | .int k, .ref x => Shape.ge x k
     | _, _ => .none
-  noteHit a b
   defineBool s!"(<= {a.smt} {b.smt})" shape
 
 def eqT (a b : Tm) : M Tm := do
@@ -396,7 +384,6 @@ def eqT (a b : Tm) : M Tm := do
         | .int k, .ref x => Shape.eq x k
         | .ref x, .ref y => Shape.eqv x y
         | _, _ => .none
-      noteHit a b
       defineBool s!"(= {a.smt} {b.smt})" shape
 
 def eqK (a : Tm) (k : Int) : M Tm := eqT a (.int k)
@@ -485,17 +472,6 @@ def mulK (a : Tm) (k : Int) : M Tm := do
       let (lo, hi) ← range a
       let (lo, hi) := if k > 0 then (lo, hi) else (hi, lo)
       define false s!"(* {(Tm.int k).smt} {a.smt})" (lo.map (· * k)) (hi.map (· * k))
-
-/-- `t` clamped to `[lo, hi]`; it equals `t` whenever `t` is in `[lo, hi]`. -/
-def clampT (t : Tm) (lo hi : Int) : M Tm := do
-  let t ← norm t
-  let (l, h) ← range t
-  if l.any (lo <= ·) && h.any (· <= hi) then return t
-  let lo' := l.elim lo fun l => max lo (min l hi)
-  let hi' := h.elim hi fun h => min hi (max h lo)
-  define false
-    s!"(ite (<= {t.smt} {(Tm.int lo).smt}) {(Tm.int lo).smt} (ite (<= {(Tm.int hi).smt} {t.smt}) {(Tm.int hi).smt} {t.smt}))"
-    (some lo') (some hi')
 
 /-- The number of true terms in `bits`. -/
 def countT (bits : Array Tm) : M Tm := do

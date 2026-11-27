@@ -250,7 +250,7 @@ def main():
     pre_cut_path = capture("pre-cut-append-50", pre_cut)
     result = check(pre_cut_path, "--from-cut", "--dump-witness", state)
     assert not result["assumptions"]["retried"], result
-    assert result["stats"]["gapEnumerated"] == 0, result
+    assert result["stats"]["compressedSeams"] > 0, result
     cli("replay-from", "--from-cut", state, pre_cut_path)
 
     # Node 0 is at term 2 at the cut, so its pre-cut term-3 append breaks only

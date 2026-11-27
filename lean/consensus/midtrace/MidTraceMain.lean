@@ -24,7 +24,7 @@ SLICE:
   --from-cut [--lenient]  --cut N  --tail K  --head K
 OPTIONS (check):
   --solver PATH  --timeout N  --Q N  --slack N  --retry N  --backbone N
-  --gaps literal|uniform|off  --invariant on|off  --no-refine
+  --invariant on|off  --no-refine
   --bootstrap NODE  --node NODE  --dump PATH  --ir-dump PATH  --dump-witness PATH  --json
 EXIT CODES (check):
   0 validCertified  1 invalidBounded  2 usage or input error  3 unknown"
@@ -90,12 +90,6 @@ private def parse (check : Bool) (args : List String) (o : Options := {})
         | "--slack" => do pure { s with slack := ← number value }
         | "--retry" => do pure { s with retry := ← number value }
         | "--backbone" => do pure { s with backbone := ← number value }
-        | "--gaps" =>
-            match value with
-            | "literal" => pure { s with gaps := some .literal }
-            | "uniform" => pure { s with gaps := some .uniform }
-            | "off" => pure { s with gaps := none }
-            | _ => throw "expected --gaps literal, uniform or off"
         | "--dump" => pure { s with dump := some value }
         | "--ir-dump" => pure { s with irDump := some value }
         | _ => throw s!"unknown option {key}"
@@ -213,8 +207,6 @@ private def resultJson (r : Gen.Outcome) (o : Options) (header : Replay.Header)
             ("smtLines", toJson r.smtLines),
             ("probes", toJson r.probes),
             ("pinned", toJson r.pinned),
-            ("gapProbed", toJson r.gapProbed),
-            ("gapEnumerated", toJson r.gapEnumerated),
             ("compressedSeams", toJson r.seams.length),
             ("foldPoints", toJson r.foldPoints)
           ]

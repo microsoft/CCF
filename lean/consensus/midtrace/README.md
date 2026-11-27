@@ -52,8 +52,9 @@ _Search bounds and assumptions_ restrict what `invalidBounded` rules out.
 - `Q` (default `4`, retried once at `4x` = `16`): the maximum number of pre-cut packets on each channel that the suffix receives on.
 - `L = maxNat + slack` (default `slack = 4`): the maximum log index and log length, where `maxNat` is the largest index or count mentioned in the suffix.
   Terms are **unbounded**.
-- Gap policy (default `literal`): outside explicit windows of `+/- slack` around mentioned indices, the log's signature flags, request IDs, configurations and retirement confirmations are fixed to `false` or `0`.
-  Each gap shares one unknown term, so sorted terms still hold after a gap even when the log is past term 2.
+- Gap policy (`gapPolicy` in `--json`): untouched log gaps wider than `2 * margin + 1` between mentioned indices are collapsed before solving (`compressed`), keeping a margin around every mentioned index and post-cut append.
+  Every `validCertified` witness is certified on the small compressed trace and lifted back to the original uncompressed trace by the kernel-checked `certifyStretched_sound` theorem in [`MidTrace/Properties.lean`](MidTrace/Properties.lean), so neither the compressor nor the SMT encoder is trusted.
+  The gap compression restricts `s0` to plain filler entries inside collapsed gaps, so `invalidBounded` remains bounded by that compression.
 - Schedule (`--from-cut`): one timestamp-ordered group schedule is validated, not every cross-node interleaving.
   Clocks of different processes may disagree, so the merge is causal: a receive waits while its sender still has a matching unscheduled send, unless an earlier scheduled send already supplies the packet.
   This still checks one schedule, not all interleavings.
@@ -62,7 +63,7 @@ _Search bounds and assumptions_ restrict what `invalidBounded` rules out.
   If a capture depends on a silent node it never names (for example a single `init_as_backup` group needing a peer's committed snapshot), pass `--node NAME` to include it without constraining genesis membership.
 - Solver time limit (`--timeout N`, default none), reported as `timeout`.
 
-_Equivalence-preserving reductions_ preserve satisfiability and never drop a valid starting state within the bounds: arithmetic simplification, interval narrowing from hard assertions, skipping equivalent reorderings of interchangeable pre-cut packet slots, reuse of repeated computations, and comparing committed logs through one shared canonical log.
+_Equivalence-preserving reductions_ preserve satisfiability and never drop a valid starting state within the bounds: arithmetic simplification, interval narrowing from hard assertions, skipping equivalent reorderings of interchangeable pre-cut packet slots, and comparing committed logs through one shared canonical log.
 
 ### Why `InitInvariant` matters
 
@@ -70,10 +71,10 @@ Without both `InitInvariant` and the per-channel `Q` bound on pre-cut messages, 
 Even with `Q` bounded, an unconstrained pre-cut network can still fabricate impossible packets, for example a packet carrying a term higher than its sender's term at the cut.
 The [concrete checker](MidTrace/Properties/InitInvariant.lean) and its [symbolic counterpart](MidTrace/InitInvariant.lean) check the single-state and cut-network consequences of the consensus invariants, omitting clauses that only make sense over a history.
 
-Certification goes through one checked gate, [`Properties.certify`](MidTrace/Properties/Certificate.lean): every `validCertified` witness is independently checked by `InitInvariant.check` (when `--invariant on`) and by `Replay.replayFrom`.
-An encoder bug therefore cannot produce a false `validCertified`; a bad witness is caught and reported as `unknown` with an `ENGINE-BUG` detail instead.
+Certification goes through one checked gate, [`Properties.certifyStretched`](MidTrace/Properties/Stretch.lean) (or [`Properties.certify`](MidTrace/Properties/Certificate.lean) for uncompressed `replay-from`): every `validCertified` witness is independently checked by `InitInvariant.check` (when `--invariant on`) and by `Replay.replayFrom` on the compressed trace, then lifted to the original trace by `certifyStretched_sound`.
+An encoder or compressor bug therefore cannot produce a false `validCertified`; a bad witness is caught and reported as `unknown` with an `ENGINE-BUG` detail instead.
 An encoder bug or a too-tight bound can still produce a false `invalidBounded`.
-See [`MidTrace/Properties.lean`](MidTrace/Properties.lean) for the checked certification theorems (`certify_sound`, `replayFrom_sound`, `reachable_implies_initInvariant`) and their witnesses.
+See [`MidTrace/Properties.lean`](MidTrace/Properties.lean) for the checked certification theorems (`certify_sound`, `certifyStretched_sound`, `replayFrom_sound`, `reachable_implies_initInvariant`) and their witnesses.
 [`GenModel.lean`](MidTrace/GenModel.lean) mirrors [`Consensus/Model/`](../Consensus/Model/) symbolically, so it must be kept in sync whenever `Model/` changes; [`MidTrace/Tests/Model.lean`](MidTrace/Tests/Model.lean) compares the two on concrete cases of each transition kind whenever `MidTrace` is built, including in CI.
 
 The invariant measurably adds detection power.
@@ -110,15 +111,13 @@ Groups carry no bootstrap membership, so `rooted_logs` leaves the genesis member
 `consensus-midtrace` reduces MessagePack events into groups in-process with `Consensus.Replay`, builds symbolic constraints over `s0` lazily, and simplifies them in command order as it translates them for the solver.
 It then solves them with `yices-smt2` (or `z3`) and certifies every witness through `Properties.certify`.
 
-| Bottleneck on real traces                                                               | Remedy                                                                                                                                                 | Preserves answer?                       | Measured impact                                                                            |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Deep logs (`10^3`-`10^6` entries)                                                       | Summarize unmentioned stretches per gap (`literal` flags and one shared unknown term per gap)                                                          | Declared bound (restricts gap contents) | Shift 1,000: 15.8 s -> 181 ms (87x); shift 1,000,000: `sat` in 265 ms (0 gap enumerations) |
-| Ambiguous packet headers causing whole-log branching                                    | Unordered delivery filtered by the observed packet; concrete headers and entry windows injected on `AppendEntries`, no branching on other packet kinds | Exact                                   | `rep_160`: 74.9 s / 1.25M SMT lines -> 10.2 s / 142k                                       |
-| `Q!` permutations of interchangeable pre-cut packet slots when no starting state exists | Consume initial slots `0..Q-1` in ascending order and require their presence to be monotonic                                                           | Exact                                   | `Q=12` impossible case: > 60 s -> 0.06 s; `Q=16`: 0.07 s                                   |
-| `O(n^2)` pairwise committed-log comparisons across `n` nodes                            | Compare each node's committed prefix against one shared canonical log (`O(n)`)                                                                         | Exact                                   | 12-node `reconfiguration_partitions`: 2.35x faster translation; 18-node traces feasible    |
-| Unconstrained integer ranges during translation                                         | Narrow value intervals from earlier hard observations and guards                                                                                       | Exact                                   | `suffix_collision_3`: 1.9 s by default, > 60 s timeout with `--no-refine`                  |
-
-Incremental reuse of repeated log traversals (`--reuse on`) cuts re-evaluated log positions on long traces (88.7k against 510.7k on `rep_160`), but its bookkeeping made constraint generation slower in our single-run benchmarks (9.1 s against 4.6 s on `rep_160`), so it is not claimed as a wall-time win.
+| Bottleneck on real traces                                                               | Remedy                                                                                                                                                 | Preserves answer?                                 | Measured impact                                                                         |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Deep logs (`10^3`-`10^6` entries)                                                       | Collapse untouched gaps before solving (`Compress.lean`) and lift the small concrete replay via the proved `certifyStretched_sound` theorem            | Declared bound (restricts collapsed gap contents) | Shift 1,000,000: certified in 3 ms (54 ms total wall time)                              |
+| Ambiguous packet headers causing whole-log branching                                    | Unordered delivery filtered by the observed packet; concrete headers and entry windows injected on `AppendEntries`, no branching on other packet kinds | Exact                                             | `rep_160`: 74.9 s / 1.25M SMT lines -> 10.2 s / 142k                                    |
+| `Q!` permutations of interchangeable pre-cut packet slots when no starting state exists | Consume initial slots `0..Q-1` in ascending order and require their presence to be monotonic                                                           | Exact                                             | `Q=12` impossible case: > 60 s -> 0.06 s; `Q=16`: 0.07 s                                |
+| `O(n^2)` pairwise committed-log comparisons across `n` nodes                            | Compare each node's committed prefix against one shared canonical log (`O(n)`)                                                                         | Exact                                             | 12-node `reconfiguration_partitions`: 2.35x faster translation; 18-node traces feasible |
+| Unconstrained integer ranges during translation                                         | Narrow value intervals from earlier hard observations and guards                                                                                       | Exact                                             | `suffix_collision_3`: 1.9 s by default, > 60 s timeout with `--no-refine`               |
 
 Headline results:
 
@@ -128,24 +127,21 @@ Headline results:
 - **139 strict CI end-to-end traces** (run `45881018847`, 1.69 GB, the tail 100 groups of traces above 500 groups): 136/139 are `validCertified` within 60 s at the default `Q=4` (retry `16`), median 1.0 s, p90 5.1 s and max 27.8 s.
   The two 18-node 240 MB traces certify in 88 s and 103 s (about 18 s of prefix replay, 62-73 s of constraint generation and 260 ms of solving).
   `committable_nodes_test` buffers up to 62 pre-cut packets on one channel, so it returns `invalidBounded` at `Q=16` (4.8 s) and `validCertified` with `--Q 64` (1.28 s); **all 139 traces certify** with suitable bounds and time budget.
-- **Where it still breaks**: channels with more than `Q` pre-cut packets (`invalidBounded`), slow concrete certification of very deep logs (the reference model's log queries are `O(L^2)`), high node counts (62-73 s of constraint generation at `n = 18`), non-snapshot full-ledger `AppendEntries` spanning a gap (enumerates the gap or times out), the single `--from-cut` schedule, and no explanation of which constraints conflict yet.
+- **Where it still breaks**: channels with more than `Q` pre-cut packets (`invalidBounded`), high node counts (62-73 s of constraint generation at `n = 18`), traces with dense distinct indices across a huge range that cannot be gap-compressed, the single `--from-cut` schedule, and no explanation of which constraints conflict yet.
 
 <details>
 <summary>Detailed measurements (host setup, scaling, symmetry breaking, and mutants)</summary>
 
-Host: Azure Linux 3 on WSL, Lean 4.36.0, Yices 2.7.0; each figure is a single wall-clock run on a shared host, including build, lowering, solving and certification, so expect variance.
-Defaults unless stated: `Q=4`, `slack=4`, `retry=4`, `gaps=literal`, `invariant=on`, `backbone=0`, `reuse=on`.
+Deep-shifted steady-state replication (`--from-cut`, Yices 2.7.0, R5 gap compression + `certifyStretched`):
 
-Deep-shifted steady-state replication (`--from-cut`):
+| Shift `D` | Wall time | Solve | Certify | SMT lines | Verdict          |
+| --------- | --------- | ----- | ------- | --------- | ---------------- |
+| 1,000     | 56 ms     | 2 ms  | 3 ms    | 2,123     | `validCertified` |
+| 20,000    | 56 ms     | 2 ms  | 3 ms    | 2,123     | `validCertified` |
+| 50,000    | 54 ms     | 2 ms  | 3 ms    | 2,123     | `validCertified` |
+| 1,000,000 | 54 ms     | 2 ms  | 3 ms    | 2,123     | `validCertified` |
 
-| Shift `D` | Gaps      | Time            | Verdict          | SMT lines | Notes                              |
-| --------- | --------- | --------------- | ---------------- | --------- | ---------------------------------- |
-| 1,000     | `literal` | 181 ms          | `validCertified` | 8,972     | 208 gap probes, 0 gap enumerations |
-| 1,000     | `off`     | 15,767 ms       | `validCertified` | 188,966   | 87x slower                         |
-| 1,000,000 | `literal` | 265 ms to `sat` | slow to certify  | 8,972     | 0 gap enumerations, 6 ms solve     |
-
-At `D = 1,000,000` the solver finds a model in 265 ms, but concrete certification of the million-entry logs is slow, because the reference model's log queries are `O(L^2)` on `List Entry`.
-This is a known performance limitation; certification is no longer skipped.
+Earlier corpus measurements (Azure Linux 3 on WSL, Lean 4.36.0, Yices 2.7.0; single wall-clock runs on a shared host, defaults `Q=4`, `slack=4`, `retry=4`, `invariant=on`, `backbone=0`):
 
 Synthetic replication scaling (`rep_N`, after the first 10 groups, `tail -n +11`):
 
@@ -244,28 +240,26 @@ It declares the nodes the capture names, plus any `--bootstrap` and `--node` nam
 `replay-from` checks a state JSON, for example from `--dump-witness` or `true-state`, through `Properties.certify` (running `InitInvariant.check` unless `--invariant off`, then `Replay.replayFrom`); the state's nodes are declared too.
 `--json` output carries `schemaVersion` `2`, and also reports `groups` (the number checked), `declaredNodes`, `bootstrap` and `solver`.
 
-| Option                         | Default      | Effect                                                                                                                                                                                                 |
-| ------------------------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--from-cut`                   | off          | Reduce without bootstrap and order groups causally rather than running a strict schedule from bootstrap.                                                                                               |
-| `--lenient`                    | off          | With `--from-cut`, drop each node's leading events before its first group head and trailing ungrouped events.                                                                                          |
-| `--cut N`                      | none         | Drop the first `N` groups before checking or replaying.                                                                                                                                                |
-| `--tail K`                     | none         | Keep only the last `K` groups (applied after `--cut` if both are given).                                                                                                                               |
-| `--head K`                     | none         | Keep only the first `K` groups (applied after `--cut` and `--tail` if given).                                                                                                                          |
-| `--bootstrap NODE`             | none         | Repeatable: the genesis membership, which `InitInvariant` then requires of every nonempty log. Without it the genesis membership is unconstrained.                                                     |
-| `--node NODE`                  | none         | Repeatable: declare an additional node in `s0` that the capture never names, without constraining genesis membership.                                                                                  |
-| `--solver PATH`                | `yices-smt2` | SMT-LIB solver run in incremental mode; `z3` and `cvc5` are also recognised ([`solverArgs`](MidTrace/SmtSession.lean)).                                                                                |
-| `--timeout N`                  | none         | Solver time limit in seconds, also passed to recognised solvers; a solver still running then is killed and the verdict is `unknown`. `0` disables it.                                                  |
-| `--Q N`                        | `4`          | Pre-cut packet slots per received-on channel.                                                                                                                                                          |
-| `--slack N`                    | `4`          | Added to `maxNat` to give `L`, and the width of the explicit windows around mentioned indices.                                                                                                         |
-| `--retry N`                    | `4`          | After `invalidBounded`, rerun once with `Q` and `slack` multiplied by `N` and report that verdict; `0` and `1` disable it.                                                                             |
-| `--gaps literal\|uniform\|off` | `literal`    | Gap policy: `literal` fixes gap flags to `false`/`0` with one shared unknown term per gap; `uniform` uses one shared unknown per column per gap; `off` represents every log cell up to `L` explicitly. |
-| `--invariant on\|off`          | `on`         | Constrain and check `s0` with `InitInvariant`.                                                                                                                                                         |
-| `--backbone N`                 | `0`          | Opt-in: ask the solver which choices are forced at instruction `N`, `2N`, `4N`, ... and fix them; `0` disables this.                                                                                   |
-| `--reuse on\|off`              | `on`         | Incremental fold and scan reuse.                                                                                                                                                                       |
-| `--no-refine`                  | refine on    | Disable interval narrowing from hard assertions.                                                                                                                                                       |
-| `--json`                       | off          | Print the verdict, assumptions, timings and statistics as JSON.                                                                                                                                        |
-| `--dump PATH`                  | none         | Write the SMT-LIB script sent to the solver.                                                                                                                                                           |
-| `--ir-dump PATH`               | none         | Write the internal symbolic representation before it is translated to SMT-LIB.                                                                                                                         |
-| `--dump-witness PATH`          | none         | Atomically write a `validCertified` witness as state JSON ([`StateJson`](MidTrace/StateJson.lean)); otherwise write none and remove any earlier file at `PATH`.                                        |
+| Option                | Default      | Effect                                                                                                                                                          |
+| --------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--from-cut`          | off          | Reduce without bootstrap and order groups causally rather than running a strict schedule from bootstrap.                                                        |
+| `--lenient`           | off          | With `--from-cut`, drop each node's leading events before its first group head and trailing ungrouped events.                                                   |
+| `--cut N`             | none         | Drop the first `N` groups before checking or replaying.                                                                                                         |
+| `--tail K`            | none         | Keep only the last `K` groups (applied after `--cut` if both are given).                                                                                        |
+| `--head K`            | none         | Keep only the first `K` groups (applied after `--cut` and `--tail` if given).                                                                                   |
+| `--bootstrap NODE`    | none         | Repeatable: the genesis membership, which `InitInvariant` then requires of every nonempty log. Without it the genesis membership is unconstrained.              |
+| `--node NODE`         | none         | Repeatable: declare an additional node in `s0` that the capture never names, without constraining genesis membership.                                           |
+| `--solver PATH`       | `yices-smt2` | SMT-LIB solver run in incremental mode; `z3` and `cvc5` are also recognised ([`solverArgs`](MidTrace/SmtSession.lean)).                                         |
+| `--timeout N`         | none         | Solver time limit in seconds, also passed to recognised solvers; a solver still running then is killed and the verdict is `unknown`. `0` disables it.           |
+| `--Q N`               | `4`          | Pre-cut packet slots per received-on channel.                                                                                                                   |
+| `--slack N`           | `4`          | Added to `maxNat` to give `L`, and minimum margin kept on each side of compressed log gaps.                                                                     |
+| `--retry N`           | `4`          | After `invalidBounded`, rerun once with `Q` and `slack` multiplied by `N` and report that verdict; `0` and `1` disable it.                                      |
+| `--invariant on\|off` | `on`         | Constrain and check `s0` with `InitInvariant`.                                                                                                                  |
+| `--backbone N`        | `0`          | Opt-in: ask the solver which choices are forced at instruction `N`, `2N`, `4N`, ... and fix them; `0` disables this.                                            |
+| `--no-refine`         | refine on    | Disable interval narrowing from hard assertions.                                                                                                                |
+| `--json`              | off          | Print the verdict, assumptions, timings and statistics as JSON.                                                                                                 |
+| `--dump PATH`         | none         | Write the SMT-LIB script sent to the solver.                                                                                                                    |
+| `--ir-dump PATH`      | none         | Write the internal symbolic representation before it is translated to SMT-LIB.                                                                                  |
+| `--dump-witness PATH` | none         | Atomically write a `validCertified` witness as state JSON ([`StateJson`](MidTrace/StateJson.lean)); otherwise write none and remove any earlier file at `PATH`. |
 
 </details>

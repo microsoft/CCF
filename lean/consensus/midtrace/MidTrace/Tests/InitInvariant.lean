@@ -83,7 +83,7 @@ def checkBoth (h : Replay.Header) (s : Model.State) (reject : Option String := n
     for (e, m) in msgs do
       MidTrace.InitInvariant.constrainMessage e.source e.target (fun i => nodes[i]!)
         (.bool true) m
-  let (_, enc) := lower (build.run {}).2 {} #[(0, 127)]
+  let (_, enc) := lower (build.run {}).2 {}
   if let some (_, why) := enc.unsupported then throw why
   let concrete :=
     match MidTrace.InitInvariant.check h.bootstrap s with
@@ -113,46 +113,6 @@ private def rejects : Except String Unit := do
   checkBoth h (state (committed a 1) (committed b 2))
     "nodes 0, 1: committed_logs_comparable" "node 1: committed_logs_comparable"
 
-/-- A declared log of length 128 with the bootstrap root, terms 3 on `[60, 64]` and a
-signature of term `sigTerm` at 127; the rest is gap. -/
-private def gapLog (c : Ctx) (h : Replay.Header) (sigTerm : Nat) : GM SList := do
-  let l ← declareLog c (.int 128)
-  let root :=
-    entryRecord c (.int 2) (.transaction 0 { configuration := some h.bootstrap })
-  let sig := entryRecord c (.int sigTerm) .signature
-  let arrs ←
-    l.arrs.mapIdxM
-      fun i a => do
-        let a ← store (← store a (.int 0) root[i]!) (.int 127) sig[i]!
-        if i != E_TERM then return a
-        [60, 61, 62, 63, 64].foldlM (fun a k => store a (.int k) (.int 3)) a
-  return { l with arrs }
-
-private def gaps : Except String Unit := do
-  let h := header
-  let c : Ctx := ⟨2⟩
-  let primary := { (Model.initialNodeState h.bootstrap 0) with currentTerm := 3 }
-  let candidate :=
-    {
-      primary with
-        role := .candidate,
-        currentTerm := 4,
-        votedFor := some 1,
-        votesGranted := {1},
-        primaryKnown := false
-    }
-  let build := do
-    let nodes ←
-      #[primary, candidate].mapM
-        fun s => do
-          return { (← node c s) with ci := .int 128, log := ← gapLog c h 3 }
-    MidTrace.InitInvariant.constrain c h.bootstrap nodes
-  let (ls, enc) := lower (build.run {}).2 {} #[(0, 0), (60, 64), (127, 127)]
-  if let some (_, why) := enc.unsupported then throw why
-  if let some (_, why) := enc.falsified then throw why
-  unless ls.probed > 0 && ls.enumerated.isEmpty do
-    throw "term-3 gap was not summarized"
-
 /-- Nodes 0 and 2 commit conflicting logs while node 1 commits nothing, so only the
 shared committed log relates them. -/
 private def conflicts : Except String Unit := do
@@ -168,29 +128,8 @@ private def conflicts : Except String Unit := do
   checkBoth h (state (committed (init 0) 1) (committed (init 2) 1))
   checkBoth h (state (committed (init 0) 1) (committed (init 2) 2))
     "nodes 0, 2: committed_logs_comparable" "node 2: committed_logs_comparable"
-  -- The same conflict at index 127, with summarized gaps either side of `[60, 64]`.
-  let c : Ctx := ⟨3⟩
-  let build := do
-    let nodes ←
-      #[
-        ({ init 0 with currentTerm := 3 }, 3),
-        (init 1, 0),
-        ({ init 2 with currentTerm := 4 }, 4)
-      ].mapM
-        fun (s, sigTerm) => do
-          if sigTerm == 0 then return ← node c s
-          return { (← node c s) with ci := .int 128, log := ← gapLog c h sigTerm }
-    MidTrace.InitInvariant.constrain c h.bootstrap nodes
-  let (ls, enc) := lower (build.run {}).2 {} #[(0, 0), (60, 64), (127, 127)]
-  if let some (_, why) := enc.unsupported then throw why
-  let reason := enc.falsified.map Prod.snd
-  unless reason == some "node 2: committed_logs_comparable" do
-    throw s!"expected the gap conflict to be rejected, got {reason}"
-  unless ls.probed > 0 && ls.enumerated.isEmpty do
-    throw "conflicting logs' gaps were not summarized"
 
 #eval IO.ofExcept rejects
-#eval IO.ofExcept gaps
 #eval IO.ofExcept conflicts
 
 end Consensus.MidTrace.Tests.InitInvariant
