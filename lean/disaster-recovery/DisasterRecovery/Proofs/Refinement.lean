@@ -103,9 +103,9 @@ private theorem advance_agrees (config : Config) (timeout : Bool) (node : Locati
       cases h : s.chosen with
       | none =>
           simp only [advance,ph,h]; show (none : Option (NodeState × Effects)) = none; rfl
-      | some chosen =>
+      | some _ =>
           simp only [advance,ph,h]
-          exact lane_result r node timeout [.notify (.restart chosen)]
+          exact lane_result r node timeout []
   | opening =>
       simp only [advance,valid,aligned,ph]
       split
@@ -173,8 +173,45 @@ theorem event_agrees (c : Config) (node : Location) (tx : TxID) (s : NodeState)
       | rejected => exact Or.inr ⟨_,rfl⟩
       | accepted =>
           simp only [Model.Local.transaction,readPhase_bind r,step]
-          cases s.phase <;> first | exact Or.inr ⟨_,rfl⟩ |
-            exact applyAdvance c node s _ _ ((r.phase .joining).chosen src) rfl _
+          cases s.phase with
+          | opening | «open» | joining => exact Or.inr ⟨_,rfl⟩
+          | gossiping | voting =>
+              have rep : Represents
+                  (CCF.OCC.set (CCF.OCC.set xs (.phase, none) (.phase .joining)) (.chosen, none)
+                    (.location src))
+                  { s with phase := .joining, chosen := some src } :=
+                (r.phase .joining).chosen src
+              have eq :
+                  (Model.Local.advance c false).serial
+                      (CCF.OCC.set (CCF.OCC.set xs (.phase, none) (.phase .joining))
+                        (.chosen, none) (.location src))
+                      []
+                    = .ok
+                        ((),
+                          CCF.OCC.set (CCF.OCC.set xs (.phase, none) (.phase .joining))
+                            (.chosen, none) (.location src),
+                          []) := by
+                unfold Model.Local.advance
+                rw [readPhase_bind rep, readLane_bind rep]
+                simp only [readChosen_bind rep]
+                rfl
+              change EventAgrees node s
+                ((Program.bind (Model.Local.advance c false)
+                    fun _ => Model.Local.notify (.restart src)).serial
+                  (CCF.OCC.set (CCF.OCC.set xs (.phase, none) (.phase .joining))
+                    (.chosen, none) (.location src))
+                  [])
+                _
+              rw [Program.serial_bind, eq]
+              exact ⟨
+                { s with phase := .joining, chosen := some src },
+                rep,
+                rfl,
+                by
+                  simp [advance, Evaluation.recordOutputs, Capabilities.record,
+                    StateT.run, advanceTimeoutLane]
+                  rfl
+              ⟩
   | receiveGossip src txid v =>
       cases v with
       | rejected => exact Or.inr ⟨_,rfl⟩

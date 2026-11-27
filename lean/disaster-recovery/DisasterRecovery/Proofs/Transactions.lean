@@ -136,36 +136,37 @@ theorem transaction_respects (config : Config) (event : Event)
           unfold transaction
           apply bind_respects _ _ (readPhase_respects _)
           intro phase
-          cases phase <;> first | exact advance_respects _ _ | trivial
+          cases phase with
+          | gossiping | voting =>
+              exact bind_respects _ _ trivial fun _ =>
+                bind_respects _ _ trivial fun _ =>
+                  bind_respects _ _ (advance_respects _ _) fun _ => trivial
+          | _ => trivial
 
-private def IsRestart : Output → Prop
-  | .notify (.restart _) => True
-  | _ => False
-
-private def BeforeWrite {α : Type} : Tx α → Prop
+private def ReadOnlySilent {α : Type} : Tx α → Prop
   | .done _ | .fail _ | .put .. => True
-  | .get _ next => ∀ x, BeforeWrite (next x)
-  | .scan _ next => ∀ xs, BeforeWrite (next xs)
-  | .output o next => IsRestart o ∧ BeforeWrite next
+  | .get _ next => ∀ x, ReadOnlySilent (next x)
+  | .scan _ next => ∀ xs, ReadOnlySilent (next xs)
+  | .output _ _ => False
 
-private theorem beforeWrite_bind {α β : Type} (p : Tx α) (f : α → Tx β)
-    (hp : BeforeWrite p) (hf : ∀ x, BeforeWrite (f x))
-    : BeforeWrite (p >>= f) := by
+private theorem readOnlySilent_bind {α β : Type} (p : Tx α) (f : α → Tx β)
+    (hp : ReadOnlySilent p) (hf : ∀ x, ReadOnlySilent (f x))
+    : ReadOnlySilent (p >>= f) := by
   induction p with
   | done x => exact hf x
   | fail | put => trivial
   | get _ _ ih | scan _ _ ih => exact fun x => ih x (hp x)
-  | output _ _ ih => exact ⟨hp.1, ih hp.2⟩
+  | output _ _ _ => exact False.elim hp
 
-private theorem advance_beforeWrite (config : Config) (timeout : Bool)
-    : BeforeWrite (advance config timeout) := by
+private theorem advance_readOnlySilent (config : Config) (timeout : Bool)
+    : ReadOnlySilent (advance config timeout) := by
   unfold advance
-  apply beforeWrite_bind
+  apply readOnlySilent_bind
   · intro v; cases v with
     | none => trivial
     | some v => cases v <;> trivial
   intro phase
-  apply beforeWrite_bind
+  apply readOnlySilent_bind
   · intro v; cases v with
     | none => trivial
     | some v => cases v <;> trivial
@@ -184,20 +185,20 @@ private theorem advance_beforeWrite (config : Config) (timeout : Bool)
       · split <;> cases timeout <;> trivial
       · cases timeout <;> cases lane <;> trivial
   | joining =>
-      apply beforeWrite_bind
+      apply readOnlySilent_bind
       · intro v; cases v with
         | none => trivial
         | some v => cases v <;> trivial
       · intro chosen
         cases chosen with
         | none => trivial
-        | some _ => exact ⟨trivial, by cases timeout <;> cases lane <;> trivial⟩
+        | some _ => cases timeout <;> cases lane <;> trivial
   | opening | «open» => cases timeout <;> cases lane <;> trivial
 
-private theorem beforeWrite_event (config : Config) (e : Event)
-    : BeforeWrite (transaction config e) := by
+private theorem transaction_readOnlySilent (config : Config) (e : Event)
+    : ReadOnlySilent (transaction config e) := by
   cases e with
-  | timeout => exact advance_beforeWrite _ _
+  | timeout => exact advance_readOnlySilent _ _
   | retry => trivial
   | receiveVote _ v => cases v <;> trivial
   | receiveGossip _ _ v =>
@@ -205,7 +206,7 @@ private theorem beforeWrite_event (config : Config) (e : Event)
       | rejected => trivial
       | accepted =>
           unfold transaction
-          apply beforeWrite_bind
+          apply readOnlySilent_bind
           · intro v; cases v with
             | none => trivial
             | some v => cases v <;> trivial
@@ -214,13 +215,13 @@ private theorem beforeWrite_event (config : Config) (e : Event)
             · trivial
             · intro value
               dsimp [Program.bind]
-              split <;> first | trivial | exact advance_beforeWrite _ _
+              split <;> first | trivial | exact advance_readOnlySilent _ _
   | receiveIAmOpen _ v =>
       cases v with
       | rejected => trivial
       | accepted =>
           unfold transaction
-          apply beforeWrite_bind
+          apply readOnlySilent_bind
           · intro v; cases v with
             | none => trivial
             | some v => cases v <;> trivial
@@ -236,30 +237,21 @@ private theorem empty_prefix {α : Type} (p : Tx α) (db : Store)
   | output _ _ ih => exact ih _ _ empty
   | put _ _ _ ih => have h := ih _ _ empty; contradiction
 
-private theorem readOnly_outputs {α : Type} (p : Tx α) (db : Store)
-    (n : Normal Table Key Value) (outs : List Output) (ok : BeforeWrite p)
-    (hs : ∀ x ∈ outs, IsRestart x) (empty : (p.execFrom db n outs).normal.writes = [])
-    : ∀ x ∈ (p.execFrom db n outs).outputs, IsRestart x := by
+private theorem readOnlySilent_exec {α : Type} (p : Tx α) (db : Store)
+    (n : Normal Table Key Value) (outs : List Output) (ok : ReadOnlySilent p)
+    (empty : (p.execFrom db n outs).normal.writes = [])
+    : (p.execFrom db n outs).outputs = outs := by
   induction p generalizing n outs with
-  | done | fail => exact hs
-  | get _ _ ih | scan _ _ ih => exact ih _ _ _ (ok _) hs empty
-  | output o _ ih =>
-      apply ih _ _ ok.2 _ empty
-      intro x mem
-      rcases List.mem_append.mp mem with old | new
-      · exact hs x old
-      · exact List.mem_singleton.mp new ▸ ok.1
+  | done | fail => rfl
+  | get _ _ ih | scan _ _ ih => exact ih _ _ _ (ok _) empty
+  | output _ _ _ => exact False.elim ok
   | put _ _ rest _ => have h := empty_prefix rest db _ _ empty; contradiction
 
-/-- A pending read-only transaction may commit against a different state without
-validation, but it can neither send a message nor announce opening or completion. -/
-theorem readOnly_only_restart (config : Config) (event : Event) (db : Store)
+/-- A read-only transaction emits no outputs: every notification or send follows a
+state write. -/
+theorem readOnly_silent (config : Config) (event : Event) (db : Store)
     (empty : ((transaction config event).exec db).normal.writes = [])
-    (o : Output) (member : o ∈ ((transaction config event).exec db).outputs)
-    : ∃ node, o = .notify (.restart node) := by
-  have h := readOnly_outputs _ db {} [] (beforeWrite_event config event) (by simp) empty o member
-  cases o with
-  | send => contradiction
-  | notify n => cases n <;> first | contradiction | exact ⟨_,rfl⟩
+    : ((transaction config event).exec db).outputs = [] :=
+  readOnlySilent_exec _ db {} [] (transaction_readOnlySilent config event) empty
 
 end DisasterRecovery.Proofs.Transactions
