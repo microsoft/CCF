@@ -66,10 +66,7 @@ private def overwrites : IO Unit := do
       ← select (← sumThrough b) (.int 50)
     ]
   let expected := #[.int 2, .int 0, .int 3, .int 10, .int 3, .int 10]
-  discard <| check build expected { reuse := false }
-  let ls ← check build expected
-  unless ls.reusedPoints > 0 && ls.seededScans > 0 do
-    throw (IO.userError "expected incremental fold and scan reuse")
+  discard <| check build expected
 
 #eval gaps
 #eval overwrites

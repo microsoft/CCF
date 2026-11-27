@@ -25,7 +25,6 @@ structure Settings where
   backbone : Nat := 0
   gaps : Option GapFill := some .literal
   invariant : Bool := true
-  reuse : Bool := true
   dump : Option String := none
   irDump : Option String := none
   /-- The solver time limit in seconds, if any. -/
@@ -647,8 +646,6 @@ structure Outcome where
   gapProbed : Nat := 0
   gapEnumerated : Nat := 0
   foldPoints : Nat := 0
-  foldReused : Nat := 0
-  scansSeeded : Nat := 0
 
 private def flush (session : Smt.Session) (enc : Smt.Enc) (sent : Nat) : IO Nat := do
   if sent < enc.out.size then
@@ -673,12 +670,7 @@ private def solve (session : Smt.Session) (e : Env) (ir : Ir) (sys : Sys)
   let start ← IO.monoMsNow
   session.send preamble
   let mut enc : Smt.Enc := { refine := e.settings.refine }
-  let mut ls : LState :=
-    {
-      explicit := e.explicit,
-      fill := e.settings.gaps.getD .literal,
-      reuse := e.settings.reuse
-    }
+  let mut ls : LState := { explicit := e.explicit, fill := e.settings.gaps.getD .literal }
   let mut sent := 0
   let mut next := e.settings.backbone
   let mut probes := 0
@@ -734,9 +726,7 @@ private def solve (session : Smt.Session) (e : Env) (ir : Ir) (sys : Sys)
         smtLines := enc.out.size,
         gapProbed := ls.probed,
         gapEnumerated := ls.enumerated.size,
-        foldPoints := ls.points,
-        foldReused := ls.reusedPoints,
-        scansSeeded := ls.seededScans
+        foldPoints := ls.points
     }
   if e.settings.dump.isSome then
     script.set
@@ -860,9 +850,7 @@ def run (header : Replay.Header) (suffix : Array Group) (settings : Settings := 
       pinned := first.pinned + relaxed.pinned,
       gapProbed := first.gapProbed + relaxed.gapProbed,
       gapEnumerated := first.gapEnumerated + relaxed.gapEnumerated,
-      foldPoints := first.foldPoints + relaxed.foldPoints,
-      foldReused := first.foldReused + relaxed.foldReused,
-      scansSeeded := first.scansSeeded + relaxed.scansSeeded
+      foldPoints := first.foldPoints + relaxed.foldPoints
   }
 
 end Consensus.MidTrace.Gen

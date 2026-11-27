@@ -4,7 +4,6 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import MidTrace.GenIr
-public import Std.Data.TreeMap
 
 @[expose] public section
 
@@ -61,52 +60,6 @@ structure ScanState where
   top : Int := 0
   /-- Summarized regions, ascending. -/
   regions : Array (Int × Int × ScanSum) := #[]
-  /-- A scan `(av, m)` whose cells below `m` equal these. -/
-  seed : Option (Nat × Int) := none
-deriving Inhabited
-
-/-! ## Incremental folds and scans
-
-A binder's template is its body with the subterms that do not depend on the binder's own
-variables (holes) cut out. Two binders with the same template differ only in their holes,
-so where the holes agree their bodies agree: a fold reuses the per-index results of an
-earlier fold with the same template outside the indices where the holes may differ, and
-a scan reuses the cells of an earlier scan below the first such index. Only the shape of
-the IR is consulted, so this works for any model.
--/
-
-/-- An argument of a template node. -/
-inductive TArg where
-  | lit (t : Tm)
-  | node (id : Nat)
-  | hole
-deriving BEq, Hashable, Inhabited
-
-/-- How a template uses a hole, relative to the binder's index `k`. -/
-inductive HoleUse where
-  /-- An array read at `k + c`. -/
-  | read (c : Int)
-  /-- A scalar compared with `k + c`. -/
-  | cmp (c : Int)
-  | exact
-deriving Inhabited
-
-structure Tmpl where
-  id : Nat
-  /-- The holes in depth-first order, repeated as often as they occur, with their uses. -/
-  holes : Array (Tm × HoleUse)
-deriving Inhabited
-
-/-- Sorted, disjoint index intervals; `none` stands for every index. -/
-abbrev Delta := Option (Array (Int × Int))
-
-/-- The per-index results of a fold. -/
-structure FoldMemo where
-  holes : Array Val
-  /-- Indices whose items are current, as sorted disjoint intervals. -/
-  cover : Array (Int × Int)
-  /-- The unguarded condition at covered indices where it is not neutral. -/
-  items : Std.TreeMap Int Tm
 deriving Inhabited
 
 inductive GapFill where
@@ -137,23 +90,8 @@ structure LState where
   cells : Std.HashMap (Nat × Int) Val := {}
   /-- Base array, outer path, index, constant. -/
   baseCells : Array (Nat × Array Int × Int × Tm) := #[]
-  /-- Reuse fold results and scan cells across binders with the same template. -/
-  reuse : Bool := true
-  tcons : Std.HashMap (Op × Array TArg) Nat := {}
-  /-- Templates of binder nodes; `none` when too large. -/
-  tmpls : Std.HashMap Nat (Option Tmpl) := {}
-  /-- Recent fold results by template and environment, latest last. -/
-  foldMemos : Std.HashMap (Nat × Array Tm) (Array FoldMemo) := {}
-  /-- Recent scans and their holes by template and environment, latest last. -/
-  scanMemos : Std.HashMap (Nat × Array Tm) (Array (Nat × Array Val)) := {}
-  /-- Where two arrays may differ, with the depth this was computed at. -/
-  deltas : Std.HashMap (Nat × Nat) (Delta × Nat) := {}
-  /-- The overwrite each array makes on the one below it, if any. -/
-  steps : Std.HashMap Nat (Option (Option (Array (Int × Int)) × Nat)) := {}
-  /-- Fold indices evaluated, and reused or skipped. -/
+  /-- Fold indices evaluated. -/
   points : Nat := 0
-  reusedPoints : Nat := 0
-  seededScans : Nat := 0
 
 abbrev LM := ReaderT Ir (StateT LState M)
 
@@ -398,179 +336,6 @@ def normIvs (xs : Array (Int × Int)) : Array (Int × Int) :=
       out := out.push (a, b)
     return out
 
-/-- `xs` with `[p, q]`, merged with the last interval when adjacent. -/
-def pushIv (xs : Array (Int × Int)) (p q : Int) : Array (Int × Int) :=
-  match xs.back? with
-  | some (a, b) =>
-      if p == b + 1 then
-        xs.pop.push (a, q)
-      else if q + 1 == a then
-        xs.pop.push (p, b)
-      else
-        xs.push (p, q)
-  | none => xs.push (p, q)
-
-/-- The interval of `xs` holding `k`. -/
-def ivAt (xs : Array (Int × Int)) (k : Int) : Option (Int × Int) :=
-  let i := firstEnding xs k
-  if h : i < xs.size then if xs[i].1 <= k then some xs[i] else none else none
-
-/-- `xs` without the indices of `ds`; endpoints at `±IDX_INF` in `ds` stand for unbounded tails. -/
-def subIvs (xs ds : Array (Int × Int)) : Array (Int × Int) :=
-  Id.run do
-    let mut out := #[]
-    for (a, b) in xs do
-      let mut a := a
-      let mut j := firstEnding ds (min a IDX_INF)
-      while a <= b do
-        if h : j < ds.size then
-          let (p, q) := ds[j]
-          let p := if p <= -IDX_INF then min a p else p
-          let q := if q >= IDX_INF then max b q else q
-          if q < a then
-            j := j + 1
-            continue
-          if p <= b then
-            if a < p then out := out.push (a, p - 1)
-            a := max a (q + 1)
-            j := j + 1
-            continue
-        out := out.push (a, b)
-        a := b + 1
-    return out
-
-def shiftIvs (xs : Array (Int × Int)) (d : Int) : Array (Int × Int) :=
-  let bump (x : Int) := if x >= IDX_INF || x <= -IDX_INF then x else x + d
-  xs.map fun (a, b) => (bump a, bump b)
-
-def unionD (a b : Delta) : Delta := do
-  return normIvs ((← a) ++ (← b))
-
-/-- Orders the terms of the IR so that a node comes after its arguments. -/
-def age : Tm → Nat
-  | .ref id => id + 1
-  | _ => 0
-
-/-- `t` as `k + c`. A node's arguments are older than it; one that is not is not followed. -/
-def affineIn (ir : Ir) (k : Nat) (t : Tm) : Option Int :=
-  match t with
-  | .ref id =>
-      if id == k then
-        some 0
-      else
-        let node := ir.nodes[id]!
-        match node.op, node.args[1]? with
-        | .add, some (Tm.int c) =>
-            let base := node.args[0]!
-            if _ : age base <= id then (affineIn ir k base).map (· + c) else none
-        | _, _ => none
-  | _ => none
-termination_by age t
-decreasing_by exact Nat.lt_succ_of_le ‹_›
-
-/-- How argument `i` of `node` is used, relative to index `k`. -/
-def holeUse (ir : Ir) (k : Nat) (node : Node) (i : Nat) : HoleUse :=
-  let affine (j : Nat) : Option Int := affineIn ir k node.args[j]!
-  match node.op with
-  | .select =>
-      match i, affine 1 with
-      | 0, some c => .read c
-      | _, _ => .exact
-  | .le | .eq =>
-      match affine (1 - i) with
-      | some c => .cmp c
-      | none => .exact
-  | _ => .exact
-
-/-- The most nodes and holes a template may have. -/
-def TMPL_NODES : Nat := 4096
-
-def TMPL_HOLES : Nat := 512
-
-/-- How deep `deltaArr` looks into nested arrays, and how many stores it follows. -/
-def DELTA_DEPTH : Nat := 6
-
-def CHAIN : Nat := 64
-
-/-- How many earlier binders with the same template and environment are kept. -/
-def RECENT : Nat := 16
-
-def pushRecent {α : Type} (xs : Array α) (x : α) : Array α :=
-  let xs := xs.push x
-  if xs.size > RECENT then xs.extract (xs.size - RECENT) xs.size else xs
-
-structure WalkSt where
-  tcons : Std.HashMap (Op × Array TArg) Nat
-  holes : Array (Tm × HoleUse) := #[]
-  count : Nat := 0
-
-def tnode (op : Op) (targs : Array TArg) : StateM WalkSt TArg := do
-  let s ← get
-  if let some tid := s.tcons[(op, targs)]? then return .node tid
-  set { s with tcons := s.tcons.insert (op, targs) s.tcons.size }
-  return .node s.tcons.size
-
-/--
-The template of `t` inside a binder with free variables `outer` and index `k`. A node's
-arguments are older than it; one that is not abandons the template, as too many nodes do.
--/
-def tmplWalk (ir : Ir) (outer : Array Nat) (k : Nat) (use : HoleUse) (t : Tm)
-    : StateM WalkSt TArg := do
-  let .ref id := t | return .lit t
-  let node := ir.nodes[id]!
-  if node.bvs.all outer.contains then
-    modify fun s => { s with holes := s.holes.push (t, use) }
-    return .hole
-  let s ← get
-  if s.count >= TMPL_NODES then return .hole
-  set { s with count := s.count + 1 }
-  let mut targs := #[]
-  for h : i in [0:node.args.size] do
-    let arg := node.args[i]
-    if _ : age arg <= id then
-      targs := targs.push (← tmplWalk ir outer k (holeUse ir k node i) arg)
-    else
-      modify fun s => { s with count := TMPL_NODES }
-      return .hole
-  tnode node.op targs
-termination_by age t
-decreasing_by exact Nat.lt_succ_of_le ‹_›
-
-/-- The template of binder `id`. A fold's bounds and default are not part of it. -/
-def tmplOf (id : Nat) : LM (Option Tmpl) := do
-  if let some t := (← get).tmpls[id]? then return t
-  let ir ← read
-  let node := ir.nodes[id]!
-  let walk := tmplWalk ir node.bvs (bvarId node.args[0]!) .exact
-  let skip := TArg.lit (.bool false)
-  let act : StateM WalkSt TArg := do
-    let targs ←
-      match node.op with
-      | .fold _ =>
-          pure
-            #[
-              ← walk node.args[0]!,
-              skip,
-              skip,
-              ← walk node.args[3]!,
-              ← walk node.args[4]!,
-              skip
-            ]
-      | _ => node.args.mapM walk
-    tnode node.op targs
-  let tcons ← modifyGet fun s => (s.tcons, { s with tcons := {} })
-  let (root, st) := act.run { tcons }
-  let tmpl :=
-    match root with
-    | .node tid =>
-        if st.count >= TMPL_NODES || st.holes.size > TMPL_HOLES then
-          none
-        else
-          some { id := tid, holes := st.holes }
-    | _ => none
-  modify fun s => { s with tcons := st.tcons, tmpls := s.tmpls.insert id tmpl }
-  return tmpl
-
 /-- Gives up on the instruction because lowering nested deeper than its fuel allows. -/
 def exhausted {α : Type} (fallback : α) : LM α := do
   Smt.unsupported "lowering recursion limit reached"
@@ -723,7 +488,7 @@ mutual
     | .select => selectAt fuel (← lowerA fuel env args[0]!) (← lowerS fuel env args[1]!)
     | .store | .lam | .scan =>
         return .a (← intern (.node id (node.bvs.map fun b => env.getD b (.int 0))))
-    | .fold kind => lowerFold fuel env id node kind
+    | .fold kind => lowerFold fuel env node kind
   termination_by structural fuel
 
   /-- The lowered index of a `store`, with its environment and node. -/
@@ -735,253 +500,6 @@ mutual
       return none
     let env := bindEnv node.bvs ev
     return some (← Smt.norm (← lowerS fuel env node.args[1]!), env, node)
-  termination_by structural fuel
-
-  /-- The values of the holes of `tmpl`; `none` if one is unsupported. -/
-  def lowerHoles (fuel : Nat) (env : BEnv) (tmpl : Tmpl) : LM (Option (Array Val)) := do
-    let fuel + 1 := fuel | exhausted none
-    attempt (tmpl.holes.mapM fun (h, _) => lowerV fuel env h)
-  termination_by structural fuel
-
-  /-- The indices where the bodies of two binders with template `tmpl` may differ. -/
-  def deltaHoles (fuel : Nat) (tmpl : Tmpl) (old new : Array Val) (depth : Nat)
-      : LM Delta := do
-    let fuel + 1 := fuel | exhausted none
-    let mut d := #[]
-    for h : i in [0:tmpl.holes.size] do
-      let a := old[i]!
-      let b := new[i]!
-      if a == b then continue
-      match tmpl.holes[i].2, a, b with
-      | .cmp c, .s x, .s y =>
-          let .int x ← Smt.norm x | return none
-          let .int y ← Smt.norm y | return none
-          d := d.push (min x y - c, max x y - c)
-      | .exact, .a x, .a y =>
-          -- Arrays used whole must not differ at all.
-          let some e ← deltaArr fuel x y depth | return none
-          unless e.isEmpty do
-            return none
-      | .read c, .a x, .a y =>
-          let some e ← deltaArr fuel x y depth | return none
-          d := d ++ shiftIvs e (-c)
-      | _, _, _ => return none
-    return some (normIvs d)
-  termination_by structural fuel
-
-  /-- The indices where arrays `x` and `y` may differ. -/
-  def deltaArr (fuel : Nat) (x y : Nat) (depth : Nat) : LM Delta := do
-    let fuel + 1 := fuel | exhausted none
-    if x == y then return some #[]
-    if let some (d, seen) := (← get).deltas[(x, y)]? then
-      if d.isSome || seen >= depth then return d
-    let d ← deltaChains fuel x y depth
-    modify fun s => { s with deltas := s.deltas.insert (x, y) (d, depth) }
-    return d
-  termination_by structural fuel
-
-  /-- Intervals of bound index `kb` where `c` is certainly `want`. -/
-  def surely (fuel : Nat) (env : BEnv) (kb : Nat) (want : Bool) (c : Tm)
-      : LM (Array (Int × Int)) := do
-    let fuel + 1 := fuel | exhausted #[]
-    let ir ← read
-    let every := #[(-IDX_INF, IDX_INF)]
-    let free (t : Tm) : Bool :=
-      match t with
-      | .ref id => !ir.nodes[id]!.bvs.contains kb
-      | _ => true
-    if free c then
-      match ← Smt.norm (← lowerS fuel env c) with
-      | .bool b => return if b == want then every else #[]
-      | _ => return #[]
-    let .ref id := c | return #[]
-    let node := ir.nodes[id]!
-    match node.op with
-    | .not => surely fuel env kb (!want) node.args[0]!
-    | .and | .or =>
-        let parts ← node.args.mapM (surely fuel env kb want)
-        -- An `and` is certainly true where every part is, and certainly false where any is.
-        if (node.op == .and) == want then
-          return parts.foldl (fun acc p => subIvs acc (subIvs every p)) every
-        else
-          return normIvs (parts.foldl (· ++ ·) #[])
-    | .le | .eq =>
-        let l := node.args[0]!
-        let r := node.args[1]!
-        -- `k + c` against `h`, with `k` on the left when `kLeft`.
-        let (c, h, kLeft) ←
-          match affineIn ir kb l, affineIn ir kb r with
-          | some c, _ => if free r then pure (c, r, true) else return #[]
-          | none, some c => if free l then pure (c, l, false) else return #[]
-          | none, none => return #[]
-        let (hl, hh) ← Smt.range (← Smt.norm (← lowerS fuel env h))
-        let safe (x : Int) : Bool := -IDX_INF < x && x < IDX_INF
-        let lo := (hl.map (· - c)).filter safe
-        let hi := (hh.map (· - c)).filter safe
-        if node.op == .eq then
-          match lo, hi with
-          | some l, some u =>
-              return  if want then
-                        if l == u then #[(l, l)] else #[]
-                      else
-                        #[(-IDX_INF, l - 1), (u + 1, IDX_INF)]
-          | some l, none => return if want then #[] else #[(-IDX_INF, l - 1)]
-          | none, some u => return if want then #[] else #[(u + 1, IDX_INF)]
-          | none, none => return #[]
-        if kLeft then
-          if want then
-            return match lo with
-                    | some l => #[(-IDX_INF, l)]
-                    | none => #[]
-          else
-            return match hi with
-                    | some u => #[(u + 1, IDX_INF)]
-                    | none => #[]
-        else
-          if want then
-            return match hi with
-                    | some u => #[(u, IDX_INF)]
-                    | none => #[]
-          else
-            return match lo with
-                    | some l => #[(-IDX_INF, l - 1)]
-                    | none => #[]
-    | _ => return #[]
-  termination_by structural fuel
-
-  /-- The array `av` overwrites in some indices (`none`: too many to say), and that array:
-  a `store`, or a `lam k (ite c (select a k) e)` (either way round) with `a` free of `k`. -/
-  def stepOf (fuel : Nat) (av : Nat)
-      : LM (Option (Option (Array (Int × Int)) × Nat)) := do
-    let fuel + 1 := fuel | exhausted none
-    let .node id ev ← avOf av | return none
-    let ir ← read
-    let node := ir.nodes[id]!
-    let env := bindEnv node.bvs ev
-    match node.op with
-    | .store =>
-        let j ← Smt.norm (← lowerS fuel env node.args[1]!)
-        let below ← lowerA fuel env node.args[0]!
-        match j with
-        | .int k => return some (some #[(k, k)], below)
-        | j =>
-            match ← Smt.range j with
-            | (some lo, some hi) =>
-                return some (if hi - lo > CHAIN then none else some #[(lo, hi)], below)
-            | _ => return some (none, below)
-    | .lam =>
-        let k := node.args[0]!
-        let kb := bvarId k
-        let .ref bid := node.args[1]! | return none
-        let body := ir.nodes[bid]!
-        unless body.op == .ite do
-          return none
-        let under (t : Tm) : Option Tm := do
-          let .ref sid := t | none
-          let sel := ir.nodes[sid]!
-          guard (sel.op == .select && sel.args[1]! == k)
-          let a := sel.args[0]!
-          if let .ref aid := a then guard (!ir.nodes[aid]!.bvs.contains kb)
-          return a
-        let (a, want) ←
-          match under body.args[1]!, under body.args[2]! with
-          | some a, _ => pure (a, true)
-          | none, some a => pure (a, false)
-          | none, none => return none
-        let same ← surely fuel env kb want body.args[0]!
-        let below ← lowerA fuel env a
-        return some (some (subIvs #[(-IDX_INF, IDX_INF)] same), below)
-    | _ => return none
-  termination_by structural fuel
-
-  /-- `stepOf`, memoized: an array's step never changes. -/
-  def step (fuel : Nat) (av : Nat) : LM (Option (Option (Array (Int × Int)) × Nat)) := do
-    let fuel + 1 := fuel | exhausted none
-    if let some r := (← get).steps[av]? then return r
-    let r ← stepOf fuel av
-    modify fun s => { s with steps := s.steps.insert av r }
-    return r
-  termination_by structural fuel
-
-  /-- Follows the overwrites of `x` and `y` in lockstep, for up to `CHAIN` steps each, until
-  one reaches an array the other has passed; else compares the arrays they end at. -/
-  def deltaChains (fuel : Nat) (x y : Nat) (depth : Nat) : LM Delta := do
-    let fuel + 1 := fuel | exhausted none
-    let mut seenX : Std.HashMap Nat Nat := ({} : Std.HashMap Nat Nat).insert x 0
-    let mut seenY : Std.HashMap Nat Nat := ({} : Std.HashMap Nat Nat).insert y 0
-    let mut rx : Array (Option (Array (Int × Int))) := #[]
-    let mut ry : Array (Option (Array (Int × Int))) := #[]
-    let mut curX := x
-    let mut curY := y
-    let mut doneX := false
-    let mut doneY := false
-    let mut meet : Option (Nat × Nat) := none
-    for _ in [0:CHAIN] do
-      if doneX && doneY then break
-      if !doneX then
-        match ← step fuel curX with
-        | some (r, below) =>
-            rx := rx.push r
-            curX := below
-            if let some j := seenY[below]? then
-              meet := some (rx.size, j)
-              break
-            seenX := seenX.insert below rx.size
-        | none => doneX := true
-      if !doneY then
-        match ← step fuel curY with
-        | some (r, below) =>
-            ry := ry.push r
-            curY := below
-            if let some i := seenX[below]? then
-              meet := some (i, ry.size)
-              break
-            seenY := seenY.insert below ry.size
-        | none => doneY := true
-    let (regions, rest) ←
-      match meet with
-      | some (i, j) => pure (rx.extract 0 i ++ ry.extract 0 j, some #[])
-      | none =>
-          if doneX && doneY then
-            pure (rx ++ ry, ← deltaBase fuel curX curY depth)
-          else
-            pure (#[], none)
-    let mut d := rest
-    for r in regions do
-      let some _ := d | return none
-      let some r := r | return none
-      d := unionD d (some r)
-    return d
-  termination_by structural fuel
-
-  /-- Compares arrays that are not stores. -/
-  def deltaBase (fuel : Nat) (x y : Nat) (depth : Nat) : LM Delta := do
-    let fuel + 1 := fuel | exhausted none
-    if x == y then return some #[]
-    if depth == 0 then return none
-    match ← avOf x, ← avOf y with
-    | .ite c a b, .ite c' a' b' =>
-        if c != c' then return none
-        return unionD (← deltaArr fuel a a' (depth - 1))
-          (← deltaArr fuel b b' (depth - 1))
-    | .node ix ex, .node iy ey =>
-        let ir ← read
-        let nx := ir.nodes[ix]!
-        let ny := ir.nodes[iy]!
-        unless (nx.op == .lam || nx.op == .scan) && nx.op == ny.op do
-          return none
-        let some tx ← tmplOf ix | return none
-        let some ty ← tmplOf iy | return none
-        if tx.id != ty.id then return none
-        let some hx ← lowerHoles fuel (bindEnv nx.bvs ex) tx | return none
-        let some hy ← lowerHoles fuel (bindEnv ny.bvs ey) ty | return none
-        let some d ← deltaHoles fuel tx hx hy (depth - 1) | return none
-        if nx.op == .lam then return some d
-        -- A scan's cells differ from the first step that does.
-        match d[0]? with
-        | some (lo, _) => return some #[(lo, IDX_INF)]
-        | none => return some #[]
-    | _, _ => return none
   termination_by structural fuel
 
   /-- A read at `i`: a case split over the explicit indices and gap parts in the interval of `i`. -/
@@ -1119,7 +637,6 @@ mutual
         | .scan =>
             if k <= 0 then return ← lowerV fuel env args[2]!
             advanceScan fuel av env node k
-            if let some v ← seeded fuel av k then return v
             if let some v := (← get).cells[(av, k)]? then return v
             let regions := ((← get).scans.getD av {}).regions
             match regions.find? fun (a, b, _) => a <= k && k <= b with
@@ -1239,62 +756,12 @@ mutual
   def advanceScan (fuel : Nat) (av : Nat) (env : BEnv) (node : Node) (k : Int)
       : LM Unit := do
     let fuel + 1 := fuel | exhausted ()
-    unless (← get).scans.contains av do
-      seedScan fuel av env node
     let top := ((← get).scans.getD av {}).top
     if k <= top then return
     for piece in pieces (← get).explicit (top + 1) k do
       match piece with
       | .pts a b => scanPoints fuel av env node a b
       | .gap _ a b => summarizeScan fuel av env node a b 0
-  termination_by structural fuel
-
-  /-- Starts scan `av` from the cells of an earlier scan with the same template, below the
-  first step where their holes may differ. -/
-  def seedScan (fuel : Nat) (av : Nat) (env : BEnv) (node : Node) : LM Unit := do
-    let fuel + 1 := fuel | exhausted ()
-    let mut st : ScanState := {}
-    if (← get).reuse then
-      if let .node id _ ← avOf av then
-        if let some tmpl ← tmplOf id then
-          if let some holes ← lowerHoles fuel env tmpl then
-            let key := (tmpl.id, node.bvs.map fun b => env.getD b (.int 0))
-            for (old, oldHoles) in ((← get).scanMemos.getD key #[]).reverse do
-              let some d ← deltaHoles fuel tmpl oldHoles holes DELTA_DEPTH | continue
-              let ost := (← get).scans.getD old {}
-              let top :=
-                match d[0]? with
-                | some (lo, _) => min ost.top (lo - 1)
-                | none => ost.top
-              if top < 1 then continue
-              let regions :=
-                ost.regions.filterMap
-                  fun (a, b, sum) => if a <= top then some (a, min b top, sum) else none
-              st := { top, regions, seed := some (old, top + 1) }
-              modify fun s => { s with seededScans := s.seededScans + 1 }
-              break
-            modify
-              fun s =>
-                {
-                  s with
-                    scanMemos :=
-                      s.scanMemos.insert key
-                        (pushRecent (s.scanMemos.getD key #[]) (av, holes))
-                }
-    modify fun s => { s with scans := s.scans.insert av st }
-  termination_by structural fuel
-
-  /-- Cell `k` of scan `av` from the scan it was seeded from, if below the seed. -/
-  def seeded (fuel : Nat) (av : Nat) (k : Int) : LM (Option Val) := do
-    let fuel + 1 := fuel | exhausted none
-    let mut cur := av
-    for _ in [0:(← get).scans.size] do
-      let some (old, m) := ((← get).scans.getD cur {}).seed | break
-      if m <= k then break
-      cur := old
-      if (← get).cells.contains (cur, k) then break
-    if cur == av then return none
-    return some (← cell fuel cur k)
   termination_by structural fuel
 
   /-- Cell `i` of scan `av`, for `i` in a gap. -/
@@ -1305,11 +772,6 @@ mutual
       Smt.unsupported "a scan read over an unbounded index"
       return ← defaultVal (← avSrt av).elem
     advanceScan fuel av env node ih
-    if let some (old, m) := ((← get).scans.getD av {}).seed then
-      if ih < m then
-        if let .node oid oev ← avOf old then
-          let onode := (← read).nodes[oid]!
-          return ← scanIn fuel old (bindEnv onode.bvs oev) onode i
     let regions := ((← get).scans.getD av {}).regions
     -- Computed cells and parts of summarized regions covering `[il, ih]`.
     let mut segs : Array (Int × Int × Option (Int × ScanSum)) := #[]
@@ -1384,8 +846,7 @@ mutual
     return result.getD (none, #[])
   termination_by structural fuel
 
-  def lowerFold (fuel : Nat) (env : BEnv) (id : Nat) (node : Node) (kind : FoldKind)
-      : LM Val := do
+  def lowerFold (fuel : Nat) (env : BEnv) (node : Node) (kind : FoldKind) : LM Val := do
     let fuel + 1 := fuel | exhausted (.s (.int 0))
     let args := node.args
     let kb := bvarId args[0]!
@@ -1411,24 +872,8 @@ mutual
     let cond (k : Int) : LM Tm := do
       Smt.norm (← lowerS fuel (env.insert kb (.int k)) args[3]!)
     let value (k : Int) : LM Val := lowerV fuel (env.insert kb (.int k)) args[4]!
-    -- A condition contributing nothing.
-    let neutral (c : Tm) : Bool := c == .bool (kind == .all)
     let needValue := kind != .any && kind != .all
     let down := kind == .last
-    -- An earlier fold with the same template, and the indices where the bodies may differ.
-    let mut plan : Option ((Nat × Array Tm) × Array Val) := none
-    let mut old : Option (FoldMemo × Array (Int × Int)) := none
-    if (← get).reuse then
-      if let some tmpl ← tmplOf id then
-        if let some holes ← lowerHoles fuel env tmpl then
-          let key := (tmpl.id, node.bvs.map fun b => env.getD b (.int 0))
-          plan := some (key, holes)
-          for m in ((← get).foldMemos.getD key #[]).reverse do
-            if let some d ← deltaHoles fuel tmpl m.holes holes DELTA_DEPTH then
-              old := some (m, d)
-              break
-    let mut items : Std.TreeMap Int Tm := (old.map (·.1.items)).getD {}
-    let mut visited : Array (Int × Int) := #[]
     -- Work in iteration order: the top of the stack is visited next.
     let mut stack : Array Cand := #[]
     for piece in if down then ps else ps.reverse do
@@ -1458,68 +903,20 @@ mutual
               Smt.unsupported s!"a fold over [{a}, {b}]"
               return ← defaultVal node.srt
             let k := if down then b else a
-            -- The earlier condition at `k`, or a run of neutral indices from `k` to `e`.
-            let reused : Option (Option Tm × Int) :=
-              match old with
-              | some (m, d) =>
-                  match ivAt m.cover k, ivAt d k with
-                  | some (cl, ch), none =>
-                      match items.get? k with
-                      | some c => some (some c, k)
-                      | none =>
-                          let i := firstEnding d k
-                          if down then
-                            let e := max a cl
-                            let e := if i > 0 then max e (d[i - 1]!.2 + 1) else e
-                            let e :=
-                              match items.getEntryLT? k with
-                              | some (p, _) => max e (p + 1)
-                              | none => e
-                            some (none, e)
-                          else
-                            let e := min b ch
-                            let e := if h : i < d.size then min e (d[i].1 - 1) else e
-                            let e :=
-                              match items.getEntryGT? k with
-                              | some (p, _) => min e (p - 1)
-                              | none => e
-                            some (none, e)
-                  | _, _ => none
-              | none => none
-            let (c, p, q) ←
-              match reused with
-              | some (c, e) =>
-                  let (p, q) := if down then (e, k) else (k, e)
-                  modify
-                    fun s => { s with reusedPoints := s.reusedPoints + (q - p + 1).toNat }
-                  pure (c, p, q)
-              | none => pure (none, k, k)
             if down then
-              if a < p then stack := stack.push (.span a (p - 1))
-            else if q < b then
-              stack := stack.push (.span (q + 1) b)
-            if plan.isSome && reused.isSome then visited := pushIv visited p q
-            if reused.isSome && c.isNone then
+              if a < k then stack := stack.push (.span a (k - 1))
+            else if k < b then
+              stack := stack.push (.span (k + 1) b)
+            let g ← guard k
+            if g == .bool false then
               pure none
             else
-              let g ← guard k
-              if g == .bool false then
-                pure none
+              let c ← cond k
+              modify fun s => { s with points := s.points + 1 }
+              if kind == .all then
+                pure (some (← Smt.norm (← Smt.impliesT g c), none))
               else
-                let c ←
-                  match c with
-                  | some c => pure c
-                  | none => do
-                      let c ← cond k
-                      modify fun s => { s with points := s.points + 1 }
-                      if plan.isSome then
-                        items := if neutral c then items.erase k else items.insert k c
-                        visited := pushIv visited k k
-                      pure c
-                if kind == .all then
-                  pure (some (← Smt.norm (← Smt.impliesT g c), none))
-                else
-                  pure (some (← Smt.norm (← Smt.andL [g, c]), some (value k)))
+                pure (some (← Smt.norm (← Smt.andL [g, c]), some (value k)))
         | .pt k =>
             stack := stack.push (.span k k)
             pure none
@@ -1604,20 +1001,6 @@ mutual
             tail := some (← val)
             break
           picks := picks.push (gc, ← val)
-    if let some (key, holes) := plan then
-      if (← getThe Smt.Enc).unsupported.isNone then
-        let kept :=
-          match old with
-          | some (m, d) => subIvs m.cover d
-          | none => #[]
-        let memo : FoldMemo := { holes, cover := normIvs (kept ++ visited), items }
-        modify
-          fun s =>
-            {
-              s with
-                foldMemos :=
-                  s.foldMemos.insert key (pushRecent (s.foldMemos.getD key #[]) memo)
-            }
     if let some v := early then return v
     match kind with
     | .any => return .s (← Smt.orL parts.toList)
@@ -1661,10 +1044,10 @@ def runLM (ir : Ir) (act : LM Unit) (ls : LState) (enc : Smt.Enc) : LState × Sm
 
 /-- Lower `ir` into `enc`; empty explicit intervals disable gap compaction. -/
 def lower (ir : Ir) (enc : Smt.Enc) (explicit : Array (Int × Int) := #[])
-    (fill : GapFill := .literal) (reuse := true)
+    (fill : GapFill := .literal)
     : LState × Smt.Enc :=
   Id.run do
-    let mut ls : LState := { explicit := normIvs explicit, fill, reuse }
+    let mut ls : LState := { explicit := normIvs explicit, fill }
     let mut enc := { enc with unsupported := enc.unsupported <|> ir.unsupported }
     for cmd in ir.cmds do
       if enc.falsified.isSome || enc.unsupported.isSome then break
