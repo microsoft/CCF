@@ -148,6 +148,7 @@ def step (host : Capabilities Location Message Notification) (config : Config)
       | .accepted =>
           match state.phase with
           | .opening | .open => rejected host state "already-opening-or-open"
+          | .joining => rejected host state "already-joining"
           | _ =>
               let received :=
                 {

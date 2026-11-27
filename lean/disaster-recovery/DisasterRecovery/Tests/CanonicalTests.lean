@@ -334,6 +334,11 @@ def run : IO Unit := do
     "IAmOpen did not request joining restart"
   expect (joining.2.notifications == [.restart "B"] && joining.2.outgoing.isEmpty)
     "joining failed to record the selected restart notification"
+  let ignoredJoining <- runLocal config joining.1 (.receiveIAmOpen "A" .accepted)
+  expect
+    (ignoredJoining.1 == joining.1
+      && ignoredJoining.2.notifications == [.rejected "already-joining"])
+    "joining must ignore a subsequent IAmOpen with a rejection diagnostic"
   let globalConfig : Model.Config :=
     {
       protocol := config
