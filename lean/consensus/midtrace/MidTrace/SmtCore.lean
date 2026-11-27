@@ -141,12 +141,16 @@ def NORM_DEPTH : Nat := 4
 /--
 The simplest known form of `t`. Definitions whose operands have since become
 known are re-evaluated up to `depth` levels and aliased to the result.
+
+Each nested call is on an older definition (an operand, a branch or an alias), so `fuel`
+equal to the number of definitions never runs out. If it did, `t` would be returned as is.
 -/
-partial def normD (depth : Nat) (t : Tm) : M Tm := do
+def normD (fuel depth : Nat) (t : Tm) : M Tm := do
   let .ref id := t | return t
+  let fuel + 1 := fuel | return t
   let i ← info id
   if let some target := i.equal then
-    let result ← normD depth target
+    let result ← normD fuel depth target
     unless result == target do
       setInfo id { i with equal := some result }
     return result
@@ -155,20 +159,20 @@ partial def normD (depth : Nat) (t : Tm) : M Tm := do
   let resolved : Option Tm ←
     match i.shape with
     | .ite c a b =>
-        match ← normD (depth - 1) (.ref c) with
+        match ← normD fuel (depth - 1) (.ref c) with
         | .bool true => pure (some a)
         | .bool false => pure (some b)
         | _ => pure none
     | .not x =>
-        match ← normD (depth - 1) (.ref x) with
+        match ← normD fuel (depth - 1) (.ref x) with
         | .bool value => pure (some (.bool !value))
         | _ => pure none
     | .add x k =>
-        match ← normD (depth - 1) (.ref x) with
+        match ← normD fuel (depth - 1) (.ref x) with
         | .int value => pure (some (.int (value + k)))
         | _ => pure none
     | .le x k | .ge x k | .eq x k =>
-        let x' ← normD (depth - 1) (.ref x)
+        let x' ← normD fuel (depth - 1) (.ref x)
         let (lo, hi, holes) ←
           match x' with
           | .int value => pure (some value, some value, #[])
@@ -205,12 +209,14 @@ partial def normD (depth : Nat) (t : Tm) : M Tm := do
     | _ => pure none
   match resolved with
   | some target =>
-      let result ← normD depth target
+      let result ← normD fuel depth target
       setInfo id { (← info id) with equal := some result }
       return result
   | none => return t
+termination_by structural fuel
 
-def norm (t : Tm) : M Tm := normD NORM_DEPTH t
+def norm (t : Tm) : M Tm := do
+  normD (← get).infos.size NORM_DEPTH t
 
 /-- `t` as `base + offset`, with `base` not itself an offset term. -/
 def offsetOf (t : Tm) : M (Tm × Int) := do
@@ -511,19 +517,33 @@ def doubleT (a : Tm) : M Tm := do
       let (lo, hi) ← range a
       define false s!"(* 2 {a.smt})" (lo.map (2 * ·)) (hi.map (2 * ·))
 
-/-! ## Narrowing -/
+/-!
+## Narrowing
+
+A narrowing propagates from a definition to older ones only: its operands, and what the
+branches of an `ite` normalize to. Each definition on such a chain takes at most three
+nested calls (`narrow`, then `exclude` or `narrowIte`, then `narrowTm`), so `narrowFuel`
+never runs out. If it did, propagation would stop there; narrowing less is always sound.
+-/
+
+/-- Enough fuel to narrow any term. -/
+def narrowFuel : M Nat := do
+  return 3 * (← get).infos.size + 1
 
 mutual
   /-- Narrows `t` to `[lo, hi]`; `false` if that is empty. -/
-  partial def narrowTm (t : Tm) (lo hi : Option Int) : M Bool := do
+  def narrowTm (fuel : Nat) (t : Tm) (lo hi : Option Int) : M Bool := do
+    let fuel + 1 := fuel | return true
     match ← norm t with
     | .int value => return lo.all (· <= value) && hi.all (value <= ·)
     | .bool value =>
         let bit : Int := if value then 1 else 0
         return lo.all (· <= bit) && hi.all (bit <= ·)
-    | .ref id => narrow id lo hi
+    | .ref id => narrow fuel id lo hi
+  termination_by structural fuel
 
-  partial def narrow (id : Nat) (lo hi : Option Int) : M Bool := do
+  def narrow (fuel : Nat) (id : Nat) (lo hi : Option Int) : M Bool := do
+    let fuel + 1 := fuel | return true
     let i ← info id
     let some n :=
       ({ i with lo := lo.merge max i.lo, hi := hi.merge min i.hi } : Info).tighten
@@ -537,41 +557,45 @@ mutual
       let value := nlo == some 1
       let bit : Option Int := some (if value then 0 else 1)
       match i.shape with
-      | .not x => narrow x bit bit
+      | .not x => narrow fuel x bit bit
       | .and parts =>
           if value then
-            parts.allM fun part => narrow part (some 1) (some 1)
+            parts.allM fun part => narrow fuel part (some 1) (some 1)
           else
             return true
       | .or parts =>
           if value then
             return true
           else
-            parts.allM fun part => narrow part (some 0) (some 0)
-      | .le x k => if value then narrow x none (some k) else narrow x (some (k + 1)) none
-      | .ge x k => if value then narrow x (some k) none else narrow x none (some (k - 1))
+            parts.allM fun part => narrow fuel part (some 0) (some 0)
+      | .le x k =>
+          if value then narrow fuel x none (some k) else narrow fuel x (some (k + 1)) none
+      | .ge x k =>
+          if value then narrow fuel x (some k) none else narrow fuel x none (some (k - 1))
       | .eq x k =>
           if value then
-            narrow x (some k) (some k)
+            narrow fuel x (some k) (some k)
           else
-            exclude x k
+            exclude fuel x k
       | .eqv x y =>
           if value then
             let ox ← info x
             let oy ← info y
-            return (← narrow x oy.lo oy.hi) && (← narrow y ox.lo ox.hi)
+            return (← narrow fuel x oy.lo oy.hi) && (← narrow fuel y ox.lo ox.hi)
           else
             return true
-      | .ite c a b => narrowIte c a b nlo nhi
+      | .ite c a b => narrowIte fuel c a b nlo nhi
       | _ => return true
     else
       match i.shape with
-      | .add x k => narrow x (nlo.map (· - k)) (nhi.map (· - k))
-      | .ite c a b => narrowIte c a b nlo nhi
+      | .add x k => narrow fuel x (nlo.map (· - k)) (nhi.map (· - k))
+      | .ite c a b => narrowIte fuel c a b nlo nhi
       | _ => return true
+  termination_by structural fuel
 
   /-- Excludes `k` from the values of `x`; `false` if none remain. -/
-  partial def exclude (x : Nat) (k : Int) : M Bool := do
+  def exclude (fuel : Nat) (x : Nat) (k : Int) : M Bool := do
+    let fuel + 1 := fuel | return true
     let o ← info x
     if o.lo.any (k < ·) || o.hi.any (· < k) || o.holes.contains k then return true
     if o.lo.all (· < k) && o.hi.all (k < ·) then
@@ -579,17 +603,20 @@ mutual
       return true
     let some n := ({ o with holes := o.holes.push k } : Info).tighten | return false
     setInfo x { o with holes := n.holes }
-    narrow x n.lo n.hi
+    narrow fuel x n.lo n.hi
+  termination_by structural fuel
 
-  partial def narrowIte (c : Nat) (a b : Tm) (lo hi : Option Int) : M Bool := do
+  def narrowIte (fuel : Nat) (c : Nat) (a b : Tm) (lo hi : Option Int) : M Bool := do
+    let fuel + 1 := fuel | return true
     let (la, ha) ← range a
     let (lb, hb) ← range b
     if ltB ha lo || ltB hi la then
-      return (← narrow c (some 0) (some 0)) && (← narrowTm b lo hi)
+      return (← narrow fuel c (some 0) (some 0)) && (← narrowTm fuel b lo hi)
     else if ltB hb lo || ltB hi lb then
-      return (← narrow c (some 1) (some 1)) && (← narrowTm a lo hi)
+      return (← narrow fuel c (some 1) (some 1)) && (← narrowTm fuel a lo hi)
     else
       return true
+  termination_by structural fuel
 end
 
 /-! ## Assertions -/
@@ -618,7 +645,7 @@ def require (t : Tm) (description : String) : M Unit := do
   if t == .bool false then
     falsify description
   else if (← get).refine then
-    unless ← narrowTm t (some 1) (some 1) do
+    unless ← narrowTm (← narrowFuel) t (some 1) (some 1) do
       falsify description
 
 end Consensus.MidTrace.Smt

@@ -168,6 +168,9 @@ def SMALL : Int := 32
 /-- How often a probed region may be split around the literals its probe hit. -/
 def SPLIT_DEPTH : Nat := 4
 
+/-- The most candidates a fold may visit: points, runs of reused points and gap regions. -/
+def FOLD_STEPS : Nat := 100000000
+
 /-- Stands for an unbounded end in delta interval sets; term bounds use `Option Int`. -/
 def IDX_INF : Int := 4611686018427387904
 
@@ -280,12 +283,19 @@ def Srt.hasIntLeaf : Srt → Bool
   | .int => true
   | .bool => false
 
-partial def avSrt (id : Nat) : LM Srt := do
+/-- The sort of array `id`. An `ite` is interned after its branches. -/
+def avSrt (id : Nat) : LM Srt := do
   match ← avOf id with
   | .node n _ => return (← read).nodes[n]!.srt
   | .base n path => return srtAfter (← read).nodes[n]!.srt path.size
   | .zero srt => return srt
-  | .ite _ a _ => avSrt a
+  | .ite _ a _ =>
+      if a < id then
+        avSrt a
+      else
+        Smt.unsupported "an array interned before its branches"
+        return .int
+termination_by id
 
 def defaultVal (srt : Srt) : LM Val := do
   match srt with
@@ -436,8 +446,13 @@ def shiftIvs (xs : Array (Int × Int)) (d : Int) : Array (Int × Int) :=
 def unionD (a b : Delta) : Delta := do
   return normIvs ((← a) ++ (← b))
 
-/-- `t` as `k + c`. -/
-partial def affineIn (ir : Ir) (k : Nat) (t : Tm) : Option Int :=
+/-- Orders the terms of the IR so that a node comes after its arguments. -/
+def age : Tm → Nat
+  | .ref id => id + 1
+  | _ => 0
+
+/-- `t` as `k + c`. A node's arguments are older than it; one that is not is not followed. -/
+def affineIn (ir : Ir) (k : Nat) (t : Tm) : Option Int :=
   match t with
   | .ref id =>
       if id == k then
@@ -445,9 +460,13 @@ partial def affineIn (ir : Ir) (k : Nat) (t : Tm) : Option Int :=
       else
         let node := ir.nodes[id]!
         match node.op, node.args[1]? with
-        | .add, some (Tm.int c) => (affineIn ir k node.args[0]!).map (· + c)
+        | .add, some (Tm.int c) =>
+            let base := node.args[0]!
+            if _ : age base <= id then (affineIn ir k base).map (· + c) else none
         | _, _ => none
   | _ => none
+termination_by age t
+decreasing_by exact Nat.lt_succ_of_le ‹_›
 
 /-- How argument `i` of `node` is used, relative to index `k`. -/
 def holeUse (ir : Ir) (k : Nat) (node : Node) (i : Nat) : HoleUse :=
@@ -491,8 +510,11 @@ def tnode (op : Op) (targs : Array TArg) : StateM WalkSt TArg := do
   set { s with tcons := s.tcons.insert (op, targs) s.tcons.size }
   return .node s.tcons.size
 
-/-- The template of `t` inside a binder with free variables `outer` and index `k`. -/
-partial def tmplWalk (ir : Ir) (outer : Array Nat) (k : Nat) (use : HoleUse) (t : Tm)
+/--
+The template of `t` inside a binder with free variables `outer` and index `k`. A node's
+arguments are older than it; one that is not abandons the template, as too many nodes do.
+-/
+def tmplWalk (ir : Ir) (outer : Array Nat) (k : Nat) (use : HoleUse) (t : Tm)
     : StateM WalkSt TArg := do
   let .ref id := t | return .lit t
   let node := ir.nodes[id]!
@@ -504,8 +526,15 @@ partial def tmplWalk (ir : Ir) (outer : Array Nat) (k : Nat) (use : HoleUse) (t 
   set { s with count := s.count + 1 }
   let mut targs := #[]
   for h : i in [0:node.args.size] do
-    targs := targs.push (← tmplWalk ir outer k (holeUse ir k node i) node.args[i])
+    let arg := node.args[i]
+    if _ : age arg <= id then
+      targs := targs.push (← tmplWalk ir outer k (holeUse ir k node i) arg)
+    else
+      modify fun s => { s with count := TMPL_NODES }
+      return .hole
   tnode node.op targs
+termination_by age t
+decreasing_by exact Nat.lt_succ_of_le ‹_›
 
 /-- The template of binder `id`. A fold's bounds and default are not part of it. -/
 def tmplOf (id : Nat) : LM (Option Tmpl) := do
@@ -542,42 +571,110 @@ def tmplOf (id : Nat) : LM (Option Tmpl) := do
   modify fun s => { s with tcons := st.tcons, tmpls := s.tmpls.insert id tmpl }
   return tmpl
 
-mutual
-  partial def lowerV (env : BEnv) (t : Tm) : LM Val := do
-    match t with
-    | .ref id => lowerNode env id
-    | t => return .s t
+/-- Gives up on the instruction because lowering nested deeper than its fuel allows. -/
+def exhausted {α : Type} (fallback : α) : LM α := do
+  Smt.unsupported "lowering recursion limit reached"
+  return fallback
 
-  partial def lowerS (env : BEnv) (t : Tm) : LM Tm := do
-    match ← lowerV env t with
+/-- The value shared by the cells of gap `g` of base `id` below `path`. -/
+def gapCell (id : Nat) (path : Array Int) (g : Nat) : LM Val := do
+  if let some v := (← get).gapCells[(id, path, g)]? then return v
+  let node := (← read).nodes[id]!
+  let .arrVar lo hi gapUniform := node.op | unreachable!
+  let srt := srtAfter node.srt (path.size + 1)
+  let fill := (← get).fill
+  let v : Val ←
+    match if gapUniform then GapFill.uniform else fill with
+    | .literal =>
+        if srt.hasIntLeaf && (lo.any (0 < ·) || hi.any (· < 0)) then
+          Smt.unsupported
+            s!"zero gap fill outside array bounds [{showLo lo}, {showHi hi}]"
+        defaultVal srt
+    | .uniform =>
+        match srt with
+        | .int => pure (.s (← Smt.declare false lo hi))
+        | .bool => pure (.s (← Smt.declareBool))
+        | .arr .. => pure (.a (← intern (.base id (path.push (gapKey g)))))
+  if let .s t := v then
+    modify fun s => { s with baseCells := s.baseCells.push (id, path, gapKey g, t) }
+  modify fun s => { s with gapCells := s.gapCells.insert (id, path, g) v }
+  return v
+
+def setTop (av : Nat) (k : Int) : LM Unit :=
+  modify
+    fun s =>
+      let st := s.scans.getD av {}
+      { s with scans := s.scans.insert av { st with top := max st.top k } }
+
+def baseCell (id : Nat) (path : Array Int) (k : Int) : LM Val := do
+  if let some g := gapOf (← get).explicit k then
+    return ← gapCell id path g
+  let node := (← read).nodes[id]!
+  let .arrVar lo hi _ := node.op | unreachable!
+  let srt := srtAfter node.srt (path.size + 1)
+  match srt with
+  | .arr .. => return .a (← intern (.base id (path.push k)))
+  | _ =>
+      let t ← if srt == .bool then Smt.declareBool else Smt.declare false lo hi
+      modify fun s => { s with baseCells := s.baseCells.push (id, path, k, t) }
+      return .s t
+
+/-!
+## Lowering
+
+The functions of `Fuel` call each other, so each takes `fuel`, the number of nested calls
+it may still make, and passes on one less. One that has none left gives up (`exhausted`).
+The store walks need no fuel: a store's array has an older node, so they end within the
+number of nodes, and stopping one early only skips less.
+-/
+
+namespace Fuel
+
+mutual
+  def lowerV (fuel : Nat) (env : BEnv) (t : Tm) : LM Val := do
+    let fuel + 1 := fuel | exhausted (.s (.int 0))
+    match t with
+    | .ref id => lowerNode fuel env id
+    | t => return .s t
+  termination_by structural fuel
+
+  def lowerS (fuel : Nat) (env : BEnv) (t : Tm) : LM Tm := do
+    let fuel + 1 := fuel | exhausted (.int 0)
+    match ← lowerV fuel env t with
     | .s t => return t
     | .a _ =>
         Smt.unsupported "an array where a scalar was expected"
         return .int 0
+  termination_by structural fuel
 
-  partial def lowerA (env : BEnv) (t : Tm) : LM Nat := do
-    match ← lowerV env t with
+  def lowerA (fuel : Nat) (env : BEnv) (t : Tm) : LM Nat := do
+    let fuel + 1 := fuel | do exhausted (← intern (.zero (.arr .int)))
+    match ← lowerV fuel env t with
     | .a av => return av
     | .s _ =>
         Smt.unsupported "a scalar where an array was expected"
         intern (.zero (.arr .int))
+  termination_by structural fuel
 
-  partial def lowerNode (env : BEnv) (id : Nat) : LM Val := do
+  def lowerNode (fuel : Nat) (env : BEnv) (id : Nat) : LM Val := do
+    let fuel + 1 := fuel | exhausted (.s (.int 0))
     let node := (← read).nodes[id]!
     if node.op == .bvar then return .s (env.getD id (.int 0))
     if node.bvs.isEmpty then
       if let some v := (← get).memo[id]? then return v
-      let v ← compute env id node
+      let v ← compute fuel env id node
       modify fun s => { s with memo := s.memo.insert id v }
       return v
     else
       let key := (id, node.bvs.map fun b => env.getD b (.int 0))
       if let some v := (← get).bound[key]? then return v
-      let v ← compute env id node
+      let v ← compute fuel env id node
       modify fun s => { s with bound := s.bound.insert key v }
       return v
+  termination_by structural fuel
 
-  partial def compute (env : BEnv) (id : Nat) (node : Node) : LM Val := do
+  def compute (fuel : Nat) (env : BEnv) (id : Nat) (node : Node) : LM Val := do
+    let fuel + 1 := fuel | exhausted (.s (.int 0))
     let args := node.args
     match node.op with
     | .var lo hi selector =>
@@ -589,55 +686,67 @@ mutual
     | .arrVar .. => return .a (← intern (.base id #[]))
     | .zero srt => defaultVal srt
     | .bvar => return .s (env.getD id (.int 0))
-    | .not => return .s (← Smt.notT (← lowerS env args[0]!))
+    | .not => return .s (← Smt.notT (← lowerS fuel env args[0]!))
     | .and =>
         let mut parts := #[]
         for arg in args do
-          let v ← Smt.norm (← lowerS env arg)
+          let v ← Smt.norm (← lowerS fuel env arg)
           if v == .bool false then return .s v
           parts := parts.push v
         return .s (← Smt.andL parts.toList)
     | .or =>
         let mut parts := #[]
         for arg in args do
-          let v ← Smt.norm (← lowerS env arg)
+          let v ← Smt.norm (← lowerS fuel env arg)
           if v == .bool true then return .s v
           parts := parts.push v
         return .s (← Smt.orL parts.toList)
     | .ite =>
-        match ← Smt.norm (← lowerS env args[0]!) with
-        | .bool true => lowerV env args[1]!
-        | .bool false | .int _ => lowerV env args[2]!
-        | c => iteVal c (← lowerV env args[1]!) (← lowerV env args[2]!)
-    | .eq => return .s (← Smt.eqT (← lowerS env args[0]!) (← lowerS env args[1]!))
-    | .le => return .s (← Smt.le (← lowerS env args[0]!) (← lowerS env args[1]!))
-    | .add => return .s (← Smt.addT (← lowerS env args[0]!) (← lowerS env args[1]!))
-    | .sub => return .s (← Smt.subT (← lowerS env args[0]!) (← lowerS env args[1]!))
-    | .mul2 => return .s (← Smt.doubleT (← lowerS env args[0]!))
-    | .min => return .s (← Smt.minT (← lowerS env args[0]!) (← lowerS env args[1]!))
-    | .max => return .s (← Smt.maxT (← lowerS env args[0]!) (← lowerS env args[1]!))
-    | .count => return .s (← Smt.countT (← args.mapM (lowerS env)))
-    | .select => selectAt (← lowerA env args[0]!) (← lowerS env args[1]!)
+        match ← Smt.norm (← lowerS fuel env args[0]!) with
+        | .bool true => lowerV fuel env args[1]!
+        | .bool false | .int _ => lowerV fuel env args[2]!
+        | c => iteVal c (← lowerV fuel env args[1]!) (← lowerV fuel env args[2]!)
+    | .eq =>
+        return .s (← Smt.eqT (← lowerS fuel env args[0]!) (← lowerS fuel env args[1]!))
+    | .le =>
+        return .s (← Smt.le (← lowerS fuel env args[0]!) (← lowerS fuel env args[1]!))
+    | .add =>
+        return .s (← Smt.addT (← lowerS fuel env args[0]!) (← lowerS fuel env args[1]!))
+    | .sub =>
+        return .s (← Smt.subT (← lowerS fuel env args[0]!) (← lowerS fuel env args[1]!))
+    | .mul2 => return .s (← Smt.doubleT (← lowerS fuel env args[0]!))
+    | .min =>
+        return .s (← Smt.minT (← lowerS fuel env args[0]!) (← lowerS fuel env args[1]!))
+    | .max =>
+        return .s (← Smt.maxT (← lowerS fuel env args[0]!) (← lowerS fuel env args[1]!))
+    | .count => return .s (← Smt.countT (← args.mapM (lowerS fuel env)))
+    | .select => selectAt fuel (← lowerA fuel env args[0]!) (← lowerS fuel env args[1]!)
     | .store | .lam | .scan =>
         return .a (← intern (.node id (node.bvs.map fun b => env.getD b (.int 0))))
-    | .fold kind => lowerFold env id node kind
+    | .fold kind => lowerFold fuel env id node kind
+  termination_by structural fuel
 
   /-- The lowered index of a `store`, with its environment and node. -/
-  partial def storeAt (av : Nat) : LM (Option (Tm × BEnv × Node)) := do
+  def storeAt (fuel : Nat) (av : Nat) : LM (Option (Tm × BEnv × Node)) := do
+    let fuel + 1 := fuel | exhausted none
     let .node id ev ← avOf av | return none
     let node := (← read).nodes[id]!
     unless node.op == .store do
       return none
     let env := bindEnv node.bvs ev
-    return some (← Smt.norm (← lowerS env node.args[1]!), env, node)
+    return some (← Smt.norm (← lowerS fuel env node.args[1]!), env, node)
+  termination_by structural fuel
 
   /-- The values of the holes of `tmpl`; `none` if one is unsupported. -/
-  partial def lowerHoles (env : BEnv) (tmpl : Tmpl) : LM (Option (Array Val)) :=
-    attempt (tmpl.holes.mapM fun (h, _) => lowerV env h)
+  def lowerHoles (fuel : Nat) (env : BEnv) (tmpl : Tmpl) : LM (Option (Array Val)) := do
+    let fuel + 1 := fuel | exhausted none
+    attempt (tmpl.holes.mapM fun (h, _) => lowerV fuel env h)
+  termination_by structural fuel
 
   /-- The indices where the bodies of two binders with template `tmpl` may differ. -/
-  partial def deltaHoles (tmpl : Tmpl) (old new : Array Val) (depth : Nat)
+  def deltaHoles (fuel : Nat) (tmpl : Tmpl) (old new : Array Val) (depth : Nat)
       : LM Delta := do
+    let fuel + 1 := fuel | exhausted none
     let mut d := #[]
     for h : i in [0:tmpl.holes.size] do
       let a := old[i]!
@@ -650,27 +759,31 @@ mutual
           d := d.push (min x y - c, max x y - c)
       | .exact, .a x, .a y =>
           -- Arrays used whole must not differ at all.
-          let some e ← deltaArr x y depth | return none
+          let some e ← deltaArr fuel x y depth | return none
           unless e.isEmpty do
             return none
       | .read c, .a x, .a y =>
-          let some e ← deltaArr x y depth | return none
+          let some e ← deltaArr fuel x y depth | return none
           d := d ++ shiftIvs e (-c)
       | _, _, _ => return none
     return some (normIvs d)
+  termination_by structural fuel
 
   /-- The indices where arrays `x` and `y` may differ. -/
-  partial def deltaArr (x y : Nat) (depth : Nat) : LM Delta := do
+  def deltaArr (fuel : Nat) (x y : Nat) (depth : Nat) : LM Delta := do
+    let fuel + 1 := fuel | exhausted none
     if x == y then return some #[]
     if let some (d, seen) := (← get).deltas[(x, y)]? then
       if d.isSome || seen >= depth then return d
-    let d ← deltaChains x y depth
+    let d ← deltaChains fuel x y depth
     modify fun s => { s with deltas := s.deltas.insert (x, y) (d, depth) }
     return d
+  termination_by structural fuel
 
   /-- Intervals of bound index `kb` where `c` is certainly `want`. -/
-  partial def surely (env : BEnv) (kb : Nat) (want : Bool) (c : Tm)
+  def surely (fuel : Nat) (env : BEnv) (kb : Nat) (want : Bool) (c : Tm)
       : LM (Array (Int × Int)) := do
+    let fuel + 1 := fuel | exhausted #[]
     let ir ← read
     let every := #[(-IDX_INF, IDX_INF)]
     let free (t : Tm) : Bool :=
@@ -678,15 +791,15 @@ mutual
       | .ref id => !ir.nodes[id]!.bvs.contains kb
       | _ => true
     if free c then
-      match ← Smt.norm (← lowerS env c) with
+      match ← Smt.norm (← lowerS fuel env c) with
       | .bool b => return if b == want then every else #[]
       | _ => return #[]
     let .ref id := c | return #[]
     let node := ir.nodes[id]!
     match node.op with
-    | .not => surely env kb (!want) node.args[0]!
+    | .not => surely fuel env kb (!want) node.args[0]!
     | .and | .or =>
-        let parts ← node.args.mapM (surely env kb want)
+        let parts ← node.args.mapM (surely fuel env kb want)
         -- An `and` is certainly true where every part is, and certainly false where any is.
         if (node.op == .and) == want then
           return parts.foldl (fun acc p => subIvs acc (subIvs every p)) every
@@ -701,7 +814,7 @@ mutual
           | some c, _ => if free r then pure (c, r, true) else return #[]
           | none, some c => if free l then pure (c, l, false) else return #[]
           | none, none => return #[]
-        let (hl, hh) ← Smt.range (← Smt.norm (← lowerS env h))
+        let (hl, hh) ← Smt.range (← Smt.norm (← lowerS fuel env h))
         let safe (x : Int) : Bool := -IDX_INF < x && x < IDX_INF
         let lo := (hl.map (· - c)).filter safe
         let hi := (hh.map (· - c)).filter safe
@@ -734,18 +847,21 @@ mutual
                     | some l => #[(-IDX_INF, l - 1)]
                     | none => #[]
     | _ => return #[]
+  termination_by structural fuel
 
   /-- The array `av` overwrites in some indices (`none`: too many to say), and that array:
   a `store`, or a `lam k (ite c (select a k) e)` (either way round) with `a` free of `k`. -/
-  partial def stepOf (av : Nat) : LM (Option (Option (Array (Int × Int)) × Nat)) := do
+  def stepOf (fuel : Nat) (av : Nat)
+      : LM (Option (Option (Array (Int × Int)) × Nat)) := do
+    let fuel + 1 := fuel | exhausted none
     let .node id ev ← avOf av | return none
     let ir ← read
     let node := ir.nodes[id]!
     let env := bindEnv node.bvs ev
     match node.op with
     | .store =>
-        let j ← Smt.norm (← lowerS env node.args[1]!)
-        let below ← lowerA env node.args[0]!
+        let j ← Smt.norm (← lowerS fuel env node.args[1]!)
+        let below ← lowerA fuel env node.args[0]!
         match j with
         | .int k => return some (some #[(k, k)], below)
         | j =>
@@ -772,21 +888,25 @@ mutual
           | some a, _ => pure (a, true)
           | none, some a => pure (a, false)
           | none, none => return none
-        let same ← surely env kb want body.args[0]!
-        let below ← lowerA env a
+        let same ← surely fuel env kb want body.args[0]!
+        let below ← lowerA fuel env a
         return some (some (subIvs #[(-IDX_INF, IDX_INF)] same), below)
     | _ => return none
+  termination_by structural fuel
 
   /-- `stepOf`, memoized: an array's step never changes. -/
-  partial def step (av : Nat) : LM (Option (Option (Array (Int × Int)) × Nat)) := do
+  def step (fuel : Nat) (av : Nat) : LM (Option (Option (Array (Int × Int)) × Nat)) := do
+    let fuel + 1 := fuel | exhausted none
     if let some r := (← get).steps[av]? then return r
-    let r ← stepOf av
+    let r ← stepOf fuel av
     modify fun s => { s with steps := s.steps.insert av r }
     return r
+  termination_by structural fuel
 
   /-- Follows the overwrites of `x` and `y` in lockstep, for up to `CHAIN` steps each, until
   one reaches an array the other has passed; else compares the arrays they end at. -/
-  partial def deltaChains (x y : Nat) (depth : Nat) : LM Delta := do
+  def deltaChains (fuel : Nat) (x y : Nat) (depth : Nat) : LM Delta := do
+    let fuel + 1 := fuel | exhausted none
     let mut seenX : Std.HashMap Nat Nat := ({} : Std.HashMap Nat Nat).insert x 0
     let mut seenY : Std.HashMap Nat Nat := ({} : Std.HashMap Nat Nat).insert y 0
     let mut rx : Array (Option (Array (Int × Int))) := #[]
@@ -799,7 +919,7 @@ mutual
     for _ in [0:CHAIN] do
       if doneX && doneY then break
       if !doneX then
-        match ← step curX with
+        match ← step fuel curX with
         | some (r, below) =>
             rx := rx.push r
             curX := below
@@ -809,7 +929,7 @@ mutual
             seenX := seenX.insert below rx.size
         | none => doneX := true
       if !doneY then
-        match ← step curY with
+        match ← step fuel curY with
         | some (r, below) =>
             ry := ry.push r
             curY := below
@@ -823,7 +943,7 @@ mutual
       | some (i, j) => pure (rx.extract 0 i ++ ry.extract 0 j, some #[])
       | none =>
           if doneX && doneY then
-            pure (rx ++ ry, ← deltaBase curX curY depth)
+            pure (rx ++ ry, ← deltaBase fuel curX curY depth)
           else
             pure (#[], none)
     let mut d := rest
@@ -832,15 +952,18 @@ mutual
       let some r := r | return none
       d := unionD d (some r)
     return d
+  termination_by structural fuel
 
   /-- Compares arrays that are not stores. -/
-  partial def deltaBase (x y : Nat) (depth : Nat) : LM Delta := do
+  def deltaBase (fuel : Nat) (x y : Nat) (depth : Nat) : LM Delta := do
+    let fuel + 1 := fuel | exhausted none
     if x == y then return some #[]
     if depth == 0 then return none
     match ← avOf x, ← avOf y with
     | .ite c a b, .ite c' a' b' =>
         if c != c' then return none
-        return unionD (← deltaArr a a' (depth - 1)) (← deltaArr b b' (depth - 1))
+        return unionD (← deltaArr fuel a a' (depth - 1))
+          (← deltaArr fuel b b' (depth - 1))
     | .node ix ex, .node iy ey =>
         let ir ← read
         let nx := ir.nodes[ix]!
@@ -850,30 +973,32 @@ mutual
         let some tx ← tmplOf ix | return none
         let some ty ← tmplOf iy | return none
         if tx.id != ty.id then return none
-        let some hx ← lowerHoles (bindEnv nx.bvs ex) tx | return none
-        let some hy ← lowerHoles (bindEnv ny.bvs ey) ty | return none
-        let some d ← deltaHoles tx hx hy (depth - 1) | return none
+        let some hx ← lowerHoles fuel (bindEnv nx.bvs ex) tx | return none
+        let some hy ← lowerHoles fuel (bindEnv ny.bvs ey) ty | return none
+        let some d ← deltaHoles fuel tx hx hy (depth - 1) | return none
         if nx.op == .lam then return some d
         -- A scan's cells differ from the first step that does.
         match d[0]? with
         | some (lo, _) => return some #[(lo, IDX_INF)]
         | none => return some #[]
     | _, _ => return none
+  termination_by structural fuel
 
   /-- A read at `i`: a case split over the explicit indices and gap parts in the interval of `i`. -/
-  partial def selectAt (av : Nat) (i : Tm) : LM Val := do
+  def selectAt (fuel : Nat) (av : Nat) (i : Tm) : LM Val := do
+    let fuel + 1 := fuel | exhausted (.s (.int 0))
     match ← Smt.norm i with
-    | .int k => cell av k
+    | .int k => cell fuel av k
     | i =>
         -- Read over write when the store index is `i` plus a known offset.
         let (bi, oi) ← Smt.offsetOf i
         let mut av := av
-        repeat
-          let some (j, env, node) ← storeAt av | break
+        for _ in [0:(← read).nodes.size] do
+          let some (j, env, node) ← storeAt fuel av | break
           let (bj, oj) ← Smt.offsetOf j
           if bi != bj then break
-          if oi == oj then return ← lowerV env node.args[2]!
-          av ← lowerA env node.args[0]!
+          if oi == oj then return ← lowerV fuel env node.args[2]!
+          av ← lowerA fuel env node.args[0]!
         let (some lo, some hi) ← Smt.range i
         | do
           Smt.unsupported "a read over an unbounded index"
@@ -889,13 +1014,13 @@ mutual
           | .pts a b =>
               for offset in [0:(b - a + 1).toNat] do
                 let k := b - offset
-                let v ← cell av k
+                let v ← cell fuel av k
                 acc ←
                   match acc with
                   | none => pure (some v)
                   | some rest => some <$> iteVal (← Smt.eqK i k) v rest
           | .gap g a b =>
-              let v ← cellIn av (← Smt.clampT i a b) g
+              let v ← cellIn fuel av (← Smt.clampT i a b) g
               acc ←
                 match acc with
                 | none => pure (some v)
@@ -905,89 +1030,73 @@ mutual
         match acc with
         | some v => return v
         | none => defaultVal (← avSrt av).elem
+  termination_by structural fuel
 
   /-- Cell `i` of `av`, for `i` in gap `g`. -/
-  partial def cellIn (av : Nat) (i : Tm) (g : Nat) : LM Val := do
+  def cellIn (fuel : Nat) (av : Nat) (i : Tm) (g : Nat) : LM Val := do
+    let fuel + 1 := fuel | exhausted (.s (.int 0))
     let i ← Smt.norm i
-    if let .int k := i then return ← cell av k
+    if let .int k := i then return ← cell fuel av k
     let irng ← Smt.range i
     -- Skip stores whose index cannot be `i`.
     let mut av := av
-    repeat
-      let some (j, env, node) ← storeAt av | break
+    for _ in [0:(← read).nodes.size] do
+      let some (j, env, node) ← storeAt fuel av | break
       unless rangesDisjoint irng (← Smt.range j) do
         break
-      av ← lowerA env node.args[0]!
+      av ← lowerA fuel env node.args[0]!
     match ← avOf av with
     | .zero srt => defaultVal srt.elem
     | .base id path => gapCell id path g
-    | .ite c a b => iteVal c (← cellIn a i g) (← cellIn b i g)
+    | .ite c a b => iteVal c (← cellIn fuel a i g) (← cellIn fuel b i g)
     | .node id ev =>
         let node := (← read).nodes[id]!
         let args := node.args
         let env := bindEnv node.bvs ev
         match node.op with
         | .store =>
-            let j ← Smt.norm (← lowerS env args[1]!)
-            let v ← lowerV env args[2]!
+            let j ← Smt.norm (← lowerS fuel env args[1]!)
+            let v ← lowerV fuel env args[2]!
             if j == i then return v
-            iteVal (← Smt.eqT i j) v (← cellIn (← lowerA env args[0]!) i g)
-        | .lam => lowerV (env.insert (bvarId args[0]!) i) args[1]!
-        | .scan => scanIn av env node i
+            iteVal (← Smt.eqT i j) v (← cellIn fuel (← lowerA fuel env args[0]!) i g)
+        | .lam => lowerV fuel (env.insert (bvarId args[0]!) i) args[1]!
+        | .scan => scanIn fuel av env node i
         | _ => defaultVal node.srt.elem
+  termination_by structural fuel
 
-  /-- The value shared by the cells of gap `g` of base `id` below `path`. -/
-  partial def gapCell (id : Nat) (path : Array Int) (g : Nat) : LM Val := do
-    if let some v := (← get).gapCells[(id, path, g)]? then return v
-    let node := (← read).nodes[id]!
-    let .arrVar lo hi gapUniform := node.op | unreachable!
-    let srt := srtAfter node.srt (path.size + 1)
-    let fill := (← get).fill
-    let v : Val ←
-      match if gapUniform then GapFill.uniform else fill with
-      | .literal =>
-          if srt.hasIntLeaf && (lo.any (0 < ·) || hi.any (· < 0)) then
-            Smt.unsupported
-              s!"zero gap fill outside array bounds [{showLo lo}, {showHi hi}]"
-          defaultVal srt
-      | .uniform =>
-          match srt with
-          | .int => pure (.s (← Smt.declare false lo hi))
-          | .bool => pure (.s (← Smt.declareBool))
-          | .arr .. => pure (.a (← intern (.base id (path.push (gapKey g)))))
-    if let .s t := v then
-      modify fun s => { s with baseCells := s.baseCells.push (id, path, gapKey g, t) }
-    modify fun s => { s with gapCells := s.gapCells.insert (id, path, g) v }
-    return v
-
-  partial def cell (av : Nat) (k : Int) : LM Val := do
+  def cell (fuel : Nat) (av : Nat) (k : Int) : LM Val := do
+    let fuel + 1 := fuel | exhausted (.s (.int 0))
     if let some v := (← get).cells[(av, k)]? then return v
-    let v ← cellRaw av k
+    let v ← cellRaw fuel av k
     modify fun s => { s with cells := s.cells.insert (av, k) v }
     return v
+  termination_by structural fuel
 
   /-- Skips stores whose index cannot be `k`. -/
-  partial def skipStores (av : Nat) (k : Int) : LM Nat := do
+  def skipStores (fuel : Nat) (av : Nat) (k : Int) : LM Nat := do
+    let fuel + 1 := fuel | exhausted av
     let nodes := (← read).nodes
     let mut cur := av
-    repeat
+    for _ in [0:nodes.size] do
       if cur != av && (← get).cells.contains (cur, k) then break
       let .node id ev ← avOf cur | break
       let node := nodes[id]!
       unless node.op == .store do
         break
       let env := bindEnv node.bvs ev
-      let (lo, hi) ← Smt.range (← lowerS env node.args[1]!)
+      let (lo, hi) ← Smt.range (← lowerS fuel env node.args[1]!)
       unless lo.any (k < ·) || hi.any (· < k) do
         break
-      cur ← lowerA env node.args[0]!
+      cur ← lowerA fuel env node.args[0]!
     return cur
+  termination_by structural fuel
 
-  partial def cellRaw (av : Nat) (k : Int) : LM Val := do
-    let skipped ← skipStores av k
-    if skipped != av then return ← cell skipped k
+  def cellRaw (fuel : Nat) (av : Nat) (k : Int) : LM Val := do
+    let fuel + 1 := fuel | exhausted (.s (.int 0))
+    let skipped ← skipStores fuel av k
+    if skipped != av then return ← cell fuel skipped k
     match ← avOf av with
-    | .ite c a b => iteVal c (← cell a k) (← cell b k)
+    | .ite c a b => iteVal c (← cell fuel a k) (← cell fuel b k)
     | .zero srt => defaultVal srt.elem
     | .base id path => baseCell id path k
     | .node id ev =>
@@ -996,73 +1105,79 @@ mutual
         let env := bindEnv node.bvs ev
         match node.op with
         | .store =>
-            let j ← Smt.norm (← lowerS env args[1]!)
-            let v ← lowerV env args[2]!
+            let j ← Smt.norm (← lowerS fuel env args[1]!)
+            let v ← lowerV fuel env args[2]!
             if j == .int k then return v
             -- Earlier stores at the same index are shadowed whenever `j != k`.
-            let mut rest ← lowerA env args[0]!
-            repeat
-              let some (j', env', node') ← storeAt rest | break
+            let mut rest ← lowerA fuel env args[0]!
+            for _ in [0:(← read).nodes.size] do
+              let some (j', env', node') ← storeAt fuel rest | break
               if j' != j then break
-              rest ← lowerA env' node'.args[0]!
-            iteVal (← Smt.eqK j k) v (← cell rest k)
-        | .lam => lowerV (env.insert (bvarId args[0]!) (.int k)) args[1]!
+              rest ← lowerA fuel env' node'.args[0]!
+            iteVal (← Smt.eqK j k) v (← cell fuel rest k)
+        | .lam => lowerV fuel (env.insert (bvarId args[0]!) (.int k)) args[1]!
         | .scan =>
-            if k <= 0 then return ← lowerV env args[2]!
-            advanceScan av env node k
-            if let some v ← seeded av k then return v
+            if k <= 0 then return ← lowerV fuel env args[2]!
+            advanceScan fuel av env node k
+            if let some v ← seeded fuel av k then return v
             if let some v := (← get).cells[(av, k)]? then return v
             let regions := ((← get).scans.getD av {}).regions
             match regions.find? fun (a, b, _) => a <= k && k <= b with
-            | some (a, _, sum) => regionValue env node a sum (.int k)
+            | some (a, _, sum) => regionValue fuel env node a sum (.int k)
             | none =>
                 Smt.unsupported "a scan cell"
                 defaultVal node.srt.elem
         | _ => defaultVal node.srt.elem
+  termination_by structural fuel
 
-  partial def scanStep (env : BEnv) (node : Node) (k prev : Tm) : LM Val :=
-    lowerV ((env.insert (bvarId node.args[0]!) k).insert (bvarId node.args[1]!) prev)
+  def scanStep (fuel : Nat) (env : BEnv) (node : Node) (k prev : Tm) : LM Val := do
+    let fuel + 1 := fuel | exhausted (.s (.int 0))
+    lowerV fuel ((env.insert (bvarId node.args[0]!) k).insert (bvarId node.args[1]!) prev)
       node.args[3]!
+  termination_by structural fuel
 
   /-- Cell `k` of scan `av`, which is computed or summarized. -/
-  partial def scanValue (av : Nat) (env : BEnv) (node : Node) (k : Int) : LM Tm := do
-    let .s t ← if k <= 0 then lowerV env node.args[2]! else cell av k
+  def scanValue (fuel : Nat) (av : Nat) (env : BEnv) (node : Node) (k : Int) : LM Tm := do
+    let fuel + 1 := fuel | exhausted (.int 0)
+    let .s t ← if k <= 0 then lowerV fuel env node.args[2]! else cell fuel av k
     |
       Smt.unsupported "a scan over arrays"
       return .int 0
     return t
+  termination_by structural fuel
 
   /-- Cell `k` of a region of a scan starting at `lo`. -/
-  partial def regionValue (env : BEnv) (node : Node) (lo : Int) (sum : ScanSum) (k : Tm)
+  def regionValue (fuel : Nat) (env : BEnv) (node : Node) (lo : Int) (sum : ScanSum)
+      (k : Tm)
       : LM Val := do
+    let fuel + 1 := fuel | exhausted (.s (.int 0))
     match sum with
-    | .absorb start => scanStep env node k start
+    | .absorb start => scanStep fuel env node k start
     | .additive start d =>
         let some m ← mulT (← Smt.addK k (1 - lo)) d
         |
           Smt.unsupported "a scan increment at a symbolic index"
           defaultVal node.srt.elem
         return .s (← Smt.addT start m)
+  termination_by structural fuel
 
-  partial def setTop (av : Nat) (k : Int) : LM Unit :=
-    modify
-      fun s =>
-        let st := s.scans.getD av {}
-        { s with scans := s.scans.insert av { st with top := max st.top k } }
-
-  partial def scanPoints (av : Nat) (env : BEnv) (node : Node) (a b : Int) : LM Unit := do
+  def scanPoints (fuel : Nat) (av : Nat) (env : BEnv) (node : Node) (a b : Int)
+      : LM Unit := do
+    let fuel + 1 := fuel | exhausted ()
     for offset in [0:(b - a + 1).toNat] do
       let k := a + offset
-      let v ← scanStep env node (.int k) (← scanValue av env node (k - 1))
+      let v ← scanStep fuel env node (.int k) (← scanValue fuel av env node (k - 1))
       modify fun s => { s with cells := s.cells.insert (av, k) v }
       setTop av k
+  termination_by structural fuel
 
   /-- Summarizes scan `av` over `[a, b]` inside a gap, splitting it where probes say. -/
-  partial def summarizeScan (av : Nat) (env : BEnv) (node : Node) (a b : Int)
+  def summarizeScan (fuel : Nat) (av : Nat) (env : BEnv) (node : Node) (a b : Int)
       (depth : Nat)
       : LM Unit := do
-    if b - a + 1 <= SMALL then return ← scanPoints av env node a b
-    let start ← scanValue av env node (a - 1)
+    let fuel + 1 := fuel | exhausted ()
+    if b - a + 1 <= SMALL then return ← scanPoints fuel av env node a b
+    let start ← scanValue fuel av env node (a - 1)
     let fresh : LM Tm :=
       if node.srt.elem == .bool then Smt.declareBool else Smt.declare false
     let found ←
@@ -1070,18 +1185,18 @@ mutual
         let x ← fresh
         let kv1 ← Smt.declare false (some a) (some b)
         let kv2 ← Smt.declare false (some a) (some b)
-        let (r1, hits) ← watching kv1 (scanStep env node kv1 x)
+        let (r1, hits) ← watching kv1 (scanStep fuel env node kv1 x)
         let .s r1 := r1 | return (none, hits)
-        let .s r2 ← scanStep env node kv2 x | return (none, hits)
+        let .s r2 ← scanStep fuel env node kv2 x | return (none, hits)
         let r1 ← Smt.norm r1
         let r2 ← Smt.norm r2
         -- Each step overwrites the earlier ones: `s[k] = step(k, start)`.
-        let .s r21 ← scanStep env node kv2 r1 | return (none, hits)
+        let .s r21 ← scanStep fuel env node kv2 r1 | return (none, hits)
         if (← Smt.norm r21) == r2 then return (some (ScanSum.absorb start), hits)
         if r1 == r2 then
           if let some d ← additiveOf r1 x then
             let x' ← fresh
-            let .s r1' ← scanStep env node kv1 x' | return (none, hits)
+            let .s r1' ← scanStep fuel env node kv1 x' | return (none, hits)
             if (← additiveOf r1' x') == some d then
               return (some (ScanSum.additive start d), hits)
         return (none, hits)
@@ -1102,43 +1217,50 @@ mutual
         if depth < SPLIT_DEPTH && parts.size > 1 then
           for (point, p, q) in parts do
             if point then
-              scanPoints av env node p q
+              scanPoints fuel av env node p q
             else
-              summarizeScan av env node p q (depth + 1)
+              summarizeScan fuel av env node p q (depth + 1)
         else
-          enumerateScan av env node a b
-    | none => enumerateScan av env node a b
+          enumerateScan fuel av env node a b
+    | none => enumerateScan fuel av env node a b
+  termination_by structural fuel
 
-  partial def enumerateScan (av : Nat) (env : BEnv) (node : Node) (a b : Int)
+  def enumerateScan (fuel : Nat) (av : Nat) (env : BEnv) (node : Node) (a b : Int)
       : LM Unit := do
+    let fuel + 1 := fuel | exhausted ()
     if b - a > SPLIT_LIMIT then
       Smt.unsupported s!"a scan over [{a}, {b}]"
       return
     let instr := (← getThe Smt.Enc).instruction
     modify fun s => { s with enumerated := s.enumerated.push (instr, b - a + 1) }
-    scanPoints av env node a b
+    scanPoints fuel av env node a b
+  termination_by structural fuel
 
-  partial def advanceScan (av : Nat) (env : BEnv) (node : Node) (k : Int) : LM Unit := do
+  def advanceScan (fuel : Nat) (av : Nat) (env : BEnv) (node : Node) (k : Int)
+      : LM Unit := do
+    let fuel + 1 := fuel | exhausted ()
     unless (← get).scans.contains av do
-      seedScan av env node
+      seedScan fuel av env node
     let top := ((← get).scans.getD av {}).top
     if k <= top then return
     for piece in pieces (← get).explicit (top + 1) k do
       match piece with
-      | .pts a b => scanPoints av env node a b
-      | .gap _ a b => summarizeScan av env node a b 0
+      | .pts a b => scanPoints fuel av env node a b
+      | .gap _ a b => summarizeScan fuel av env node a b 0
+  termination_by structural fuel
 
   /-- Starts scan `av` from the cells of an earlier scan with the same template, below the
   first step where their holes may differ. -/
-  partial def seedScan (av : Nat) (env : BEnv) (node : Node) : LM Unit := do
+  def seedScan (fuel : Nat) (av : Nat) (env : BEnv) (node : Node) : LM Unit := do
+    let fuel + 1 := fuel | exhausted ()
     let mut st : ScanState := {}
     if (← get).reuse then
       if let .node id _ ← avOf av then
         if let some tmpl ← tmplOf id then
-          if let some holes ← lowerHoles env tmpl then
+          if let some holes ← lowerHoles fuel env tmpl then
             let key := (tmpl.id, node.bvs.map fun b => env.getD b (.int 0))
             for (old, oldHoles) in ((← get).scanMemos.getD key #[]).reverse do
-              let some d ← deltaHoles tmpl oldHoles holes DELTA_DEPTH | continue
+              let some d ← deltaHoles fuel tmpl oldHoles holes DELTA_DEPTH | continue
               let ost := (← get).scans.getD old {}
               let top :=
                 match d[0]? with
@@ -1160,35 +1282,41 @@ mutual
                         (pushRecent (s.scanMemos.getD key #[]) (av, holes))
                 }
     modify fun s => { s with scans := s.scans.insert av st }
+  termination_by structural fuel
 
   /-- Cell `k` of scan `av` from the scan it was seeded from, if below the seed. -/
-  partial def seeded (av : Nat) (k : Int) : LM (Option Val) := do
+  def seeded (fuel : Nat) (av : Nat) (k : Int) : LM (Option Val) := do
+    let fuel + 1 := fuel | exhausted none
     let mut cur := av
-    repeat
+    for _ in [0:(← get).scans.size] do
       let some (old, m) := ((← get).scans.getD cur {}).seed | break
       if m <= k then break
       cur := old
       if (← get).cells.contains (cur, k) then break
     if cur == av then return none
-    return some (← cell cur k)
+    return some (← cell fuel cur k)
+  termination_by structural fuel
 
   /-- Cell `i` of scan `av`, for `i` in a gap. -/
-  partial def scanIn (av : Nat) (env : BEnv) (node : Node) (i : Tm) : LM Val := do
+  def scanIn (fuel : Nat) (av : Nat) (env : BEnv) (node : Node) (i : Tm) : LM Val := do
+    let fuel + 1 := fuel | exhausted (.s (.int 0))
     let (some il, some ih) ← Smt.range i
     | do
       Smt.unsupported "a scan read over an unbounded index"
       return ← defaultVal (← avSrt av).elem
-    advanceScan av env node ih
+    advanceScan fuel av env node ih
     if let some (old, m) := ((← get).scans.getD av {}).seed then
       if ih < m then
         if let .node oid oev ← avOf old then
           let onode := (← read).nodes[oid]!
-          return ← scanIn old (bindEnv onode.bvs oev) onode i
+          return ← scanIn fuel old (bindEnv onode.bvs oev) onode i
     let regions := ((← get).scans.getD av {}).regions
     -- Computed cells and parts of summarized regions covering `[il, ih]`.
     let mut segs : Array (Int × Int × Option (Int × ScanSum)) := #[]
     let mut k := il
-    while k <= ih do
+    -- Every step adds a segment, and one more than `SPLIT_LIMIT` is unsupported.
+    for _ in [0:SPLIT_LIMIT.toNat + 1] do
+      if ih < k then break
       match regions.find? fun (a, b, _) => a <= k && k <= b with
       | some (a, b, sum) =>
           segs := segs.push (k, min b ih, some (a, sum))
@@ -1203,8 +1331,8 @@ mutual
     for (a, b, sum) in segs.reverse do
       let v ←
         match sum with
-        | none => cell av a
-        | some (lo, sum) => do regionValue env node lo sum (← Smt.clampT i a b)
+        | none => cell fuel av a
+        | some (lo, sum) => do regionValue fuel env node lo sum (← Smt.clampT i a b)
       acc ←
         match acc with
         | none => pure (some v)
@@ -1214,19 +1342,7 @@ mutual
     match acc with
     | some v => return v
     | none => defaultVal node.srt.elem
-
-  partial def baseCell (id : Nat) (path : Array Int) (k : Int) : LM Val := do
-    if let some g := gapOf (← get).explicit k then
-      return ← gapCell id path g
-    let node := (← read).nodes[id]!
-    let .arrVar lo hi _ := node.op | unreachable!
-    let srt := srtAfter node.srt (path.size + 1)
-    match srt with
-    | .arr .. => return .a (← intern (.base id (path.push k)))
-    | _ =>
-        let t ← if srt == .bool then Smt.declareBool else Smt.declare false lo hi
-        modify fun s => { s with baseCells := s.baseCells.push (id, path, k, t) }
-        return .s t
+  termination_by structural fuel
 
   /--
   Probes a fold over `[a, b]` inside a gap with two fresh indices. When the condition, and the
@@ -1234,13 +1350,14 @@ mutual
   offset of the value from the index. Also returns the literals the first probe was compared
   with.
   -/
-  partial def probeFold (env : BEnv) (node : Node) (needValue : Bool) (a b : Int)
+  def probeFold (fuel : Nat) (env : BEnv) (node : Node) (needValue : Bool) (a b : Int)
       : LM (Option (Tm × Option Val × Option Int) × Array Int) := do
+    let fuel + 1 := fuel | exhausted (none, #[])
     let args := node.args
     let kb := bvarId args[0]!
     let cond (k : Tm) : LM Tm := do
-      Smt.norm (← lowerS (env.insert kb k) args[3]!)
-    let value (k : Tm) : LM Val := lowerV (env.insert kb k) args[4]!
+      Smt.norm (← lowerS fuel (env.insert kb k) args[3]!)
+    let value (k : Tm) : LM Val := lowerV fuel (env.insert kb k) args[4]!
     let result ←
       attempt do
         let kv1 ← Smt.declare false (some a) (some b)
@@ -1265,16 +1382,18 @@ mutual
           return (some (c1, none, some o1), hits)
         return (none, hits)
     return result.getD (none, #[])
+  termination_by structural fuel
 
-  partial def lowerFold (env : BEnv) (id : Nat) (node : Node) (kind : FoldKind)
+  def lowerFold (fuel : Nat) (env : BEnv) (id : Nat) (node : Node) (kind : FoldKind)
       : LM Val := do
+    let fuel + 1 := fuel | exhausted (.s (.int 0))
     let args := node.args
     let kb := bvarId args[0]!
     -- The largest index satisfying a condition is the last one.
     let maxIndex := kind == .max && args[4]! == args[0]!
     let kind := if maxIndex then .last else kind
-    let lo ← Smt.norm (← lowerS env args[1]!)
-    let hi ← Smt.norm (← lowerS env args[2]!)
+    let lo ← Smt.norm (← lowerS fuel env args[1]!)
+    let hi ← Smt.norm (← lowerS fuel env args[2]!)
     let (some first, _) ← Smt.range lo
     | do
       Smt.unsupported "a fold with an unbounded lower bound"
@@ -1290,8 +1409,8 @@ mutual
     let guard (k : Int) : LM Tm := do
       Smt.norm (← Smt.andL [← Smt.le lo (.int k), ← Smt.le (.int k) hi])
     let cond (k : Int) : LM Tm := do
-      Smt.norm (← lowerS (env.insert kb (.int k)) args[3]!)
-    let value (k : Int) : LM Val := lowerV (env.insert kb (.int k)) args[4]!
+      Smt.norm (← lowerS fuel (env.insert kb (.int k)) args[3]!)
+    let value (k : Int) : LM Val := lowerV fuel (env.insert kb (.int k)) args[4]!
     -- A condition contributing nothing.
     let neutral (c : Tm) : Bool := c == .bool (kind == .all)
     let needValue := kind != .any && kind != .all
@@ -1301,11 +1420,11 @@ mutual
     let mut old : Option (FoldMemo × Array (Int × Int)) := none
     if (← get).reuse then
       if let some tmpl ← tmplOf id then
-        if let some holes ← lowerHoles env tmpl then
+        if let some holes ← lowerHoles fuel env tmpl then
           let key := (tmpl.id, node.bvs.map fun b => env.getD b (.int 0))
           plan := some (key, holes)
           for m in ((← get).foldMemos.getD key #[]).reverse do
-            if let some d ← deltaHoles tmpl m.holes holes DELTA_DEPTH then
+            if let some d ← deltaHoles fuel tmpl m.holes holes DELTA_DEPTH then
               old := some (m, d)
               break
     let mut items : Std.TreeMap Int Tm := (old.map (·.1.items)).getD {}
@@ -1319,14 +1438,17 @@ mutual
             | .pts a b => .span a b
             | .gap _ a b => .region a b 0)
     let mut acc : Tm ←
-      if kind == .max || kind == .sum then lowerS env args[5]! else pure (.int 0)
+      if kind == .max || kind == .sum then lowerS fuel env args[5]! else pure (.int 0)
     let mut parts : Array Tm := #[]
     let mut picks : Array (Tm × Val) := #[]
     let mut tail : Option Val := none
     let mut early : Option Val := none
     let instr := (← getThe Smt.Enc).instruction
-    while h : 0 < stack.size do
-      let cand := stack[stack.size - 1]
+    for steps in [0:FOLD_STEPS + 1] do
+      let some cand := stack.back? | break
+      if steps == FOLD_STEPS then
+        Smt.unsupported "a fold of too many steps"
+        return ← defaultVal node.srt
       stack := stack.pop
       -- The guarded condition, and the value when it holds, at a point or over a uniform region.
       let item : Option (Tm × Option (LM Val)) ←
@@ -1406,7 +1528,7 @@ mutual
               stack := stack.push (.span a b)
               pure none
             else
-              let (found, hits) ← probeFold env node needValue a b
+              let (found, hits) ← probeFold fuel env node needValue a b
               match found with
               | some (c, v, off) =>
                   modify fun s => { s with probed := s.probed + 1 }
@@ -1505,14 +1627,24 @@ mutual
         let mut result ←
           match tail with
           | some v => pure v
-          | none => lowerV env args[5]!
+          | none => lowerV fuel env args[5]!
         for (gc, v) in picks.reverse do
           result ← iteVal gc v result
         if maxIndex then
           let .s last := result | return result
-          return .s (← Smt.maxT (← lowerS env args[5]!) last)
+          return .s (← Smt.maxT (← lowerS fuel env args[5]!) last)
         return result
+  termination_by structural fuel
 end
+
+end Fuel
+
+/-- How deeply the lowering of a term may nest; far more than a trace needs. -/
+def LOWER_FUEL : Nat := 100000
+
+/-- Lowers scalar `t` under `env`. -/
+def lowerS (env : BEnv) (t : Tm) : LM Tm :=
+  Fuel.lowerS LOWER_FUEL env t
 
 def lowerCmd (cmd : Cmd) : LM Unit := do
   match cmd with
