@@ -101,9 +101,7 @@ def advance (host : Capabilities Location Message Notification)
   | .joining =>
       match state.chosen with
       | none => failure
-      | some chosen =>
-          host.notify (.restart chosen)
-          return advanceTimeoutLane state timeout
+      | some _ => return advanceTimeoutLane state timeout
   | .opening =>
       if aligned then
         host.notify .completed
@@ -148,6 +146,7 @@ def step (host : Capabilities Location Message Notification) (config : Config)
       | .accepted =>
           match state.phase with
           | .opening | .open => rejected host state "already-opening-or-open"
+          | .joining => rejected host state "already-joining"
           | _ =>
               let received :=
                 {
@@ -155,7 +154,10 @@ def step (host : Capabilities Location Message Notification) (config : Config)
                     phase := .joining
                     chosen := some source
                 }
-              advance host config received false
+              (do
+                let next <- advance host config received false
+                host.notify (.restart source)
+                return next)
               <|> rejected host state "join-without-chosen"
   | .timeout =>
       advance host config state true

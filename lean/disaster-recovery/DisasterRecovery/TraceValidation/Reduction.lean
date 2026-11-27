@@ -151,9 +151,15 @@ private def Item.instructions : Item → Array Instruction
               openKind := recorded.openKind
             }
           -- Nodes do not log notifications, which follow from what advance() wrote.
+          -- Only IAmOpen writes Joining to SMState, so only it triggers the restart
+          -- notification; other handlers in Joining still set `trace.restart` in
+          -- advance() (checked in `Records.parseEvent`) without another restart.
           let notifications : List Notification :=
             (recorded.openKind.map .opening).toList
-            ++ (if recorded.restart then (recorded.chosen.map .restart).toList else [])
+            ++ (if event.isIAmOpen && recorded.restart then
+                  (recorded.chosen.map .restart).toList
+                else
+                  [])
             ++ (if recorded.pre == .opening && recorded.post == .open then
                   [.completed]
                 else
@@ -161,6 +167,7 @@ private def Item.instructions : Item → Array Instruction
           #[
             .state event.node pre [event.origin "commit-order-pre"],
             .action action [event.origin "commit-order-run"],
+            .outputs event.node [] [] [event.origin "commit-order-run-outputs"],
             .action (.local event.node (.commit 0)) [event.origin "commit-order"],
             .outputs event.node [] notifications [event.origin "commit-order-outputs"],
             .state event.node post [event.origin "commit-order-post"]

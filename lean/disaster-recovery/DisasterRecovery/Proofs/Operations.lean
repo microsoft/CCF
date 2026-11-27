@@ -29,7 +29,8 @@ structure LocalRefinement (config : Model.Config) (node : Location) (tx : TxID)
   serialized
     : (project after = project before
         ∧ out.outgoing = []
-        ∧ ∀ k, .opening k ∉ out.notifications)
+        ∧ (∀ k, .opening k ∉ out.notifications)
+        ∧ (∀ c, .restart c ∉ out.notifications))
       ∨ ∃ e,
           (e = .retry ∨ ∃ a ∈ before.pending, a.event = e)
           ∧ (step (Capabilities.record node) config.protocol tx (project before) e).run {}
@@ -50,15 +51,13 @@ private theorem start_cases (c : Model.Config) (node : Location) (tx : TxID)
       simp only [Model.Local.start,h] at run
       change some (base,({notifications := [.rejected reason]} : Outputs Location Message Notification)) = _ at run
       obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj run)
-      exact ⟨r,basePending,Or.inl ⟨same,rfl,by simp⟩⟩
+      exact ⟨r,basePending,Or.inl ⟨same,rfl,by simp,by simp⟩⟩
   | ok u =>
       cases u
       simp only [Model.Local.start,h] at run
-      change ((Model.Local.release _ _).run {}).bind _ = _ at run
-      rw [Evaluation.release_record] at run
       obtain ⟨states,effects⟩ := Prod.mk.inj (Option.some.inj run)
       subst after out
-      refine ⟨r,?_,Or.inl ⟨same,Evaluation.unguarded_frame node _⟩⟩
+      refine ⟨r,?_,Or.inl ⟨same,rfl,by simp,by simp⟩⟩
       intro a mem
       rcases List.mem_append.mp mem with old | new
       · exact basePending _ old
@@ -101,10 +100,13 @@ theorem operation_refines (c : Model.Config) (node : Location) (tx : TxID)
             obtain ⟨states,effects⟩ := Prod.mk.inj (Option.some.inj run)
             subst after out
             obtain ⟨snap,ran⟩ := wf.2 a mem
-            have frame := Evaluation.restart_frame node a.outputs (fun x h =>
-              Transactions.readOnly_only_restart c.protocol a.event snap (by simpa [ran] using empty)
-                x (by rwa [ran]))
-            exact ⟨r,restPending,Or.inl ⟨rfl,frame⟩⟩
+            have silent : a.outputs = [] := by
+              have h := Transactions.readOnly_silent c.protocol a.event snap
+                (by simpa [ran] using List.isEmpty_iff.mp empty)
+              simpa [ran] using h
+            rw [silent]
+            exact ⟨r,restPending,Or.inl ⟨rfl,rfl,by simp [Evaluation.recordOutputs],
+              by simp [Evaluation.recordOutputs]⟩⟩
           · simp only [empty] at run
             by_cases valid : validates before.store a.normal.deps = true
             · simp only [valid] at run

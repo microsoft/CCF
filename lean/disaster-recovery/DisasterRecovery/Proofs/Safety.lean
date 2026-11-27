@@ -132,12 +132,7 @@ private def advance (config : Config) (state : NodeState) (timeout : Bool)
   | .joining =>
       match state.chosen with
       | none => none
-      | some chosen =>
-          some
-            {
-              state := advanceTimeoutLane state timeout
-              effects := [.restart chosen]
-            }
+      | some _ => some { state := advanceTimeoutLane state timeout }
   | .opening =>
       if aligned then
         some
@@ -174,14 +169,15 @@ private abbrev transitionSystem (config : Config) (location : Location)
         advance config received false
     | .receiveIAmOpen source validation => do
         guard (validation = .accepted)
-        guard (state.phase ≠ .opening ∧ state.phase ≠ .open)
+        guard (state.phase ≠ .opening ∧ state.phase ≠ .open ∧ state.phase ≠ .joining)
         let received :=
           {
             state with
               phase := .joining
               chosen := some source
           }
-        advance config received false
+        let out <- advance config received false
+        pure { out with effects := out.effects ++ [.restart source] }
     | .timeout =>
         advance config state true
     | .retry =>
@@ -212,6 +208,7 @@ private def rejectionReason (state : NodeState) : Event -> String
   | .receiveIAmOpen _ .accepted =>
       match state.phase with
       | .opening | .open => "already-opening-or-open"
+      | .joining => "already-joining"
       | _ => "join-without-chosen"
   | .timeout => "empty-gossip-timeout-aborts"
   | .retry => "retry-disabled"
@@ -622,6 +619,16 @@ private structure Received (state : NodeState) (event : Event) (received : NodeS
           acceptedVoteSource event = some source
           /\ received.votes = insertVote source state.votes
 
+/-- Either a direct `advance` or the `IAmOpen` join transition that appends `.restart`. -/
+private def AdvanceStep (config : Execution.Local.Config) (input : NodeState)
+    (timeout : Bool) (out : StepOutput)
+    : Prop :=
+  advance config input timeout = some out
+  ∨ (timeout = false
+      ∧ input.phase = .joining
+      ∧ out.state = input
+      ∧ ∃ chosen, out.effects = [.restart chosen])
+
 /-- A local step either keeps the state without opening, or advances a related state. -/
 private def StepSpec (config : Execution.Local.Config) (state : NodeState) (event : Event)
     (out : StepOutput)
@@ -630,7 +637,7 @@ private def StepSpec (config : Execution.Local.Config) (state : NodeState) (even
     /\ (forall kind, .opening kind ∉ out.effects)
     /\ forall chosen, .restart chosen ∉ out.effects)
   \/ exists received timeout,
-      Received state event received /\ advance config received timeout = some out
+      Received state event received /\ AdvanceStep config received timeout out
 
 end DisasterRecovery.Proofs.Quorum
 
@@ -1073,8 +1080,8 @@ private theorem step_preserves_location
       simp only [Execution.Local.transitionSystem, guard] at stepped
       split at stepped
       · split at stepped
-        · exact advance_location (config := config) (timeout := false)
-            (state := { state with phase := .joining, chosen := some source }) stepped
+        · simp [advance, advanceTimeoutLane] at stepped
+          cases stepped; rfl
         · cases stepped
       · cases stepped
   | timeout => exact advance_location stepped
@@ -1587,30 +1594,50 @@ private theorem AdvanceSpec.lane {config : Execution.Local.Config} {input : Node
 /-- Characterizes every successful phase advance once, so callers avoid re-unfolding it. -/
 private theorem advance_spec {config : Execution.Local.Config} {input : NodeState}
     {timeout : Bool} {out : StepOutput}
-    (advanced : advance config input timeout = some out)
+    (advanced : AdvanceStep config input timeout out)
     : AdvanceSpec config input out := by
-  cases phase : input.phase <;> simp only [advance, phase] at advanced
-  · split at advanced
+  rcases advanced with advanced | ⟨_, phase, stateEq, chosen, effectsEq⟩
+  · cases phase : input.phase <;> simp only [advance, phase] at advanced
+    · split at advanced
+      · split at advanced
+        · cases advanced
+        · cases advanced
+          rename_i chosen txid found
+          exact {
+            votes := by simp
+            gossips := by simp
+            terminal := by simp [TerminalPreserved, phase]
+            restart := by simp
+            nonGossiping := fun pastGossip => absurd phase pastGossip
+            voting := fun _ => Or.inr ⟨phase, by simp [NodeVotingSelection, found]⟩
+            opening := by simp }
+      · cases advanced
+        exact AdvanceSpec.lane rfl rfl
+    · split at advanced
+      · split at advanced
+        · cases advanced
+          exact AdvanceSpec.lane (timeout := false) rfl rfl
+        · cases advanced
+          rename_i sufficient _
+          exact {
+            votes := by simp
+            gossips := by simp
+            terminal := by simp [TerminalPreserved, phase]
+            restart := by simp
+            nonGossiping := by simp
+            voting := by simp
+            opening := by
+              simp only [List.mem_singleton, Effect.opening.injEq]
+              rintro kind rfl
+              refine ⟨by simp, by simp, ?_⟩
+              intro quorum
+              split at quorum
+              · cases quorum
+              · grind }
+      · cases advanced
+        exact AdvanceSpec.lane rfl rfl
     · split at advanced
       · cases advanced
-      · cases advanced
-        rename_i chosen txid found
-        exact {
-          votes := by simp
-          gossips := by simp
-          terminal := by simp [TerminalPreserved, phase]
-          restart := by simp
-          nonGossiping := fun pastGossip => absurd phase pastGossip
-          voting := fun _ => Or.inr ⟨phase, by simp [NodeVotingSelection, found]⟩
-          opening := by simp }
-    · cases advanced
-      exact AdvanceSpec.lane rfl rfl
-  · split at advanced
-    · split at advanced
-      · cases advanced
-        exact AdvanceSpec.lane (timeout := false) rfl rfl
-      · cases advanced
-        rename_i sufficient _
         exact {
           votes := by simp
           gossips := by simp
@@ -1618,41 +1645,23 @@ private theorem advance_spec {config : Execution.Local.Config} {input : NodeStat
           restart := by simp
           nonGossiping := by simp
           voting := by simp
-          opening := by
-            simp only [List.mem_singleton, Effect.opening.injEq]
-            rintro kind rfl
-            refine ⟨by simp, by simp, ?_⟩
-            intro quorum
-            split at quorum
-            · cases quorum
-            · grind }
+          opening := by simp }
+      · cases advanced
+        exact AdvanceSpec.lane rfl rfl
+    · split at advanced
+      · cases advanced
+      · cases advanced
+        exact AdvanceSpec.lane rfl rfl
     · cases advanced
       exact AdvanceSpec.lane rfl rfl
-  · split at advanced
-    · cases advanced
-      exact {
-        votes := by simp
-        gossips := by simp
-        terminal := by simp [TerminalPreserved, phase]
-        restart := by simp
-        nonGossiping := by simp
-        voting := by simp
-        opening := by simp }
-    · cases advanced
-      exact AdvanceSpec.lane rfl rfl
-  · split at advanced
-    · cases advanced
-    · cases advanced
-      exact {
-        votes := by simp
-        gossips := by simp
-        terminal := by simp [TerminalPreserved, phase]
-        restart := by simp [phase]
-        nonGossiping := by simp [phase]
-        voting := by simp [phase]
-        opening := by simp }
-  · cases advanced
-    exact AdvanceSpec.lane rfl rfl
+  · exact {
+      votes := by simp [stateEq]
+      gossips := by simp [stateEq]
+      terminal := by rw [stateEq]; exact terminal_refl _
+      restart := by simp [stateEq, phase]
+      nonGossiping := by simp [stateEq, phase]
+      voting := by simp [stateEq, phase]
+      opening := by simp [effectsEq] }
 
 /-- Characterizes every local step once; the per-field step lemmas below follow from it. -/
 private theorem step_spec (config : Execution.Local.Config) (state : NodeState)
@@ -1665,7 +1674,7 @@ private theorem step_spec (config : Execution.Local.Config) (state : NodeState)
           ((advance config received timeout).getD (rejected state reason)) := by
     cases advanced : advance config received timeout with
     | none => exact Or.inl ⟨rfl, by simp [rejected]⟩
-    | some out => exact Or.inr ⟨received, timeout, related, advanced⟩
+    | some out => exact Or.inr ⟨received, timeout, related, Or.inl advanced⟩
   have rejected_spec {config : Execution.Local.Config} {state : NodeState}
       {event : Event} (reason : String)
       : StepSpec config state event (rejected state reason) :=
@@ -1693,11 +1702,14 @@ private theorem step_spec (config : Execution.Local.Config) (state : NodeState)
       · exact rejected_spec _
   | receiveIAmOpen source validation =>
       cases validation
-      · by_cases active : state.phase ≠ .opening /\ state.phase ≠ .open
-        · obtain ⟨notOpening, notOpen⟩ := active
+      · by_cases active : state.phase ≠ .opening /\ state.phase ≠ .open /\ state.phase ≠ .joining
+        · obtain ⟨notOpening, notOpen, notJoining⟩ := active
           simp only [step, Execution.Local.transitionSystem, guard, ne_eq, notOpening, notOpen,
-            not_false_eq_true, and_self, ↓reduceIte, pure_bind]
-          refine advance_getD_spec _ ⟨⟨fun _ => rfl, ?_⟩, ?_, ?_, Or.inl rfl⟩
+            notJoining, not_false_eq_true, and_self, ↓reduceIte, pure_bind, advance,
+            advanceTimeoutLane]
+          refine Or.inr ⟨{ state with phase := .joining, chosen := some source }, false, ?_,
+            Or.inr ⟨rfl, rfl, rfl, source, rfl⟩⟩
+          refine ⟨⟨fun _ => rfl, ?_⟩, ?_, ?_, Or.inl rfl⟩
           · exact fun h => False.elim (h.elim notOpening notOpen)
           all_goals intro joining; cases joining
         · simp only [step, Execution.Local.transitionSystem, guard, active, ↓reduceIte]
@@ -3140,11 +3152,8 @@ private theorem receive_run (config : Config) (source : Location) (recovered : T
   | receiveIAmOpen sender validation =>
       cases validation
       · cases phase
-        case opening | «open» => rfl
-        all_goals
-          simp only [step, effect_alternative, advance_run _ source recovered]
-          rw [orElse_rejected]
-          rfl
+        case opening | «open» | joining => rfl
+        all_goals rfl
       · rfl
 
 private theorem timeout_run (config : Config) (source : Location) (recovered : TxID)
@@ -3310,13 +3319,8 @@ private theorem transition_messages_empty (config : Config) (state : NodeState)
   | receiveIAmOpen sender validation =>
       cases validation
       · cases phase
-        case opening | «open» => rfl
-        all_goals
-          refine advance_messages config
-            { location, phase := .joining, timeoutState, gossips, votes, chosen := some sender,
-              openKind }
-            false source recovered _ ?_
-          rfl
+        case opening | «open» | joining => rfl
+        all_goals rfl
       · rfl
 
 private theorem retry_messages_erases (config : Model.Config) (source : Location)
@@ -3814,7 +3818,7 @@ private theorem step_lifts {config : Model.Config} {before after : Model.State}
       rcases classified.pending a h with ⟨old,mem,eq⟩ | eq
       · exact eq ▸ linked.pending _ _ present old mem
       · exact origin _ eq
-    rcases classified.serialized with ⟨same,noSend,_⟩ | ⟨e,source,run⟩
+    rcases classified.serialized with ⟨same,noSend,_,_⟩ | ⟨e,source,run⟩
     · refine ⟨ghost,Or.inl rfl,linked_update linked node next base out.outgoing baseOK ?_ (by simp [noSend]) provenance classified.represented⟩
       rw [show strip next = strip st from same]
       exact (replace_found _ node (strip st) nodup lookup).symm
@@ -4084,9 +4088,8 @@ private theorem step_genuine (config : Config) (state : NodeState) (event : Even
       simp only [Execution.Local.transitionSystem, guard] at stepped
       split at stepped
       · split at stepped
-        · rw [(advance_frame (config := config.protocol) (timeout := false)
-            (state := { state with phase := .joining, chosen := some source }) stepped).1]
-          exact prior
+        · simp [advance, advanceTimeoutLane] at stepped
+          cases stepped; exact prior
         · cases stepped
       · cases stepped
   | timeout =>
@@ -4177,7 +4180,7 @@ private theorem step_evolves (config : Execution.Local.Config) (state : NodeStat
           -> received.chosen.isSome = true /\ received.gossips = state.gossips)
       : Evolves state output.state := by
     obtain ⟨sameGossips, sameVotes, keepsChoice⟩ := advance_frame advanced
-    refine ⟨sameGossips ▸ gossips, sameVotes ▸ votes, ?_, terminal_trans terminal (advance_spec advanced).terminal⟩
+    refine ⟨sameGossips ▸ gossips, sameVotes ▸ votes, ?_, terminal_trans terminal (advance_spec (Or.inl advanced)).terminal⟩
     intro chosen
     obtain ⟨chosen', same⟩ := frozen chosen
     exact ⟨keepsChoice chosen', sameGossips.trans same⟩
@@ -4215,9 +4218,10 @@ private theorem step_evolves (config : Execution.Local.Config) (state : NodeStat
       simp only [Execution.Local.transitionSystem, guard] at stepped
       split at stepped
       · split at stepped
-        · exact evolves_of_advance (config := config) (timeout := false)
-            (received := { state with phase := .joining, chosen := some source })
-            stepped ⟨fun _ => rfl, fun h => False.elim (h.elim (by grind) (by grind))⟩ (fun _ h => h) (fun _ h => h) fun _ => ⟨rfl, rfl⟩
+        · simp [advance, advanceTimeoutLane] at stepped
+          cases stepped
+          exact ⟨fun _ h => h, fun _ h => h, fun _ => ⟨rfl, rfl⟩,
+            ⟨fun _ => rfl, fun h => False.elim (h.elim (by grind) (by grind))⟩⟩
         · cases stepped
       · cases stepped
   | timeout =>
@@ -4484,9 +4488,8 @@ private theorem step_preserves_opening_threshold (config : Config) (state : Node
       simp only [Execution.Local.transitionSystem, guard] at stepped
       split at stepped
       · split at stepped
-        · exact advance_threshold (timeout := false)
-            (state := { state with phase := .joining, chosen := some source })
-            stepped threshold
+        · simp [advance, advanceTimeoutLane] at stepped
+          cases stepped; exact threshold
         · cases stepped
       · cases stepped
   | timeout => exact advance_threshold stepped threshold
@@ -4834,7 +4837,7 @@ private theorem notification_opening_state {config : Model.Config}
   obtain ⟨g,_,link⟩ := Lifting.model_reachable_lifts reachable
   have refines := Atomic.operation_refines config node tx st next _ out (link.represented _ _ (lookup found))
     (Transactions.reachable_wellFormed config before reachable _ (lookup found)) run
-  rcases refines.serialized with ⟨_,_,noOpening⟩ | ⟨e,_,atomic⟩
+  rcases refines.serialized with ⟨_,_,noOpening,_⟩ | ⟨e,_,atomic⟩
   · exact False.elim (noOpening kind notified)
   · have erased := Lifting.step_erases config.protocol tx (Atomic.project st) (source := node) e
         {state := Atomic.project next,effects := out.notifications} (by simp [atomic,Lifting.capture])
@@ -4848,6 +4851,44 @@ private theorem notification_opening_state {config : Model.Config}
     have state := Quorum.opening_effect_state _ _ _ _ member
     rw [eq] at state
     exact ⟨after,next,atAfter,lookup foundAfter,state⟩
+
+private theorem notification_restart_state {config : Model.Config}
+    {behaviour : Properties.Behaviour config} {index : Nat} {node chosen : Location}
+    (notification
+      : Properties.Behaviour.NotificationAt config behaviour index node (.restart chosen))
+    : ∃ after current,
+        behaviour.stateAt (index + 1) = some after
+        ∧ (node, current) ∈ after.nodes
+        ∧ current.phase = .joining := by
+  obtain ⟨before, after, action, st, next, out, atBefore, atAfter, _, _, found, foundAfter, run, notified⟩ := notification
+  have lookup {state : Model.State} {n : Location} {s : Model.Local.NodeState}
+      (h : CCF.MultiNodeTransitionSystem.nodeState state n = some s) : (n, s) ∈ state.nodes := by
+    obtain ⟨entry, found, value⟩ := Option.map_eq_some_iff.mp h
+    have eq : entry = (n, s) := Prod.ext (beq_iff_eq.mp (List.find?_some found :)) value
+    exact eq ▸ List.mem_of_find?_eq_some found
+  obtain ⟨tx, _, run⟩ := DisasterRecovery.Proofs.Local.validStep_run
+    (s := ⟨node, st, Properties.Behaviour.operation action, next, out⟩) run
+  have reachable := behaviour.reachable (CCF.Execution.Behaviour.stateAt_mem atBefore)
+  obtain ⟨g, _, link⟩ := Lifting.model_reachable_lifts reachable
+  have refines := Atomic.operation_refines config node tx st next _ out (link.represented _ _ (lookup found))
+    (Transactions.reachable_wellFormed config before reachable _ (lookup found)) run
+  rcases refines.serialized with ⟨_, _, _, noRestart⟩ | ⟨e, _, atomic⟩
+  · exact False.elim (noRestart chosen notified)
+  · have erased := Lifting.step_erases config.protocol tx (Atomic.project st) (source := node) e
+        { state := Atomic.project next, effects := out.notifications }
+        (by simp [atomic, Lifting.capture])
+    have eq := congrArg Lifting.Result.state erased
+    have diag := congrArg Lifting.Result.effects erased
+    change (step config.protocol (Atomic.project st) e).state = Atomic.project next at eq
+    change (step config.protocol (Atomic.project st) e).effects.filterMap Effect.diagnostic = out.notifications at diag
+    rw [← diag] at notified
+    obtain ⟨eff, member, h⟩ := List.mem_filterMap.mp notified
+    cases eff <;> cases h
+    rcases Quorum.step_spec config.protocol (Atomic.project st) e with ⟨_, _, noRestart⟩ | ⟨_, _, _, advanced⟩
+    · exact False.elim (noRestart _ member)
+    · have state := (Quorum.advance_spec advanced).restart _ member
+      rw [eq] at state
+      exact ⟨after, next, atAfter, lookup foundAfter, state⟩
 
 private theorem current_quorum_unique_of_thresholds {config : Model.Config}
     {state : State} (reachable : Reachable config state)
@@ -4931,5 +4972,31 @@ theorem quorum_opener_unique
   exact Observed.current_quorum_unique_of_thresholds linked.reachable
     (firstOpener, firstState) (secondOpener, secondState)
     firstMember secondMember firstThreshold secondThreshold
+
+/-- No node in a model execution both requests restart and announces opening. -/
+theorem restart_excludes_opening (config : Model.Config)
+    (behaviour : Properties.Behaviour config) (restartStep openingStep : Nat)
+    (node chosen : Model.Local.Location) (kind : Model.Local.OpenKind)
+    (restart
+      : Properties.Behaviour.NotificationAt config behaviour restartStep node
+          (.restart chosen))
+    : ¬ Properties.Behaviour.NotificationAt config behaviour openingStep node
+          (.opening kind) := by
+  intro opening
+  obtain ⟨_, _, atR, memR, joined⟩ := Observed.notification_restart_state restart
+  obtain ⟨_, _, atO, memO, opened, _⟩ := Observed.notification_opening_state opening
+  obtain ⟨ghost, linked⟩ := History.history_correspondence behaviour
+    (Behaviour.max_isSome (Option.isSome_iff_exists.mpr ⟨_, atR⟩)
+      (Option.isSome_iff_exists.mpr ⟨_, atO⟩))
+  obtain ⟨r, rMem, rEvolves⟩ :=
+    Gossip.behaviour_node_final linked (Nat.le_max_left _ _) atR memR
+  obtain ⟨o, oMem, oEvolves⟩ :=
+    Gossip.behaviour_node_final linked (Nat.le_max_right _ _) atO memO
+  have same : r = o := congrArg Prod.snd
+    (Quorum.eq_of_key_eq (Invariants.reachable_well_formed linked.reachable).nodeKeysNodup
+      rMem oMem rfl)
+  have joining := rEvolves.terminal.1 joined
+  have openingPhase := oEvolves.terminal.2 (Or.inl opened)
+  grind
 
 end DisasterRecovery.Proofs.Model
