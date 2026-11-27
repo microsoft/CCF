@@ -5,7 +5,7 @@ module
 
 public import Consensus.Replay.Interpreter
 public import CCF.Execution
-public import MidTrace.Model
+public import MidTrace.Properties.InitInvariant
 
 @[expose] public section
 
@@ -84,5 +84,13 @@ inductive ValidInstructions (header : Header)
     (tail : ValidInstructions header middle instructions rest after)
     : ValidInstructions header before (instruction :: instructions) (actions ++ rest)
         after
+
+/-- Single certification gate for a candidate cut state and trace suffix. -/
+def certify (header : Header) (checkInvariant : Bool) (s0 : Model.State)
+    (groups : Array Replay.Group)
+    : Except String ReplayState := do
+  if checkInvariant then
+    InitInvariant.check header.bootstrap s0
+  Replay.replayFrom header { state := s0 } groups
 
 end Consensus.MidTrace.Properties

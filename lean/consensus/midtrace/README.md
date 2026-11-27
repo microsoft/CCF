@@ -1,9 +1,8 @@
 # Mid-trace validation
 
 `consensus-midtrace` checks a suffix of a native consensus trace whose start is missing, by asking an SMT solver (a tool that searches for values satisfying a set of logical constraints) for _some_ starting state that satisfies consensus invariants and from which the [consensus model](../README.md) concretely replays the suffix.
-Any starting state it finds is confirmed by ordinary concrete replay, independently of the solver.
-Trace reduction is a separate step: `consensus-reduction --trace` writes a trace's groups as NDJSON, one self-contained line per group that names nodes rather than numbering them, and `consensus-midtrace check` checks whatever groups it reads.
-The standard path pipes the whole trace from one to the other, and a Unix slice such as `tail -n 100` in between selects a mid-trace suffix.
+Any starting state it finds is confirmed by ordinary concrete replay through the single checked `certify` gate, independently of the solver.
+It reduces MessagePack traces in-process with `Consensus.Replay`, and selects a mid-trace suffix with `--cut N`, `--tail K`, `--head K`, or `--from-cut` (for captures with no bootstrap).
 
 Just running the tool? Jump to [Running and troubleshooting](#running-and-troubleshooting).
 
@@ -43,24 +42,24 @@ Reachability of `s0` from bootstrap is an explicit non-goal: reconstructing a mi
 | `invalidBounded` | `1`       | No `s0` exists within the declared bounds, gap policy and schedule. This is not a proof that the suffix is invalid in general.                                                                                                                                                                      |
 | `unknown`        | `3`       | No verdict: a solver failure, an unsupported construct, a witness rejected by concrete certification (`ENGINE-BUG`), or a relaxed retry that itself returned `unknown`.                                                                                                                             |
 
-Exit code `2` reports a command-line usage error or input that cannot be checked: an unreadable or empty trace or group input, a blank node name, or a line that is not a valid group.
+Exit code `2` reports a command-line usage error or input that cannot be checked: an unreadable or empty trace, a cut past the end of the trace, an empty slice, or a blank node name.
 
 ### Search bounds versus equivalence-preserving reductions
 
 _Search bounds and assumptions_ restrict what `invalidBounded` rules out.
-`Q`, `L`, `slack`, `gapPolicy` and `invariant` are reported under `assumptions` in `--json`; the schedule is the order of the input groups, fixed by whether `consensus-reduction` was given `--from-cut`.
+`Q`, `L`, `slack`, `gapPolicy` and `invariant` are reported under `assumptions` in `--json`; the schedule is the order of the input groups, fixed by whether `--from-cut` was given.
 
 - `Q` (default `4`, retried once at `4x` = `16`): the maximum number of pre-cut packets on each channel that the suffix receives on.
 - `L = maxNat + slack` (default `slack = 4`): the maximum log index and log length, where `maxNat` is the largest index or count mentioned in the suffix.
   Terms are **unbounded**.
 - Gap policy (default `literal`): outside explicit windows of `+/- slack` around mentioned indices, the log's signature flags, request IDs, configurations and retirement confirmations are fixed to `false` or `0`.
   Each gap shares one unknown term, so sorted terms still hold after a gap even when the log is past term 2.
-- Schedule (`consensus-reduction --from-cut`): one timestamp-ordered group schedule is validated, not every cross-node interleaving.
+- Schedule (`--from-cut`): one timestamp-ordered group schedule is validated, not every cross-node interleaving.
   Clocks of different processes may disagree, so the merge is causal: a receive waits while its sender still has a matching unscheduled send, unless an earlier scheduled send already supplies the packet.
   This still checks one schedule, not all interleavings.
 - Invariant mode (`--invariant on|off`, default `on`).
-- Declared nodes (`declaredNodes` in `--json`): by default only the nodes named in the input groups are included in `s0`.
-  If a slice depends on a silent node it never names (for example a single `init_as_backup` group needing a peer's committed snapshot), pass `--node NAME` to include it without constraining genesis membership.
+- Declared nodes (`declaredNodes` in `--json`): by default only the nodes named in the capture are included in `s0`.
+  If a capture depends on a silent node it never names (for example a single `init_as_backup` group needing a peer's committed snapshot), pass `--node NAME` to include it without constraining genesis membership.
 - Solver time limit (`--timeout N`, default none), reported as `timeout`.
 
 _Equivalence-preserving reductions_ preserve satisfiability and never drop a valid starting state within the bounds: arithmetic simplification, interval narrowing from hard assertions, skipping equivalent reorderings of interchangeable pre-cut packet slots, reuse of repeated computations, and comparing committed logs through one shared canonical log.
@@ -69,12 +68,12 @@ _Equivalence-preserving reductions_ preserve satisfiability and never drop a val
 
 Without both `InitInvariant` and the per-channel `Q` bound on pre-cut messages, the solver could explain every delivered message in the suffix as having been sent "before the trace" (sitting in the initial network `s0.network`), severing the link between post-cut sends and receives.
 Even with `Q` bounded, an unconstrained pre-cut network can still fabricate impossible packets, for example a packet carrying a term higher than its sender's term at the cut.
-The [concrete checker](MidTrace/Model/InitInvariant.lean) and its [symbolic counterpart](MidTrace/InitInvariant.lean) check the single-state and cut-network consequences of the consensus invariants, omitting clauses that only make sense over a history.
+The [concrete checker](MidTrace/Properties/InitInvariant.lean) and its [symbolic counterpart](MidTrace/InitInvariant.lean) check the single-state and cut-network consequences of the consensus invariants, omitting clauses that only make sense over a history.
 
-Certification is dual: every `validCertified` witness is independently checked by the concrete `InitInvariant.check` (when `--invariant on`) and by `Replay.replayFrom`.
+Certification goes through one checked gate, [`Properties.certify`](MidTrace/Properties/Certificate.lean): every `validCertified` witness is independently checked by `InitInvariant.check` (when `--invariant on`) and by `Replay.replayFrom`.
 An encoder bug therefore cannot produce a false `validCertified`; a bad witness is caught and reported as `unknown` with an `ENGINE-BUG` detail instead.
 An encoder bug or a too-tight bound can still produce a false `invalidBounded`.
-See [`MidTrace/Properties.lean`](MidTrace/Properties.lean) for the checked certification theorems and their witnesses.
+See [`MidTrace/Properties.lean`](MidTrace/Properties.lean) for the checked certification theorems (`certify_sound`, `replayFrom_sound`, `reachable_implies_initInvariant`) and their witnesses.
 [`GenModel.lean`](MidTrace/GenModel.lean) mirrors [`Consensus/Model/`](../Consensus/Model/) symbolically, so it must be kept in sync whenever `Model/` changes; [`MidTrace/Tests/Model.lean`](MidTrace/Tests/Model.lean) compares the two on concrete cases of each transition kind whenever `MidTrace` is built, including in CI.
 
 The invariant measurably adds detection power.
@@ -108,8 +107,8 @@ Groups carry no bootstrap membership, so `rooted_logs` leaves the genesis member
 
 ## Making it practical (performance)
 
-`consensus-reduction` reduces MessagePack events into groups with `Consensus.Replay`; `consensus-midtrace` builds symbolic constraints over `s0` lazily, and simplifies them in command order as it translates them for the solver.
-It then solves them with `yices-smt2` (or `z3`) and certifies every witness by concrete replay.
+`consensus-midtrace` reduces MessagePack events into groups in-process with `Consensus.Replay`, builds symbolic constraints over `s0` lazily, and simplifies them in command order as it translates them for the solver.
+It then solves them with `yices-smt2` (or `z3`) and certifies every witness through `Properties.certify`.
 
 | Bottleneck on real traces                                                               | Remedy                                                                                                                                                 | Preserves answer?                       | Measured impact                                                                            |
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -186,40 +185,40 @@ Run from `lean/consensus` with Lean and Lake installed and an incremental SMT-LI
 1. Check a full trace, reduced in strict schedule order from its bootstrap; the checker still starts from an unknown state satisfying `InitInvariant`:
 
    ```sh
-   lake exe consensus-reduction --trace path/to/trace.msgpack | lake exe consensus-midtrace check --json
+   lake exe consensus-midtrace check --json path/to/trace.msgpack
    ```
 
-2. Check only the last groups of a trace: every line names its own nodes, so any slice of the NDJSON, such as `tail -n 100`, `tail -n +11` or `head -n 50`, is a valid input:
+2. Check only a slice of a trace (`--cut N` drops the first `N` groups, `--tail K` keeps the last `K`, `--head K` keeps the first `K`):
 
    ```sh
-   lake exe consensus-reduction --trace path/to/trace.msgpack | tail -n 100 | lake exe consensus-midtrace check --json
+   lake exe consensus-midtrace check --tail 100 --json path/to/trace.msgpack
+   lake exe consensus-midtrace check --cut 10 --json path/to/trace.msgpack
    ```
 
 3. Check a production mid-run capture with no bootstrap; one timestamp-ordered schedule is validated:
 
    ```sh
-   lake exe consensus-reduction --trace path/to/capture.msgpack --from-cut | lake exe consensus-midtrace check --json
+   lake exe consensus-midtrace check --from-cut --json path/to/capture.msgpack
    ```
 
-   A capture cut at arbitrary events may start or end inside a group, which `consensus-reduction` rejects with exit `2`.
-   Add `--lenient` after `--from-cut` to drop each node's leading events before its first group head, and its events from the first one that no group consumes, such as a truncated last group; the dropped events are reported on standard error.
+   A capture cut at arbitrary events may start or end inside a group, which `consensus-midtrace` rejects with exit `2`.
+   Add `--lenient` with `--from-cut` to drop each node's leading events before its first group head, and its events from the first one that no group consumes, such as a truncated last group; the dropped events are reported on standard error.
 
-4. Save the groups and a certified witness, and verify the witness independently; `--dump-witness` writes a file only for `validCertified`, and otherwise removes any earlier file at that path:
+4. Save a certified witness and verify it independently; `--dump-witness` writes a file only for `validCertified`, and otherwise removes any earlier file at that path:
 
    ```sh
-   lake exe consensus-reduction --trace path/to/trace.msgpack | tail -n 100 > groups.ndjson
-   lake exe consensus-midtrace check --dump-witness state.json groups.ndjson
-   lake exe consensus-midtrace replay-from state.json groups.ndjson
+   lake exe consensus-midtrace check --tail 100 --dump-witness state.json path/to/trace.msgpack
+   lake exe consensus-midtrace replay-from --tail 100 state.json path/to/trace.msgpack
    ```
 
-   Pass `replay-from` the same `--invariant off` and `--bootstrap` options as the `check` that wrote the witness.
-   `consensus-reduction true-state path/to/trace.msgpack N` prints the actual state after the first `N` groups of the strict schedule, which `replay-from` accepts for the groups after them.
+   Pass `replay-from` the same slice (`--from-cut`, `--lenient`, `--cut`, `--tail`, `--head`), `--invariant off` and `--bootstrap` options as the `check` that wrote the witness.
+   `consensus-midtrace true-state path/to/trace.msgpack N` prints the actual state after the first `N` groups of the strict schedule, which `replay-from --cut N` accepts for the groups after them.
 
 5. Run the bundled self-test suite (requires Python `msgpack`), replacing `SOLVER` with `yices-smt2` or `z3`:
 
    ```sh
-   lake build consensus-reduction consensus-midtrace
-   ./scripts/check-midtrace.py .lake/build/bin/consensus-reduction .lake/build/bin/consensus-midtrace SOLVER /tmp/midtrace-out
+   lake build consensus-midtrace
+   ./scripts/check-midtrace.py .lake/build/bin/consensus-midtrace SOLVER /tmp/midtrace-out
    ```
 
 Troubleshooting by verdict:
@@ -234,22 +233,26 @@ Troubleshooting by verdict:
 <summary>Full CLI options and helper subcommands</summary>
 
 ```sh
-lake exe consensus-reduction --trace TRACE.msgpack [--from-cut [--lenient]]
-lake exe consensus-reduction true-state TRACE.msgpack N
-lake exe consensus-midtrace check [OPTIONS] [GROUPS.ndjson]
-lake exe consensus-midtrace replay-from [--invariant on|off] [--bootstrap NODE] STATE.json [GROUPS.ndjson]
+lake exe consensus-midtrace check [OPTIONS] TRACE.msgpack
+lake exe consensus-midtrace replay-from [SLICE] [--invariant on|off] [--bootstrap NODE] [--node NODE] STATE.json TRACE.msgpack
+lake exe consensus-midtrace true-state TRACE.msgpack N
 ```
 
-`consensus-midtrace` reads NDJSON groups from `GROUPS.ndjson` or, when it is absent or `-`, from standard input.
-It declares the nodes the groups name, plus any `--bootstrap` and `--node` names, in lexical order.
+`consensus-midtrace` reads a MessagePack trace, reduces it with `Consensus.Replay`, and applies any slice flags (`--from-cut [--lenient]`, `--cut N`, `--tail K`, `--head K`).
+It declares the nodes the capture names, plus any `--bootstrap` and `--node` names, in lexical order.
 `true-state` prints the actual state after the first `N` groups of a strict schedule.
-`replay-from` checks a state JSON, for example from `--dump-witness` or `true-state`, with `InitInvariant.check` (unless `--invariant off`) and then replays the groups from it; the state's nodes are declared too.
+`replay-from` checks a state JSON, for example from `--dump-witness` or `true-state`, through `Properties.certify` (running `InitInvariant.check` unless `--invariant off`, then `Replay.replayFrom`); the state's nodes are declared too.
 `--json` output carries `schemaVersion` `2`, and also reports `groups` (the number checked), `declaredNodes`, `bootstrap` and `solver`.
 
 | Option                         | Default      | Effect                                                                                                                                                                                                 |
 | ------------------------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--bootstrap NODE`             | none         | Repeatable: the genesis membership, which `InitInvariant` then requires of every nonempty log. Without it the genesis membership is unconstrained.                                                    |
-| `--node NODE`                  | none         | Repeatable: declare an additional node in `s0` that the slice never names, without constraining genesis membership.                                                                                    |
+| `--from-cut`                   | off          | Reduce without bootstrap and order groups causally rather than running a strict schedule from bootstrap.                                                                                               |
+| `--lenient`                    | off          | With `--from-cut`, drop each node's leading events before its first group head and trailing ungrouped events.                                                                                          |
+| `--cut N`                      | none         | Drop the first `N` groups before checking or replaying.                                                                                                                                                |
+| `--tail K`                     | none         | Keep only the last `K` groups (applied after `--cut` if both are given).                                                                                                                               |
+| `--head K`                     | none         | Keep only the first `K` groups (applied after `--cut` and `--tail` if given).                                                                                                                          |
+| `--bootstrap NODE`             | none         | Repeatable: the genesis membership, which `InitInvariant` then requires of every nonempty log. Without it the genesis membership is unconstrained.                                                     |
+| `--node NODE`                  | none         | Repeatable: declare an additional node in `s0` that the capture never names, without constraining genesis membership.                                                                                  |
 | `--solver PATH`                | `yices-smt2` | SMT-LIB solver run in incremental mode; `z3` and `cvc5` are also recognised ([`solverArgs`](MidTrace/SmtSession.lean)).                                                                                |
 | `--timeout N`                  | none         | Solver time limit in seconds, also passed to recognised solvers; a solver still running then is killed and the verdict is `unknown`. `0` disables it.                                                  |
 | `--Q N`                        | `4`          | Pre-cut packet slots per received-on channel.                                                                                                                                                          |

@@ -130,4 +130,52 @@ private def overwrites : IO Unit := do
     unless eq != .bool false && enc.falsified.isNone && x == .int big do
       throw (IO.userError "large literal folded as out of bounds")
 
+-- Reading a constant-1 lambda at an unbounded index above IDX_INF must report unsupported,
+-- not collapse the range to empty and return 0.
+#eval
+  show IO Unit from do
+    let (term, ir) :=
+      (do
+        let ones ← lam .int fun _ => pure (.int 1)
+        let i ← declare false (some (IDX_INF + 1)) none
+        select ones i
+        : GM Tm).run
+        {}
+    let ((val, _), enc) := (((lowerS {} term).run ir).run {}).run {}
+    unless enc.unsupported.isSome do
+      throw
+        (IO.userError
+          s!"expected unsupported for unbounded read above IDX_INF, got {repr val}")
+
+-- A store at an unbounded index above IDX_INF must not be skipped by a read above IDX_INF.
+#eval
+  show IO Unit from do
+    let (term, ir) :=
+      (do
+        let base ← zeroArr (.arr .int)
+        let j ← declare false (some (IDX_INF + 1)) none
+        let arr ← store base j (.int 7)
+        select arr (.int (IDX_INF + 2))
+        : GM Tm).run
+        {}
+    let ((val, _), enc) := (((lowerS {} term).run ir).run {}).run {}
+    if val == .int 0 && enc.unsupported.isNone then
+      throw (IO.userError "store above IDX_INF was wrongly skipped")
+
+-- Folding with an unbounded upper bound above IDX_INF must report unsupported, not empty.
+#eval
+  show IO Unit from do
+    let (term, ir) :=
+      (do
+        let lo ← declare false (some (IDX_INF + 1)) none
+        let hi ← declare false (some (IDX_INF + 1)) none
+        foldAll lo hi fun _ => pure (.bool false)
+        : GM Tm).run
+        {}
+    let ((val, _), enc) := (((lowerS {} term).run ir).run {}).run {}
+    unless enc.unsupported.isSome do
+      throw
+        (IO.userError
+          s!"expected unsupported for unbounded fold above IDX_INF, got {repr val}")
+
 end Consensus.MidTrace.Tests

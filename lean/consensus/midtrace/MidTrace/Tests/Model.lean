@@ -3,16 +3,16 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
-meta import MidTrace.Tests.Validation
+meta import MidTrace.Tests.InitInvariant
 
-public import MidTrace.Tests.Validation
+public import MidTrace.Tests.InitInvariant
 
 @[expose] public section
 
 namespace Consensus.MidTrace.Tests.ModelSteps
 
 open Gen Model.Node
-open Validation (node message)
+open Consensus.MidTrace.Tests.InitInvariant (node message)
 
 private def sameLog (a b : SList) : GM Tm := do
   andL

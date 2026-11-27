@@ -168,13 +168,17 @@ def SMALL : Int := 32
 /-- How often a probed region may be split around the literals its probe hit. -/
 def SPLIT_DEPTH : Nat := 4
 
-/-- Stands for an unbounded end in index interval sets; term bounds use `Option Int`. -/
+/-- Stands for an unbounded end in delta interval sets; term bounds use `Option Int`. -/
 def IDX_INF : Int := 4611686018427387904
 
-/-- The interval of index term `t`, with unbounded ends as `IDX_INF`. -/
-def idxRange (t : Tm) : M (Int × Int) := do
-  let (lo, hi) ← Smt.range t
-  return (lo.getD (-IDX_INF), hi.getD IDX_INF)
+/-- Whether two possibly-unbounded integer ranges are certainly disjoint. -/
+def rangesDisjoint (a b : Option Int × Option Int) : Bool :=
+  (match a.2, b.1 with
+    | some hi, some lo => hi < lo
+    | _, _ => false)
+  || (match b.2, a.1 with
+      | some hi, some lo => hi < lo
+      | _, _ => false)
 
 /-- The key standing for every index of gap `g` in base cell paths. -/
 def gapKey (g : Nat) : Int := -2 * IDX_INF - g
@@ -401,16 +405,21 @@ def ivAt (xs : Array (Int × Int)) (k : Int) : Option (Int × Int) :=
   let i := firstEnding xs k
   if h : i < xs.size then if xs[i].1 <= k then some xs[i] else none else none
 
-/-- `xs` without the indices of `ds`. -/
+/-- `xs` without the indices of `ds`; endpoints at `±IDX_INF` in `ds` stand for unbounded tails. -/
 def subIvs (xs ds : Array (Int × Int)) : Array (Int × Int) :=
   Id.run do
     let mut out := #[]
     for (a, b) in xs do
       let mut a := a
-      let mut j := firstEnding ds a
+      let mut j := firstEnding ds (min a IDX_INF)
       while a <= b do
         if h : j < ds.size then
           let (p, q) := ds[j]
+          let p := if p <= -IDX_INF then min a p else p
+          let q := if q >= IDX_INF then max b q else q
+          if q < a then
+            j := j + 1
+            continue
           if p <= b then
             if a < p then out := out.push (a, p - 1)
             a := max a (q + 1)
@@ -692,18 +701,38 @@ mutual
           | some c, _ => if free r then pure (c, r, true) else return #[]
           | none, some c => if free l then pure (c, l, false) else return #[]
           | none, none => return #[]
-        let (hl, hh) ← idxRange (← Smt.norm (← lowerS env h))
-        let lo := hl - c
-        let hi := hh - c
+        let (hl, hh) ← Smt.range (← Smt.norm (← lowerS env h))
+        let safe (x : Int) : Bool := -IDX_INF < x && x < IDX_INF
+        let lo := (hl.map (· - c)).filter safe
+        let hi := (hh.map (· - c)).filter safe
         if node.op == .eq then
-          return  if want then
-                    (if lo == hi then #[(lo, lo)] else #[])
-                  else
-                    #[(-IDX_INF, lo - 1), (hi + 1, IDX_INF)]
+          match lo, hi with
+          | some l, some u =>
+              return  if want then
+                        if l == u then #[(l, l)] else #[]
+                      else
+                        #[(-IDX_INF, l - 1), (u + 1, IDX_INF)]
+          | some l, none => return if want then #[] else #[(-IDX_INF, l - 1)]
+          | none, some u => return if want then #[] else #[(u + 1, IDX_INF)]
+          | none, none => return #[]
         if kLeft then
-          return if want then #[(-IDX_INF, lo)] else #[(hi + 1, IDX_INF)]
+          if want then
+            return match lo with
+                    | some l => #[(-IDX_INF, l)]
+                    | none => #[]
+          else
+            return match hi with
+                    | some u => #[(u + 1, IDX_INF)]
+                    | none => #[]
         else
-          return if want then #[(hi, IDX_INF)] else #[(-IDX_INF, lo - 1)]
+          if want then
+            return match hi with
+                    | some u => #[(u, IDX_INF)]
+                    | none => #[]
+          else
+            return match lo with
+                    | some l => #[(-IDX_INF, l - 1)]
+                    | none => #[]
     | _ => return #[]
 
   /-- The array `av` overwrites in some indices (`none`: too many to say), and that array:
@@ -720,8 +749,10 @@ mutual
         match j with
         | .int k => return some (some #[(k, k)], below)
         | j =>
-            let (lo, hi) ← idxRange j
-            return some (if hi - lo > CHAIN then none else some #[(lo, hi)], below)
+            match ← Smt.range j with
+            | (some lo, some hi) =>
+                return some (if hi - lo > CHAIN then none else some #[(lo, hi)], below)
+            | _ => return some (none, below)
     | .lam =>
         let k := node.args[0]!
         let kb := bvarId k
@@ -843,7 +874,10 @@ mutual
           if bi != bj then break
           if oi == oj then return ← lowerV env node.args[2]!
           av ← lowerA env node.args[0]!
-        let (lo, hi) ← idxRange i
+        let (some lo, some hi) ← Smt.range i
+        | do
+          Smt.unsupported "a read over an unbounded index"
+          return ← defaultVal (← avSrt av).elem
         let ps := pieces (← get).explicit lo hi
         if explicitCount ps > SPLIT_LIMIT then
           Smt.unsupported s!"a read over [{lo}, {hi}]"
@@ -876,13 +910,12 @@ mutual
   partial def cellIn (av : Nat) (i : Tm) (g : Nat) : LM Val := do
     let i ← Smt.norm i
     if let .int k := i then return ← cell av k
-    let (il, ih) ← idxRange i
+    let irng ← Smt.range i
     -- Skip stores whose index cannot be `i`.
     let mut av := av
     repeat
       let some (j, env, node) ← storeAt av | break
-      let (jl, jh) ← idxRange j
-      unless jh < il || ih < jl do
+      unless rangesDisjoint irng (← Smt.range j) do
         break
       av ← lowerA env node.args[0]!
     match ← avOf av with
@@ -944,8 +977,8 @@ mutual
       unless node.op == .store do
         break
       let env := bindEnv node.bvs ev
-      let (lo, hi) ← idxRange (← lowerS env node.args[1]!)
-      unless k < lo || hi < k do
+      let (lo, hi) ← Smt.range (← lowerS env node.args[1]!)
+      unless lo.any (k < ·) || hi.any (· < k) do
         break
       cur ← lowerA env node.args[0]!
     return cur
@@ -1107,7 +1140,10 @@ mutual
             for (old, oldHoles) in ((← get).scanMemos.getD key #[]).reverse do
               let some d ← deltaHoles tmpl oldHoles holes DELTA_DEPTH | continue
               let ost := (← get).scans.getD old {}
-              let top := min ost.top ((d[0]?.map (·.1)).getD IDX_INF - 1)
+              let top :=
+                match d[0]? with
+                | some (lo, _) => min ost.top (lo - 1)
+                | none => ost.top
               if top < 1 then continue
               let regions :=
                 ost.regions.filterMap
@@ -1138,7 +1174,10 @@ mutual
 
   /-- Cell `i` of scan `av`, for `i` in a gap. -/
   partial def scanIn (av : Nat) (env : BEnv) (node : Node) (i : Tm) : LM Val := do
-    let (il, ih) ← idxRange i
+    let (some il, some ih) ← Smt.range i
+    | do
+      Smt.unsupported "a scan read over an unbounded index"
+      return ← defaultVal (← avSrt av).elem
     advanceScan av env node ih
     if let some (old, m) := ((← get).scans.getD av {}).seed then
       if ih < m then
@@ -1236,8 +1275,14 @@ mutual
     let kind := if maxIndex then .last else kind
     let lo ← Smt.norm (← lowerS env args[1]!)
     let hi ← Smt.norm (← lowerS env args[2]!)
-    let (first, _) ← idxRange lo
-    let (_, top) ← idxRange hi
+    let (some first, _) ← Smt.range lo
+    | do
+      Smt.unsupported "a fold with an unbounded lower bound"
+      return ← defaultVal node.srt
+    let (_, some top) ← Smt.range hi
+    | do
+      Smt.unsupported "a fold with an unbounded upper bound"
+      return ← defaultVal node.srt
     let ps := pieces (← get).explicit first top
     if explicitCount ps > SPLIT_LIMIT then
       Smt.unsupported s!"a fold over [{first}, {top}]"

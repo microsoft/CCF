@@ -4,14 +4,37 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import Consensus.Replay.Interpreter
+public import MidTrace.Properties.Certificate
 
 import all Consensus.Replay.Interpreter
+import all MidTrace.Properties.Certificate
+import all MidTrace.Properties.InitInvariant
 
 namespace Consensus.MidTrace.Proofs.Witnesses
 
 open CCF (Finset)
 open Model.Node (NodeID)
 open Replay (Group Header ReplayState)
+open Consensus.MidTrace.Properties (certify)
+
+public theorem certify_sound_witness
+    : exists (header : Header) (s0 : Model.State),
+    exists (groups : Array Group) (final : ReplayState),
+      header.bootstrap.Nonempty
+      /\ header.declared ≠ []
+      /\ groups ≠ #[]
+      /\ certify header true s0 groups = .ok final := by
+  let header : Header := ⟨{0}, ["A"]⟩
+  let groups : Array Group :=
+    #[⟨"A", 0, 0, none,
+      #[.action (.local "A" (.append [{ content := .signature }])) ⟨"", 0, "append"⟩]⟩]
+  let start : ReplayState := { state := header.initial }
+  let final := (certify header true start.state groups).toOption.getD start
+  refine ⟨header, start.state, groups, final, ?_, by decide, ?_, rfl⟩
+  · exact ⟨0, by decide +kernel⟩
+  · intro empty
+    have sizes : (1 : Nat) = 0 := congrArg Array.size empty
+    exact Nat.noConfusion sizes
 
 public theorem replayFrom_sound_witness
     : exists (header : Header) (s0 : Model.State),

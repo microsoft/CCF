@@ -6,6 +6,7 @@ module
 public import Consensus.Replay.Interpreter
 public import MidTrace.GenLower
 public import MidTrace.InitInvariant
+public import MidTrace.Properties.Certificate
 public import MidTrace.SmtSession
 
 @[expose] public section
@@ -765,12 +766,10 @@ private def solve (session : Smt.Session) (e : Env) (ir : Ir) (sys : Sys)
         match ← witness session ir ls sys with
         | .ok state => pure state
         | .error why => return { base with detail := s!"solver: {why}" }
-      let result := do
-        if e.settings.invariant then InitInvariant.check e.header.bootstrap state
-        discard <| Replay.replayFrom e.header { state } suffix
+      let result := Properties.certify e.header e.settings.invariant state suffix
       let base := { base with certifyMs := (← IO.monoMsNow) - t }
       match result with
-      | .ok () => return { base with verdict := .validCertified, witness := some state }
+      | .ok _ => return { base with verdict := .validCertified, witness := some state }
       | .error why => return { base with detail := s!"ENGINE-BUG: {why}" }
   | _ => return { base with detail := s!"solver: {describe answer}" }
 

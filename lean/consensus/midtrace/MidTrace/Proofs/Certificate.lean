@@ -3,10 +3,11 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
-public import MidTrace.Model
+public import MidTrace.Properties.InitInvariant
 public import MidTrace.Properties.Certificate
 
-import all MidTrace.Model.InitInvariant
+import all MidTrace.Properties.InitInvariant
+import all MidTrace.Properties.Certificate
 import all Consensus.Replay.Interpreter
 import all Consensus.Proofs.SafetyInvariant
 
@@ -319,6 +320,27 @@ public theorem replayFrom_sound (header : Header) (s0 : Model.State)
   rw [Replay.replayFrom, ← Array.foldlM_toList] at success
   obtain ⟨actions, execution⟩ := groups_sound success
   exact ⟨actions, execution, ValidInstructions.run execution⟩
+
+/-- Passing the single certification gate checks `InitInvariant` when enabled, justifies
+every observation in order, and yields a run of the consensus model. -/
+public theorem certify_sound (header : Header) (checkInvariant : Bool) (s0 : Model.State)
+    (groups : Array Group) (final : ReplayState)
+    (success : certify header checkInvariant s0 groups = .ok final)
+    : (checkInvariant = true -> InitInvariant.check header.bootstrap s0 = .ok ())
+      /\ exists actions,
+          ValidInstructions header { state := s0 }
+            (groups.toList.flatMap fun group => group.instructions.toList) actions final
+          /\ CCF.Execution.Run (Model.transitionSystem header.bootstrap []) s0 actions
+              final.state := by
+  unfold certify at success
+  cases checkInvariant with
+  | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte] at success
+      exact ⟨fun h => Bool.noConfusion h, replayFrom_sound header s0 groups final success⟩
+  | true =>
+      simp only [↓reduceIte] at success
+      obtain ⟨_, checked, replayed⟩ := bind_ok success
+      exact ⟨fun _ => checked, replayFrom_sound header s0 groups final replayed⟩
 
 open CCF (Finset)
 open Proofs.Safety

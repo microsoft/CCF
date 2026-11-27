@@ -91,48 +91,4 @@ def orderGroups (queues : Array (Array Replay.Group)) : Array Replay.Group :=
         next := next.modify i (· + 1)
     return ordered
 
-/-- Functions that start a group, in a node's events. -/
-def groupHeads : List String :=
-  [
-    "replicate",
-    "recv_append_entries",
-    "recv_append_entries_response",
-    "recv_request_vote",
-    "recv_request_vote_response",
-    "recv_propose_request_vote",
-    "tick",
-    "nomination",
-    "drop_pending_to",
-    "init_as_backup"
-  ]
-
-/-- Whether `events` from `start` begins a real bootstrap group (`ruleBootstrap`). -/
-def startsBootstrap (events : Array Replay.Event) (start : Nat) : Bool :=
-  if events[start]?.map (·.function) != some "become_leader" then
-    false
-  else
-    let i :=
-      Id.run do
-        let mut i := start + 1
-        while h : i < events.size do
-          let fn := events[i].function
-          if fn == "tick" || fn == "nomination" then i := i + 1 else break
-        return i
-    events[i]?.map (·.function) == some "replicate"
-    && events[i + 1]?.map (·.function) == some "replicate_entry"
-    && events[i + 2]?.map (·.function) == some "add_configuration"
-
-/--
-Skip a window's leading events that continue a group whose head the window misses; also
-the number skipped.
--/
-def trimLeadingToGroupHead (events : Array Replay.Event) : Array Replay.Event × Nat :=
-  let start :=
-    Id.run do
-      for h : i in [:events.size] do
-        if groupHeads.contains events[i].function || startsBootstrap events i then
-          return i
-      return events.size
-  (events.extract start events.size, start)
-
 end Consensus.MidTrace

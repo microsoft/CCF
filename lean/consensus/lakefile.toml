@@ -3,9 +3,8 @@ version = "0.1.0"
 moreLeanArgs = ["-DwarningAsError=true", "-Dtrace.Kernel=true"]
 leanOptions = { autoImplicit = false }
 builtinLint = true
-# `consensus-reduction` and `consensus-midtrace` are not default targets: every executable
-# defines `main`, so `lake check` of two in one environment fails. CI checks and builds
-# each explicitly.
+# `consensus-midtrace` is not a default target: every executable defines `main`,
+# so `lake check` of two in one environment fails. CI checks and builds it explicitly.
 defaultTargets = ["Consensus", "consensus-replay", "MidTrace"]
 
 [[require]]
@@ -29,11 +28,6 @@ root = "ReplayMain"
 [[lean_lib]]
 name = "MidTrace"
 srcDir = "midtrace"
-
-[[lean_exe]]
-name = "consensus-reduction"
-srcDir = "midtrace"
-root = "ReductionMain"
 
 [[lean_exe]]
 name = "consensus-midtrace"

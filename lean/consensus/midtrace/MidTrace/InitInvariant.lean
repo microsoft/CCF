@@ -4,7 +4,7 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import MidTrace.GenModel
-public import MidTrace.Model.InitInvariant
+public import MidTrace.Properties.InitInvariant
 
 @[expose] public section
 

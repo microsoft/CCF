@@ -6,9 +6,9 @@ module
 public import MidTrace.Properties
 public import MidTrace.GenDriver
 public import MidTrace.Cut
-public import MidTrace.GroupJson
 public import MidTrace.StateJson
 
+import MidTrace.Tests.InitInvariant
 import MidTrace.Tests.Lowering
 import MidTrace.Tests.Model
 import MidTrace.Tests.Validation

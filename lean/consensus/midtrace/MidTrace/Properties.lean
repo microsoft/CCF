@@ -3,7 +3,7 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
-public import MidTrace.Model
+public import MidTrace.Properties.InitInvariant
 public import MidTrace.Properties.Certificate
 public import Consensus.Replay.Interpreter
 public import CCF.Execution
@@ -23,6 +23,32 @@ namespace Consensus.MidTrace.Properties
 open CCF (Finset)
 open Model.Node (NodeID)
 open Replay (Group Header ReplayState)
+
+/-- Passing the single certification gate checks `InitInvariant` when enabled, justifies
+every observation in order, and yields a run of the consensus model. -/
+theorem certify_sound
+    : forall (header : Header) (checkInvariant : Bool) (s0 : Model.State)
+              (groups : Array Group) (final : ReplayState),
+        certify header checkInvariant s0 groups = .ok final
+        -> (checkInvariant = true -> InitInvariant.check header.bootstrap s0 = .ok ())
+            /\ exists actions,
+                ValidInstructions header { state := s0 }
+                  (groups.toList.flatMap fun group => group.instructions.toList) actions
+                  final
+                /\ CCF.Execution.Run (Model.transitionSystem header.bootstrap []) s0
+                    actions final.state := by
+  exact Proofs.Certificate.certify_sound
+
+/-- Witness: a nonempty certified replay from bootstrap succeeds with invariant checking
+enabled. -/
+theorem certify_sound_witness
+    : exists (header : Header) (s0 : Model.State),
+    exists (groups : Array Group) (final : ReplayState),
+      header.bootstrap.Nonempty
+      /\ header.declared ≠ []
+      /\ groups ≠ #[]
+      /\ certify header true s0 groups = .ok final := by
+  exact Proofs.Witnesses.certify_sound_witness
 
 /-- Successful replay from the supplied cut justifies every observation in order
 and yields a run of the consensus model. -/
