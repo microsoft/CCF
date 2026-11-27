@@ -215,6 +215,7 @@ private def resultJson (r : Gen.Outcome) (o : Options) (header : Replay.Header)
             ("pinned", toJson r.pinned),
             ("gapProbed", toJson r.gapProbed),
             ("gapEnumerated", toJson r.gapEnumerated),
+            ("compressedSeams", toJson r.seams.length),
             ("foldPoints", toJson r.foldPoints)
           ]
       )
@@ -234,7 +235,8 @@ private def dumpWitness (path : String) (header : Replay.Header) (result : Gen.O
     : IO Unit := do
   if result.verdict == .validCertified then
     if let some s := result.witness then
-      return ← writeAtomically path ((encodeState header s).compress ++ "\n")
+      let full := Properties.stretchStateSeams result.seams s
+      return ← writeAtomically path ((encodeState header full).compress ++ "\n")
   if ← System.FilePath.pathExists path then IO.FS.removeFile path
   IO.eprintln s!"no witness written to {path}: verdict {name result.verdict}"
 

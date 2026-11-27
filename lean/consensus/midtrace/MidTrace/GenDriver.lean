@@ -4,9 +4,11 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import Consensus.Replay.Interpreter
+public import MidTrace.Compress
 public import MidTrace.GenLower
 public import MidTrace.InitInvariant
 public import MidTrace.Properties.Certificate
+public import MidTrace.Properties.Stretch
 public import MidTrace.SmtSession
 
 @[expose] public section
@@ -634,6 +636,7 @@ structure Outcome where
   detail : String := ""
   assumptions : Assumptions
   witness : Option Model.State := none
+  seams : List (Nat × Nat) := []
   buildMs : Nat := 0
   lowerMs : Nat := 0
   probeMs : Nat := 0
@@ -665,7 +668,8 @@ private def describe (answer : String) : String :=
 
 /-- Sets `script` to the SMT script once lowering ends, for `--dump`. -/
 private def solve (session : Smt.Session) (e : Env) (ir : Ir) (sys : Sys)
-    (suffix : Array Group) (base : Outcome) (script : IO.Ref (Option String))
+    (compressed original : Array Group) (seams : List (Nat × Nat))
+    (base : Outcome) (script : IO.Ref (Option String))
     : IO Outcome := do
   let start ← IO.monoMsNow
   session.send preamble
@@ -692,7 +696,7 @@ private def solve (session : Smt.Session) (e : Env) (ir : Ir) (sys : Sys)
     session.send "(check-sat)\n"
     probes := probes + 1
     match ← session.response with
-    | "unsat" => early := some (located suffix i "unsatisfiable prefix before this")
+    | "unsat" => early := some (located original i "unsatisfiable prefix before this")
     | "sat" =>
         let model ←
           match ← session.values hot with
@@ -736,8 +740,8 @@ private def solve (session : Smt.Session) (e : Env) (ir : Ir) (sys : Sys)
             ++ (if enc.falsified.isSome then "\n(assert false)" else "")
             ++ "\n(check-sat)\n")
   if let some (i, why) := enc.unsupported then
-    return { base with detail := s!"unsupported: {located suffix i why}" }
-  if let some (i, why) := enc.falsified then early := some (located suffix i why)
+    return { base with detail := s!"unsupported: {located original i why}" }
+  if let some (i, why) := enc.falsified then early := some (located original i why)
   if let some detail := early then return { base with verdict := .invalidBounded, detail }
   let t ← IO.monoMsNow
   discard <| flush session enc sent
@@ -756,10 +760,13 @@ private def solve (session : Smt.Session) (e : Env) (ir : Ir) (sys : Sys)
         match ← witness session ir ls sys with
         | .ok state => pure state
         | .error why => return { base with detail := s!"solver: {why}" }
-      let result := Properties.certify e.header e.settings.invariant state suffix
+      let result :=
+        Properties.certifyStretched e.header e.settings.invariant state compressed seams
+          original
       let base := { base with certifyMs := (← IO.monoMsNow) - t }
       match result with
-      | .ok _ => return { base with verdict := .validCertified, witness := some state }
+      | .ok _ =>
+          return { base with verdict := .validCertified, witness := some state, seams }
       | .error why => return { base with detail := s!"ENGINE-BUG: {why}" }
   | _ => return { base with detail := s!"solver: {describe answer}" }
 
@@ -767,13 +774,18 @@ private def runOnce (header : Replay.Header) (suffix : Array Group) (settings : 
     (retried : Bool)
     : IO Outcome := do
   let t ← IO.monoMsNow
-  let e := makeEnv header suffix settings
-  let (ir, sys) := build e suffix
+  let (compressed, seams) := compressGroups suffix settings.slack
+  let solveSettings := if seams.isEmpty then settings else { settings with gaps := none }
+  let e := makeEnv header compressed solveSettings
+  let (ir, sys) := build e compressed
   let gapPolicy :=
-    match settings.gaps with
-    | some .literal => "literal"
-    | some .uniform => "uniform"
-    | none => "off"
+    if !seams.isEmpty then
+      "compressed"
+    else
+      match settings.gaps with
+      | some .literal => "literal"
+      | some .uniform => "uniform"
+      | none => "off"
   let assumptions : Assumptions :=
     {
       Q := settings.Q,
@@ -785,7 +797,7 @@ private def runOnce (header : Replay.Header) (suffix : Array Group) (settings : 
       timeout := settings.timeout
     }
   let base : Outcome :=
-    { assumptions, irNodes := ir.nodes.size, buildMs := (← IO.monoMsNow) - t }
+    { assumptions, seams, irNodes := ir.nodes.size, buildMs := (← IO.monoMsNow) - t }
   if let some path := settings.irDump then IO.FS.writeFile path ir.dump
   if let some (i, why) := ir.unsupported then
     return { base with detail := s!"unsupported: {located suffix i why}" }
@@ -801,7 +813,7 @@ private def runOnce (header : Replay.Header) (suffix : Array Group) (settings : 
   let script ← IO.mkRef none
   let result ←
     try
-      Except.ok <$> solve session e ir sys suffix base script
+      Except.ok <$> solve session e ir sys compressed suffix seams base script
     catch err =>
       pure (.error s!"solver: {err}")
   let stderr ← session.close (abort := result.toOption.all (·.verdict == .unknown))

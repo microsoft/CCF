@@ -5,10 +5,12 @@ module
 
 public import MidTrace.Properties.InitInvariant
 public import MidTrace.Properties.Certificate
+public import MidTrace.Properties.Stretch
 public import Consensus.Replay.Interpreter
 public import CCF.Execution
 
 import MidTrace.Proofs.Certificate
+import MidTrace.Proofs.Stretch
 import MidTrace.Proofs.Witnesses
 
 @[expose] public section
@@ -49,6 +51,35 @@ theorem certify_sound_witness
       /\ groups ≠ #[]
       /\ certify header true s0 groups = .ok final := by
   exact Proofs.Witnesses.certify_sound_witness
+
+/-- Passing the stretch certificate justifies the original replay from the stretched cut. -/
+theorem certifyStretched_sound (header : Header) (checkInvariant : Bool)
+    (s0 : Model.State) (compressed original : Array Group)
+    (seams : List (Nat × Nat)) (final : ReplayState)
+    (success
+      : certifyStretched header checkInvariant s0 compressed seams original = .ok final)
+    : (checkInvariant = true
+        -> InitInvariant.check header.bootstrap (stretchStateSeams seams s0) = .ok ())
+      /\ exists actions,
+          ValidInstructions header { state := stretchStateSeams seams s0 }
+            (original.toList.flatMap fun group => group.instructions.toList)
+            actions (stretchReplayStateSeams seams final)
+          /\ CCF.Execution.Run (Model.transitionSystem header.bootstrap [])
+              (stretchStateSeams seams s0) actions
+              (stretchReplayStateSeams seams final).state := by
+  exact Proofs.Stretch.certifyStretched_sound header checkInvariant s0 compressed original seams final success
+
+/-- Witness: certification succeeds for an append after a nonempty stretch seam. -/
+theorem certifyStretched_sound_witness
+    : exists (header : Header) (s0 : Model.State),
+    exists (compressed original : Array Group),
+    exists (seams : List (Nat × Nat)) (final : ReplayState),
+      header.bootstrap.Nonempty
+      /\ header.declared ≠ []
+      /\ compressed ≠ #[]
+      /\ seams ≠ []
+      /\ certifyStretched header true s0 compressed seams original = .ok final := by
+  exact Proofs.Witnesses.certifyStretched_sound_witness
 
 /-- Successful replay from the supplied cut justifies every observation in order
 and yields a run of the consensus model. -/

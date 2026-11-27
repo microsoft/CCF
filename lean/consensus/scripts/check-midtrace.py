@@ -409,9 +409,42 @@ def main():
     )
     result = check(reordered, "--from-cut", "--dump-witness", state)
     log = json.loads(state.read_text())["nodes"][0]["log"]
-    assert result["stats"]["gapProbed"] > 0
+    assert result["stats"]["compressedSeams"] > 0, result
     assert [entry["term"] for entry in log[60:]] == [3] * 68
     cli("replay-from", "--from-cut", state, reordered)
+
+    # Million-entry deep log: compressed before solving and certified via stretch in ms.
+    deep = capture(
+        "deep-million",
+        [
+            event(
+                "recv_append_entries",
+                "1",
+                {
+                    "last_idx": 1_000_000,
+                    "current_view": 3,
+                    "leadership_state": "Follower",
+                },
+                from_node_id="0",
+                packet=append_entries(1_000_000, 1_000_005, 1_000_005),
+            ),
+            event(
+                "send_append_entries_response",
+                "1",
+                to_node_id="0",
+                packet=dict(
+                    msg="append_entries_response",
+                    term=3,
+                    success="OK",
+                    last_log_idx=1_000_005,
+                ),
+            ),
+            event("nomination", "1", {"commit_idx": 1_000_005}),
+        ],
+    )
+    result = check(deep, "--from-cut")
+    assert result["stats"]["compressedSeams"] > 0, result
+    assert result["timings"]["certifyMs"] < 1000, result
 
     # An orphan follow-on become_leader in a mid-run lenient window must be trimmed
     # rather than halting reduction and dropping later groups on that node.
