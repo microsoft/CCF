@@ -288,7 +288,13 @@ TEST_CASE("Reserved transactions are write-only on signature tables")
   REQUIRE(
     publish_signature_entry(store, baseline, 1) ==
     ccf::kv::CommitResult::SUCCESS);
-  for (const std::string_view observation : {"get", "foreach", "clear"})
+  store.compact(baseline.seqno);
+  for (const std::string_view observation :
+       {"get",
+        "foreach",
+        "clear",
+        "get_globally_committed",
+        "has_globally_committed"})
   {
     INFO("Reserved observation: ", observation);
     auto reserved = store.create_reserved_tx(store.next_txid());
@@ -303,11 +309,19 @@ TEST_CASE("Reserved transactions are write-only on signature tables")
     {
       handle->foreach([](const auto&, const auto&) { return true; });
     }
-    else
+    else if (observation == "clear")
     {
       reserved
         .wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)
         ->clear();
+    }
+    else if (observation == "get_globally_committed")
+    {
+      REQUIRE(handle->get_globally_committed(key).has_value());
+    }
+    else
+    {
+      REQUIRE(handle->has_globally_committed(key));
     }
     handle->put(key, {2});
     CHECK_THROWS_AS(reserved.commit_reserved(), ccf::kv::MapAccessDenied);

@@ -548,6 +548,7 @@ namespace ccf::kv
       {
         if (
           changes.changeset->read_version.has_value() ||
+          changes.changeset->read_globally_committed ||
           !changes.changeset->reads.empty())
         {
           const auto message = std::format(
