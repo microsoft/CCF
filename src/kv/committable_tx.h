@@ -197,6 +197,12 @@ namespace ccf::kv
       const ccf::ClaimsDigest& claims = ccf::empty_claims(),
       WriteSetObserver write_set_observer = nullptr)
     {
+      if (pimpl->role == PrivateImpl::Role::Reserved)
+      {
+        throw std::logic_error(
+          "Reserved transaction must be committed with commit_reserved()");
+      }
+
       if (committed)
       {
         throw std::logic_error("Transaction already committed");

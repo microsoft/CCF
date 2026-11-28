@@ -4404,6 +4404,36 @@ TEST_CASE("CommittableTx guards")
       std::logic_error);
   }
 
+  SUBCASE("commit rejects a reserved transaction directly and via base ref")
+  {
+    ccf::kv::Store kv_store;
+    kv_store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+
+    const auto reserved_txid = kv_store.next_txid();
+    auto reserved = kv_store.create_reserved_tx(reserved_txid);
+    reserved.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)
+      ->put({42});
+
+    REQUIRE_THROWS_WITH_AS(
+      reserved.commit(),
+      "Reserved transaction must be committed with commit_reserved()",
+      std::logic_error);
+
+    ccf::kv::CommittableTx& base = reserved;
+    REQUIRE_THROWS_WITH_AS(
+      base.commit(),
+      "Reserved transaction must be committed with commit_reserved()",
+      std::logic_error);
+
+    REQUIRE(kv_store.current_version() == reserved_txid.seqno);
+    REQUIRE_THROWS_WITH_AS(
+      auto _ = reserved.commit_version(),
+      "Transaction not yet committed",
+      std::logic_error);
+    REQUIRE(
+      reserved.commit_reserved().success == ccf::kv::CommitResult::SUCCESS);
+  }
+
   SUBCASE("commit_reserved rejects being called twice")
   {
     ccf::kv::Store kv_store;
