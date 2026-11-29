@@ -84,7 +84,7 @@ jobs:
           ctest --test-dir "$RUNNER_TEMP/rust-kv-tests" --output-on-failure \
             -R "^(kv_rust_test|kv_rust_interop_test)$" --no-tests=error
           rm -rf "$RUNNER_TEMP/rust-kv-tests/kv-traces"
-          python3 tests/kv_trace_validation.py \
+          tests/kv_trace_validation.py \
             --binary "$RUNNER_TEMP/rust-kv-tests/kv_rust_test" \
             --checker "$GITHUB_WORKSPACE/lean/kv/.lake/build/bin/kv-replay" \
             --output "$RUNNER_TEMP/rust-kv-tests/kv-traces" \

@@ -7,16 +7,16 @@ The standalone adapter tests, C++/Rust interoperability tests, and side-by-side 
 
 ## 1. High-Level Comparison: C++ KV vs Rust KV
 
-| Dimension | Legacy C++ KV (`USE_RUST_KV=OFF`) | Rust KV (`USE_RUST_KV=ON`) |
-| --- | --- | --- |
-| Core storage | Per-map persistent CHAMP hash-trie (`src/ds/champ_map.h`) | Single-arena persistent 17-way nibble radix tree (`src/rust/ccf-kv/src/radix.rs`) |
-| Key ordering | Hash-bucket order for `foreach`; sorted copy for `range` | Native ascending packed `(map_len, map, key)` byte order for both `foreach` and `range` |
-| Version history | Per-map doubly linked `LocalCommit` lists (`Roll`) | Store-wide ring-buffered active branch (`BranchLog`) plus metadata-only `retained` list |
-| Reclamation | `std::shared_ptr` reference counting on every CHAMP node | Exact `u32` slab refcounts, FIFO `RetireQueue`, bounded/scaled retirement, and trailing slab shrink |
-| Concurrency | `maps_lock`, `version_lock`, `commit_lock`, plus per-map mutexes | Rust `ShardedRwLock` (8 reader stripes) + 256-slot `HazardTable` + 4 C++ locks (`-Wthread-safety`) |
-| Read snapshot path | Locks `version_lock`, `maps_lock`, and each map mutex; increments `shared_ptr` counts | Lock-free `HazardSlot` claim under a striped `ReadGuard`; zero per-key heap allocations |
-| Rust app (`ccf-app`) | `ccf-app` -> `app_bridge.cpp` -> `MapHandle` -> CHAMP (multiple copies) | Direct C ABI (`ccf_rust_kv_direct_*`) from `ccf-app` into `libccf_kv_rust.a` (fallback on tracing/`OFF`) |
-| Formal verification | Runtime trace validation (`kv-replay`) against `lean/kv` | Aeneas extraction + Lean refinement proofs against `lean/kv` (`leanchecker`) plus `kv-replay` |
+| Dimension            | Legacy C++ KV (`USE_RUST_KV=OFF`)                                                     | Rust KV (`USE_RUST_KV=ON`)                                                                               |
+| -------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Core storage         | Per-map persistent CHAMP hash-trie (`src/ds/champ_map.h`)                             | Single-arena persistent 17-way nibble radix tree (`src/rust/ccf-kv/src/radix.rs`)                        |
+| Key ordering         | Hash-bucket order for `foreach`; sorted copy for `range`                              | Native ascending packed `(map_len, map, key)` byte order for both `foreach` and `range`                  |
+| Version history      | Per-map doubly linked `LocalCommit` lists (`Roll`)                                    | Store-wide ring-buffered active branch (`BranchLog`) plus metadata-only `retained` list                  |
+| Reclamation          | `std::shared_ptr` reference counting on every CHAMP node                              | Exact `u32` slab refcounts, FIFO `RetireQueue`, bounded/scaled retirement, and trailing slab shrink      |
+| Concurrency          | `maps_lock`, `version_lock`, `commit_lock`, plus per-map mutexes                      | Rust `ShardedRwLock` (8 reader stripes) + 256-slot `HazardTable` + 4 C++ locks (`-Wthread-safety`)       |
+| Read snapshot path   | Locks `version_lock`, `maps_lock`, and each map mutex; increments `shared_ptr` counts | Lock-free `HazardSlot` claim under a striped `ReadGuard`; zero per-key heap allocations                  |
+| Rust app (`ccf-app`) | `ccf-app` -> `app_bridge.cpp` -> `MapHandle` -> CHAMP (multiple copies)               | Direct C ABI (`ccf_rust_kv_direct_*`) from `ccf-app` into `libccf_kv_rust.a` (fallback on tracing/`OFF`) |
+| Formal verification  | Runtime trace validation (`kv-replay`) against `lean/kv`                              | Aeneas extraction + Lean refinement proofs against `lean/kv` (`leanchecker`) plus `kv-replay`            |
 
 ## 2. Architecture of the Rust KV Stack
 
@@ -108,7 +108,7 @@ Because Aeneas extracts sequential Rust without `std::sync::atomic` or `UnsafeCe
   3. `maps_lock` (store-wide structural barriers: `lock_maps`, replay, snapshot, rollback)
   4. `state_lock` (C++ metadata: versions, hooks, `map_deltas`, `pending_txs`)
   5. Rust `ShardedRwLock` (never calls back into locks 1-4)
-  Dual-store operations (`swap_private_maps`, `swap_recovery_maps`) lock stores in canonical memory-address order (`DualAdaptiveGuard` and pointer ordering in Rust).
+- **Dual-store lock ordering**: `swap_private_maps` and `swap_recovery_maps` lock stores in canonical memory-address order (`DualAdaptiveGuard` in C++ and pointer ordering in Rust).
 - **Off-lock commit pipeline**: Staged writes run lock-free; `prepare_commit` publishes into Rust under `WriteGuard`, extracts contiguous `FlatMapWrite` buffers, and releases store locks before encryption, span serialisation, `write_set_observer` callbacks, and consensus replication.
 - **Delta retention**: `map_deltas` tracks committed writes for `global_hooks` and `TxDiff`.
   On live stores, maps without a registered `global_hook` retain at most the single latest delta to bound memory growth between compactions; historical stores and hooked maps preserve full per-version deltas.
@@ -123,7 +123,7 @@ Because Aeneas extracts sequential Rust without `std::sync::atomic` or `UnsafeCe
 - **Trade-offs**:
   - Lookup cost scales with packed key length in nibbles (rather than O(log_32 N) hash-trie depth), though stack-buffered key formatting and dense `u32` cache locality make real point reads faster than C++ CHAMP (`~65 ns` vs `~500 ns` in `kv_backend_bench`).
   - Slab indices are `u32` with the high bit tagging leaves, capping an arena at `2^31 - 1` directories and `2^31 - 1` rows simultaneously.
-  - `shrink_if_sparse()` only trims *trailing* vacant slots to avoid rewriting live `u32` links.
+  - `shrink_if_sparse()` only trims _trailing_ vacant slots to avoid rewriting live `u32` links.
     Vacant slots in the middle are immediately reused via free lists, but a single long-lived key allocated near the high-water mark can pin trailing slab capacity until that key is updated or deleted (unlike per-node heap freeing).
 
 ### 2. Store-wide `ShardedRwLock` + `HazardTable` vs per-map mutexes + `shared_ptr`
@@ -181,15 +181,15 @@ All proofs live in `lean/kv-rust/KvRust/` (`~40.8k` LOC across 49 files), compil
 
 ### What is NOT formally proved in Lean (and how each gap is mitigated)
 
-| Unproved boundary | Why it is outside the Lean proof | Current mitigation |
-| --- | --- | --- |
-| Machine capacity bounds (`FitsTrace`) | `Kv.Model` uses unbounded `Nat`/lists; Rust uses `usize`/`u32`/`u64` and finite slab indices | Overflow/exhaustion checks return `Error::Exhausted`; bounds are documented in `FitsTrace` |
-| Whole-map `Scan` & `Apply` list order | Proved up to list permutation (`FrameOrderEq` / `OutputMatches`), not identical ordering | Exact order proved for `Get`, `Has`, `Previous`, `Size`, and byte-sorted `Range` |
-| Rust `ccf-kv-ffi` atomic implementation | Aeneas does not extract `std::sync::atomic`, `UnsafeCell`, or `extern "C"` | `ConcurrencyModel.lean` protocol + RC11 proofs, Clang TSAN (`--cfg ccf_tsan`), 1,680-schedule exhaustive DFS test, 128-thread stress test |
-| C++ `RustStore`, codecs, hooks, `ccf-app` bridge | C++ code and `ccf-app` are outside Aeneas extraction | 100+ shared contract tests, `kv_rust_interop_test`, Lean `kv-replay` trace validation, Clang `-Wthread-safety`, full-node TSAN, 25/25 e2e suites + `lts_compatibility` |
-| `swap_recovery_maps` success branch | Multi-store transfer is outside single-store `Kv.Model`; only early guard rejections are proved | Shared recovery contract tests, `kv_rust_interop_test`, and recovery e2e suites |
-| `NoSilentRemove` on reserved backfill | Assumption on callers of `next_txid()` / `ReservedTx` (proved necessary by counterexample) | In CCF, reserved slots only write disjoint internal signature tables |
-| Allocation failure (OOM) & OS scheduling fairness | Rust `Vec` OOM aborts; `deadlock_free` is proved on `Kv.Model` and lock-order acyclicity, not OS scheduler starvation | Standard CCF process model; bounded ring buffers, scaled retirement, and sparse slab shrink |
+| Unproved boundary                                 | Why it is outside the Lean proof                                                                                      | Current mitigation                                                                                                                                                     |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Machine capacity bounds (`FitsTrace`)             | `Kv.Model` uses unbounded `Nat`/lists; Rust uses `usize`/`u32`/`u64` and finite slab indices                          | Overflow/exhaustion checks return `Error::Exhausted`; bounds are documented in `FitsTrace`                                                                             |
+| Whole-map `Scan` & `Apply` list order             | Proved up to list permutation (`FrameOrderEq` / `OutputMatches`), not identical ordering                              | Exact order proved for `Get`, `Has`, `Previous`, `Size`, and byte-sorted `Range`                                                                                       |
+| Rust `ccf-kv-ffi` atomic implementation           | Aeneas does not extract `std::sync::atomic`, `UnsafeCell`, or `extern "C"`                                            | `ConcurrencyModel.lean` protocol + RC11 proofs, Clang TSAN (`--cfg ccf_tsan`), 1,680-schedule exhaustive DFS test, 128-thread stress test                              |
+| C++ `RustStore`, codecs, hooks, `ccf-app` bridge  | C++ code and `ccf-app` are outside Aeneas extraction                                                                  | 100+ shared contract tests, `kv_rust_interop_test`, Lean `kv-replay` trace validation, Clang `-Wthread-safety`, full-node TSAN, 25/25 e2e suites + `lts_compatibility` |
+| `swap_recovery_maps` success branch               | Multi-store transfer is outside single-store `Kv.Model`; only early guard rejections are proved                       | Shared recovery contract tests, `kv_rust_interop_test`, and recovery e2e suites                                                                                        |
+| `NoSilentRemove` on reserved backfill             | Assumption on callers of `next_txid()` / `ReservedTx` (proved necessary by counterexample)                            | In CCF, reserved slots only write disjoint internal signature tables                                                                                                   |
+| Allocation failure (OOM) & OS scheduling fairness | Rust `Vec` OOM aborts; `deadlock_free` is proved on `Kv.Model` and lock-order acyclicity, not OS scheduler starvation | Standard CCF process model; bounded ring buffers, scaled retirement, and sparse slab shrink                                                                            |
 
 ## 5. Honest Assessment of Functional Equivalence
 

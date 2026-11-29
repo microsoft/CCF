@@ -475,9 +475,18 @@ namespace ccf::kv
     for (auto& [pending_tx, entry_committable] : contiguous_pending_txs)
     {
       auto info = pending_tx->call();
+      if (info.success == CommitResult::FAIL_NO_REPLICATE)
+      {
+        LOG_DEBUG_FMT("Failed Tx commit {}", previous_last_replicated + offset);
+        return info.success;
+      }
       if (info.success != CommitResult::SUCCESS)
       {
-        return info.success;
+        LOG_FAIL_FMT(
+          "Unexpected failure reason {} during commit of {}.{}",
+          static_cast<int>(info.success),
+          id.view,
+          id.seqno);
       }
 
       if (c)

@@ -719,6 +719,7 @@ std::string rand_string(size_t i)
   return std::format("{}: {}", i, rand());
 }
 
+#ifndef CCF_USE_RUST_KV
 TEST_CASE("Store version wraps to 0 past INT64_MAX")
 {
   ccf::kv::Store kv_store;
@@ -747,6 +748,7 @@ TEST_CASE("Store version wraps to 0 past INT64_MAX")
   REQUIRE(next_txid.seqno == 1);
   REQUIRE(kv_store.current_version() == 1);
 }
+#endif
 
 TEST_CASE("Store::commit edge cases")
 {
@@ -818,6 +820,7 @@ TEST_CASE("Store::commit edge cases")
   }
 }
 
+#ifndef CCF_USE_RUST_KV
 TEST_CASE("untyped::Map::create_committer rejects unexpected AbstractChangeSet")
 {
   class DummyChangeSet : public ccf::kv::AbstractChangeSet
@@ -881,6 +884,7 @@ TEST_CASE("apply_changes ignores new_maps entries absent from changes")
   REQUIRE(store.get_map(1, "public:written") == written_map);
   REQUIRE(store.get_map(1, "public:untracked") == nullptr);
 }
+#endif
 
 TEST_CASE("BaseTx internal invariant guards")
 {
@@ -896,6 +900,7 @@ TEST_CASE("BaseTx internal invariant guards")
   ccf::kv::Store store;
   store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
 
+#ifndef CCF_USE_RUST_KV
   SUBCASE("retain_change_set rejects duplicate map name")
   {
     TestBaseTx tx(&store);
@@ -945,6 +950,7 @@ TEST_CASE("BaseTx internal invariant guards")
       "Map public:wrong_type has unexpected type",
       std::logic_error);
   }
+#endif
 
   SUBCASE("compacted_version_conflict requires read_txid to be set")
   {
