@@ -7,8 +7,11 @@ on:
   pull_request:
     paths:
       - "src/rust/ccf-kv/**"
+      - "src/rust/ccf-app/**"
+      - "src/rust/app_bridge.cpp"
       - "src/kv/**"
       - "include/ccf/kv/**"
+      - "include/ccf/rust_ffi.h"
       - "cmake/ccf_kv_rust.cmake"
       - "cmake/verify_ccf_kv_rust_exports.cmake"
       - "cmake/kv_rust_tests.cmake"
@@ -56,11 +59,12 @@ jobs:
       - name: Install Lean
         uses: ./.github/actions/install-lean
 
-      - name: Run Rust KV crate and FFI unit tests
+      - name: Run Rust KV crate, FFI, and ccf-app unit tests
         run: |
           set -euo pipefail
           cargo test --manifest-path src/rust/ccf-kv/Cargo.toml --locked
           cargo test --manifest-path src/rust/ccf-kv/ffi/Cargo.toml --locked
+          cargo test --manifest-path src/rust/ccf-app/Cargo.toml --locked
 
       - name: Build Lean KV trace checker
         working-directory: lean/kv
