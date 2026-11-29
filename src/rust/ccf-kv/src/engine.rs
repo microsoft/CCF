@@ -684,7 +684,8 @@ impl History {
             let count = (next - old_global) as usize;
             self.compact_prefix(count, txs);
             self.log.shrink_if_sparse();
-            self.index.retire_budget(RETIRE_BUDGET);
+            self.index.retire_scaled(RETIRE_BUDGET);
+            self.index.shrink_if_sparse();
         }
         self.global
     }
@@ -702,7 +703,8 @@ impl History {
             let keep_len = self.relative_cut(cut) as usize + 1;
             self.pop_active_to(keep_len);
             self.log.shrink_if_sparse();
-            self.index.retire_budget(RETIRE_BUDGET);
+            self.index.retire_scaled(RETIRE_BUDGET);
+            self.index.shrink_if_sparse();
         }
         self.term = term;
         Ok(Output::RolledBack(cut))
@@ -1569,11 +1571,7 @@ fn validate_snapshot_map(frame: &mut Frame, map: &SnapshotMap, identity: u64) ->
     true
 }
 
-fn validate_snapshot_maps(
-    frame: &mut Frame,
-    maps: &[SnapshotMap],
-    identity: u64,
-) -> Option<usize> {
+fn validate_snapshot_maps(frame: &mut Frame, maps: &[SnapshotMap], identity: u64) -> Option<usize> {
     let mut total_cells = 0usize;
     let mut i = 0;
     while i < maps.len() {
@@ -1620,10 +1618,7 @@ fn collect_preserved_snapshot_rows(
     }
 }
 
-fn collect_snapshot_map_rows(
-    batch: &mut Vec<Option<RadixRow<Binding<Cell>>>>,
-    map: &SnapshotMap,
-) {
+fn collect_snapshot_map_rows(batch: &mut Vec<Option<RadixRow<Binding<Cell>>>>, map: &SnapshotMap) {
     let mut j = 0;
     while j < map.cells.len() {
         let (key, written, value) = &map.cells[j];
@@ -2498,7 +2493,8 @@ impl Store {
         self.history.pop_active_to(0);
         self.history.retained = Vec::new();
         self.history.log.reset_branch(frame);
-        self.history.index.retire_budget(RETIRE_BUDGET);
+        self.history.index.retire_budget(usize::MAX);
+        self.history.index.shrink_if_sparse();
         self.history.next_identity = identity + 1;
         self.history.global = version;
         self.history.reuse_compacted_images = false;

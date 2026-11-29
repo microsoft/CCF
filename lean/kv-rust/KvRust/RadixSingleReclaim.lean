@@ -1229,6 +1229,508 @@ theorem single_retire_budget_refines {V : Type} (arena : CcfKv.radix.SingleRadix
   · have h0 : (0#usize : Usize).val = 0 := rfl
     exact ⟨by omega, live, SinglePreservesPins.refl _ _, rfl, rfl⟩
 
+theorem single_retire_scaled_refines {V : Type} (arena : CcfKv.radix.SingleRadix V)
+    (minBudget : Usize) (pins : List U32) (live : SingleLiveness arena pins)
+    (qroom
+      : 2 * (arena.values.dirs.val.length + arena.values.rows.val.length) + 1 ≤ Usize.max)
+    : WP.spec (CcfKv.radix.SingleRadix.retire_scaled arena minBudget)
+        (fun (_, after) =>
+          SingleLiveness after pins
+          ∧ SinglePreservesPins arena after pins
+          ∧ after.values.dirs.val.length = arena.values.dirs.val.length
+          ∧ after.values.rows.val.length = arena.values.rows.val.length) := by
+  unfold CcfKv.radix.SingleRadix.retire_scaled CcfKv.retire_queue.RetireQueue.impl.len
+  rw [bind_ok]
+  have h4 : (4#usize : Usize).val = 4 := rfl
+  have hmax : (core.num.Usize.MAX : Usize).val = Usize.max := rfl
+  apply WP.spec_bind
+    (Usize.div_spec (x := core.num.Usize.MAX) (y := 4#usize) (by rw [h4]; omega))
+  intro lim hlim
+  rw [hmax, h4] at hlim
+  apply WP.spec_bind (Pₘ := fun _ : Usize => True)
+  · by_cases hle : arena.retired.len ≤ lim
+    · rw [ite_eq_left hle]
+      have hleVal : arena.retired.len.val ≤ lim.val := hle
+      exact WP.spec_mono
+        (Usize.mul_spec (x := arena.retired.len) (y := 4#usize) (by rw [h4]; omega))
+        (fun _ _ => trivial)
+    · rw [ite_eq_right hle, WP.spec_ok]
+      trivial
+  · intro scaled _
+    apply WP.spec_bind (Pₘ := fun _ : Usize => True)
+    · by_cases hgt : scaled > minBudget
+      · rw [ite_eq_left hgt, WP.spec_ok]; trivial
+      · rw [ite_eq_right hgt, WP.spec_ok]; trivial
+    · intro budget _
+      exact single_retire_budget_refines arena budget pins live qroom
+
+private theorem all_none_of_nodup_free_full {T : Type}
+    (slots : alloc.vec.Vec (Option T)) (free : alloc.vec.Vec Usize)
+    (hfree : RadixFree slots free) (hfull : free.val.length = slots.val.length)
+    : ∀ (i : Nat), i < slots.val.length → slots.val[i]? = some none := by
+  intro i hi
+  have hmapNodup : (free.val.map (fun x : Usize => x.val)).Nodup := by
+    refine List.Nodup.map ?_ hfree.1
+    intro a b hab
+    exact UScalar.eq_of_val_eq hab
+  have hsub : ∀ x ∈ free.val.map (fun u : Usize => u.val), x ∈ List.range slots.val.length := by
+    intro x hx
+    obtain ⟨u, hu, rfl⟩ := List.mem_map.mp hx
+    have hnone := hfree.2 u hu
+    have hlt : u.val < slots.val.length := by
+      by_contra hge
+      rw [List.getElem?_eq_none (Nat.le_of_not_lt hge)] at hnone
+      cases hnone
+    exact List.mem_range.mpr hlt
+  have himem : i ∈ free.val.map (fun u : Usize => u.val) := by
+    by_contra hnot
+    have hsp : (free.val.map (fun u : Usize => u.val)).Subperm ((List.range slots.val.length).erase i) :=
+      List.subperm_of_subset hmapNodup fun x hx =>
+        (List.Nodup.mem_erase_iff List.nodup_range).mpr
+          ⟨fun h => hnot (h ▸ hx), hsub x hx⟩
+    have hle := hsp.length_le
+    rw [List.length_erase_of_mem (List.mem_range.mpr hi), List.length_range, List.length_map, hfull] at hle
+    omega
+  obtain ⟨u, hu, huv⟩ := List.mem_map.mp himem
+  rw [← huv]
+  exact hfree.2 u hu
+
+private theorem trim_tail_len_spec {T : Type} (slots : Slice (Option T))
+    : WP.spec (CcfKv.radix.trim_tail_len slots)
+        (fun liveEnd =>
+          liveEnd.val ≤ slots.val.length
+          ∧ ∀ j, liveEnd.val ≤ j → j < slots.val.length → slots.val[j]? = some none) := by
+  unfold CcfKv.radix.trim_tail_len CcfKv.radix.trim_tail_len_loop
+  apply loop.spec_decr_nat (fun (e : Usize) => e.val)
+    (fun (e : Usize) =>
+      e.val ≤ slots.val.length
+      ∧ ∀ j, e.val ≤ j → j < slots.val.length → slots.val[j]? = some none)
+    _ _ _
+  · rintro e ⟨hle, htail⟩
+    unfold CcfKv.radix.trim_tail_len_loop.body
+    by_cases hpos : e > 0#usize
+    · have hgt : 0 < e.val := hpos
+      rw [ite_eq_left hpos]
+      have hone : (1#usize : Usize).val = 1 := rfl
+      apply WP.spec_bind (Usize.sub_spec (x := e) (y := 1#usize) (by omega))
+      intro idx hidx
+      have hidxVal : idx.val = e.val - 1 := by omega
+      have hidxLt : idx.val < slots.length := by change idx.val < slots.val.length; omega
+      apply WP.spec_bind (Slice.index_usize_spec slots idx hidxLt)
+      intro opt hopt
+      have hoptEq : slots.val[idx.val]? = some opt := by
+        rw [List.getElem?_eq_getElem (by omega)]; exact congrArg some hopt.symm
+      cases opt with
+      | some _ =>
+          change WP.spec (if true = true then Result.ok (ControlFlow.done e) else Result.ok (ControlFlow.cont idx)) _
+          rw [ite_eq_left rfl, WP.spec_ok]
+          exact ⟨hle, htail⟩
+      | none =>
+          change WP.spec (if false = true then Result.ok (ControlFlow.done e) else Result.ok (ControlFlow.cont idx)) _
+          simp only [Bool.false_eq_true, ite_false, WP.spec_ok]
+          refine ⟨⟨by omega, ?_⟩, by omega⟩
+          intro j hj hlt
+          by_cases heq : j = idx.val
+          · subst heq; exact hoptEq
+          · exact htail j (by omega) hlt
+    · rw [ite_eq_right hpos, WP.spec_ok]
+      exact ⟨hle, htail⟩
+  · have hsl : (Slice.len slots).val = slots.val.length := Slice.len_val slots
+    refine ⟨by omega, ?_⟩
+    intro j hj hlt
+    omega
+
+private theorem shrink_slab_loop0_spec {T : Type}
+    (slots : alloc.vec.Vec (Option T)) (refs : alloc.vec.Vec U32) (liveEnd : Usize)
+    (hlenEq : refs.val.length = slots.val.length)
+    (hle : liveEnd.val ≤ slots.val.length)
+    : WP.spec
+        (CcfKv.radix.shrink_slab_loop0 slots refs liveEnd
+          (alloc.vec.Vec.with_capacity (Option T) liveEnd)
+          (alloc.vec.Vec.with_capacity U32 liveEnd) 0#usize)
+        (fun (ns, nr) =>
+          ns.val = slots.val.take liveEnd.val ∧ nr.val = refs.val.take liveEnd.val) := by
+  unfold CcfKv.radix.shrink_slab_loop0
+  apply loop.spec_decr_nat (fun (_, _, _, i) => liveEnd.val - (i : Usize).val)
+    (fun (cur, ns, nr, i) =>
+      i.val ≤ liveEnd.val
+      ∧ cur.val.length = slots.val.length
+      ∧ (∀ j, i.val ≤ j → cur.val[j]? = slots.val[j]?)
+      ∧ ns.val = slots.val.take i.val
+      ∧ nr.val = refs.val.take i.val)
+    _ _ _
+  · rintro ⟨cur, ns, nr, i⟩ ⟨hi, hcurLen, hcurKeep, hns, hnr⟩
+    dsimp only at hi hcurLen hcurKeep hns hnr ⊢
+    unfold CcfKv.radix.shrink_slab_loop0.body
+    by_cases hlt : i < liveEnd
+    · have hilt : i.val < liveEnd.val := hlt
+      rw [ite_eq_left hlt]
+      have hiSlots : i.val < slots.val.length := by omega
+      have hiCur : i.val < cur.val.length := by omega
+      have hmax : slots.val.length ≤ Usize.max := by scalar_tac
+      rw [alloc.vec.Vec.index_mut_slice_index]
+      apply WP.spec_bind (alloc.vec.Vec.index_mut_usize_spec cur i hiCur)
+      rintro ⟨o, back⟩ ⟨ho, hback⟩
+      have hoEq : o = slots.val[i.val] := by
+        have h1 : cur.val[i.val]? = some o := by
+          rw [List.getElem?_eq_getElem hiCur]; exact congrArg some ho.symm
+        have h2 : cur.val[i.val]? = slots.val[i.val]? := hcurKeep i.val (Nat.le_refl _)
+        have h3 : slots.val[i.val]? = some slots.val[i.val] := List.getElem?_eq_getElem hiSlots
+        exact Option.some.inj (h1.symm.trans (h2.trans h3))
+      simp only [core.option.Option.take]
+      have hnsRoom : ns.val.length < Usize.max := by rw [hns, List.length_take]; omega
+      apply WP.spec_bind (alloc.vec.Vec.push_spec ns o hnsRoom)
+      intro ns1 hns1
+      rw [alloc.vec.Vec.index_slice_index]
+      have hiRefs : i.val < refs.length := by change i.val < refs.val.length; omega
+      apply WP.spec_bind (alloc.vec.Vec.index_usize_spec refs i hiRefs)
+      intro rv hrv
+      have hnrRoom : nr.val.length < Usize.max := by rw [hnr, List.length_take]; omega
+      apply WP.spec_bind (alloc.vec.Vec.push_spec nr rv hnrRoom)
+      intro nr1 hnr1
+      have hone : (1#usize : Usize).val = 1 := rfl
+      apply WP.spec_bind (Usize.add_spec (x := i) (y := 1#usize) (by omega))
+      intro i1 hi1
+      rw [WP.spec_ok]
+      dsimp only
+      refine ⟨⟨by omega, ?_, ?_, ?_, ?_⟩, by omega⟩
+      · rw [hback, alloc.vec.Vec.set_val_eq, List.length_set, hcurLen]
+      · intro j hj
+        rw [hback, alloc.vec.Vec.set_val_eq, List.getElem?_set_ne (by omega)]
+        exact hcurKeep j (by omega)
+      · rw [hns1, hns, hoEq, show i1.val = i.val + 1 by omega,
+          List.take_succ_eq_append_getElem hiSlots]
+      · rw [hnr1, hnr, hrv, show i1.val = i.val + 1 by omega,
+          List.take_succ_eq_append_getElem (by omega)]
+    · rw [ite_eq_right hlt, WP.spec_ok]
+      dsimp only
+      have heq : i.val = liveEnd.val := by
+        have : ¬i.val < liveEnd.val := hlt
+        omega
+      rw [hns, hnr, heq]
+      exact ⟨rfl, rfl⟩
+  · refine ⟨Nat.zero_le _, rfl, fun _ _ => rfl, ?_, ?_⟩ <;> simp [alloc.vec.Vec.with_capacity]
+
+private theorem shrink_slab_loop1_spec (free : alloc.vec.Vec Usize) (liveEnd : Usize)
+    : WP.spec
+        (CcfKv.radix.shrink_slab_loop1 free liveEnd (alloc.vec.Vec.new Usize) 0#usize)
+        (fun nf =>
+          nf.val = free.val.filter (fun idx => decide (idx.val < liveEnd.val))) := by
+  unfold CcfKv.radix.shrink_slab_loop1
+  apply loop.spec_decr_nat (fun (_, j) => free.val.length - (j : Usize).val)
+    (fun (acc, j) =>
+      j.val ≤ free.val.length
+      ∧ acc.val
+        = (free.val.take j.val).filter (fun idx => decide (idx.val < liveEnd.val)))
+    _ _ _
+  · rintro ⟨acc, j⟩ ⟨hj, hacc⟩
+    dsimp only at hj hacc ⊢
+    unfold CcfKv.radix.shrink_slab_loop1.body
+    have hfl : (alloc.vec.Vec.len free).val = free.val.length := alloc.vec.Vec.len_val free
+    by_cases hlt : j < alloc.vec.Vec.len free
+    · have hjlt : j.val < free.val.length := by
+        have : j.val < (alloc.vec.Vec.len free).val := hlt
+        omega
+      rw [ite_eq_left hlt]
+      have hmax : free.val.length ≤ Usize.max := by scalar_tac
+      rw [alloc.vec.Vec.index_slice_index]
+      apply WP.spec_bind (alloc.vec.Vec.index_usize_spec free j hjlt)
+      intro idx hidx
+      apply WP.spec_bind (Pₘ := fun acc1 : alloc.vec.Vec Usize =>
+        acc1.val = ((free.val.take j.val) ++ [idx]).filter (fun u => decide (u.val < liveEnd.val)))
+      · by_cases hkeep : idx < liveEnd
+        · have hkl : idx.val < liveEnd.val := hkeep
+          rw [ite_eq_left hkeep]
+          have hroom : acc.val.length < Usize.max := by
+            rw [hacc]
+            have h1 := List.length_filter_le (fun u : Usize => decide (u.val < liveEnd.val))
+              (free.val.take j.val)
+            rw [List.length_take] at h1
+            omega
+          exact WP.spec_mono (alloc.vec.Vec.push_spec acc idx hroom) (fun acc1 hacc1 => by
+            rw [hacc1, hacc, List.filter_append]
+            simp [hkl])
+        · have hge : ¬idx.val < liveEnd.val := hkeep
+          rw [ite_eq_right hkeep, WP.spec_ok, hacc, List.filter_append]
+          simp [hge]
+      · intro acc1 hacc1
+        have hone : (1#usize : Usize).val = 1 := rfl
+        apply WP.spec_bind (Usize.add_spec (x := j) (y := 1#usize) (by omega))
+        intro j1 hj1
+        rw [WP.spec_ok]
+        dsimp only
+        refine ⟨⟨by omega, ?_⟩, by omega⟩
+        rw [hacc1, hidx, show j1.val = j.val + 1 by omega,
+          List.take_succ_eq_append_getElem hjlt]
+    · rw [ite_eq_right hlt, WP.spec_ok]
+      dsimp only
+      have heq : j.val = free.val.length := by
+        have : ¬j.val < (alloc.vec.Vec.len free).val := hlt
+        omega
+      rw [hacc, heq, List.take_length]
+  · refine ⟨Nat.zero_le _, ?_⟩
+    simp [alloc.vec.Vec.new]
+
+private theorem shrink_slab_spec {T : Type} (slots : alloc.vec.Vec (Option T))
+    (refs : alloc.vec.Vec U32) (free : alloc.vec.Vec Usize) (hfree : RadixFree slots free)
+    (hrefs : refs.val.length = slots.val.length)
+    : WP.spec (CcfKv.radix.shrink_slab slots refs free)
+        (fun (ns, nr, nf) =>
+          ns.val.length ≤ slots.val.length
+          ∧ nr.val.length = ns.val.length
+          ∧ ns.val = slots.val.take ns.val.length
+          ∧ nr.val = refs.val.take ns.val.length
+          ∧ (∀ j, ns.val.length ≤ j → j < slots.val.length → slots.val[j]? = some none)
+          ∧ nf.val = free.val.filter (fun u => decide (u.val < ns.val.length))
+          ∧ RadixFree ns nf) := by
+  unfold CcfKv.radix.shrink_slab
+  have hkeepSelf :
+      slots.val.length ≤ slots.val.length
+      ∧ refs.val.length = slots.val.length
+      ∧ slots.val = slots.val.take slots.val.length
+      ∧ refs.val = refs.val.take slots.val.length
+      ∧ (∀ j, slots.val.length ≤ j → j < slots.val.length → slots.val[j]? = some none)
+      ∧ free.val = free.val.filter (fun u => decide (u.val < slots.val.length))
+      ∧ RadixFree slots free := by
+    refine ⟨Nat.le_refl _, hrefs, (List.take_length (l := slots.val)).symm,
+      by rw [← hrefs, List.take_length], fun _ h1 h2 => by omega, ?_, hfree⟩
+    symm
+    apply List.filter_eq_self.mpr
+    intro u hu
+    have hnone := hfree.2 u hu
+    have hlt : u.val < slots.val.length := by
+      by_contra hge
+      rw [List.getElem?_eq_none (Nat.le_of_not_lt hge)] at hnone
+      cases hnone
+    simp [hlt]
+  have hlenVal : (alloc.vec.Vec.len slots).val = slots.val.length := alloc.vec.Vec.len_val slots
+  have hfreeLen : (alloc.vec.Vec.len free).val = free.val.length := alloc.vec.Vec.len_val free
+  by_cases h0 : alloc.vec.Vec.len slots = 0#usize
+  · rw [ite_eq_left h0, WP.spec_ok]; exact hkeepSelf
+  · rw [ite_eq_right h0]
+    by_cases hfull : alloc.vec.Vec.len free = alloc.vec.Vec.len slots
+    · rw [ite_eq_left hfull, WP.spec_ok]
+      have hfeq : free.val.length = slots.val.length := by
+        have := congrArg UScalar.val hfull
+        omega
+      refine ⟨Nat.zero_le _, by simp [alloc.vec.Vec.new], by simp [alloc.vec.Vec.new],
+        by simp [alloc.vec.Vec.new], ?_, ?_, ?_⟩
+      · intro j _ hj; exact all_none_of_nodup_free_full slots free hfree hfeq j hj
+      · simp [alloc.vec.Vec.new]
+      · exact ⟨by simp [alloc.vec.Vec.new], by simp [alloc.vec.Vec.new]⟩
+    · rw [ite_eq_right hfull]
+      by_cases hmin : alloc.vec.Vec.len slots ≤ CcfKv.radix.SLAB_SHRINK_MIN
+      · rw [ite_eq_left hmin, WP.spec_ok]; exact hkeepSelf
+      · rw [ite_eq_right hmin]
+        have h2 : (2#usize : Usize).val = 2 := rfl
+        apply WP.spec_bind
+          (Usize.div_spec (x := alloc.vec.Vec.len slots) (y := 2#usize) (by rw [h2]; omega))
+        intro half hhalf
+        by_cases hlow : alloc.vec.Vec.len free < half
+        · rw [ite_eq_left hlow, WP.spec_ok]; exact hkeepSelf
+        · rw [ite_eq_right hlow]
+          apply WP.spec_bind (trim_tail_len_spec (alloc.vec.Vec.deref slots))
+          intro liveEnd ⟨hleEnd, htail⟩
+          have hderef : (alloc.vec.Vec.deref slots).val = slots.val := by
+            simp [alloc.vec.Vec.deref, alloc.vec.Vec.val]
+          rw [hderef] at hleEnd htail
+          have hleEnd' : liveEnd.val ≤ slots.val.length := hleEnd
+          have htail' : ∀ j, liveEnd.val ≤ j → j < slots.val.length → slots.val[j]? = some none :=
+            htail
+          by_cases hhigh : liveEnd > half
+          · rw [ite_eq_left hhigh, WP.spec_ok]; exact hkeepSelf
+          · rw [ite_eq_right hhigh]
+            apply WP.spec_bind (shrink_slab_loop0_spec slots refs liveEnd hrefs hleEnd')
+            rintro ⟨ns, nr⟩ ⟨hns, hnr⟩
+            apply WP.spec_bind (shrink_slab_loop1_spec free liveEnd)
+            intro nf hnf
+            rw [WP.spec_ok]
+            have hnsLen : ns.val.length = liveEnd.val := by
+              rw [hns, List.length_take]; omega
+            have hnrLen : nr.val.length = liveEnd.val := by
+              rw [hnr, List.length_take]; omega
+            refine ⟨by omega, by omega, by rw [hnsLen]; exact hns,
+              by rw [hnsLen]; exact hnr,
+              fun j hj hlt => htail' j (by omega) hlt,
+              by rw [hnsLen]; exact hnf, ?_⟩
+            refine ⟨?_, ?_⟩
+            · rw [hnf]; exact hfree.1.filter _
+            · intro u hu
+              rw [hnf, List.mem_filter] at hu
+              obtain ⟨hum, hult⟩ := hu
+              have hlt' : u.val < liveEnd.val := of_decide_eq_true hult
+              rw [hns, List.getElem?_take_of_lt hlt']
+              exact hfree.2 u hum
+
+private theorem filterMap_id_eq_of_tail_none {T : Type} (l : List (Option T)) (n : Nat)
+    (hle : n ≤ l.length)
+    (htail : ∀ j, n ≤ j → j < l.length → l[j]? = some none)
+    : (l.take n).filterMap id = l.filterMap id := by
+  have hsplit : l = l.take n ++ l.drop n := (List.take_append_drop n l).symm
+  conv_rhs => rw [hsplit, List.filterMap_append]
+  have hdrop : (l.drop n).filterMap id = [] := by
+    apply List.filterMap_eq_nil_iff.mpr
+    intro opt hmem
+    obtain ⟨k, hk, hget⟩ := List.mem_iff_getElem.mp hmem
+    rw [List.length_drop] at hk
+    have hidx : l[n + k]? = some opt := by
+      rw [List.getElem?_eq_getElem (by omega)]
+      simpa [List.getElem_drop] using congrArg some hget
+    have hnone := htail (n + k) (by omega) (by omega)
+    have hopt : opt = none := Option.some.inj (hidx.symm.trans hnone)
+    simp [hopt]
+  rw [hdrop, List.append_nil]
+
+theorem single_shrink_if_sparse_refines {V : Type} (arena : CcfKv.radix.SingleRadix V)
+    (pins : List U32) (live : SingleLiveness arena pins)
+    : WP.spec (CcfKv.radix.SingleRadix.shrink_if_sparse arena)
+        (fun after =>
+          SingleLiveness after pins
+          ∧ SinglePreservesPins arena after pins
+          ∧ after.values.dirs.val.length ≤ arena.values.dirs.val.length
+          ∧ after.values.rows.val.length ≤ arena.values.rows.val.length) := by
+  unfold CcfKv.radix.SingleRadix.shrink_if_sparse
+  apply WP.spec_bind
+    (shrink_slab_spec arena.values.dirs arena.dir_refs arena.values.free_dirs
+      live.valid.dirs live.counts.dirLen)
+  rintro ⟨ndirs, ndirRefs, nfreeDirs⟩
+    ⟨hdLe, hdRefLen, hdTake, hdRefTake, hdTail, _, hdFree⟩
+  apply WP.spec_bind
+    (shrink_slab_spec arena.values.rows arena.row_refs arena.values.free_rows
+      live.valid.rows live.counts.rowLen)
+  rintro ⟨nrows, nrowRefs, nfreeRows⟩
+    ⟨hrLe, hrRefLen, hrTake, hrRefTake, hrTail, _, hrFree⟩
+  obtain ⟨entries, qv, qnd, qzero⟩ := live.queue
+  apply WP.spec_bind (retirement_queue_shrink_if_sparse arena.retired entries qv)
+  intro nrq hnrq
+  rw [WP.spec_ok]
+  have hdSame : ∀ (i : Nat) dir,
+      arena.values.dirs.val[i]? = some (some dir) ↔ ndirs.val[i]? = some (some dir) := by
+    intro i dir
+    constructor
+    · intro h
+      have hi : i < arena.values.dirs.val.length := by
+        by_contra hge
+        rw [List.getElem?_eq_none (Nat.le_of_not_lt hge)] at h
+        cases h
+      have hlt : i < ndirs.val.length := by
+        by_contra hge
+        have hnone := hdTail i (Nat.le_of_not_lt hge) hi
+        rw [h] at hnone; cases hnone
+      rw [hdTake, List.getElem?_take_of_lt hlt]
+      exact h
+    · intro h
+      have hi : i < ndirs.val.length := by
+        by_contra hge
+        rw [List.getElem?_eq_none (Nat.le_of_not_lt hge)] at h
+        cases h
+      rw [hdTake, List.getElem?_take_of_lt hi] at h
+      exact h
+  have hrSame : ∀ (i : Nat) row,
+      arena.values.rows.val[i]? = some (some row) ↔ nrows.val[i]? = some (some row) := by
+    intro i row
+    constructor
+    · intro h
+      have hi : i < arena.values.rows.val.length := by
+        by_contra hge
+        rw [List.getElem?_eq_none (Nat.le_of_not_lt hge)] at h
+        cases h
+      have hlt : i < nrows.val.length := by
+        by_contra hge
+        have hnone := hrTail i (Nat.le_of_not_lt hge) hi
+        rw [h] at hnone; cases hnone
+      rw [hrTake, List.getElem?_take_of_lt hlt]
+      exact h
+    · intro h
+      have hi : i < nrows.val.length := by
+        by_contra hge
+        rw [List.getElem?_eq_none (Nat.le_of_not_lt hge)] at h
+        cases h
+      rw [hrTake, List.getElem?_take_of_lt hi] at h
+      exact h
+  have hdFilter : ndirs.val.filterMap id = arena.values.dirs.val.filterMap id := by
+    rw [hdTake]
+    exact filterMap_id_eq_of_tail_none arena.values.dirs.val ndirs.val.length hdLe hdTail
+  have hedges : arenaEdges ndirs.val = arenaEdges arena.values.dirs.val := by
+    simp only [arenaEdges, hdFilter]
+  have hlinkLive : ∀ link,
+      SingleLinkLive arena.values.dirs.val arena.values.rows.val link
+      → SingleLinkLive ndirs.val nrows.val link := by
+    intro link hl
+    unfold SingleLinkLive at hl ⊢
+    split at hl <;> rename_i hcmp
+    · simp only [hcmp, ite_true]
+      obtain ⟨hpos, d, hd⟩ := hl
+      exact ⟨hpos, d, (hdSame _ _).mp hd⟩
+    · simp only [hcmp, ite_false]
+      obtain ⟨hpos, r, hr⟩ := hl
+      exact ⟨hpos, r, (hrSame _ _).mp hr⟩
+  have hdirInv : RadixDirectoryInvariant ndirs := by
+    intro i dir hget
+    have hold := (hdSame i dir).mpr hget
+    obtain ⟨hmask, hch, hfirst, a, b, hne, ha, hb⟩ := live.valid.directories i dir hold
+    refine ⟨hmask, ?_, ?_, a, b, hne, ha, hb⟩
+    · intro c hc nz tagged
+      obtain ⟨d, hd⟩ := hch c hc nz tagged
+      exact ⟨d, (hdSame _ _).mp hd⟩
+    · obtain ⟨hfnz, hf⟩ := hfirst
+      refine ⟨hfnz, ?_⟩
+      by_cases htag : (2147483648#u32 : U32) ≤ radixFirst dir
+      · rw [ite_eq_left htag] at hf ⊢; exact hf
+      · rw [ite_eq_right htag] at hf ⊢
+        obtain ⟨d, hd, hfeq⟩ := hf
+        exact ⟨d, (hdSame _ _).mp hd, hfeq⟩
+  have hknow : RadixKnowledge ndirs (radixKeyOf nrows.val) := by
+    intro i dir hget
+    have hold := (hdSame i dir).mpr hget
+    obtain ⟨root, height, bindings, hrEq, hrLt, htree, hkeys, hpref⟩ :=
+      live.valid.knowledge i dir hold
+    refine ⟨root, height, bindings, hrEq, hrLt,
+      radix_tree_preserved arena.values.dirs.val ndirs.val (fun j d h => (hdSame j d).mp h) htree,
+      ?_, hpref⟩
+    intro row hrow
+    exact radix_keys_kept arena.values.rows.val nrows.val (fun j r h => (hrSame j r).mp h)
+      row.2 row.1 (hkeys row hrow)
+  have hcounts : RefCountsExact ndirs.val nrows.val ndirRefs nrowRefs
+      (pins ++ arenaEdges ndirs.val) := by
+    rw [hedges]
+    refine ⟨hdRefLen, hrRefLen, ?_, ?_⟩
+    · intro link c hpos hlt hc
+      have hi : link.val - 1 < ndirs.val.length := by
+        by_contra hge
+        rw [List.getElem?_eq_none (by omega)] at hc
+        cases hc
+      rw [hdRefTake, List.getElem?_take_of_lt hi] at hc
+      have hv := live.counts.dirVal link c hpos hlt hc
+      rw [hdTake, List.getElem?_take_of_lt hi]
+      exact hv
+    · intro link c htag hc
+      have hi : link.val - 2147483649 < nrows.val.length := by
+        by_contra hge
+        rw [List.getElem?_eq_none (by omega)] at hc
+        cases hc
+      rw [hrRefTake, List.getElem?_take_of_lt hi] at hc
+      have hv := live.counts.rowVal link c htag hc
+      rw [hrTake, List.getElem?_take_of_lt hi]
+      exact hv
+  have hkeeps : ArenaKeeps arena.values
+      { arena.values with
+          dirs := ndirs, rows := nrows, free_dirs := nfreeDirs, free_rows := nfreeRows } :=
+    ⟨fun i d h => (hdSame i d).mp h, fun i r h => (hrSame i r).mp h⟩
+  refine ⟨⟨⟨hdFree, hrFree, hdirInv, hknow⟩, Nat.le_trans hdLe live.dirsBound,
+    Nat.le_trans hrLe live.rowsBound, hdFree.1, hrFree.1,
+    fun p hp => hlinkLive p (live.pinsLive p hp), ?_, hcounts,
+    entries, hnrq, qnd, ?_⟩,
+    SinglePreservesPins.of_keeps hkeeps pins, hdLe, hrLe⟩
+  · intro d hd c hc hne
+    rw [hdFilter] at hd
+    exact hlinkLive c (live.childrenLive d hd c hc hne)
+  · intro link hl
+    obtain ⟨hll, hzero⟩ := qzero link hl
+    refine ⟨hlinkLive link hll, ?_⟩
+    rw [radixReferences_eq, hedges]
+    exact hzero
+
 /-! ### Lockstep counted allocation and path-copying mutations -/
 
 theorem arenaEdges_length_le (dirs : List (Option CcfKv.radix.RadixDir))

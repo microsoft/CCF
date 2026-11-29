@@ -2,7 +2,8 @@
 // Licensed under the Apache 2.0 License.
 
 //! Concurrency layer for `ccf_kv::Store`: writer-preferring sharded rwlock,
-//! 64-slot hazard table, and structurally enforced hazard synchronization.
+//! 256-slot striped hazard table, and structurally enforced hazard
+//! synchronization.
 
 use ccf_kv::engine::{
     Action, Address, Bytes, CommitPreparation, DetachedTx, Error, Operation, Outcome, Output,
@@ -17,7 +18,8 @@ const WRITER_BIT: u32 = 0x8000_0000;
 const READER_MASK: u32 = 0x7fff_ffff;
 const SPIN_LIMIT: u32 = 512;
 
-const NUM_HAZARD_SLOTS: usize = 64;
+const NUM_HAZARD_WORDS: usize = 4;
+const NUM_HAZARD_SLOTS: usize = NUM_HAZARD_WORDS * 64;
 const ROOTS_PER_HAZARD: usize = 12;
 
 static NEXT_STRIPE: AtomicUsize = AtomicUsize::new(0);
@@ -247,40 +249,47 @@ impl HazardSlot {
 struct AlignedMask(AtomicU64);
 
 struct HazardTable {
-    claimed_mask: AlignedMask,
+    claimed_masks: [AlignedMask; NUM_HAZARD_WORDS],
     slots: [HazardSlot; NUM_HAZARD_SLOTS],
 }
 
 impl HazardTable {
     fn new() -> Self {
         Self {
-            claimed_mask: AlignedMask(AtomicU64::new(0)),
+            claimed_masks: [const { AlignedMask(AtomicU64::new(0)) }; NUM_HAZARD_WORDS],
             slots: [const { HazardSlot::new() }; NUM_HAZARD_SLOTS],
         }
     }
 
     #[inline]
     fn try_claim(&self) -> Option<usize> {
-        let start = ((current_thread_stripe() * 8) % NUM_HAZARD_SLOTS) as u32;
-        let mut mask = self.claimed_mask.0.load(Ordering::Relaxed);
-        loop {
-            let free = !mask;
-            if free == 0 {
-                return None;
-            }
-            let rot = free.rotate_right(start);
-            let idx = ((rot.trailing_zeros() + start) % (NUM_HAZARD_SLOTS as u32)) as usize;
-            let bit = 1u64 << idx;
-            match self.claimed_mask.0.compare_exchange_weak(
-                mask,
-                mask | bit,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return Some(idx),
-                Err(actual) => mask = actual,
+        let stripe = current_thread_stripe();
+        let start_word = stripe % NUM_HAZARD_WORDS;
+        let start_bit = ((stripe * 8) % 64) as u32;
+        for w_off in 0..NUM_HAZARD_WORDS {
+            let word = (start_word + w_off) % NUM_HAZARD_WORDS;
+            let atom = &self.claimed_masks[word].0;
+            let mut mask = atom.load(Ordering::Relaxed);
+            loop {
+                let free = !mask;
+                if free == 0 {
+                    break;
+                }
+                let rot = free.rotate_right(start_bit);
+                let bit_idx = ((rot.trailing_zeros() + start_bit) % 64) as usize;
+                let bit = 1u64 << bit_idx;
+                match atom.compare_exchange_weak(
+                    mask,
+                    mask | bit,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => return Some(word * 64 + bit_idx),
+                    Err(actual) => mask = actual,
+                }
             }
         }
+        None
     }
 
     #[inline]
@@ -294,8 +303,18 @@ impl HazardTable {
         if slot.snap_plus_one.load(Ordering::Relaxed) != 0 {
             slot.snap_plus_one.store(0, Ordering::Release);
         }
-        let bit = 1u64 << slot_idx;
-        self.claimed_mask.0.fetch_and(!bit, Ordering::Release);
+        let word = slot_idx / 64;
+        let bit = 1u64 << (slot_idx % 64);
+        self.claimed_masks[word]
+            .0
+            .fetch_and(!bit, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.claimed_masks
+            .iter()
+            .all(|m| m.0.load(Ordering::Acquire) == 0)
     }
 
     #[inline]
@@ -338,6 +357,8 @@ struct HazardBookkeeping {
     retained_roots: Vec<u32>,
     pinned_snaps: Vec<(u64, u64)>,
     next_pin_id: u64,
+    scratch_roots: Vec<u32>,
+    scratch_snaps: Vec<u64>,
 }
 
 impl HazardBookkeeping {
@@ -346,6 +367,8 @@ impl HazardBookkeeping {
             retained_roots: Vec::new(),
             pinned_snaps: Vec::new(),
             next_pin_id: 1u64 << 63,
+            scratch_roots: Vec::new(),
+            scratch_snaps: Vec::new(),
         }
     }
 }
@@ -356,43 +379,47 @@ struct StoreState {
 }
 
 fn sync_hazards_locked(state: &mut StoreState, table: &HazardTable) {
-    let mut mask = table.claimed_mask.0.load(Ordering::Acquire);
-    if mask == 0 && state.hazards.retained_roots.is_empty() && state.hazards.pinned_snaps.is_empty()
+    let mut masks = [0u64; NUM_HAZARD_WORDS];
+    let mut any_claimed = false;
+    for (w, slot_mask) in masks.iter_mut().enumerate() {
+        let m = table.claimed_masks[w].0.load(Ordering::Acquire);
+        *slot_mask = m;
+        any_claimed |= m != 0;
+    }
+    if !any_claimed
+        && state.hazards.retained_roots.is_empty()
+        && state.hazards.pinned_snaps.is_empty()
     {
         return;
     }
 
-    let mut active_roots = [0u32; NUM_HAZARD_SLOTS * ROOTS_PER_HAZARD];
-    let mut active_root_count = 0usize;
-    let mut active_snaps = [0u64; NUM_HAZARD_SLOTS];
-    let mut active_snap_count = 0usize;
+    state.hazards.scratch_roots.clear();
+    state.hazards.scratch_snaps.clear();
 
-    while mask != 0 {
-        let idx = mask.trailing_zeros() as usize;
-        mask &= mask - 1;
-        let slot = &table.slots[idx];
+    for (w, mut mask) in masks.into_iter().enumerate() {
+        let base = w * 64;
+        while mask != 0 {
+            let idx = base + mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let slot = &table.slots[idx];
 
-        let sp = slot.snap_plus_one.load(Ordering::Acquire);
-        if sp != 0 {
-            let ver = sp - 1;
-            if !active_snaps[..active_snap_count].contains(&ver) {
-                active_snaps[active_snap_count] = ver;
-                active_snap_count += 1;
+            let sp = slot.snap_plus_one.load(Ordering::Acquire);
+            if sp != 0 {
+                let ver = sp - 1;
+                if !state.hazards.scratch_snaps.contains(&ver) {
+                    state.hazards.scratch_snaps.push(ver);
+                }
             }
-        }
-        for r in &slot.roots {
-            let root = r.load(Ordering::Acquire);
-            if root != 0 && !active_roots[..active_root_count].contains(&root) {
-                active_roots[active_root_count] = root;
-                active_root_count += 1;
+            for r in &slot.roots {
+                let root = r.load(Ordering::Acquire);
+                if root != 0 && !state.hazards.scratch_roots.contains(&root) {
+                    state.hazards.scratch_roots.push(root);
+                }
             }
         }
     }
 
-    let active_roots = &active_roots[..active_root_count];
-    let active_snaps = &active_snaps[..active_snap_count];
-
-    for &root in active_roots {
+    for &root in &state.hazards.scratch_roots {
         if !state.hazards.retained_roots.contains(&root) {
             state.store.retain_root_raw(root);
             state.hazards.retained_roots.push(root);
@@ -401,7 +428,7 @@ fn sync_hazards_locked(state: &mut StoreState, table: &HazardTable) {
     let mut i = 0;
     while i < state.hazards.retained_roots.len() {
         let root = state.hazards.retained_roots[i];
-        if !active_roots.contains(&root) {
+        if !state.hazards.scratch_roots.contains(&root) {
             state.store.release_root_raw(root);
             state.hazards.retained_roots.swap_remove(i);
         } else {
@@ -409,7 +436,7 @@ fn sync_hazards_locked(state: &mut StoreState, table: &HazardTable) {
         }
     }
 
-    for &ver in active_snaps {
+    for &ver in &state.hazards.scratch_snaps {
         if !state
             .hazards
             .pinned_snaps
@@ -425,7 +452,7 @@ fn sync_hazards_locked(state: &mut StoreState, table: &HazardTable) {
     let mut i = 0;
     while i < state.hazards.pinned_snaps.len() {
         let (ver, pin_id) = state.hazards.pinned_snaps[i];
-        if !active_snaps.contains(&ver) {
+        if !state.hazards.scratch_snaps.contains(&ver) {
             state.store.unpin_snapshot_stub(pin_id);
             state.hazards.pinned_snaps.swap_remove(i);
         } else {
@@ -550,7 +577,7 @@ impl ConcurrentStore {
             }
         }
 
-        // Fallback: already registered, explicit snapshot version, or all 64
+        // Fallback: already registered, explicit snapshot version, or all
         // hazard slots are currently claimed.
         let mut guard = self.lock.write();
         if let Some(slot_idx) = tx.hazard_slot.take() {
@@ -939,18 +966,19 @@ mod tests {
 
     #[test]
     fn hazard_slot_saturation_and_promotion_stress() {
-        // 80 concurrent readers (> 64 hazard slots) holding snapshots across
-        // concurrent normal writes, reserved backfills, and compactions.
+        // Saturate all 256 hazard slots plus overflow into registered fallback
+        // while concurrent normal writes, reserved backfills, and compactions
+        // run.
         let store = Arc::new(ConcurrentStore::new(2));
         seed_store(&store, 2, 16);
 
         let stop = Arc::new(AtomicBool::new(false));
         let next_attempt = Arc::new(AtomicU64::new(100));
 
-        // Pin 70 long-lived read transactions to saturate all 64 hazard slots
-        // and force the registered fallback path for the remaining 6.
+        // Pin NUM_HAZARD_SLOTS + 8 long-lived read transactions to saturate
+        // every hazard word and force the registered fallback path.
         let mut pinned = Vec::new();
-        for _ in 0..70 {
+        for _ in 0..(NUM_HAZARD_SLOTS + 8) {
             let mut rtx = NativeTx::new(next_attempt.fetch_add(1, Ordering::Relaxed));
             store
                 .acquire_map(&mut rtx, b("public:m0"), None, |_| {})
@@ -1080,7 +1108,7 @@ mod tests {
         // After all readers drop, sync must drain all hazard pins cleanly.
         store.execute_synced(true, |s| s.compact_ccf(u64::MAX));
         let guard = store.lock.write();
-        assert_eq!(store.hazards.claimed_mask.0.load(Ordering::Acquire), 0);
+        assert!(store.hazards.is_empty());
         assert!(guard.hazards.retained_roots.is_empty());
         assert!(guard.hazards.pinned_snaps.is_empty());
     }
@@ -1165,7 +1193,7 @@ mod tests {
 
         store.execute_synced(true, |s| s.compact_ccf(u64::MAX));
         let guard = store.lock.write();
-        assert_eq!(store.hazards.claimed_mask.0.load(Ordering::Acquire), 0);
+        assert!(store.hazards.is_empty());
         assert!(guard.hazards.retained_roots.is_empty());
         assert!(guard.hazards.pinned_snaps.is_empty());
     }
@@ -1264,7 +1292,7 @@ mod tests {
 
         store.execute_synced(true, |s| s.compact_ccf(u64::MAX));
         let guard = store.lock.write();
-        assert_eq!(store.hazards.claimed_mask.0.load(Ordering::Acquire), 0);
+        assert!(store.hazards.is_empty());
         assert!(guard.hazards.retained_roots.is_empty());
         assert!(guard.hazards.pinned_snaps.is_empty());
     }
@@ -1636,7 +1664,7 @@ mod tests {
             // Final hazard drain must release every slot and root.
             store.execute_synced(true, |s| s.compact_ccf(u64::MAX));
             let guard = store.lock.write();
-            assert_eq!(store.hazards.claimed_mask.0.load(Ordering::Acquire), 0);
+            assert!(store.hazards.is_empty());
             assert!(guard.hazards.retained_roots.is_empty());
             assert!(guard.hazards.pinned_snaps.is_empty());
         }
@@ -1666,5 +1694,98 @@ mod tests {
             &mut count,
         );
         assert_eq!(count, 1680);
+    }
+
+    #[test]
+    fn high_thread_count_128_concurrent_readers_and_writers() {
+        // 128 concurrent threads (> previous 64-slot limit) verifying striped
+        // 256-slot hazard claims operate lock-free without fallback saturation.
+        let store = Arc::new(ConcurrentStore::new(2));
+        seed_store(&store, 2, 32);
+
+        let next_attempt = Arc::new(AtomicU64::new(1_000));
+        let start = Arc::new(std::sync::Barrier::new(128));
+        let mut handles = Vec::with_capacity(128);
+
+        for tid in 0..128usize {
+            let st = Arc::clone(&store);
+            let na = Arc::clone(&next_attempt);
+            let bar = Arc::clone(&start);
+            handles.push(thread::spawn(move || {
+                bar.wait();
+                if tid < 120 {
+                    // Concurrent lock-free readers holding hazard slots.
+                    for iter in 0..32u64 {
+                        let mut tx = NativeTx::new(na.fetch_add(1, Ordering::Relaxed));
+                        let (mut snap, mut view, mut has_snap) = (0u64, 0u64, 0u8);
+                        let key = format!("k{:04}", (tid + iter as usize) % 32);
+                        let v1 = st
+                            .direct_get(
+                                &mut tx,
+                                true,
+                                b"public:m0",
+                                key.as_bytes(),
+                                &mut snap,
+                                &mut view,
+                                &mut has_snap,
+                                |v| v.map(|s| s.to_vec()),
+                            )
+                            .unwrap();
+                        assert!(v1.is_some());
+                        // Second read in same tx must see identical snapshot value.
+                        let v2 = st
+                            .direct_get(
+                                &mut tx,
+                                true,
+                                b"public:m0",
+                                key.as_bytes(),
+                                &mut snap,
+                                &mut view,
+                                &mut has_snap,
+                                |v| v.map(|s| s.to_vec()),
+                            )
+                            .unwrap();
+                        assert_eq!(v1, v2);
+                        assert!(
+                            tx.hazard_slot.is_some(),
+                            "128 concurrent workers should fit inside 256 hazard slots"
+                        );
+                        st.delete_tx(tx);
+                    }
+                } else {
+                    // Concurrent writers + compactor.
+                    for iter in 0..16u64 {
+                        let mut tx = NativeTx::new(na.fetch_add(1, Ordering::Relaxed));
+                        let (mut snap, mut view, mut has_snap) = (0u64, 0u64, 0u8);
+                        let key = format!("k{:04}", (tid + iter as usize) % 32);
+                        let val = format!("t{tid}_i{iter}");
+                        let _ = st.direct_write(
+                            &mut tx,
+                            b"public:m0",
+                            key.as_bytes(),
+                            Some(val.as_bytes()),
+                            &mut snap,
+                            &mut view,
+                            &mut has_snap,
+                        );
+                        if let Ok(CommitPreparation::Applied(ver, _)) =
+                            st.prepare_commit(&mut tx, |_| {})
+                        {
+                            let _ = tx.finish(Outcome::Success);
+                            if iter % 4 == 3 {
+                                let _ = st.execute_synced(true, |s| s.compact_ccf(ver));
+                            }
+                        }
+                        st.delete_tx(tx);
+                    }
+                }
+            }));
+        }
+
+        for h in handles {
+            h.join().unwrap();
+        }
+        store.execute_synced(true, |s| s.compact_ccf(u64::MAX));
+        assert!(store.hazards.is_empty());
     }
 }

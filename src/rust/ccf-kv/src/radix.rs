@@ -757,6 +757,59 @@ fn build_sorted_counted<V>(
     }
 }
 
+const SLAB_SHRINK_MIN: usize = 256;
+
+fn trim_tail_len<T>(slots: &[Option<T>]) -> usize {
+    let mut end = slots.len();
+    while end > 0 {
+        if slots[end - 1].is_some() {
+            break;
+        }
+        end -= 1;
+    }
+    end
+}
+
+fn shrink_slab<T>(slots: &mut Vec<Option<T>>, refs: &mut Vec<u32>, free: &mut Vec<usize>) {
+    let len = slots.len();
+    if len == 0 {
+        return;
+    }
+    if free.len() == len {
+        *slots = Vec::new();
+        *refs = Vec::new();
+        *free = Vec::new();
+        return;
+    }
+    if len <= SLAB_SHRINK_MIN || free.len() < len / 2 {
+        return;
+    }
+    let live_end = trim_tail_len(slots);
+    if live_end > len / 2 {
+        return;
+    }
+    let mut next_slots = Vec::with_capacity(live_end);
+    let mut next_refs = Vec::with_capacity(live_end);
+    let mut i = 0;
+    while i < live_end {
+        next_slots.push(slots[i].take());
+        next_refs.push(refs[i]);
+        i += 1;
+    }
+    let mut next_free = Vec::new();
+    let mut j = 0;
+    while j < free.len() {
+        let idx = free[j];
+        if idx < live_end {
+            next_free.push(idx);
+        }
+        j += 1;
+    }
+    *slots = next_slots;
+    *refs = next_refs;
+    *free = next_free;
+}
+
 /// Persistent single-arena radix storage ordered by ascending byte key, with
 /// exact root/edge reference counting and bounded FIFO retirement.
 pub struct SingleRadix<V> {
@@ -831,6 +884,39 @@ impl<V> SingleRadix<V> {
             completed += 1;
         }
         completed
+    }
+
+    /// Reclaim retired slots with a budget that scales proportionally with the
+    /// pending retirement frontier while keeping `min_budget` as a floor.
+    pub fn retire_scaled(&mut self, min_budget: usize) -> usize {
+        let queued = self.retired.len();
+        let scaled = if queued <= usize::MAX / 4 {
+            queued * 4
+        } else {
+            usize::MAX
+        };
+        let budget = if scaled > min_budget {
+            scaled
+        } else {
+            min_budget
+        };
+        self.retire_budget(budget)
+    }
+
+    /// Reclaim trailing vacant directory/row slab capacity and sparse
+    /// retirement-queue storage after bulk drops without changing live links.
+    pub fn shrink_if_sparse(&mut self) {
+        shrink_slab(
+            &mut self.values.dirs,
+            &mut self.dir_refs,
+            &mut self.values.free_dirs,
+        );
+        shrink_slab(
+            &mut self.values.rows,
+            &mut self.row_refs,
+            &mut self.values.free_rows,
+        );
+        self.retired.shrink_if_sparse();
     }
 
     /// Stage one leaf without publishing directories.
@@ -941,13 +1027,7 @@ impl<V> SingleRadix<V> {
 
     /// Remove `key` on `root` without consuming `root`. Returns an owned root.
     pub fn remove(&mut self, root: RadixRoot, key: &[u8]) -> RadixRoot {
-        let leaf = record_path(
-            &self.values.dirs,
-            &mut self.values.path,
-            root.0,
-            key,
-            None,
-        );
+        let leaf = record_path(&self.values.dirs, &mut self.values.path, root.0, key, None);
         if leaf == 0 || check_leaf(&self.values.rows, leaf, key).is_none() {
             retain_link(&mut self.dir_refs, &mut self.row_refs, root.0);
             return root;
@@ -1199,5 +1279,76 @@ mod tests {
         assert_eq!(leaves(wide), [1, 2, 3, 4]);
         assert_eq!(leaves(newer), [1, 5, 3, 4]);
         assert_eq!(leaves(fork), [1, 2, 6]);
+    }
+
+    #[test]
+    fn retire_scaled_and_shrink_if_sparse_reclaims_spike_slabs() {
+        let mut radix = SingleRadix::new();
+        let mut root = radix.empty_root();
+
+        // Keep 10 persistent low-index entries alive across a large spike.
+        for i in 0u32..10 {
+            let prev = root;
+            root = radix.put(
+                prev,
+                RadixRow {
+                    key: format!("keep:{i:04}").into_bytes(),
+                    value: i,
+                },
+            );
+            radix.release_root(prev);
+        }
+
+        // Transient spike of 1,500 keys.
+        for i in 0u32..1_500 {
+            let prev = root;
+            root = radix.put(
+                prev,
+                RadixRow {
+                    key: format!("spike:{i:06}").into_bytes(),
+                    value: i + 10_000,
+                },
+            );
+            radix.release_root(prev);
+            radix.retire_budget(16);
+        }
+
+        let peak_dirs = radix.values.dirs.len();
+        let peak_rows = radix.values.rows.len();
+        assert!(peak_rows >= 1_500);
+
+        // Remove all transient keys, then drain with scaled budget and shrink.
+        for i in 0u32..1_500 {
+            let prev = root;
+            root = radix.remove(prev, format!("spike:{i:06}").as_bytes());
+            radix.release_root(prev);
+        }
+
+        let mut rounds = 0;
+        while !radix.retired.is_empty() {
+            radix.retire_scaled(16);
+            rounds += 1;
+            assert!(rounds < 100, "retire_scaled should drain rapidly");
+        }
+        radix.shrink_if_sparse();
+
+        // Slabs must shrink dramatically while all kept keys remain intact.
+        assert!(radix.values.rows.len() <= peak_rows / 4);
+        assert!(radix.values.dirs.len() <= peak_dirs / 2);
+        for i in 0u32..10 {
+            assert_eq!(radix.get(root, format!("keep:{i:04}").as_bytes()), Some(&i));
+        }
+        for i in [0u32, 749, 1_499] {
+            assert_eq!(radix.get(root, format!("spike:{i:06}").as_bytes()), None);
+        }
+
+        // Dropping the last root and shrinking empties the slabs completely.
+        radix.release_root(root);
+        radix.retire_budget(usize::MAX);
+        radix.shrink_if_sparse();
+        assert!(radix.values.dirs.is_empty());
+        assert!(radix.values.rows.is_empty());
+        assert!(radix.values.free_dirs.is_empty());
+        assert!(radix.values.free_rows.is_empty());
     }
 }

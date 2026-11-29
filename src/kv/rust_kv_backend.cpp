@@ -869,8 +869,11 @@ namespace ccf::kv
             hooks.push_back(std::move(hook));
           }
         }
-        insert_map_delta(
-          map_deltas[name], image.revision, MapDelta{std::move(flat)});
+        if (global_hook)
+        {
+          insert_map_delta(
+            map_deltas[name], image.revision, MapDelta{std::move(flat)});
+        }
       }
     }
     if (view_history)

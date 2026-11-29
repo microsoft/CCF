@@ -34,6 +34,14 @@ impl<V> AddressIndex<V> {
         self.0.retire_budget(budget)
     }
 
+    pub fn retire_scaled(&mut self, min_budget: usize) -> usize {
+        self.0.retire_scaled(min_budget)
+    }
+
+    pub fn shrink_if_sparse(&mut self) {
+        self.0.shrink_if_sparse();
+    }
+
     pub(crate) fn batch_row(address: Address, value: V) -> RadixRow<Binding<V>> {
         let key = address_key(address.map.as_slice(), address.key.as_slice());
         RadixRow {

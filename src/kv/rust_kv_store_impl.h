@@ -665,7 +665,22 @@ namespace ccf::kv
         }
         if (writes_ptr->puts > 0 || map_revision_at(version, name) == version)
         {
-          insert_map_delta(map_deltas[name], version, MapDelta{writes_ptr});
+          auto& deltas = map_deltas[name];
+          const auto hook_it = global_hooks.find(name);
+          const bool has_global_hook =
+            hook_it != global_hooks.end() && hook_it->second;
+          if (!is_historical && !has_global_hook)
+          {
+            // Without a global hook on a live store, only the latest delta can
+            // be observed via TxDiff; replace older entries to avoid unbounded
+            // memory growth between compactions.
+            deltas.clear();
+            deltas.emplace_back(version, MapDelta{writes_ptr});
+          }
+          else
+          {
+            insert_map_delta(deltas, version, MapDelta{writes_ptr});
+          }
         }
       }
       return hooks;
@@ -1245,15 +1260,20 @@ namespace ccf::kv
         {
           history->compact(global);
         }
-        for (auto& [name, changes] : map_deltas)
+        for (auto map_it = map_deltas.begin(); map_it != map_deltas.end();)
         {
+          const auto& name = map_it->first;
+          auto& changes = map_it->second;
           auto end = upper_bound_delta(changes, global);
           if (end == changes.begin())
           {
+            ++map_it;
             continue;
           }
           const auto hook = global_hooks.find(name);
-          if (hook != global_hooks.end() && hook->second)
+          const bool has_global_hook =
+            hook != global_hooks.end() && hook->second;
+          if (has_global_hook)
           {
             for (auto it = changes.begin(); it != end; ++it)
             {
@@ -1269,13 +1289,47 @@ namespace ccf::kv
                 }
               }
             }
+            const auto drop_count = static_cast<size_t>(
+              std::distance(changes.begin(), std::prev(end)));
+            for (size_t i = 0; i < drop_count; ++i)
+            {
+              to_drop.push_back(std::move(changes.front().second.writes));
+              changes.pop_front();
+            }
+            ++map_it;
           }
-          const auto drop_count =
-            static_cast<size_t>(std::distance(changes.begin(), std::prev(end)));
-          for (size_t i = 0; i < drop_count; ++i)
+          else if (!is_historical)
           {
-            to_drop.push_back(std::move(changes.front().second.writes));
-            changes.pop_front();
+            // Maps without global hooks only retain at most the single latest
+            // compacted delta (matching C++ untyped::Map when a global hook is
+            // registered after compaction) and drop all superseded deltas.
+            const auto keep_end = (end == changes.end()) ? std::prev(end) : end;
+            const auto drop_count =
+              static_cast<size_t>(std::distance(changes.begin(), keep_end));
+            for (size_t i = 0; i < drop_count; ++i)
+            {
+              to_drop.push_back(std::move(changes.front().second.writes));
+              changes.pop_front();
+            }
+            if (changes.empty())
+            {
+              map_it = map_deltas.erase(map_it);
+            }
+            else
+            {
+              ++map_it;
+            }
+          }
+          else
+          {
+            const auto drop_count = static_cast<size_t>(
+              std::distance(changes.begin(), std::prev(end)));
+            for (size_t i = 0; i < drop_count; ++i)
+            {
+              to_drop.push_back(std::move(changes.front().second.writes));
+              changes.pop_front();
+            }
+            ++map_it;
           }
         }
       }

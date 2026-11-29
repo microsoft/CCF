@@ -75,6 +75,22 @@ impl RetireQueue {
         self.len -= 1;
         Some(link)
     }
+
+    pub fn shrink_if_sparse(&mut self) {
+        if self.slots.len() <= 64 || self.len >= self.slots.len() / 4 {
+            return;
+        }
+        let capacity = 2 * self.len + 1;
+        let mut slots = Vec::with_capacity(capacity);
+        let mut i = 0;
+        while i < self.len {
+            slots.push(self.slots[self.slot(i)]);
+            i += 1;
+        }
+        slots.resize(capacity, 0);
+        self.slots = slots;
+        self.head = 0;
+    }
 }
 
 impl Default for RetireQueue {

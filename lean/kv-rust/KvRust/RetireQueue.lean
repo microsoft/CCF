@@ -275,6 +275,127 @@ private theorem retirement_grow (queue : NativeRetireQueue) (entries : List U32)
   · change queue.len.val < slots.val.length
     omega
 
+private theorem retirement_shrink_copy (queue : NativeRetireQueue) (entries : List U32)
+    (view : RetirementQueueView queue entries) (capacity : Usize)
+    : WP.spec
+        (CcfKv.retire_queue.RetireQueue.shrink_if_sparse_loop queue.slots queue.head
+          queue.len (alloc.vec.Vec.with_capacity U32 capacity) 0#usize)
+        (fun copied => copied.val = entries) := by
+  unfold CcfKv.retire_queue.RetireQueue.shrink_if_sparse_loop
+  have len := view.size
+  have cap := view.capacity
+  apply loop.spec_decr_nat (fun (_, i) => queue.len.val - (i : Usize).val)
+    (fun (acc, i) => i.val ≤ entries.length ∧ acc.val = entries.take i.val)
+    _ _ _
+  · rintro ⟨acc, i⟩ ⟨bound, soFar⟩
+    dsimp only at bound soFar ⊢
+    unfold CcfKv.retire_queue.RetireQueue.shrink_if_sparse_loop.body
+    by_cases more : i < queue.len
+    · rw [ite_eq_left more]
+      have ilt : i.val < entries.length := by
+        have : i.val < queue.len.val := more
+        omega
+      apply WP.spec_bind (retirement_slot_matches queue i view.head)
+      intro index computed
+      have within : index.val < queue.slots.val.length := by
+        have hlen := view.capacity
+        have hhead := view.wrapped (by omega)
+        have hslot : retirementSlot queue.slots.val.length queue.head.val i.val
+            < queue.slots.val.length := by
+          unfold retirementSlot; split <;> omega
+        omega
+      have item : queue.slots.val[index.val]? = entries[i.val]? := by
+        rw [computed]
+        exact view.entry i.val ilt
+      have someEntry : ∃ e, entries[i.val]? = some e := ⟨entries[i.val], List.getElem?_eq_getElem ilt⟩
+      obtain ⟨e, he⟩ := someEntry
+      have atIdx : queue.slots.val[index.val]? = some e := item.trans he
+      apply WP.spec_bind
+        (alloc.vec.Vec.index_usize_spec queue.slots index (by omega))
+      intro val hval
+      have hvalEq : val = e := by
+        have hget : queue.slots.val[index.val]? = some val := by
+          rw [List.getElem?_eq_getElem within]; exact congrArg some hval.symm
+        exact Option.some.inj (hget.symm.trans atIdx)
+      have roomPush : acc.val.length < Usize.max := by
+        have hlenMax : queue.len.val ≤ Usize.max := by scalar_tac
+        rw [soFar, List.length_take]; omega
+      apply WP.spec_bind (alloc.vec.Vec.push_spec acc val roomPush)
+      intro pushed hpushed
+      have one : (1#usize : Usize).val = 1 := rfl
+      have hlenMax : queue.len.val ≤ Usize.max := by scalar_tac
+      apply WP.spec_bind (Usize.add_spec (x := i) (y := 1#usize) (by omega))
+      intro next hnext
+      rw [WP.spec_ok]
+      dsimp only
+      refine ⟨⟨by omega, ?_⟩, by omega⟩
+      rw [hpushed, soFar, hvalEq, show next.val = i.val + 1 by omega,
+        List.take_succ_eq_append_getElem ilt]
+      have : entries[i.val] = e := Option.some.inj ((List.getElem?_eq_getElem ilt).symm.trans he)
+      rw [this]
+    · rw [ite_eq_right more, WP.spec_ok]
+      dsimp only
+      have hge : queue.len.val ≤ i.val := Nat.not_lt.mp more
+      have heq : i.val = entries.length := by omega
+      rw [soFar, heq, List.take_length]
+  · refine ⟨Nat.zero_le _, ?_⟩
+    simp [alloc.vec.Vec.with_capacity]
+
+theorem retirement_queue_shrink_if_sparse (queue : NativeRetireQueue) (entries : List U32)
+    (view : RetirementQueueView queue entries)
+    : WP.spec (CcfKv.retire_queue.RetireQueue.shrink_if_sparse queue)
+        (fun after => RetirementQueueView after entries) := by
+  unfold CcfKv.retire_queue.RetireQueue.shrink_if_sparse
+  have old : (alloc.vec.Vec.len queue.slots).val = queue.slots.val.length :=
+    alloc.vec.Vec.len_val queue.slots
+  by_cases hsmall : alloc.vec.Vec.len queue.slots ≤ 64#usize
+  · rw [ite_eq_left hsmall, WP.spec_ok]; exact view
+  · rw [ite_eq_right hsmall]
+    have hgt64 : 64 < queue.slots.val.length := by
+      have : ¬(alloc.vec.Vec.len queue.slots).val ≤ (64#usize : Usize).val := hsmall
+      have h64 : (64#usize : Usize).val = 64 := rfl
+      omega
+    have h4 : (4#usize : Usize).val = 4 := rfl
+    apply WP.spec_bind
+      (Usize.div_spec (x := alloc.vec.Vec.len queue.slots) (y := 4#usize) (by omega))
+    intro quarter hq
+    rw [old, h4] at hq
+    by_cases hdense : queue.len ≥ quarter
+    · rw [ite_eq_left hdense, WP.spec_ok]; exact view
+    · rw [ite_eq_right hdense]
+      have hltQ : queue.len.val < quarter.val := Nat.not_le.mp hdense
+      have hslotsMax : queue.slots.val.length ≤ Usize.max := by scalar_tac
+      have two : (2#usize : Usize).val = 2 := rfl
+      have one : (1#usize : Usize).val = 1 := rfl
+      have zero : (0#usize : Usize).val = 0 := rfl
+      apply WP.spec_bind (Usize.mul_spec (x := 2#usize) (y := queue.len) (by rw [two]; omega))
+      intro doubled hmul
+      rw [two] at hmul
+      apply WP.spec_bind (Usize.add_spec (x := doubled) (y := 1#usize) (by rw [one]; omega))
+      intro capacity hcap
+      have size : capacity.val = 2 * queue.len.val + 1 := by rw [one] at hcap; omega
+      have len := view.size
+      apply WP.spec_bind (retirement_shrink_copy queue entries view capacity)
+      intro copied ordered
+      apply WP.spec_bind
+        (alloc.vec.Vec.resize_spec core.clone.CloneU32 copied capacity 0#u32 rfl)
+      intro slots resized
+      have expanded : slots.val = entries ++ List.replicate (capacity.val - entries.length) 0#u32 := by
+        rw [resized, ordered, List.resize, List.take_of_length_le (by omega)]
+        simp
+      have slotsSize : slots.val.length = capacity.val := by
+        rw [expanded, List.length_append, List.length_replicate]
+        omega
+      rw [WP.spec_ok]
+      refine ⟨len, by simpa [slotsSize] using (show entries.length ≤ capacity.val by omega),
+        by simp, fun h => h, ?_⟩
+      intro j hj
+      change slots.val[retirementSlot slots.val.length (0#usize : Usize).val j]? = entries[j]?
+      have direct : retirementSlot slots.val.length (0#usize : Usize).val j = j := by
+        have within : j < slots.val.length := by omega
+        simp [retirementSlot, zero, within]
+      rw [direct, expanded, List.getElem?_append_left hj]
+
 private theorem retirement_slot_injective {capacity head a b : Nat}
     (inside : head < capacity) (ha : a < capacity) (hb : b < capacity)
     (same : retirementSlot capacity head a = retirementSlot capacity head b)

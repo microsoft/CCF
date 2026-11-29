@@ -1444,7 +1444,8 @@ theorem install_snapshot_refines (s : CcfKv.engine.Store) (version : U64)
               let (rr, ai) ← CcfKv.kv_index.AddressIndex.build_sorted_batch s.history.index sorted
               let h ← CcfKv.engine.History.pop_active_to { s.history with index := ai } 0#usize
               let bl ← CcfKv.branch_log.BranchLog.reset_branch h.log { frame1 with data := rr }
-              let (_, ai1) ← CcfKv.kv_index.AddressIndex.retire_budget h.index CcfKv.engine.RETIRE_BUDGET
+              let (_, ai1) ← CcfKv.kv_index.AddressIndex.retire_budget h.index core.num.Usize.MAX
+              let ai2 ← CcfKv.kv_index.AddressIndex.shrink_if_sparse ai1
               let i ← s.history.next_identity + 1#u64
               let a ← CcfKv.engine.Store.install_snapshot_loop1 s.recovery_views maps 0#usize
               Result.ok (core.result.Result.Ok (),
@@ -1453,7 +1454,7 @@ theorem install_snapshot_refines (s : CcfKv.engine.Store) (version : U64)
                     { h with
                       log := bl
                       retained := alloc.vec.Vec.new CcfKv.engine.Frame
-                      index := ai1
+                      index := ai2
                       global := version
                       next_identity := i
                       reuse_compacted_images := false }
@@ -1551,9 +1552,13 @@ theorem install_snapshot_refines (s : CcfKv.engine.Store) (version : U64)
               have hh1Queue : 2 * (h1.index.values.dirs.val.length + h1.index.values.rows.val.length) + 1
                   ≤ Usize.max := by rw [hh1Vals]; exact haiQueue
               apply WP.spec_bind
-                (index_retire_budget_refines h1.index newExtra CcfKv.engine.RETIRE_BUDGET
+                (index_retire_budget_refines h1.index newExtra core.num.Usize.MAX
                   hh1Live hh1Queue)
-              rintro ⟨_, ai2⟩ ⟨hai2Live, hai2Pres, _, _⟩
+              rintro ⟨_, ai2'⟩ ⟨hai2'Live, hai2'Pres, _, _⟩
+              apply WP.spec_bind (index_shrink_if_sparse_refines ai2' newExtra hai2'Live)
+              intro ai2 ⟨hai2Live, hai2Pres', _, _⟩
+              have hai2Pres : IndexPreservesPins h1.index ai2 newExtra :=
+                hai2'Pres.trans hai2Pres'
               have hmaxVal : core.num.U64.MAX.val = U64.max := by rw [U64.max_eq]; rfl
               have hltMax : s.history.next_identity.val < U64.max := by
                 have hle : s.history.next_identity.val ≤ U64.max := by scalar_tac
@@ -2430,21 +2435,21 @@ theorem replay_ccf_replace_matches_advance (encode : List U8 → String)
         ((indexRows h1.index prevFrame.data).length + writes.val.length) writes.val.length := by
       rw [hprevRowsEq]
       refine ⟨?_, ?_, ?_, ?_⟩
-      · rw [h1DirsLen]; exact hD.lookup
-      · rw [h1RowsLen]; exact hD.values
-      · have h := hD.refs; rw [h1DirsLen]; omega
-      · have h := hD.queue; rw [h1DirsLen, h1RowsLen]; exact h
+      · have h := hD.lookup; omega
+      · have h := hD.values; omega
+      · have h := hD.refs; omega
+      · have h := hD.queue; omega
     have h1DirFast :
         h1.index.values.dirs.val.length + 2 * (writes.val.length * (112 + 1)) < 2147483647 := by
-      rw [h1DirsLen]; exact hDirFast
+      omega
     have h1RowFast :
         h1.index.values.rows.val.length + writes.val.length ≤ 2147483647 := by
-      rw [h1RowsLen]; exact hRowFast
+      omega
     have h1RefFast :
         (storePins { s with history := h1 }).length
           + 17 * (h1.index.values.dirs.val.length + 2 * (writes.val.length * (112 + 1)) + 2)
           + 1 ≤ U32.max := by
-      rw [h1DirsLen]; omega
+      omega
     have h1RingRoom :
         h1.log.len.val = h1.log.slots.val.length
         → 2 * h1.log.slots.val.length + 1 ≤ Usize.max := by

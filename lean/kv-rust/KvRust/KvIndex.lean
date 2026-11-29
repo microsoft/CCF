@@ -240,6 +240,38 @@ theorem index_retire_budget_refines {V : Type} (index : CcfKv.kv_index.AddressIn
   rw [WP.spec_ok]
   exact h
 
+theorem index_retire_scaled_refines {V : Type} (index : CcfKv.kv_index.AddressIndex V)
+    (pins : List U32) (minBudget : Usize)
+    (live : IndexLiveness index pins)
+    (queueRoom
+      : 2 * (index.values.dirs.val.length + index.values.rows.val.length) + 1 ≤ Usize.max)
+    : WP.spec (CcfKv.kv_index.AddressIndex.retire_scaled index minBudget)
+        (fun (_, after) =>
+          IndexLiveness after pins
+          ∧ IndexPreservesPins index after pins
+          ∧ after.values.dirs.val.length = index.values.dirs.val.length
+          ∧ after.values.rows.val.length = index.values.rows.val.length) := by
+  unfold CcfKv.kv_index.AddressIndex.retire_scaled
+  apply WP.spec_bind (single_retire_scaled_refines index minBudget pins live queueRoom)
+  rintro ⟨n, after⟩ h
+  change WP.spec (Result.ok (n, after)) _
+  rw [WP.spec_ok]
+  exact h
+
+theorem index_shrink_if_sparse_refines {V : Type} (index : CcfKv.kv_index.AddressIndex V)
+    (pins : List U32) (live : IndexLiveness index pins)
+    : WP.spec (CcfKv.kv_index.AddressIndex.shrink_if_sparse index)
+        (fun after =>
+          IndexLiveness after pins
+          ∧ IndexPreservesPins index after pins
+          ∧ after.values.dirs.val.length ≤ index.values.dirs.val.length
+          ∧ after.values.rows.val.length ≤ index.values.rows.val.length) := by
+  unfold CcfKv.kv_index.AddressIndex.shrink_if_sparse
+  apply WP.spec_bind (single_shrink_if_sparse_refines index pins live)
+  intro after h
+  rw [WP.spec_ok]
+  exact h
+
 theorem index_empty_root_refines {V : Type} (index : CcfKv.kv_index.AddressIndex V)
     : WP.spec (CcfKv.kv_index.AddressIndex.empty_root index)
         (fun root => root = 0#u32 ∧ IndexView index root []) := by

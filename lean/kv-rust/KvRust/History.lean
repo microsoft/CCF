@@ -1236,8 +1236,8 @@ theorem history_compact (s : CcfKv.engine.History) (requested : U64)
           ∧ IndexLiveness after.index (framePins after.activeFrames ++ extraPins)
           ∧ IndexPreservesPins s.index after.index
               (framePins after.activeFrames ++ extraPins)
-          ∧ after.index.values.dirs.val.length = s.index.values.dirs.val.length
-          ∧ after.index.values.rows.val.length = s.index.values.rows.val.length
+          ∧ after.index.values.dirs.val.length ≤ s.index.values.dirs.val.length
+          ∧ after.index.values.rows.val.length ≤ s.index.values.rows.val.length
           ∧ (∀ f ∈ s.retained.val, f ∈ after.retained.val)
           ∧ (∀ f ∈ after.retained.val,
               f ∈ s.retained.val
@@ -1327,9 +1327,12 @@ theorem history_compact (s : CcfKv.engine.History) (requested : U64)
       have hlive2In : IndexLiveness s1.index (framePins (branchValues bl2) ++ extraPins) := by
         rw [hvals2]; exact hlive1
       apply WP.spec_bind
-        (index_retire_budget_refines s1.index (framePins (branchValues bl2) ++ extraPins)
+        (index_retire_scaled_refines s1.index (framePins (branchValues bl2) ++ extraPins)
           CcfKv.engine.RETIRE_BUDGET hlive2In hq1)
       rintro ⟨_, ai2⟩ ⟨hlive2, hpres2, hdLen2, hrLen2⟩
+      apply WP.spec_bind
+        (index_shrink_if_sparse_refines ai2 (framePins (branchValues bl2) ++ extraPins) hlive2)
+      intro ai3 ⟨hlive3, hpres3, hdLen3, hrLen3⟩
       change WP.spec (Result.ok _) _
       rw [WP.spec_ok]
       have hpres1 : IndexPreservesPins s.index s1.index (framePins (branchValues bl2) ++ extraPins) := by
@@ -1340,7 +1343,9 @@ theorem history_compact (s : CcfKv.engine.History) (requested : U64)
         rw [hvals2]; change s1.activeFrames = _; rw [hdrop1, hcountEq]
       refine ⟨hgl1.symm ▸ hnextVal, rfl, htm1, hid1, hre1, hval2,
         by change branchValues bl2 = _; rw [ite_eq_left hreuse, hgl1]; exact hact2,
-        hlive2, hpres1.trans hpres2, by rw [hdLen2, hvals1], by rw [hrLen2, hvals1],
+        hlive3, (hpres1.trans hpres2).trans hpres3,
+        by rw [hdLen2, hvals1] at hdLen3; exact hdLen3,
+        by rw [hrLen2, hvals1] at hrLen3; exact hrLen3,
         hsub1,
         by
           intro f hf
@@ -1368,12 +1373,12 @@ theorem history_compact (s : CcfKv.engine.History) (requested : U64)
       rw [ite_eq_right hlt, WP.spec_ok]
       have hsub0 : next.val - s.global.val = 0 := by rw [hnextEq]; exact Nat.sub_self _
       refine ⟨hnextVal, rfl, rfl, rfl, rfl, valid, by simp [hreuse, hsub0], live, .refl _ _,
-        rfl, rfl, fun _ hm => hm, fun _ hm => Or.inl hm, baseFrame, hbaseAt, ?_⟩
+        Nat.le_refl _, Nat.le_refl _, fun _ hm => hm, fun _ hm => Or.inl hm, baseFrame, hbaseAt, ?_⟩
       intro _ orig horig
       simp [hsub0] at horig
   · rw [ite_eq_right hreuse, WP.spec_ok]
     refine ⟨hnextVal, rfl, rfl, rfl, rfl, valid, by simp [hreuse], live, .refl _ _,
-      rfl, rfl, fun _ hm => hm, fun _ hm => Or.inl hm, baseFrame, hbaseAt, ?_⟩
+      Nat.le_refl _, Nat.le_refl _, fun _ hm => hm, fun _ hm => Or.inl hm, baseFrame, hbaseAt, ?_⟩
     intro htrue; exact absurd htrue hreuse
 
 /-- A request below the irrevocable cut reports rejection and leaves the entire Rust store unchanged. -/
@@ -1421,8 +1426,8 @@ theorem history_rollback (s : CcfKv.engine.History) (requested term : U64)
             ∧ IndexLiveness after.index (framePins after.activeFrames ++ extraPins)
             ∧ IndexPreservesPins s.index after.index
                 (framePins after.activeFrames ++ extraPins)
-            ∧ after.index.values.dirs.val.length = s.index.values.dirs.val.length
-            ∧ after.index.values.rows.val.length = s.index.values.rows.val.length) := by
+            ∧ after.index.values.dirs.val.length ≤ s.index.values.dirs.val.length
+            ∧ after.index.values.rows.val.length ≤ s.index.values.rows.val.length) := by
   let model : Store := { global := s.global.val, head := {version := head.version.val} }
   have hspec := rollback_cut_model s.global head.version requested model rfl rfl
   have hsuccess : ∃ cut, CcfKv.engine.rollback_cut s.global head.version requested = .ok cut
@@ -1475,9 +1480,12 @@ theorem history_rollback (s : CcfKv.engine.History) (requested term : U64)
     have hlive2In : IndexLiveness s1.index (framePins (branchValues bl2) ++ extraPins) := by
       rw [hvals2]; exact hlive1
     apply WP.spec_bind
-      (index_retire_budget_refines s1.index (framePins (branchValues bl2) ++ extraPins)
+      (index_retire_scaled_refines s1.index (framePins (branchValues bl2) ++ extraPins)
         CcfKv.engine.RETIRE_BUDGET hlive2In hq1)
     rintro ⟨_, ai2⟩ ⟨hlive2, hpres2, hdLen2, hrLen2⟩
+    apply WP.spec_bind
+      (index_shrink_if_sparse_refines ai2 (framePins (branchValues bl2) ++ extraPins) hlive2)
+    intro ai3 ⟨hlive3, hpres3, hdLen3, hrLen3⟩
     change WP.spec (Result.ok _) _
     rw [WP.spec_ok]
     have hpres1 : IndexPreservesPins s.index s1.index (framePins (branchValues bl2) ++ extraPins) := by
@@ -1486,8 +1494,9 @@ theorem history_rollback (s : CcfKv.engine.History) (requested term : U64)
         hview.sorted⟩, by simp [singleBindings, hvals1]⟩
     refine ⟨cut, rfl, hcutVal, hval2,
       by change branchValues bl2 = _; rw [hvals2]; change s1.activeFrames = _; rw [htake1, hkeepVal],
-      hret1, hgl1, hid1, rfl, hre1, hlive2, hpres1.trans hpres2,
-      by rw [hdLen2, hvals1], by rw [hrLen2, hvals1]⟩
+      hret1, hgl1, hid1, rfl, hre1, hlive3, (hpres1.trans hpres2).trans hpres3,
+      by rw [hdLen2, hvals1] at hdLen3; exact hdLen3,
+      by rw [hrLen2, hvals1] at hrLen3; exact hrLen3⟩
   · have hge : head.version.val ≤ cut.val := Nat.le_of_not_gt hdrop
     rw [ite_eq_right hdrop, WP.spec_ok]
     have htakeAll : s.activeFrames.take (cut.val - baseFrame.version.val + 1) = s.activeFrames := by
@@ -1495,6 +1504,6 @@ theorem history_rollback (s : CcfKv.engine.History) (requested term : U64)
       rw [hframes, List.length_append, List.length_singleton]
       omega
     exact ⟨cut, rfl, hcutVal, valid, htakeAll.symm, rfl, rfl, rfl, rfl, rfl, live, .refl _ _,
-      rfl, rfl⟩
+      Nat.le_refl _, Nat.le_refl _⟩
 
 end KvRust
