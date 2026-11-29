@@ -5,7 +5,7 @@ module
 
 public import Consensus.Replay.Interpreter
 
-import Std.Data.HashMap
+import Std.Data.HashMap.Basic
 
 public section
 
