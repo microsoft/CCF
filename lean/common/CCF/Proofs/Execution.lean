@@ -3,8 +3,6 @@ module
 public import CCF.Execution
 public import CCF.Proofs.Seq
 
-import Std.Tactic.BVDecide.Normalize.Prop
-
 @[expose] public section
 
 namespace CCF.Execution
