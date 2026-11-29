@@ -1,0 +1,13 @@
+[package]
+name = "ccf-kv"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bench]]
+name = "engine"
+harness = false
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
