@@ -234,6 +234,22 @@ The workflow runs only on pull requests that change the replacement definitions,
 File: `lean-mathlib-equivalence.yml`
 3rd party dependencies: Mathlib (pinned in the Lake package), leanfmt and elan.
 
+# Lean Rust KV verification
+
+Re-extracts `src/rust/ccf-kv` via pinned Charon and Aeneas, builds `lean/kv-rust` with warnings treated as errors, replays every `KvRust` module through `leanchecker`, and verifies Lean formatting via `scripts/lean-format-checks.sh kv-rust`.
+Triggered on pull requests touching `src/rust/ccf-kv`, `lean/kv`, `lean/kv-rust`, `lean/common`, `lean/lean-toolchain`, the formatter script, or this workflow, and can be run manually.
+
+File: `lean-kv-rust.yml`
+3rd party dependencies: Aeneas and Charon (pinned in `lean/kv-rust/lakefile.toml`), leanfmt, Batteries, elan, and opam.
+
+# Rust KV
+
+Runs Rust unit tests for `ccf-kv`, `ccf-kv-ffi`, and `ccf-app`, builds and tests the opt-in Rust KV adapter (`-DBUILD_RUST_KV_TESTS=ON -DCCF_KV_TRACING=ON`) including C++/Rust interop and Lean `kv-replay` trace validation, and builds CCF with `-DUSE_RUST_KV=ON` to run the full unit suite and core e2e tests.
+Triggered on pull requests touching `src/rust/ccf-kv`, `src/rust/ccf-app`, `src/rust/app_bridge.cpp`, `src/kv`, `include/ccf/kv`, `include/ccf/rust_ffi.h`, the Rust KV CMake files, `tests/kv_trace_validation*.py`, or this workflow, and can be run manually.
+
+File: `rust-kv.yml`
+3rd party dependencies: None beyond the CI image and Lean toolchain for `kv-replay`.
+
 # Vendored Dependency Verification
 
 Verifies that files under `3rdparty/` match the Git commits or release artifacts recorded in `cgmanifest.json`. Triggered on pull requests and pushes to `main` that change vendored sources, the manifest, the verifier, or this workflow. It can also be run manually.

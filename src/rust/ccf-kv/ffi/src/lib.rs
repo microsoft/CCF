@@ -13,7 +13,7 @@ use ccf_kv::engine::{
 use concurrent::{ConcurrentStore, NativeTx};
 use std::{ffi::c_void, ptr, slice};
 
-// These wire types correspond to src/kv/test/rust_kv_ffi.h.
+// These wire types correspond to src/kv/rust_kv_ffi.h.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ByteView {
@@ -223,11 +223,14 @@ unsafe extern "C" fn ccf_rust_kv_direct_get(
     key_data: *const u8,
     key_len: usize,
     out_ctx: *mut c_void,
-    copy_cb: CopyValueFn,
+    copy_cb: Option<CopyValueFn>,
     snap_ver: *mut u64,
     commit_view: *mut u64,
     has_snap: *mut u8,
 ) -> u8 {
+    let Some(copy_cb) = copy_cb else {
+        return Status::InvalidRequest as u8;
+    };
     if store.is_null()
         || tx.is_null()
         || snap_ver.is_null()
@@ -246,11 +249,11 @@ unsafe extern "C" fn ccf_rust_kv_direct_get(
         data: key_data,
         size: key_len,
     };
-    let (Ok(Some(map)), Ok(Some(key))) =
-        (unsafe { map.as_opt_slice() }, unsafe { key.as_opt_slice() })
+    let (Ok(Some(map)), Ok(key)) = (unsafe { map.as_opt_slice() }, unsafe { key.as_opt_slice() })
     else {
         return Status::InvalidRequest as u8;
     };
+    let key = key.unwrap_or(&[]);
     if !ConcurrentStore::is_valid_map_name(map) {
         return Status::InvalidRequest as u8;
     }
@@ -314,11 +317,11 @@ unsafe extern "C" fn ccf_rust_kv_direct_has(
         data: key_data,
         size: key_len,
     };
-    let (Ok(Some(map)), Ok(Some(key))) =
-        (unsafe { map.as_opt_slice() }, unsafe { key.as_opt_slice() })
+    let (Ok(Some(map)), Ok(key)) = (unsafe { map.as_opt_slice() }, unsafe { key.as_opt_slice() })
     else {
         return Status::InvalidRequest as u8;
     };
+    let key = key.unwrap_or(&[]);
     if !ConcurrentStore::is_valid_map_name(map) {
         return Status::InvalidRequest as u8;
     }
@@ -385,13 +388,14 @@ unsafe extern "C" fn ccf_rust_kv_direct_write(
         data: value_data,
         size: value_len,
     };
-    let (Ok(Some(map)), Ok(Some(key)), Ok(value)) = (
+    let (Ok(Some(map)), Ok(key), Ok(value)) = (
         unsafe { map.as_opt_slice() },
         unsafe { key.as_opt_slice() },
         unsafe { value.as_opt_slice() },
     ) else {
         return Status::InvalidRequest as u8;
     };
+    let key = key.unwrap_or(&[]);
     if !ConcurrentStore::is_valid_map_name(map) {
         return Status::InvalidRequest as u8;
     }
@@ -1013,5 +1017,108 @@ unsafe extern "C" fn ccf_rust_kv_reply_entry(data: *const Data, index: usize) ->
             key: absent,
             value: absent,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" fn capture_vec(ctx: *mut c_void, data: *const u8, len: usize) {
+        let out = unsafe { &mut *ctx.cast::<Vec<u8>>() };
+        if !data.is_null() && len > 0 {
+            out.extend_from_slice(unsafe { slice::from_raw_parts(data, len) });
+        }
+    }
+
+    #[test]
+    fn direct_c_abi_accepts_null_empty_key_and_rejects_null_copy_cb() {
+        let store = ccf_rust_kv_new(1);
+        let tx = ccf_rust_kv_tx_new(1);
+        let map = b"public:abi";
+        let val = b"v";
+        let (mut snap_ver, mut commit_view, mut has_snap) = (0u64, 0u64, 0u8);
+
+        // C/C++ callers pass (NULL, 0) for empty keys.
+        let st = unsafe {
+            ccf_rust_kv_direct_write(
+                store.cast::<c_void>(),
+                tx.cast::<c_void>(),
+                0,
+                map.as_ptr(),
+                map.len(),
+                ptr::null(),
+                0,
+                val.as_ptr(),
+                val.len(),
+                &mut snap_ver,
+                &mut commit_view,
+                &mut has_snap,
+            )
+        };
+        assert_eq!(st, Status::Ok as u8);
+
+        let mut present = 0i32;
+        let st = unsafe {
+            ccf_rust_kv_direct_has(
+                store.cast::<c_void>(),
+                tx.cast::<c_void>(),
+                0,
+                map.as_ptr(),
+                map.len(),
+                ptr::null(),
+                0,
+                &mut present,
+                &mut snap_ver,
+                &mut commit_view,
+                &mut has_snap,
+            )
+        };
+        assert_eq!(st, Status::Ok as u8);
+        assert_eq!(present, 1);
+
+        // Null copy_cb returns InvalidRequest rather than UB.
+        let st = unsafe {
+            ccf_rust_kv_direct_get(
+                store.cast::<c_void>(),
+                tx.cast::<c_void>(),
+                0,
+                map.as_ptr(),
+                map.len(),
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+                None,
+                &mut snap_ver,
+                &mut commit_view,
+                &mut has_snap,
+            )
+        };
+        assert_eq!(st, Status::InvalidRequest as u8);
+
+        let mut out = Vec::new();
+        let st = unsafe {
+            ccf_rust_kv_direct_get(
+                store.cast::<c_void>(),
+                tx.cast::<c_void>(),
+                0,
+                map.as_ptr(),
+                map.len(),
+                ptr::null(),
+                0,
+                (&mut out as *mut Vec<u8>).cast::<c_void>(),
+                Some(capture_vec),
+                &mut snap_ver,
+                &mut commit_view,
+                &mut has_snap,
+            )
+        };
+        assert_eq!(st, Status::Ok as u8);
+        assert_eq!(out, val);
+
+        unsafe {
+            ccf_rust_kv_tx_delete(store, tx);
+            ccf_rust_kv_delete(store);
+        }
     }
 }

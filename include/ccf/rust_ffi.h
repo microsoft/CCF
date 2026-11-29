@@ -54,6 +54,9 @@ extern "C"
     uint64_t* snap_ver,
     uint64_t* commit_view,
     uint8_t* has_snap);
+  // Writes or removes a key on the Rust KV backend. A null `value_data` with
+  // `value_len == 0` removes the key; a non-null `value_data` writes the slice
+  // (including an empty value when `value_len == 0`).
   using ccf_rust_kv_direct_write_fn = uint8_t (*)(
     const void* store,
     void* tx,
@@ -215,6 +218,8 @@ enum
     ccf_rust_endpoint_context* ctx,
     ccf_rust_slice map_name,
     ccf_rust_slice key);
+  // Populates `direct` for zero-bridge Rust-to-Rust KV access when enabled;
+  // returns `CCF_RUST_NOT_FOUND` when unavailable (e.g. C++ KV or tracing).
   ccf_rust_result ccf_rust_kv_direct_access(
     ccf_rust_endpoint_context* ctx, ccf_rust_kv_direct* direct);
 
