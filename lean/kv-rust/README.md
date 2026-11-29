@@ -2,6 +2,7 @@
 
 This opt-in package verifies [the Rust KV crate](../../src/rust/ccf-kv) against the existing [KV model](../kv/Kv/Model/Transitions.lean).
 It is not linked into production CCF and does not change the existing Lean specification.
+For an architectural comparison against the legacy C++ KV, design trade-offs, verification boundaries, and an assessment of functional equivalence, see [the Rust KV architecture guide](../../src/rust/ccf-kv/README.md).
 
 The [dynamic engine](../../src/rust/ccf-kv/src/engine.rs) implements the single-store action surface with byte strings, associative transaction state, a ring-buffered active branch of version frames backed by a reference-counted radix arena, and a metadata-only retained list for compacted frames still needed by live transactions.
 Each frame holds a single persistent radix root ordered by packed `(map_len, map, key)` bytes, supporting prefix-scoped map scans without maintaining a second chronology index.
