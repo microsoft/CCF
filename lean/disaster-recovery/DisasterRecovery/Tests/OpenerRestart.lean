@@ -57,7 +57,7 @@ private def receivedIAmOpen : Event :=
   .receiveIAmOpen "B" .accepted
 
 private def committed (s : NodeState) (e : Event) : NodeState :=
-  let ran := (transaction config.protocol e).exec s.store
+  let ran := (transaction config.protocol e).exec s.db.committed
   Tests.written s ran.normal.writes
 
 private def a0 := initialNode "A"
@@ -115,7 +115,7 @@ private def aVoteRunning := stage a3 (receivedVote "C")
 private def aBothRunning := stage aVoteRunning receivedIAmOpen
 
 private def aOpened : NodeState :=
-  { a4 with pending := aBothRunning.pending.eraseIdx 0 }
+  { a4 with db := { a4.db with pending := aBothRunning.db.pending.eraseIdx 0 } }
 
 private def voteRunning := snapshot aVoteRunning b4 c2 n25
 private def bothRunning := snapshot aBothRunning b4 c2 n26
@@ -252,7 +252,7 @@ example
       /\ ("A", a4) ∈ final.nodes
       /\ a4.phase = .opening
       /\ a4.openKind = some .quorum
-      /\ a4.pending = [] :=
+      /\ a4.db.pending = [] :=
   ⟨
     Execution.Behaviour.stateAt_mem (n := 28) rfl,
     by simp [final, snapshot],

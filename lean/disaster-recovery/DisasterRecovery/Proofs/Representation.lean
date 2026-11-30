@@ -143,16 +143,16 @@ def project (s : Model.Local.NodeState) : NodeState :=
   ⟨s.location,s.phase,s.timeoutState,s.gossips,s.votes,s.chosen,s.openKind⟩
 
 theorem Represents.project {st : Model.Local.NodeState} {s : NodeState}
-    (r : Represents (values st.store) s) (loc : st.location = s.location)
+    (r : Represents (values st.db.committed) s) (loc : st.location = s.location)
     : project st = s := by
-  have point (t : Table) : Model.Local.single st.store t = find (rows s t) none :=
-    (find_overlay st.store [] (t,none)).symm.trans (r.read t none)
+  have point (t : Table) : Model.Local.single st.db.committed t = find (rows s t) none :=
+    (find_overlay st.db.committed [] (t,none)).symm.trans (r.read t none)
   have gs : st.gossips = s.gossips := by
-    change Model.Local.gossipEntries (scanAt st.store [] .gossips) = _
+    change Model.Local.gossipEntries (scanAt st.db.committed [] .gossips) = _
     rw [← entriesOf_overlay]
     exact r.scanGossips
   have vs : st.votes = s.votes := by
-    change Model.Local.voteEntries (scanAt st.store [] .votes) = _
+    change Model.Local.voteEntries (scanAt st.db.committed [] .votes) = _
     rw [← entriesOf_overlay]
     exact r.scanVotes
   cases s with

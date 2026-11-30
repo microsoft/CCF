@@ -25,7 +25,7 @@ private def serial (location : Location) (config : Config) (recovered : TxID)
   | .retry => execute state .retry
   | _ => do
       let (ran, runOutputs) ← liftM ((execute state (.run event)).run {})
-      if ran.pending.isEmpty then
+      if ran.db.pending.isEmpty then
         modify
           fun outputs =>
             {
@@ -37,7 +37,14 @@ private def serial (location : Location) (config : Config) (recovered : TxID)
 
 private def withValues (state : NodeState) (writes : OCC.Writes Table Key Value)
     : NodeState :=
-  { state with store := OCC.publish state.store state.version writes }
+  {
+    state with
+      db :=
+        {
+          state.db with
+            committed := OCC.publish state.db.committed state.db.version writes
+        }
+  }
 
 private abbrev localMachine (config : Config) (recovered : TxID) (location : Location)
     : TransitionSystem where
@@ -139,7 +146,7 @@ private def invariant (state : NodeState) : Bool :=
       state.openKind.isSome
     else
       true
-  chosenReady && openingKind && state.pending.isEmpty
+  chosenReady && openingKind && state.db.pending.isEmpty
 
 private def phaseName : Phase -> String
   | .gossiping => "GOSSIPING"
@@ -243,10 +250,10 @@ def run : IO Unit := do
   let (b, _) ← requireSome (execute ab (.commit 0)) "first commit disabled"
   let (reran, _) ← requireSome (execute b (.commit 0)) "conflicting commit disabled"
   expect
-    (reran.store == b.store
-      && reran.version == b.version
-      && reran.pending.length == 1
-      && reran.pending != b.pending)
+    (reran.db.committed == b.db.committed
+      && reran.db.version == b.db.version
+      && reran.db.pending.length == 1
+      && reran.db.pending != b.db.pending)
     "gossip scan conflict did not rerun on the newer snapshot"
   let (voting, _) ← requireSome (execute reran (.commit 0)) "rerun commit disabled"
   expect (voting.phase == .voting && voting.chosen == some "B")
@@ -254,12 +261,16 @@ def run : IO Unit := do
   let (readOnly, _) ← requireSome (execute first.1 runA) "duplicate run disabled"
   let (both, _) ← requireSome (execute readOnly runB) "new gossip run disabled"
   let (chosen, _) ← requireSome (execute both (.commit 1)) "new gossip commit disabled"
-  let some stale := chosen.pending[0]? | throw (IO.userError "missing duplicate gossip")
-  expect (stale.normal.writes.isEmpty && !OCC.validates chosen.store stale.normal.deps)
+  let some stale := chosen.db.pending[0]?
+  | throw (IO.userError "missing duplicate gossip")
+  expect
+    (stale.normal.writes.isEmpty && !OCC.validates chosen.db.committed stale.normal.deps)
     "duplicate gossip did not leave a stale read-only attempt"
   let (cleared, effects) ←
     requireSome (execute chosen (.commit 0)) "read-only commit disabled"
-  expect (cleared == { chosen with pending := [] } && effects.notifications.isEmpty)
+  expect
+    (cleared == { chosen with db := { chosen.db with pending := [] } }
+      && effects.notifications.isEmpty)
     "read-only commit revalidated or changed the store"
   let second <- runLocal config first.1
                   (.receiveGossip "B" { view := 2, seqno := 1 } .accepted)
@@ -432,9 +443,9 @@ def run : IO Unit := do
   let receiver ←
     requireSome (MultiNodeTransitionSystem.nodeState delivered "A") "missing receiver"
   expect
-    (receiver.store == initial.store
-      && receiver.version == initial.version
-      && receiver.pending.map (·.event)
+    (receiver.db.committed == initial.db.committed
+      && receiver.db.version == initial.db.version
+      && receiver.db.pending.map (·.event)
           == [.receiveGossip "A" { view := 1, seqno := 10 } .accepted])
     "delivery must enqueue the handler without publishing"
   let committed ← runGlobal globalConfig delivered (.local "A" (.commit 0))

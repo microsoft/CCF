@@ -18,35 +18,67 @@ def Authentic (config : Config) (a : Attempt) : Prop :=
 
 /-- The local store and pending queue invariants. -/
 def WellFormed (config : Config) (s : NodeState) : Prop :=
-  (s.store.map Prod.fst).Nodup ∧ ∀ a ∈ s.pending, Authentic config a
+  (s.db.committed.map Prod.fst).Nodup ∧ ∀ a ∈ s.db.pending, Authentic config a
 
-private theorem start_preserves {node : Location} {config : Config}
-    {before after : NodeState} {e : Event}
-    {outputs : Outputs Location Message Notification} (h : WellFormed config before)
-    (run
-      : (start (Capabilities.record node) config before e).run {} = some (after,outputs))
-    : WellFormed config after := by
-  let ran := (transaction config e).exec before.store
-  cases hr : ((transaction config e).exec before.store).result with
+private theorem start_preserves {config : Config} {before : NodeState} {e : Event}
+    (h : WellFormed config before)
+    : WellFormed config
+        { before with db := (before.db.start (transaction config) e).store } := by
+  let ran := (transaction config e).exec before.db.committed
+  cases hr : ((transaction config e).exec before.db.committed).result with
   | error reason =>
-      simp only [start, hr] at run
-      exact (show before = after from congrArg Prod.fst (Option.some.inj run)) ▸ h
+      simpa [CCF.OCC.Store.start, hr] using h
   | ok u =>
       cases u
-      simp only [start, hr] at run
-      have eq := congrArg Prod.fst (Option.some.inj run)
-      change {before with pending := before.pending ++ [⟨e, ran.normal, ran.outputs⟩]} = after at eq
-      subst after
+      simp only [CCF.OCC.Store.start, hr]
       refine ⟨h.1, ?_⟩
       intro a mem
       rcases List.mem_append.mp mem with old | new
       · exact h.2 _ old
       · obtain rfl := List.mem_singleton.mp new
-        refine ⟨before.store, ?_⟩
-        change ran = ⟨ran.normal,ran.outputs,.ok ()⟩
+        refine ⟨before.db.committed, ?_⟩
+        change ran = ⟨ran.normal, ran.outputs, .ok ()⟩
         change ran.result = _ at hr
         generalize ran = r at hr ⊢
         cases r; congr
+
+private theorem apply_state {node : Location} {before after : NodeState}
+    {res : CCF.OCC.StepResult Event Table Key Value Output}
+    {out : Outputs Location Message Notification}
+    (run
+      : (Model.Local.apply (Capabilities.record node) before res).run {}
+        = some (after, out))
+    : after = { before with db := res.store } := by
+  unfold Model.Local.apply at run
+  cases ho : res.outcome with
+  | rejected reason =>
+      simp only [ho] at run
+      exact (congrArg Prod.fst (Option.some.inj run)).symm
+  | ok outputs =>
+      simp only [ho] at run
+      change (((Capabilities.record node).release outputs).run {}).bind _ = _ at run
+      rw [Evaluation.release_record] at run
+      exact (congrArg Prod.fst (Option.some.inj run)).symm
+
+private theorem bind_pure_fst {S A B : Type} {m : StateT S Option A} {b b' : B} {s s' : S}
+    (h : (m >>= fun _ => pure b).run s = some (b', s'))
+    : b = b' := by
+  simp only [StateT.run_bind, StateT.run_pure] at h
+  cases hm : m.run s with
+  | none => simp [hm] at h
+  | some p =>
+      simp only [hm] at h
+      exact congrArg Prod.fst (Option.some.inj h)
+
+private theorem bind_some {S A B : Type} {m : StateT S Option A}
+    {f : A → StateT S Option B} {b : B} {s s' : S} (h : (m >>= f).run s = some (b, s'))
+    : ∃ a sm, (f a).run sm = some (b, s') := by
+  simp only [StateT.run_bind] at h
+  cases hm : m.run s with
+  | none => simp [hm] at h
+  | some p =>
+      simp only [hm] at h
+      exact ⟨p.1, p.2, h⟩
 
 private theorem perform_preserves {node : Location} {config : Config} {tx : TxID}
     {before after : NodeState} {op : Operation}
@@ -56,35 +88,60 @@ private theorem perform_preserves {node : Location} {config : Config} {tx : TxID
         = some (after,out))
     : WellFormed config after := by
   cases op with
-  | run e => cases e <;> first | exact start_preserves h run | contradiction
+  | run e =>
+      cases e
+      case retry => contradiction
+      all_goals
+        have eq := apply_state run
+        rw [eq]
+        exact start_preserves h
   | retry =>
-      simp only [perform] at run
-      split at run
-      · contradiction
-      · change ((release _ _).run {}).bind _ = _ at run
-        rw [Evaluation.release_record] at run
-        exact (show before = after from congrArg Prod.fst (Option.some.inj run)) ▸ h
+      have state_eq : before = after := by
+        simp only [perform, retry] at run
+        cases ph : before.phase <;> simp only [ph] at run
+        case joining | «open» => contradiction
+        case gossiping =>
+          obtain ⟨_, _, run⟩ := bind_some run
+          exact bind_pure_fst run
+        case voting =>
+          obtain ⟨_, _, run⟩ := bind_some run
+          cases hch : before.chosen with
+          | none =>
+              simp only [beq_self_eq_true, ↓reduceIte, hch] at run
+              exact bind_pure_fst run
+          | some _ =>
+              simp only [beq_self_eq_true, ↓reduceIte, hch] at run
+              obtain ⟨_, _, run⟩ := bind_some run
+              exact bind_pure_fst run
+        case opening =>
+          obtain ⟨_, _, run⟩ := bind_some run
+          exact bind_pure_fst run
+      exact state_eq ▸ h
   | commit i =>
       simp only [perform] at run
-      cases ha : before.pending[i]? with
-      | none => rw [ha] at run; contradiction
-      | some a =>
-          simp only [ha] at run
-          let rest := {before with pending := before.pending.eraseIdx i}
-          have wf : WellFormed config rest := ⟨h.1,fun a mem =>
-            h.2 a (List.eraseIdx_subset mem)⟩
-          split at run
-          · change ((release _ a.outputs).run {}).bind _ = _ at run
-            rw [Evaluation.release_record] at run
-            exact (show rest = after from congrArg Prod.fst (Option.some.inj run)) ▸ wf
-          · split at run
-            · change ((release _ a.outputs).run {}).bind _ = _ at run
-              rw [Evaluation.release_record] at run
-              have eq := congrArg Prod.fst (Option.some.inj run)
-              dsimp only at eq
-              subst after
-              exact ⟨publish_unique _ _ _ wf.1, wf.2⟩
-            · exact start_preserves wf run
+      cases hc : before.db.commit (transaction config) i with
+      | none => simp [hc, StateT.run, StateT.failure, failure] at run
+      | some res =>
+          simp only [hc] at run
+          have eq := apply_state run
+          rw [eq]
+          simp only [CCF.OCC.Store.commit] at hc
+          cases ha : before.db.pending[i]? with
+          | none => simp [ha] at hc
+          | some a =>
+              simp only [ha] at hc
+              let rest : NodeState :=
+                { before with db := { before.db with pending := before.db.pending.eraseIdx i } }
+              have wf : WellFormed config rest := ⟨h.1, fun b mem =>
+                h.2 b (List.eraseIdx_subset mem)⟩
+              split at hc
+              · cases Option.some.inj hc
+                exact wf
+              · split at hc
+                · cases Option.some.inj hc
+                  exact ⟨publish_unique _ _ _ wf.1, wf.2⟩
+                · cases Option.some.inj hc
+                  exact start_preserves wf
 
 /-- Neither overlapping runs nor conflict retries can introduce duplicate addresses or
 fabricated pending attempts. -/

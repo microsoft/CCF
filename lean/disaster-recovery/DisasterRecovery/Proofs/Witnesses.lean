@@ -31,10 +31,11 @@ private theorem commit_step (config : Properties.ValidConfig) (node : Location)
         ∧ s.action = .commit 0
         ∧ Properties.Commits config s.before 0 a
         ∧ a.event = event
-        ∧ s.before.store = store := by
+        ∧ s.before.db.committed = store := by
   let ran := (transaction config.val.protocol event).exec store
   let a : Attempt := ⟨event, ran.normal, ran.outputs⟩
-  let before : NodeState := {location := node, store, pending := [a]}
+  let before : NodeState :=
+    { location := node, db := { committed := store, pending := [a] } }
   have valid := Program.exec_valid store (transaction config.val.protocol event)
   have hc : Properties.Commits config before 0 a := by
     refine ⟨rfl, ⟨store, ?_⟩, valid⟩
@@ -45,11 +46,10 @@ private theorem commit_step (config : Properties.ValidConfig) (node : Location)
   have enabled : ∃ after effects, ((Model.protocol config).step (Capabilities.record node) node
       before (.commit 0)).run {} = some (after,effects) := by
     simp only [Model.protocol, recovered, liftM, monadLift, StateT.run, bind,
-      StateT.bind, pure, perform, before,
-      List.getElem?_cons_zero]
+      StateT.bind, perform, CCF.OCC.Store.commit, before, List.getElem?_cons_zero]
     split
-    all_goals change ∃ _ _, ((release _ _).run {}).bind _ = _
-    all_goals rw [Evaluation.release_record]; exact ⟨_,_,rfl⟩
+    all_goals change ∃ _ _, (((Capabilities.record node).release _).run {}).bind _ = _
+    all_goals rw [Evaluation.release_record]; exact ⟨_, _, rfl⟩
   obtain ⟨after,effects,step⟩ := enabled
   exact ⟨⟨node,before,.commit 0,after,effects⟩,a,step,rfl,hc,rfl,rfl⟩
 
@@ -62,7 +62,8 @@ theorem gossip_freezes_after_choice_witness
           /\ localStep.before.chosen.isSome = true := by
   intro config
   obtain ⟨node, txid, recovered⟩ := exists_recovered config
-  let before : NodeState := {location := node, store := [((.chosen,none),⟨.location node,0⟩)]}
+  let before : NodeState :=
+    { location := node, db := { committed := [((.chosen, none), ⟨.location node, 0⟩)] } }
   refine ⟨⟨node, before, .run (.receiveGossip node txid .accepted), before,
     {notifications := [.rejected "gossip-frozen"]}⟩, node, txid, ?_, rfl, rfl⟩
   simp only [MultiNodeTransitionSystem.Protocol.ValidStep, Model.protocol, recovered]
@@ -117,7 +118,7 @@ theorem quorum_advance_opens_witness
           /\ Properties.Commits config localStep.before index attempt
           /\ (attempt.event = .timeout
               \/ exists source, attempt.event = .receiveVote source .accepted)
-          /\ (localStep.before.store.map Prod.fst).Nodup
+          /\ (localStep.before.db.committed.map Prod.fst).Nodup
           /\ localStep.before.phase = .voting
           /\ localStep.before.votes.length >= voteQuorum config.val.protocol := by
   intro config

@@ -713,13 +713,14 @@ private structure Linked (state : Model.State) (ghost : Execution.Global.State)
   pending
     : ∀ node localState,
         (node, localState) ∈ state.nodes
-        → ∀ e ∈ localState.pending,
+        → ∀ e ∈ localState.db.pending,
             e.event = .timeout
             ∨ ∃ env ∈ (erase ghost).network,
                 env.target = node ∧ Model.receive env.source env.payload = e.event
   represented
     : ∀ n st,
-        (n,st) ∈ state.nodes → Atomic.Represents (CCF.OCC.values st.store) (strip st)
+        (n,st) ∈ state.nodes
+        → Atomic.Represents (CCF.OCC.values st.db.committed) (strip st)
 
 /-- Retains a decorated local step's state and notifications, ignoring send effects. -/
 private def eraseOutput (output : Execution.Local.StepOutput) : Result :=
@@ -3746,8 +3747,8 @@ private theorem linked_update {before : Model.State}
     (baseOK : base ⊆ before.network)
     (nodes : (erase nextGhost).nodes = updateNodes (erase ghost).nodes node (strip next))
     (network : (erase nextGhost).network = (erase ghost).network ++ sent)
-    (pending : ∀ a ∈ next.pending, Provenance ghost node a.event)
-    (rep : Atomic.Represents (CCF.OCC.values next.store) (strip next))
+    (pending : ∀ a ∈ next.db.pending, Provenance ghost node a.event)
+    (rep : Atomic.Represents (CCF.OCC.values next.db.committed) (strip next))
     : Linked {nodes := updateNodes before.nodes node next, network := base ++ sent}
         nextGhost := by
   refine ⟨by rw [nodes, linked.nodes, strip_updates], ?_, ?_, ?_⟩
@@ -3814,7 +3815,7 @@ private theorem step_lifts {config : Model.Config} {before after : Model.State}
       simp [MultiNodeTransitionSystem.nodeState, linked.nodes, List.find?_map, Function.comp_def, stripEntry, selected, value]
     have classified := Atomic.operation_refines config node tx st next op out (linked.represented _ _ present)
       (Transactions.reachable_wellFormed config before reachable _ present) enabled
-    have provenance (a : Model.Local.Attempt) (h : a ∈ next.pending) : Provenance ghost node a.event := by
+    have provenance (a : Model.Local.Attempt) (h : a ∈ next.db.pending) : Provenance ghost node a.event := by
       rcases classified.pending a h with ⟨old,mem,eq⟩ | eq
       · exact eq ▸ linked.pending _ _ present old mem
       · exact origin _ eq

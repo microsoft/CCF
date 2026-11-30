@@ -48,11 +48,11 @@ open Model.Local in
 event on some snapshot leaves pending, and nothing it read has been written since. -/
 def Commits (config : Model.Config) (state : NodeState) (index : Nat) (attempt : Attempt)
     : Prop :=
-  state.pending[index]? = some attempt
+  state.db.pending[index]? = some attempt
   /\ (exists snapshot : Store,
         (transaction config.protocol attempt.event).exec snapshot
         = { normal := attempt.normal, outputs := attempt.outputs, result := .ok () })
-  /\ CCF.OCC.validates state.store attempt.normal.deps = true
+  /\ CCF.OCC.validates state.db.committed attempt.normal.deps = true
 
 namespace Behaviour
 

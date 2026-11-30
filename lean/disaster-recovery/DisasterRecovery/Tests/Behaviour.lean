@@ -194,11 +194,11 @@ example
       ∧ quorumTimeout.after.openKind = some .quorum
       ∧ .opening .quorum ∈ quorumTimeout.effects.notifications := by
   apply Properties.quorum_advance_opens config quorumTimeout 0
-    (quorumTimeout.before.pending[0]'(by decide))
+    (quorumTimeout.before.db.pending[0]'(by decide))
   exact ⟨
     rfl,
     rfl,
-    ⟨rfl,⟨quorumBefore.store,rfl⟩,by decide⟩,
+    ⟨rfl,⟨quorumBefore.db.committed,rfl⟩,by decide⟩,
     Or.inl rfl,
     by decide,
     rfl,
@@ -210,11 +210,11 @@ example
       ∧ quorumVote.after.openKind = some .quorum
       ∧ .opening .quorum ∈ quorumVote.effects.notifications := by
   apply Properties.quorum_advance_opens config quorumVote 0
-    (quorumVote.before.pending[0]'(by decide))
+    (quorumVote.before.db.pending[0]'(by decide))
   exact ⟨
     rfl,
     rfl,
-    ⟨rfl,⟨quorumBefore.store,rfl⟩,by decide⟩,
+    ⟨rfl,⟨quorumBefore.db.committed,rfl⟩,by decide⟩,
     Or.inr ⟨"A",rfl⟩,
     by decide,
     rfl,

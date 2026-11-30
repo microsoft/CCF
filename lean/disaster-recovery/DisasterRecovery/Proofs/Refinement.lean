@@ -230,20 +230,6 @@ theorem event_agrees (c : Config) (node : Location) (tx : TxID) (s : NodeState)
                     using applyAdvance c node s _ _ (r.gossip src txid h) rfl
                       "empty-gossip-advance"
 
-private def sendAll (m : Message) (targets : List Location) : Tx Unit := do
-  for t in targets do
-    Program.emit (.send m t)
-
-private theorem sendAll_serial (xs : Rows) (outs : List Output) (m : Message)
-    (targets : List Location)
-    : (sendAll m targets).serial xs outs = .ok ((),xs,outs ++ targets.map (.send m)) := by
-  induction targets generalizing outs with
-  | nil => simp [sendAll,Program.serial,Pure.pure,Bind.bind,Program.bind]
-  | cons t ts ih =>
-      simp only [sendAll,List.forIn_cons,Program.emit,Bind.bind,Program.bind,Pure.pure,Program.serial]
-      change (sendAll m ts).serial xs (outs ++ [.send m t]) = _
-      simp [ih,List.append_assoc]
-
 private theorem broadcast_run (source : Location) (message : Message)
     (targets : List Location) (outputs : Effects)
     : (targets.foldlM
@@ -270,28 +256,6 @@ private def retryPlan (c : Config) (s : NodeState) (tx : TxID) : Option (List Ou
       if ts.isEmpty then none else some (ts.map (.send .iAmOpen))
   | _ => none
 
-private theorem retry_serial (c : Config) (s : NodeState) (tx : TxID) (xs : Rows)
-    (r : Represents xs s)
-    : (Model.Local.retry c s.location tx).serial xs []
-      = match retryPlan c s tx with
-        | none => .error "nothing-to-send"
-        | some outs => .ok ((),xs,outs) := by
-  unfold Model.Local.retry
-  rw [readPhase_bind r]
-  cases h : s.phase <;> simp only [retryPlan,h]
-  case gossiping =>
-    split
-    · rfl
-    · exact sendAll_serial xs [] _ _
-  case voting =>
-    rw [readChosen_bind r]
-    cases h : s.chosen with
-    | some n => exact sendAll_serial xs [.send .vote n] _ _
-    | none =>
-        cases h : c.expectedLocations.isEmpty <;> first | rfl | exact sendAll_serial xs [] _ _
-  case opening => split <;> first | rfl | exact sendAll_serial xs [] _ _
-  all_goals rfl
-
 private theorem retry_atomic (c : Config) (node : Location) (s : NodeState) (tx : TxID)
     : ((step (Capabilities.record node) c tx s .retry).run {})
       = (retryPlan c s tx).map
@@ -317,25 +281,36 @@ private theorem retry_atomic (c : Config) (node : Location) (s : NodeState) (tx 
 neither the store nor the queue of transactions. -/
 theorem retry_agrees (c : Config) (node : Location) (tx : TxID)
     (before : Model.Local.NodeState) (s : NodeState)
-    (r : Represents (values before.store) s) (loc : before.location = s.location)
+    (r : Represents (values before.db.committed) s) (loc : before.location = s.location)
     : ((Model.Local.perform (Capabilities.record node) c tx before .retry).run {})
       = (((step (Capabilities.record node) c tx s .retry).run {}).map
           (fun p => (before,p.2))) := by
+  have proj := r.project loc
+  have hph : before.phase = s.phase := congrArg NodeState.phase proj
+  have hch : before.chosen = s.chosen := congrArg NodeState.chosen proj
+  have broadcast (m : Message) (targets : List Location) (outputs : Effects) :=
+    broadcast_run node m targets outputs
   rw [retry_atomic]
-  have eq := Program.serial_eq_execFrom before.store {} [] (Model.Local.retry c s.location tx)
-  change _ = ((Model.Local.retry c s.location tx).exec before.store).result.map _ at eq
-  change (Model.Local.retry c s.location tx).serial (values before.store) [] = _ at eq
-  rw [retry_serial c s tx _ r] at eq
-  simp only [Model.Local.perform,loc]
-  cases plan : retryPlan c s tx <;> rw [plan] at eq <;>
-    cases result : ((Model.Local.retry c s.location tx).exec before.store).result <;>
-    simp [result,Except.map] at eq
-  · rfl
-  · change ((Model.Local.release _ _).run {}).bind _ = _
-    rw [Evaluation.release_record]
-    have e : ((Model.Local.retry c s.location tx).exec before.store).outputs = _ := eq.2.symm
-    rw [e]
-    rfl
+  simp only [Model.Local.perform, Model.Local.retry, hph, hch, loc]
+  cases ph : s.phase with
+  | gossiping =>
+      cases h : c.expectedLocations.isEmpty <;>
+        simp [retryPlan, ph, h, guard, StateT.run_map, broadcast]
+      intro _ _ bad; contradiction
+  | voting =>
+      cases ch : s.chosen with
+      | none =>
+          cases h : c.expectedLocations.isEmpty <;>
+            simp [retryPlan, ph, ch, h, guard, StateT.run_map, broadcast]
+          intro _ _ bad; contradiction
+      | some n =>
+          simp [retryPlan, ph, ch, guard, StateT.run_bind, StateT.run_map, broadcast]
+          rfl
+  | opening =>
+      cases h : (c.expectedLocations.filter (· != s.location)).isEmpty <;>
+        simp [retryPlan, ph, h, guard, StateT.run_map, broadcast]
+      intro _ _ bad; contradiction
+  | joining | «open» => simp [retryPlan, ph]; rfl
 
 theorem retry_state (c : Config) (node : Location) (tx : TxID) {s next : NodeState}
     {out : Outputs Location Message Notification}
@@ -349,27 +324,28 @@ theorem retry_state (c : Config) (node : Location) (tx : TxID) {s next : NodeSta
 atomic handler, even if the snapshot's scans enumerated cells in a different order. -/
 theorem commit_agrees (c : Model.Config) (node : Location) (tx : TxID)
     (before : Model.Local.NodeState) (s : NodeState)
-    (r : Represents (values before.store) s) (i : Nat) (a : Model.Local.Attempt)
+    (r : Represents (values before.db.committed) s) (i : Nat) (a : Model.Local.Attempt)
     (commit : Properties.Commits c before i a) (ne : a.event ≠ .retry)
     : ∃ next,
-        Represents (values (publish before.store (before.version + 1) a.normal.writes))
+        Represents
+          (values (publish before.db.committed (before.db.version + 1) a.normal.writes))
           next
         ∧ next.location = s.location
         ∧ ((step (Capabilities.record node) c.protocol tx s a.event).run {})
           = some (next,Evaluation.recordOutputs node {} a.outputs) := by
   obtain ⟨_,⟨snap,ran⟩,valid⟩ := commit
-  have eq := Program.exec_replay snap before.store (Model.Local.transaction c.protocol a.event)
+  have eq := Program.exec_replay snap before.db.committed (Model.Local.transaction c.protocol a.event)
     (Transactions.transaction_respects _ _) (by simpa [ran] using valid)
   rw [ran] at eq
   obtain ⟨wr,outs,ok⟩ := Prod.mk.inj eq |>.imp_right Prod.mk.inj
-  have serial := Program.serial_eq_execFrom before.store {} [] (Model.Local.transaction c.protocol a.event)
-  change _ = ((Model.Local.transaction c.protocol a.event).exec before.store).result.map _ at serial
+  have serial := Program.serial_eq_execFrom before.db.committed {} [] (Model.Local.transaction c.protocol a.event)
+  change _ = ((Model.Local.transaction c.protocol a.event).exec before.db.committed).result.map _ at serial
   rw [←ok] at serial
-  have h := event_agrees c.protocol node tx s (values before.store) r a.event ne
-  change (Model.Local.transaction c.protocol a.event).serial (values before.store) [] = _ at serial
+  have h := event_agrees c.protocol node tx s (values before.db.committed) r a.event ne
+  change (Model.Local.transaction c.protocol a.event).serial (values before.db.committed) [] = _ at serial
   rw [serial] at h
-  change ∃ _, Represents (overlay before.store _) _ ∧ _ ∧ _ at h
-  change ∃ next, Represents (overlay (publish before.store (before.version + 1) a.normal.writes) []) next ∧ _
+  change ∃ _, Represents (overlay before.db.committed _) _ ∧ _ ∧ _ at h
+  change ∃ next, Represents (overlay (publish before.db.committed (before.db.version + 1) a.normal.writes) []) next ∧ _
   change a.normal.writes = _ at wr
   change a.outputs = _ at outs
   rw [overlay_publish,wr,outs]

@@ -135,25 +135,13 @@ inductive Notification where
 deriving Repr, DecidableEq, Hashable
 
 /-- What a transaction asks of the host. -/
-inductive Output where
-  /-- Send a message to a location. -/
-  | send (message : Message) (target : Location)
-  /-- Notify the host. -/
-  | notify (notification : Notification)
-deriving Repr, DecidableEq
+abbrev Output := CCF.Output Location Message Notification
 
 /-- A transaction body over the node's store. -/
 abbrev Tx := Program Table Key Value Output
 
 /-- A transaction that has run on a snapshot of the store and has not committed. -/
-structure Attempt where
-  /-- The event the transaction handles. -/
-  event : Event
-  /-- Its staged writes, and what it read from its snapshot. -/
-  normal : CCF.OCC.Normal Table Key Value
-  /-- What it asks of the host. -/
-  outputs : List Output
-deriving Repr, DecidableEq
+abbrev Attempt := CCF.OCC.Attempt Event Table Key Value Output
 
 /-- The store of a node that starts the protocol: both phases are gossiping. -/
 def initialStore : Store :=
@@ -162,17 +150,14 @@ def initialStore : Store :=
     ((.timeoutPhase, none), { value := .phase .gossiping, version := 0 })
   ]
 
-/-- One node's recovery state. A transaction's snapshot captures `store`; the rest is
-outside any snapshot. -/
+/-- One node's recovery state. The node owns a versioned OCC store (`db`) holding its
+committed tables and pending transactions. -/
 structure NodeState where
   /-- This node's recovery location. -/
   location : Location
-  /-- The committed key-value store. -/
-  store : Store := initialStore
-  /-- The version of the latest transaction that wrote to the store. -/
-  version : Nat := 0
-  /-- Transactions that have run and have not committed, oldest first. -/
-  pending : List Attempt := []
+  /-- The committed key-value store, version, and pending transaction attempts. -/
+  db : CCF.OCC.Store Event Table Key Value Output :=
+    { committed := initialStore }
 deriving Repr, DecidableEq
 
 /-- The single value of `table` in `store`. -/
@@ -181,25 +166,25 @@ def single (store : Store) (table : Table) : Option Value :=
 
 /-- The committed protocol phase. -/
 def NodeState.phase (state : NodeState) : Phase :=
-  match single state.store .phase with
+  match single state.db.committed .phase with
   | some (.phase phase) => phase
   | _ => .gossiping
 
 /-- The committed phase of the timeout lane. -/
 def NodeState.timeoutState (state : NodeState) : Phase :=
-  match single state.store .timeoutPhase with
+  match single state.db.committed .timeoutPhase with
   | some (.phase phase) => phase
   | _ => .gossiping
 
 /-- The committed chosen location. -/
 def NodeState.chosen (state : NodeState) : Option Location :=
-  match single state.store .chosen with
+  match single state.db.committed .chosen with
   | some (.location location) => some location
   | _ => none
 
 /-- The committed opening justification. -/
 def NodeState.openKind (state : NodeState) : Option OpenKind :=
-  match single state.store .openKind with
+  match single state.db.committed .openKind with
   | some (.openKind kind) => some kind
   | _ => none
 
@@ -217,12 +202,12 @@ def voteEntries (entries : List (Key × Value)) : List Location :=
 /-- The committed gossips. -/
 def NodeState.gossips (state : NodeState) : List (Location × TxID) :=
   gossipEntries
-    ((CCF.OCC.image state.store .gossips).map fun (key, cell) => (key, cell.value))
+    ((CCF.OCC.image state.db.committed .gossips).map fun (key, cell) => (key, cell.value))
 
 /-- The committed votes. -/
 def NodeState.votes (state : NodeState) : List Location :=
   voteEntries
-    ((CCF.OCC.image state.store .votes).map fun (key, cell) => (key, cell.value))
+    ((CCF.OCC.image state.db.committed .votes).map fun (key, cell) => (key, cell.value))
 
 /-- Starts a node in gossiping with empty gossip and vote collections. -/
 def initialNode (location : Location) : NodeState :=
@@ -353,38 +338,26 @@ def transaction (config : Config) : Event → Tx Unit
   | .timeout => advance config true
   | .retry => .fail "not-a-transaction"
 
-/-- The messages a retry sends in the committed phase. It reads the store and writes
-nothing. -/
-def retry (config : Config) (location : Location) (recovered : TxID) : Tx Unit := do
-  let send (message : Message) (target : Location) : Tx Unit :=
-    Program.emit (.send message target)
-  match ← readPhase .phase with
-  | .gossiping =>
-      if config.expectedLocations.isEmpty then
-        .fail "nothing-to-send"
-      else
-        for target in config.expectedLocations do
-          send (.gossip recovered) target
-  | .voting =>
-      match ← readChosen with
-      | some chosen =>
-          send .vote chosen
-          for target in config.expectedLocations do
-            send (.gossip recovered) target
-      | none =>
-          if config.expectedLocations.isEmpty then
-            .fail "nothing-to-send"
-          else
-            for target in config.expectedLocations do
-              send (.gossip recovered) target
+/-- Resends the messages appropriate to the committed phase, outside any transaction. -/
+def retry (host : Capabilities Location Message Notification) (config : Config)
+    (recovered : TxID) (state : NodeState)
+    : CCF.Effect Location Message Notification NodeState := do
+  match state.phase with
+  | .gossiping | .voting =>
+      let voteTarget := if state.phase == .voting then state.chosen else none
+      guard (voteTarget.isSome || !config.expectedLocations.isEmpty)
+      if let some target := voteTarget then
+        host.send .vote target
+      for target in config.expectedLocations do
+        host.send (.gossip recovered) target
+      return state
   | .opening =>
-      let targets := config.expectedLocations.filter (· != location)
-      if targets.isEmpty then
-        .fail "nothing-to-send"
-      else
-        for target in targets do
-          send .iAmOpen target
-  | .joining | .open => .fail "nothing-to-send"
+      let targets := config.expectedLocations.filter (· != state.location)
+      guard (!targets.isEmpty)
+      for target in targets do
+        host.send .iAmOpen target
+      return state
+  | .joining | .open => failure
 
 /-- How a node executes a local event. A receive or a timeout is a transaction, which
 runs and then commits; other transactions can commit in between. -/
@@ -397,63 +370,25 @@ inductive Operation where
   | retry
 deriving Repr, DecidableEq, Hashable
 
-/-- Passes a transaction's outputs to the host, in order. -/
-def release (host : Capabilities Location Message Notification)
-    : List Output → CCF.Effect Location Message Notification Unit
-  | [] => pure ()
-  | .send message target :: rest => do
-      host.send message target
-      release host rest
-  | .notify notification :: rest => do
-      host.notify notification
-      release host rest
-
-/-- Runs the transaction of `event` on a snapshot of the committed store, leaving it
-pending. A transaction that fails is rejected at once. -/
-def start (host : Capabilities Location Message Notification) (config : Config)
-    (state : NodeState) (event : Event)
+/-- Applies the outcome of a store step to the node state and host. -/
+def apply (host : Capabilities Location Message Notification) (state : NodeState)
+    (result : CCF.OCC.StepResult Event Table Key Value Output)
     : CCF.Effect Location Message Notification NodeState := do
-  let ran := (transaction config event).exec state.store
-  match ran.result with
-  | .error reason =>
-      host.notify (.rejected reason)
-      return state
-  | .ok () =>
-      let attempt := { event, normal := ran.normal, outputs := ran.outputs }
-      return { state with pending := state.pending ++ [attempt] }
+  match result.outcome with
+  | .rejected reason => host.notify (.rejected reason)
+  | .ok outputs => host.release outputs
+  return { state with db := result.store }
 
-/-- Runs or commits a transaction, or retries.
-A commit applies the transaction's writes at the next version and passes its outputs to
-the host, unless the transaction conflicts: something it read was written since its
-snapshot. It is then rolled back and run again on the committed store. -/
+/-- Runs or commits a transaction on the node's OCC store, or retries. -/
 def perform (host : Capabilities Location Message Notification) (config : Config)
     (recovered : TxID) (state : NodeState)
     : Operation → CCF.Effect Location Message Notification NodeState
   | .run .retry => failure
-  | .run event => start host config state event
+  | .run event => apply host state (state.db.start (transaction config) event)
   | .commit index => do
-      let some attempt := state.pending[index]?
+      let some result := state.db.commit (transaction config) index
       | failure
-      let state := { state with pending := state.pending.eraseIdx index }
-      if attempt.normal.writes.isEmpty then
-        release host attempt.outputs
-        return state
-      else if CCF.OCC.validates state.store attempt.normal.deps then
-        release host attempt.outputs
-        let version := state.version + 1
-        return {
-          state with
-            store := CCF.OCC.publish state.store version attempt.normal.writes
-            version
-        }
-      else
-        start host config state attempt.event
-  | .retry => do
-      let ran := (retry config state.location recovered).exec state.store
-      match ran.result with
-      | .error _ => failure
-      | .ok () =>
-          release host ran.outputs
-          return state
+      apply host state result
+  | .retry => retry host config recovered state
 
 end DisasterRecovery.Model.Local

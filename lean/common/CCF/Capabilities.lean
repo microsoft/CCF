@@ -35,12 +35,32 @@ deriving Repr, BEq
 abbrev Effect (Node Message Notification : Type) :=
   StateT (Outputs Node Message Notification) Option
 
+/-- A deferred host output: either a message send or a host notification. -/
+inductive Output (Node Message Notification : Type) where
+  /-- Send `message` to `target`. -/
+  | send (message : Message) (target : Node)
+  /-- Emit `notification` to the host. -/
+  | notify (notification : Notification)
+deriving Repr, DecidableEq
+
 /-- The callbacks a host lends to a node for one step. Both return `Unit`. -/
 structure Capabilities (Node Message Notification : Type) where
   /-- Appends a message addressed to the given node. -/
   send : Message -> Node -> Effect Node Message Notification Unit
   /-- Appends a host-visible protocol notification. -/
   notify : Notification -> Effect Node Message Notification Unit
+
+/-- Passes deferred outputs to the host, in order. -/
+def Capabilities.release {Node Message Notification : Type}
+    (host : Capabilities Node Message Notification)
+    : List (Output Node Message Notification) → Effect Node Message Notification Unit
+  | [] => pure ()
+  | .send message target :: rest => do
+      host.send message target
+      host.release rest
+  | .notify notification :: rest => do
+      host.notify notification
+      host.release rest
 
 /-- The recording host: sends become envelopes from `source`, notifications are kept. -/
 def Capabilities.record {Node Message Notification : Type} (source : Node)

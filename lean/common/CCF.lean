@@ -9,6 +9,7 @@ public import CCF.Msgpack
 public import CCF.MultiNodeTransitionSystem
 public import CCF.OCC
 public import CCF.Parsec
+public import CCF.Proofs.Capabilities
 public import CCF.Proofs.Execution
 public import CCF.Proofs.Finset
 public import CCF.Proofs.Function

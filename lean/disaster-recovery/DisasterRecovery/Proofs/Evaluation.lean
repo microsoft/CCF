@@ -1,6 +1,7 @@
 module
 
 public import DisasterRecovery.Properties.Utils
+public import CCF.Proofs.Capabilities
 public import CCF.Proofs.Execution
 
 import all Init.Control.State
@@ -12,36 +13,21 @@ namespace DisasterRecovery.Proofs.Evaluation
 open CCF Model.Local
 
 /-- Effects of handing the transaction's ordered outputs to the recording host. -/
-def recordOutputs (node : Location) (outputs : Outputs Location Message Notification)
-    : List Output → Outputs Location Message Notification
-  | [] => outputs
-  | .notify n :: rest =>
-      recordOutputs node { outputs with notifications := outputs.notifications ++ [n] }
-        rest
-  | .send message target :: rest =>
-      recordOutputs node
-        {
-          outputs with
-            outgoing :=
-              outputs.outgoing ++ [{ source := node, target, payload := message }]
-        } rest
+abbrev recordOutputs := @Capabilities.recordOutputs Location Message Notification
 
 theorem release_record (node : Location) (outputs : Outputs Location Message Notification)
     (items : List Output)
-    : (release (Capabilities.record node) items).run outputs
-      = some ((), recordOutputs node outputs items) := by
-  induction items generalizing outputs with
-  | nil => rfl
-  | cons item rest ih =>
-      cases item <;> apply ih
+    : ((Capabilities.record node).release items).run outputs
+      = some ((), recordOutputs node outputs items) :=
+  Capabilities.release_record node outputs items
 
 theorem timeout_enabled (node : Location) (config : Config) (recovered : TxID)
     (state : NodeState)
     : ∃ after effects,
         (perform (Capabilities.record node) config recovered state (.run .timeout)).run {}
         = some (after, effects) := by
-  simp only [perform, start]
-  cases h : ((transaction config .timeout).exec state.store).result with
+  simp only [perform, CCF.OCC.Store.start]
+  cases h : ((transaction config .timeout).exec state.db.committed).result with
   | error reason => exact ⟨_, _, rfl⟩
   | ok result =>
       cases result

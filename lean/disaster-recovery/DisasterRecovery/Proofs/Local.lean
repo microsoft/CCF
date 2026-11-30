@@ -40,10 +40,10 @@ private theorem validStep_run {config : Model.Config}
 
 private theorem replay {config : Model.Config} {s : NodeState} {i : Nat} {a : Attempt}
     (commit : Properties.Commits config s i a)
-    : ((transaction config.protocol a.event).exec s.store).observable
+    : ((transaction config.protocol a.event).exec s.db.committed).observable
       = (a.normal.writes, a.outputs, .ok ()) := by
   obtain ⟨_, ⟨snap, ran⟩, valid⟩ := commit
-  have h := Program.exec_replay snap s.store (transaction config.protocol a.event)
+  have h := Program.exec_replay snap s.db.committed (transaction config.protocol a.event)
     (Transactions.transaction_respects _ _) (by simpa [ran] using valid)
   simpa [ran, Program.Ran.observable] using h.symm
 
@@ -54,16 +54,20 @@ private theorem commit_of_writes {s : Properties.LocalStep} {config : Model.Conf
     : s.after
         = {
           s.before with
-            version := s.before.version + 1
-            store := publish s.before.store (s.before.version + 1) a.normal.writes
-            pending := s.before.pending.eraseIdx i
+            db :=
+              {
+                committed :=
+                  publish s.before.db.committed (s.before.db.version + 1) a.normal.writes
+                version := s.before.db.version + 1
+                pending := s.before.db.pending.eraseIdx i
+              }
         }
       ∧ s.effects = Evaluation.recordOutputs s.node {} a.outputs := by
   obtain ⟨tx, _, run⟩ := validStep_run valid
   rw [action] at run
-  simp only [perform, commit.1, writes, Bool.false_eq_true, ↓reduceIte, commit.2.2,
-    StateT.run, effect_bind] at run
-  change ((release _ a.outputs).run {}).bind _ = _ at run
+  simp only [perform, CCF.OCC.Store.commit, commit.1, writes, Bool.false_eq_true, ↓reduceIte,
+    commit.2.2, Model.Local.apply, StateT.run, effect_bind] at run
+  change (((Capabilities.record s.node).release a.outputs).run {}).bind _ = _ at run
   rw [Evaluation.release_record] at run
   exact ⟨(congrArg Prod.fst (Option.some.inj run)).symm,
     (congrArg Prod.snd (Option.some.inj run)).symm⟩
@@ -80,16 +84,16 @@ theorem gossip_freezes_after_choice
   rintro config s source txid ⟨valid, action, chosen⟩
   obtain ⟨tx, _, run⟩ := validStep_run valid
   obtain ⟨c, hc⟩ := Option.isSome_iff_exists.mp chosen
-  have val : single s.before.store .chosen = some (.location c) := by
+  have val : single s.before.db.committed .chosen = some (.location c) := by
     unfold NodeState.chosen at hc
     split at hc <;> grind
   rw [action] at run
   unfold single at val
   have bad : ((transaction config.protocol (.receiveGossip source txid .accepted)).exec
-      s.before.store).result = .error "gossip-frozen" := by
+      s.before.db.committed).result = .error "gossip-frozen" := by
     simp [transaction, readChosen, Program.read, Bind.bind, Program.bind, Program.exec,
       Program.execFrom, valueAt, find, val, Pure.pure]
-  simp only [perform, start, bad] at run
+  simp only [perform, CCF.OCC.Store.start, bad] at run
   change some (s.before, ({ notifications := [.rejected "gossip-frozen"] } :
     Outputs Location Message Notification)) = _ at run
   obtain ⟨states, effects⟩ := Prod.mk.inj (Option.some.inj run)
@@ -177,18 +181,18 @@ theorem quorum_advance_opens
           /\ Properties.Commits config localStep.before index attempt
           /\ (attempt.event = .timeout
               \/ exists source, attempt.event = .receiveVote source .accepted)
-          /\ (localStep.before.store.map Prod.fst).Nodup
+          /\ (localStep.before.db.committed.map Prod.fst).Nodup
           /\ localStep.before.phase = .voting
           /\ localStep.before.votes.length >= voteQuorum config.protocol)
         -> localStep.after.phase = .opening
             /\ localStep.after.openKind = some .quorum
             /\ .opening .quorum ∈ localStep.effects.notifications := by
   rintro config s i a ⟨valid, act, commit, event, unique, phase, quorum⟩
-  have p : single s.before.store .phase = some (.phase .voting) := by
+  have p : single s.before.db.committed .phase = some (.phase .voting) := by
     unfold NodeState.phase at phase
     split at phase <;> grind
   obtain ⟨wr,outs,ok⟩ := Prod.mk.inj (replay commit) |>.imp_right Prod.mk.inj
-  let ran := (transaction config.protocol a.event).exec s.before.store
+  let ran := (transaction config.protocol a.event).exec s.before.db.committed
   have core : find ran.normal.writes (.phase, none) = some (some (.phase .opening)) ∧
       find ran.normal.writes (.openKind, none) = some (some (.openKind .quorum)) ∧
       ran.outputs = [.notify (.opening .quorum)] := by
@@ -197,7 +201,7 @@ theorem quorum_advance_opens
     · rw [e] at ok ⊢
       exact voting_advance _ true _ {} p quorum ok
     · rw [e] at ok ⊢
-      exact voting_advance _ false _ (recordOp s.before.store {} (.write (.votes, some src) (some .present)))
+      exact voting_advance _ false _ (recordOp s.before.db.committed {} (.write (.votes, some src) (some .present)))
         p (Nat.le_trans quorum (vote_length _ unique src)) ok
   change ran.normal.writes = _ at wr
   change ran.outputs = _ at outs
@@ -207,7 +211,8 @@ theorem quorum_advance_opens
     cases h : a.normal.writes <;> simp_all [find]
   obtain ⟨after,effects⟩ := commit_of_writes valid act commit nonempty
   rw [after, effects, notifications]
-  simp [NodeState.phase, NodeState.openKind, single, publish_lookup, ph, kind, Evaluation.recordOutputs]
+  simp [NodeState.phase, NodeState.openKind, single, publish_lookup, ph, kind,
+    Evaluation.recordOutputs, Capabilities.recordOutputs]
 
 theorem aligned_opening_timeout_completes
     : forall (config : Model.Config),
@@ -222,24 +227,28 @@ theorem aligned_opening_timeout_completes
         -> localStep.after
               = {
                 localStep.before with
-                  store :=
-                    CCF.OCC.publish localStep.before.store (localStep.before.version + 1)
-                      [((.phase, none), some (.phase .open))]
-                  version := localStep.before.version + 1
-                  pending := localStep.before.pending.eraseIdx index
+                  db :=
+                    {
+                      committed :=
+                        CCF.OCC.publish localStep.before.db.committed
+                          (localStep.before.db.version + 1)
+                          [((.phase, none), some (.phase .open))]
+                      version := localStep.before.db.version + 1
+                      pending := localStep.before.db.pending.eraseIdx index
+                    }
               }
             /\ .completed ∈ localStep.effects.notifications := by
   rintro config s i a ⟨valid, act, commit, event, phase, lane⟩
-  have p : single s.before.store .phase = some (.phase .opening) := by
+  have p : single s.before.db.committed .phase = some (.phase .opening) := by
     unfold NodeState.phase at phase
     split at phase <;> grind
-  have l : single s.before.store .timeoutPhase = some (.phase .opening) := by
+  have l : single s.before.db.committed .timeoutPhase = some (.phase .opening) := by
     unfold NodeState.timeoutState at lane
     split at lane <;> grind
   have replayed := replay commit
   rw [event] at replayed
   unfold single at p l
-  have result : ((transaction config.protocol .timeout).exec s.before.store).observable =
+  have result : ((transaction config.protocol .timeout).exec s.before.db.committed).observable =
       ([((.phase, none), some (.phase .open))], [.notify .completed], .ok ()) := by
     simp [transaction, advance, readPhase, Program.read, Bind.bind, Program.bind, Program.exec,
       Program.execFrom, valueAt, find, recordOp, stage, p, l,
@@ -250,7 +259,7 @@ theorem aligned_opening_timeout_completes
   obtain ⟨after, effects⟩ := commit_of_writes valid act commit (by rw [← wr]; rfl)
   exact ⟨
     by simpa [← wr] using after,
-    by rw [effects, ← outs]; simp [Evaluation.recordOutputs]
+    by rw [effects, ← outs]; simp [Evaluation.recordOutputs, Capabilities.recordOutputs]
   ⟩
 
 end DisasterRecovery.Proofs.Local

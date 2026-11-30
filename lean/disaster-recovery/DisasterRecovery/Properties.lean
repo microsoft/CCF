@@ -198,7 +198,7 @@ theorem quorum_advance_opens
           /\ Commits config localStep.before index attempt
           /\ (attempt.event = .timeout
               \/ exists source, attempt.event = .receiveVote source .accepted)
-          /\ (localStep.before.store.map Prod.fst).Nodup
+          /\ (localStep.before.db.committed.map Prod.fst).Nodup
           /\ localStep.before.phase = .voting
           /\ localStep.before.votes.length >= voteQuorum config.protocol)
         -> localStep.after.phase = .opening
@@ -218,7 +218,7 @@ theorem quorum_advance_opens_witness
           /\ Commits config localStep.before index attempt
           /\ (attempt.event = .timeout
               \/ exists source, attempt.event = .receiveVote source .accepted)
-          /\ (localStep.before.store.map Prod.fst).Nodup
+          /\ (localStep.before.db.committed.map Prod.fst).Nodup
           /\ localStep.before.phase = .voting
           /\ localStep.before.votes.length >= voteQuorum config.val.protocol := by
   exact Proofs.Witnesses.quorum_advance_opens_witness
@@ -238,11 +238,15 @@ theorem aligned_opening_timeout_completes
         -> localStep.after
               = {
                 localStep.before with
-                  store :=
-                    CCF.OCC.publish localStep.before.store (localStep.before.version + 1)
-                      [((.phase, none), some (.phase .open))]
-                  version := localStep.before.version + 1
-                  pending := localStep.before.pending.eraseIdx index
+                  db :=
+                    {
+                      committed :=
+                        CCF.OCC.publish localStep.before.db.committed
+                          (localStep.before.db.version + 1)
+                          [((.phase, none), some (.phase .open))]
+                      version := localStep.before.db.version + 1
+                      pending := localStep.before.db.pending.eraseIdx index
+                    }
               }
             /\ .completed ∈ localStep.effects.notifications := by
   exact Proofs.Local.aligned_opening_timeout_completes

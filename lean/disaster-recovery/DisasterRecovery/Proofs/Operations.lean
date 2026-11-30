@@ -14,7 +14,7 @@ open Model.Local (Operation Attempt)
 /-- The queue after the operation carries only events that were already pending
 or were supplied to that run. A conflict may replace the attempt, not its event. -/
 def ComesFrom (st : Model.Local.NodeState) (op : Operation) (e : Event) : Prop :=
-  (∃ a ∈ st.pending, a.event = e) ∨ op = .run e
+  (∃ a ∈ st.db.pending, a.event = e) ∨ op = .run e
 
 /-- All ways a local operation can affect the serialized history. -/
 structure LocalRefinement (config : Model.Config) (node : Location) (tx : TxID)
@@ -22,9 +22,9 @@ structure LocalRefinement (config : Model.Config) (node : Location) (tx : TxID)
     (out : Outputs Location Message Notification)
     : Prop where
   /-- The store still represents the projected state. -/
-  represented : Represents (values after.store) (project after)
+  represented : Represents (values after.db.committed) (project after)
   /-- Every pending event has an origin. -/
-  pending : ∀ a ∈ after.pending, ComesFrom before op a.event
+  pending : ∀ a ∈ after.db.pending, ComesFrom before op a.event
   /-- A real action either stutters for these properties, or serializes a retry or commit. -/
   serialized
     : (project after = project before
@@ -32,32 +32,34 @@ structure LocalRefinement (config : Model.Config) (node : Location) (tx : TxID)
         ∧ (∀ k, .opening k ∉ out.notifications)
         ∧ (∀ c, .restart c ∉ out.notifications))
       ∨ ∃ e,
-          (e = .retry ∨ ∃ a ∈ before.pending, a.event = e)
+          (e = .retry ∨ ∃ a ∈ before.db.pending, a.event = e)
           ∧ (step (Capabilities.record node) config.protocol tx (project before) e).run {}
             = some (project after,out)
 
 private theorem start_cases (c : Model.Config) (node : Location) (tx : TxID)
     (before base after : Model.Local.NodeState) (op : Operation) (e : Event)
     (out : Outputs Location Message Notification)
-    (r : Represents (values base.store) (project base))
+    (r : Represents (values base.db.committed) (project base))
     (same : project base = project before) (origin : ComesFrom before op e)
-    (basePending : ∀ a ∈ base.pending, ComesFrom before op a.event)
+    (basePending : ∀ a ∈ base.db.pending, ComesFrom before op a.event)
     (run
-      : (Model.Local.start (Capabilities.record node) c.protocol base e).run {}
-        = some (after,out))
+      : (Model.Local.apply (Capabilities.record node) base
+          (base.db.start (Model.Local.transaction c.protocol) e)).run
+          {}
+        = some (after, out))
     : LocalRefinement c node tx before op after out := by
-  cases h : ((Model.Local.transaction c.protocol e).exec base.store).result with
+  cases h : ((Model.Local.transaction c.protocol e).exec base.db.committed).result with
   | error reason =>
-      simp only [Model.Local.start,h] at run
-      change some (base,({notifications := [.rejected reason]} : Outputs Location Message Notification)) = _ at run
-      obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj run)
-      exact ⟨r,basePending,Or.inl ⟨same,rfl,by simp,by simp⟩⟩
+      simp only [Model.Local.apply, CCF.OCC.Store.start, h] at run
+      change some (base, ({notifications := [.rejected reason]} : Outputs Location Message Notification)) = _ at run
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj run)
+      exact ⟨r, basePending, Or.inl ⟨same, rfl, by simp, by simp⟩⟩
   | ok u =>
       cases u
-      simp only [Model.Local.start,h] at run
-      obtain ⟨states,effects⟩ := Prod.mk.inj (Option.some.inj run)
+      simp only [Model.Local.apply, CCF.OCC.Store.start, h] at run
+      obtain ⟨states, effects⟩ := Prod.mk.inj (Option.some.inj run)
       subst after out
-      refine ⟨r,?_,Or.inl ⟨same,rfl,by simp,by simp⟩⟩
+      refine ⟨r, ?_, Or.inl ⟨same, rfl, by simp, by simp⟩⟩
       intro a mem
       rcases List.mem_append.mp mem with old | new
       · exact basePending _ old
@@ -67,13 +69,13 @@ private theorem start_cases (c : Model.Config) (node : Location) (tx : TxID)
 theorem operation_refines (c : Model.Config) (node : Location) (tx : TxID)
     (before after : Model.Local.NodeState) (op : Operation)
     (out : Outputs Location Message Notification)
-    (r : Represents (values before.store) (project before))
+    (r : Represents (values before.db.committed) (project before))
     (wf : Transactions.WellFormed c.protocol before)
     (run
       : (Model.Local.perform (Capabilities.record node) c.protocol tx before op).run {}
         = some (after,out))
     : LocalRefinement c node tx before op after out := by
-  have old (a : Attempt) (h : a ∈ before.pending) : ComesFrom before op a.event :=
+  have old (a : Attempt) (h : a ∈ before.db.pending) : ComesFrom before op a.event :=
     Or.inl ⟨a,h,rfl⟩
   cases op with
   | run e =>
@@ -85,17 +87,19 @@ theorem operation_refines (c : Model.Config) (node : Location) (tx : TxID)
       obtain rfl := retry_state c.protocol node tx atomic
       exact ⟨r,old,Or.inr ⟨.retry,Or.inl rfl,atomic⟩⟩
   | commit i =>
-      cases slot : before.pending[i]? with
-      | none => simp [Model.Local.perform,slot] at run; contradiction
+      cases slot : before.db.pending[i]? with
+      | none =>
+          simp [Model.Local.perform, CCF.OCC.Store.commit, slot, StateT.run, StateT.failure, failure] at run
       | some a =>
           have mem := List.mem_of_getElem? slot
-          let rest := {before with pending := before.pending.eraseIdx i}
-          have restPending (b : Attempt) (h : b ∈ rest.pending) :=
+          let rest : Model.Local.NodeState :=
+            { before with db := { before.db with pending := before.db.pending.eraseIdx i } }
+          have restPending (b : Attempt) (h : b ∈ rest.db.pending) :=
             old b (List.eraseIdx_subset h)
-          simp only [Model.Local.perform,slot] at run
+          simp only [Model.Local.perform, CCF.OCC.Store.commit, slot] at run
           by_cases empty : a.normal.writes.isEmpty = true
-          · simp only [empty] at run
-            change ((Model.Local.release _ a.outputs).run {}).bind _ = _ at run
+          · simp only [empty, ↓reduceIte] at run
+            change (((Capabilities.record node).release a.outputs).run {}).bind _ = _ at run
             rw [Evaluation.release_record] at run
             obtain ⟨states,effects⟩ := Prod.mk.inj (Option.some.inj run)
             subst after out
@@ -105,12 +109,12 @@ theorem operation_refines (c : Model.Config) (node : Location) (tx : TxID)
                 (by simpa [ran] using List.isEmpty_iff.mp empty)
               simpa [ran] using h
             rw [silent]
-            exact ⟨r,restPending,Or.inl ⟨rfl,rfl,by simp [Evaluation.recordOutputs],
-              by simp [Evaluation.recordOutputs]⟩⟩
-          · simp only [empty] at run
-            by_cases valid : validates before.store a.normal.deps = true
-            · simp only [valid] at run
-              change ((Model.Local.release _ a.outputs).run {}).bind _ = _ at run
+            exact ⟨r,restPending,Or.inl ⟨rfl,rfl,by simp [Evaluation.recordOutputs, Capabilities.recordOutputs],
+              by simp [Evaluation.recordOutputs, Capabilities.recordOutputs]⟩⟩
+          · simp only [empty, Bool.false_eq_true, ↓reduceIte] at run
+            by_cases valid : validates before.db.committed a.normal.deps = true
+            · simp only [valid, ↓reduceIte] at run
+              change (((Capabilities.record node).release a.outputs).run {}).bind _ = _ at run
               rw [Evaluation.release_record] at run
               obtain ⟨states,effects⟩ := Prod.mk.inj (Option.some.inj run)
               subst after out
@@ -127,13 +131,16 @@ theorem operation_refines (c : Model.Config) (node : Location) (tx : TxID)
                   (st :=
                     {
                       rest with
-                        store :=
-                          publish before.store (before.version + 1) a.normal.writes,
-                        version := before.version + 1
+                        db := {
+                          committed :=
+                            publish before.db.committed (before.db.version + 1) a.normal.writes
+                          version := before.db.version + 1
+                          pending := rest.db.pending
+                        }
                     })
                   loc.symm
               exact ⟨same ▸ rep,restPending,Or.inr ⟨a.event,Or.inr ⟨a,mem,rfl⟩,same ▸ go⟩⟩
-            · simp only [valid] at run
+            · simp only [valid, Bool.false_eq_true, ↓reduceIte] at run
               exact start_cases c node tx before rest after _ _ _ r rfl (old a mem)
                 restPending run
 

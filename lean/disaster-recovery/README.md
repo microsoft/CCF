@@ -23,10 +23,10 @@ Lake checks independent proof modules in parallel; the global witness constructi
 
 ## Model
 
-`DisasterRecovery/Model/Local.lean` defines one node over a versioned [`CCF.OCC`](../common/CCF/OCC.lean) store holding six protocol tables (`phase`, `timeoutPhase`, `gossips`, `chosen`, `votes`, and `openKind`), a version counter, and a queue of pending transaction attempts.
+`DisasterRecovery/Model/Local.lean` defines one node whose state owns a [`CCF.OCC.Store`](../common/CCF/OCC.lean) (`db`) holding six protocol tables (`phase`, `timeoutPhase`, `gossips`, `chosen`, `votes`, and `openKind`), a version counter, and a queue of pending transaction attempts.
 Its phases are gossiping, voting, opening, joining, and open.
 It also models a timeout lane, retries, failover, and restart notifications.
-Receive and timeout handlers are `CCF.OCC.Program` transactions executed by `Local.perform`, which separates running a transaction on a snapshot (`Operation.run`), committing a pending attempt (`Operation.commit index`), and resending messages (`Operation.retry`).
+Receive and timeout handlers are `CCF.OCC.Program` transactions executed by `Local.perform`, which delegates snapshot runs (`Operation.run`) and commits (`Operation.commit index`) to `CCF.OCC.Store.start` and `CCF.OCC.Store.commit`, releases outputs through `CCF.Capabilities.release`, and handles message retries (`Operation.retry`) directly over the committed state.
 `Local.perform` returns `none` for a disabled operation.
 Running a failing transaction notifies a rejection and leaves the node unchanged; otherwise the attempt is queued with its staged writes, read dependencies, and outputs, without releasing outputs before commit.
 Only `receiveIAmOpen` writes `joining` and stages a restart notification, so subsequent votes or timeouts in `joining` do not notify another restart.

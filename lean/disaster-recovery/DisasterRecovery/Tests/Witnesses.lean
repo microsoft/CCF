@@ -92,11 +92,14 @@ example (config : Properties.ValidConfig)
         s.after
           = {
             s.before with
-              store :=
-                CCF.OCC.publish s.before.store (s.before.version + 1)
-                  [((.phase, none), some (.phase .open))]
-              version := s.before.version + 1
-              pending := s.before.pending.eraseIdx i
+              db :=
+                {
+                  committed :=
+                    CCF.OCC.publish s.before.db.committed (s.before.db.version + 1)
+                      [((.phase, none), some (.phase .open))]
+                  version := s.before.db.version + 1
+                  pending := s.before.db.pending.eraseIdx i
+                }
           }
         /\ .completed ∈ s.effects.notifications := by
   obtain ⟨s, i, a, premises⟩ := Properties.aligned_opening_timeout_completes_witness config

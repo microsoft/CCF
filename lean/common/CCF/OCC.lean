@@ -258,4 +258,87 @@ def exec {α : Type} [DecidableEq M] [DecidableEq K] (snapshot : DB M K V)
 
 end Program
 
+/-- A transaction that has run on a snapshot and has not yet committed. -/
+structure Attempt (E M K V O : Type) where
+  /-- The event or tag used to re-run the transaction if its commit conflicts. -/
+  event : E
+  /-- Staged writes and snapshot read dependencies. -/
+  normal : Normal M K V
+  /-- Deferred outputs queued by the transaction body. -/
+  outputs : List O
+deriving Repr, DecidableEq
+
+/-- A versioned OCC store together with its uncommitted transaction attempts. -/
+structure Store (E M K V O : Type) where
+  /-- The committed key-value database. -/
+  committed : DB M K V := []
+  /-- The version of the latest committed writing transaction. -/
+  version : Nat := 0
+  /-- Transactions that have run and have not yet committed, oldest first. -/
+  pending : List (Attempt E M K V O) := []
+deriving Repr, DecidableEq
+
+/-- Outcome of starting or committing a transaction on a `Store`. -/
+inductive Outcome (O : Type) where
+  /-- Succeeded, with the outputs to release to the host. -/
+  | ok (outputs : List O)
+  /-- Rejected with a diagnostic reason. -/
+  | rejected (reason : String)
+deriving Repr, DecidableEq
+
+/-- Result of starting or committing a transaction on a `Store`. -/
+structure StepResult (E M K V O : Type) where
+  /-- The updated store. -/
+  store : Store E M K V O
+  /-- Either the outputs to release to the host or a rejection reason. -/
+  outcome : Outcome O
+deriving Repr, DecidableEq
+
+namespace Store
+
+variable {E M K V O : Type}
+
+/-- Runs `body event` on a snapshot of `store.committed`.
+On success, queues the attempt in `store.pending` without releasing its outputs;
+on failure, leaves `store` unchanged and returns the failure reason. -/
+def start [DecidableEq M] [DecidableEq K]
+    (body : E → Program M K V O Unit) (store : Store E M K V O) (event : E)
+    : StepResult E M K V O :=
+  let ran := (body event).exec store.committed
+  match ran.result with
+  | .error reason => { store, outcome := .rejected reason }
+  | .ok () =>
+      let attempt := { event, normal := ran.normal, outputs := ran.outputs }
+      { store := { store with pending := store.pending ++ [attempt] }, outcome := .ok [] }
+
+/-- Commits the pending attempt at `index`, or returns `none` if out of bounds.
+Read-only attempts release their outputs without validation. Writing attempts validate
+against `store.committed`: if valid, they publish at `version + 1` and release their
+outputs; otherwise they are discarded and re-run on `store.committed`. -/
+def commit [DecidableEq M] [DecidableEq K] [DecidableEq V]
+    (body : E → Program M K V O Unit) (store : Store E M K V O) (index : Nat)
+    : Option (StepResult E M K V O) :=
+  match store.pending[index]? with
+  | none => none
+  | some attempt =>
+      let store := { store with pending := store.pending.eraseIdx index }
+      if attempt.normal.writes.isEmpty then
+        some { store, outcome := .ok attempt.outputs }
+      else if validates store.committed attempt.normal.deps then
+        let version := store.version + 1
+        some
+          {
+            store :=
+              {
+                store with
+                  committed := publish store.committed version attempt.normal.writes
+                  version
+              }
+            outcome := .ok attempt.outputs
+          }
+      else
+        some (start body store attempt.event)
+
+end Store
+
 end CCF.OCC
