@@ -49,28 +49,28 @@ The following kinds of C++ code are excluded uniformly across all four specifica
 
 ## Current coverage summary
 
-Generated with [`scripts/lean_coverage_report.py`](../scripts/lean_coverage_report.py) against `microsoft/CCF` Coverage run #997 (ID `45962731034`, `main` commit `6a9d9d870`, artifacts `coverage-history-main` and `coverage-export-json`).
+Generated with [`scripts/lean_coverage_report.py`](../scripts/lean_coverage_report.py) against `microsoft/CCF` Coverage run #1011 (ID `46378634832`, `main` commit `fbe99f5a2`, artifacts `coverage-history-main` and `coverage-export-json`).
 All three tables below (in-scope masked, whole-file unmasked, and removed regions) use the same `coverage-export-json` artifact so line counts and template-deduplicated branch counts are directly comparable and kept plus removed totals sum exactly to the whole-file totals.
 
 ### In-scope modeled sections (masked)
 
 | Item                       | Files | Code LoC | Spec LoC | Total Lean LoC | Lines (Hit/Total) | Line Cov | Branches (Hit/Total) | Branch Cov |
 | -------------------------- | ----: | -------: | -------: | -------------: | ----------------: | -------: | -------------------: | ---------: |
-| consensus (masked)         |     4 |    2,418 |      957 |         12,914 |       1,865/1,946 |   95.84% |              467/504 |     92.66% |
-| consistency (masked)       |     5 |      682 |      594 |          5,000 |           470/571 |   82.31% |              119/138 |     86.23% |
-| disaster-recovery (masked) |     4 |    1,061 |      476 |          8,313 |           636/814 |   78.13% |              124/168 |     73.81% |
-| kv (masked)                |    13 |    1,642 |    1,071 |          4,648 |       1,087/1,129 |   96.28% |              233/246 |     94.72% |
-| **Total (unique)**         |    26 |    5,803 |    3,098 |         30,875 |       4,058/4,460 |   90.99% |            943/1,056 |     89.30% |
+| consensus (masked)         |     4 |    2,418 |      957 |         12,915 |       1,894/1,946 |   97.33% |              476/504 |     94.44% |
+| consistency (masked)       |     5 |      682 |      594 |          5,001 |           558/571 |   97.72% |              133/138 |     96.38% |
+| disaster-recovery (masked) |     4 |    1,062 |      476 |          8,316 |           801/814 |   98.40% |              162/168 |     96.43% |
+| kv (masked)                |    13 |    1,642 |    1,070 |          4,651 |       1,116/1,129 |   98.85% |              243/246 |     98.78% |
+| **Total (unique)**         |    26 |    5,804 |    3,097 |         30,883 |       4,369/4,460 |   97.96% |          1,014/1,056 |     96.02% |
 
 ### Whole-file unmasked comparison (`--no-masks`, same export)
 
 | Item               | Files | Code LoC | Spec LoC | Total Lean LoC | Lines (Hit/Total) | Line Cov | Branches (Hit/Total) | Branch Cov |
 | ------------------ | ----: | -------: | -------: | -------------: | ----------------: | -------: | -------------------: | ---------: |
-| consensus          |     4 |    2,711 |      957 |         12,914 |       2,086/2,171 |   96.08% |              531/574 |     92.51% |
-| consistency        |     5 |    2,242 |      594 |          5,000 |       1,582/1,891 |   83.66% |              354/422 |     83.89% |
-| disaster-recovery  |     4 |    1,361 |      476 |          8,313 |         780/1,046 |   74.57% |              130/192 |     67.71% |
-| kv                 |    13 |    3,294 |    1,071 |          4,648 |       2,286/2,397 |   95.37% |              501/544 |     92.10% |
-| **Total (unique)** |    26 |    9,608 |    3,098 |         30,875 |       6,734/7,505 |   89.73% |          1,516/1,732 |     87.53% |
+| consensus          |     4 |    2,711 |      957 |         12,915 |       2,115/2,171 |   97.42% |              540/574 |     94.08% |
+| consistency        |     5 |    2,242 |      594 |          5,001 |       1,670/1,891 |   88.31% |              368/422 |     87.20% |
+| disaster-recovery  |     4 |    1,362 |      476 |          8,316 |         961/1,044 |   92.05% |              171/192 |     89.06% |
+| kv                 |    13 |    3,294 |    1,070 |          4,651 |       2,315/2,397 |   96.58% |              512/544 |     94.12% |
+| **Total (unique)** |    26 |    9,609 |    3,097 |         30,883 |       7,061/7,503 |   94.11% |          1,591/1,732 |     91.86% |
 
 ### Mask-excluded regions (`--show-removed`, same export)
 
@@ -78,15 +78,15 @@ All three tables below (in-scope masked, whole-file unmasked, and removed region
 | ----------------- | -----------: | -----------: | ----------------: | -------: | -------------------: | ---------: |
 | consensus         |            4 |          293 |           221/225 |   98.22% |                64/70 |     91.43% |
 | consistency       |            4 |        1,560 |       1,112/1,320 |   84.24% |              235/284 |     82.75% |
-| disaster-recovery |            3 |          300 |           144/232 |   62.07% |                 6/24 |     25.00% |
-| kv                |            9 |        1,652 |       1,199/1,268 |   94.56% |              268/298 |     89.93% |
-| **Total**         |           20 |        3,805 |       2,676/3,045 |   87.88% |              573/676 |     84.76% |
+| disaster-recovery |            3 |          300 |           160/230 |   69.57% |                 9/24 |     37.50% |
+| kv                |            9 |        1,652 |       1,199/1,268 |   94.56% |              269/298 |     90.27% |
+| **Total**         |           20 |        3,805 |       2,692/3,043 |   88.47% |              577/676 |     85.36% |
 
 Code LoC counts non-blank, non-comment C/C++ lines.
 Spec LoC counts non-blank, non-comment Lean lines in `Model` and `Properties`.
-Total Lean LoC includes `Proofs`, `TraceValidation`/`Replay`, and `Tests` (shared `lean/common` adds 1,331 LoC).
+Total Lean LoC includes `Proofs`, `TraceValidation`/`Replay`, and `Tests` (shared `lean/common` adds 1,328 LoC).
 Line-range masks applied: [`lean/consensus/coverage_mask.json`](consensus/coverage_mask.json), [`lean/consistency/coverage_mask.json`](consistency/coverage_mask.json), [`lean/disaster-recovery/coverage_mask.json`](disaster-recovery/coverage_mask.json), and [`lean/kv/coverage_mask.json`](kv/coverage_mask.json).
-Removed-region line coverage is higher than or within 2 percentage points of kept-region coverage for `consensus` (98.22% vs 95.84%), `consistency` (84.24% vs 82.31%), and `kv` (94.56% vs 96.28%); the lower removed-region coverage in `disaster-recovery` (62.07% vs 78.13%) comes from the 72 disabled `RDP_TRACE` lines (`CCF_RECOVERY_TRACE` is unset in `coverage.yml`) and `start_failover_timers`.
+Removed-region line coverage is higher than kept-region coverage for `consensus` (98.22% vs 97.33%), and lower for `kv` (94.56% vs 98.85%), `consistency` (84.24% vs 97.72%), and `disaster-recovery` (69.57% vs 98.40%, where the excluded regions include `RDP_TRACE` helpers and `start_failover_timers`), reflecting the targeted coverage additions merged in `#8869`, `#8870`, `#8871`, and `#8872`.
 Mapped files with 0 instrumented lines in `llvm-cov` (still counted in Code LoC): `src/node/recovery_decision_protocol.h`, `include/ccf/kv/untyped_map_handle.h`, `src/kv/tx_pimpl.h`, `include/ccf/kv/version.h` (plus `src/consensus/aft/cft_types.h` once its unmodeled `aft::Store`/`Adaptor` bridge and `std::formatter` are masked out).
 
 ## Consensus (`lean/consensus`)
