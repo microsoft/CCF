@@ -31,7 +31,7 @@ HEADER_EXTENSIONS = {
     ".tpp",
     ".def",
 }
-DEPS_HEADER_RE = re.compile(r"^(.+): #deps \d+, deps mtime -?\d+ \(VALID\)$")
+DEPS_HEADER_RE = re.compile(r"^(.+): #deps \d+, deps mtime (-?\d+) \(VALID\)$")
 
 
 class CheckError(RuntimeError):
@@ -102,7 +102,7 @@ def compilation_sources(
 
 
 def ninja_dependents(
-    build_dir: Path, outputs: dict[Path, Path] | None
+    build_dir: Path, outputs: dict[Path, Path] | None, changed: set[Path]
 ) -> dict[Path, set[Path]] | None:
     ninja = shutil.which("ninja")
     if not outputs or ninja is None or not (build_dir / ".ninja_deps").is_file():
@@ -119,21 +119,31 @@ def ninja_dependents(
         return None
 
     dependents: dict[Path, set[Path]] = {}
-    resolved: dict[str, Path] = {}
+    resolved: dict[str, tuple[Path, int]] = {}
     seen: set[Path] = set()
     current: Path | None = None
+    current_mtime = 0
     for line in result.stdout.splitlines():
         if line.startswith("    "):
             if current is not None:
-                dep = resolved.get(line) or resolved.setdefault(
-                    line, (build_dir / line[4:]).resolve()
-                )
+                entry = resolved.get(line)
+                if entry is None:
+                    dep = (build_dir / line[4:]).resolve()
+                    try:
+                        entry = (dep, dep.stat().st_mtime_ns)
+                    except OSError:
+                        return None
+                    resolved[line] = entry
+                dep, dep_mtime = entry
+                if dep not in changed and dep_mtime > current_mtime:
+                    return None
                 dependents.setdefault(dep, set()).add(current)
         elif match := DEPS_HEADER_RE.match(line):
             output = (build_dir / match.group(1)).resolve()
             current = outputs.get(output)
             if current is not None:
                 seen.add(output)
+                current_mtime = int(match.group(2))
         else:
             current = None
     return dependents if len(seen) == len(outputs) else None
@@ -215,7 +225,8 @@ def modified_sources(
         return sources
 
     source_set = set(sources)
-    selected = {path.resolve() for path in changed if path.resolve() in source_set}
+    changed_resolved = {path.resolve() for path in changed}
+    selected = changed_resolved & source_set
     # Some .cpp files are included as headers rather than compiled separately.
     headers = {
         path.resolve()
@@ -224,7 +235,7 @@ def modified_sources(
         and path.suffix in HEADER_EXTENSIONS | CPP_EXTENSIONS
     }
     if headers:
-        dependents = ninja_dependents(build_dir, outputs)
+        dependents = ninja_dependents(build_dir, outputs, changed_resolved)
         if dependents is None or any(header not in dependents for header in headers):
             print(
                 "Header changes could not be scoped via Ninja deps; "
