@@ -154,17 +154,30 @@ def makeEnv (header : Replay.Header) (suffix : Array Group) (cfg : Config) : Env
   let nums := suffix.flatMap fun g => g.instructions.flatMap fun i => (points i).toArray
   { header, c := ⟨header.declared.length⟩, cfg, L := nums.foldl max 0 + cfg.slack }
 
-/-- The backing arrays are retained separately from the masked arrays used by the model. -/
-private def freshNode (e : Env) : GM (SNode × Array Tm) := do
+/-- The backing arrays are retained separately from the masked arrays used by the model.
+When `canon` is supplied (`invariant = true` with `n > 1`), cells below `ci` read directly
+from the shared committed log so `committed_logs_comparable` holds by construction. -/
+private def freshNode (e : Env) (canon : Option SList) : GM (SNode × Array Tm) := do
   let index (hi : Nat) := declare false (some 0) (some hi)
-  let (log, bases) ← declareLogWithBases e.c (← index e.L)
+  let (privLog, bases) ← declareLogWithBases e.c (← index e.L)
+  let ci ← index e.L
+  let log ←
+    match canon with
+    | none => pure privLog
+    | some cLog => do
+        let arrs ←
+          (privLog.arrs.zip cLog.arrs).mapM
+            fun (priv, shared) => do
+              let elem := (← srtOf priv).elem
+              lam elem fun k => do iteT (← lt k ci) (← select shared k) (← select priv k)
+        pure { privLog with arrs }
   let tab (m : GM Tm) := (Array.range e.c.n).mapM fun _ => m
   let st : SNode :=
     {
       role := ← declare false (some ROLE_NONE) (some ROLE_PRIMARY),
       ct := ← declareNat,
       log,
-      ci := ← index e.L,
+      ci,
       sent := ← tab (index (e.L + 1)),
       mi := ← tab (index e.L),
       nf := ← declareBool,
@@ -346,6 +359,7 @@ structure InitialSlot where
 structure Sys where
   nodes : Array SNode := #[]
   initial : Array (SNode × Array Tm) := #[]
+  canonBases : Option (Array Tm) := none
   initialSlots : Array InitialSlot := #[]
   pool : Std.HashMap Channel (Array Slot) := {}
   queued : Array (Tm × Nat × SMsg) := #[]
@@ -511,7 +525,13 @@ def build (e : Env) (suffix : Array Group) : Ir × Sys :=
   Id.run do
     let run : DM Unit := do
       if e.c.n == 0 && !suffix.isEmpty then falsify "no declared nodes"; return
-      let initial ← (Array.range e.c.n).mapM fun _ => freshNode e
+      let (canon, canonBases) ←
+        if e.cfg.invariant && 1 < e.c.n then
+          let (cLog, cBases) ← declareLogWithBases e.c (.int 0)
+          pure (some cLog, some cBases)
+        else
+          pure (none, none)
+      let initial ← (Array.range e.c.n).mapM fun _ => freshNode e canon
       let nodes := initial.map Prod.fst
       let mut counts : Std.HashMap Channel Nat := {}
       for g in suffix do
@@ -531,9 +551,7 @@ def build (e : Env) (suffix : Array Group) : Ir × Sys :=
           slots := slots.push ⟨msg, present, none⟩
           initialSlots := initialSlots.push (⟨ch, present, msg, bases⟩ : InitialSlot)
         setPool ch slots
-      modifyThe Sys fun s => { s with nodes, initial, initialSlots }
-      if e.cfg.invariant then
-        InitInvariant.constrain e.c e.header.bootstrap nodes
+      modifyThe Sys fun s => { s with nodes, initial, canonBases, initialSlots }
       let mut idx := 0
       for g in suffix do
         let actor ← nodeId g.node
@@ -553,6 +571,9 @@ def build (e : Env) (suffix : Array Group) : Ir × Sys :=
           in (← getThe Sys).pool.toArray.qsort (fun a b => Channel.lt a.1 b.1) do
         for s in slots do
           if s.packet.isNone then require (← notT s.alive) "unused initial packet"
+      if e.cfg.invariant then
+        InitInvariant.constrain e.c e.header.bootstrap (initial.map Prod.fst)
+          (sharedCommitted := canon.isSome)
     let ((_, sys), ir) := ((run.run e).run {}).run {}
     return (ir, sys)
 

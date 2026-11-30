@@ -118,10 +118,14 @@ def constrainMessage (src dst : Nat) (atCut : Nat → SNode) (present : Tm) (m :
         (← andL [← le (.int 3) term, ← le term (atCut dst).ct]))
   ck (← impliesT (← eqK tag TAG_PROPOSE) (← le (.int 2) term))
 
-def constrain (c : Ctx) (bootstrap : Finset NodeID) (nodes : Array SNode) : GM Unit := do
+def constrain (c : Ctx) (bootstrap : Finset NodeID) (nodes : Array SNode)
+    (sharedCommitted : Bool := false)
+    : GM Unit := do
   -- Committed logs are pairwise comparable iff each agrees with one shared log (the
-  -- longest) up to its commit index. Its length is never read.
-  let canon ← if 1 < c.n then some <$> declareLog c (.int 0) else pure none
+  -- longest) up to its commit index. When `sharedCommitted`, nodes read their committed
+  -- prefix directly from a shared log by construction, so no pairwise equality folds are needed.
+  let canon ←
+    if !sharedCommitted && 1 < c.n then some <$> declareLog c (.int 0) else pure none
   for i in c.nodes do
     let a := nodes[i]!
     constrainNode c bootstrap i a

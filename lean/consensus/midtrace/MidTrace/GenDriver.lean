@@ -47,14 +47,19 @@ private def Valuation.scalar (v : Valuation) (t : Tm) : Int :=
   | _ => v.smt t
 
 private def Valuation.log (v : Valuation) (n : Nat) (log : SList) (bases : Array Tm)
+    (canonBases : Option (Array Tm) := none) (commitIndex : Nat := 0)
     : List Entry :=
   Id.run do
     let mut entries := #[]
     let off := (v.scalar log.off).toNat
     for k in [off:off + (v.scalar log.len).toNat] do
       let key : Int := k
+      let srcBases :=
+        match canonBases with
+        | some cb => if k < commitIndex then cb else bases
+        | none => bases
       let field (i : Nat) (fallback : Int := 0) : Int :=
-        match bases[i]! with
+        match srcBases[i]! with
         | .ref id => (v.cells[(id, key)]?.map v.smt).getD fallback
         | _ => fallback
       let members (offset : Nat) :=
@@ -74,10 +79,12 @@ private def Valuation.log (v : Valuation) (n : Nat) (log : SList) (bases : Array
     return entries.toList
 
 private def Valuation.node (v : Valuation) (n : Nat) (st : SNode) (bases : Array Tm)
+    (canonBases : Option (Array Tm))
     : NodeState :=
   let nat t := (v.scalar t).toNat
   let opt t := if v.scalar t < 0 then none else some (nat t)
   let bit t := v.scalar t != 0
+  let ci := nat st.ci
   let role :=
     match v.scalar st.role with
     | 1 => .follower
@@ -90,8 +97,8 @@ private def Valuation.node (v : Valuation) (n : Nat) (st : SNode) (bases : Array
   {
     role,
     currentTerm := nat st.ct,
-    log := v.log n st.log bases,
-    commitIndex := nat st.ci,
+    log := v.log n st.log bases canonBases ci,
+    commitIndex := ci,
     sentIndex := peer st.sent,
     matchIndex := peer st.mi,
     isNewFollower := bit st.nf,
@@ -147,7 +154,8 @@ private def witness (session : Smt.Session) (ir : Ir) (ls : LState) (sys : Sys)
   let n := sys.initial.size
   return .ok
     {
-      nodes := sys.initial.toList.mapIdx fun i (s, bases) => (i, v.node n s bases)
+      nodes :=
+        sys.initial.toList.mapIdx fun i (s, bases) => (i, v.node n s bases sys.canonBases)
       network :=
         sys.initialSlots.toList.filterMap
           fun s =>

@@ -170,17 +170,39 @@ def pushIf (l : SList) (c : Tm) (r : Array Tm) : GM SList := do
 /-- `l ++ [r]` -/
 def push (l : SList) (r : Array Tm) : GM SList := l.pushIf (.bool true) r
 
-/-- `a ++ b` -/
+/-- `a ++ b`; uses `store` directly for empty or small concrete-length suffixes so
+steady-state replication stays a flat store chain rather than a deep `lam` tower. -/
 def append (a b : SList) : GM SList := do
-  let aEnd ← addT a.off a.len
-  let arrs ←
-    (a.arrs.zip b.arrs).mapM
-      fun (x, y) => do
-        let elem := (← srtOf x).elem
-        lam elem
-          fun k => do
-            iteT (← lt k aEnd) (← select x k) (← select y (← addT (← subT k aEnd) b.off))
-  return { arrs, off := a.off, len := ← addT a.len b.len }
+  match b.len with
+  | .int 0 => return a
+  | .int m =>
+      if 0 < m && m <= 8 then
+        let mut cur := a
+        for i in [0:m.toNat] do
+          cur ← cur.push (← b.get (.int i))
+        return cur
+      else
+        let aEnd ← addT a.off a.len
+        let arrs ←
+          (a.arrs.zip b.arrs).mapM
+            fun (x, y) => do
+              let elem := (← srtOf x).elem
+              lam elem
+                fun k => do
+                  iteT (← lt k aEnd) (← select x k)
+                    (← select y (← addT (← subT k aEnd) b.off))
+        return { arrs, off := a.off, len := ← addT a.len b.len }
+  | _ =>
+      let aEnd ← addT a.off a.len
+      let arrs ←
+        (a.arrs.zip b.arrs).mapM
+          fun (x, y) => do
+            let elem := (← srtOf x).elem
+            lam elem
+              fun k => do
+                iteT (← lt k aEnd) (← select x k)
+                  (← select y (← addT (← subT k aEnd) b.off))
+      return { arrs, off := a.off, len := ← addT a.len b.len }
 
 def isEmpty (l : SList) : GM Tm := eqK l.len 0
 
