@@ -10,6 +10,21 @@ updates:
     schedule:
       interval: "weekly"
 
+  - package-ecosystem: "npm"
+    directories:
+      - "/tests/npm-app"
+      - "/tests/js-interpreter-reuse"
+    schedule:
+      interval: "weekly"
+    groups:
+      test-npm-apps:
+        patterns:
+          - "*"
+    ignore:
+      # @rollup/plugin-typescript requires TypeScript's JS compiler API, removed in 7.0.
+      - dependency-name: "typescript"
+        versions: [">= 7.0.0"]
+
   - package-ecosystem: "pip"
     directory: "/python" # Location of package manifests
     schedule:
