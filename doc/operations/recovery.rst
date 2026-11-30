@@ -38,7 +38,9 @@ To initiate the first phase of the recovery procedure, one or several nodes shou
       ...
     $ /opt/ccf/bin/js_generic --config /path/to/config/file
 
-Each node will then immediately restore the public entries of its ledger (``ledger.directory`` and ``ledger.read_only_directories`` configuration entries). Because deserialising the public entries present in the ledger may take some time, operators can query the progress of the public recovery by calling :http:GET:`/node/state` which returns the version of the last signed recovered ledger entry. Once the public ledger is fully recovered, the recovered node automatically becomes part of the public network, allowing other nodes to join the network.
+Each node will then immediately restore the public entries of its ledger (``ledger.directory`` and ``ledger.read_only_directories`` configuration entries).
+Because installing a snapshot and deserialising the public entries present in the ledger may take some time, operators can query progress throughout snapshot installation and public ledger recovery by calling :http:GET:`/node/state`, which returns the version of the last signed recovered ledger entry.
+Once the public ledger is fully recovered, the recovered node automatically becomes part of the public network, allowing other nodes to join the network.
 
 At startup, the host discovers the latest committed chunk end across all configured ledger directories before restoring mutable chunks. Mutable chunks whose reconstructed end is at or before this committed frontier, including incomplete chunks without an end index in their filename, are renamed with an ``.ignored`` suffix rather than reused for new appends. Chunks which overlap the committed history but extend beyond that frontier are retained.
 

@@ -470,6 +470,66 @@ namespace ccf
     ds::Mutex lock;
     StartType start_type = StartType::Start;
 
+    friend struct NodeStateTestPeer;
+
+    struct PublishedProgress
+    {
+      NodeStartupState state = NodeStartupState::uninitialized;
+      ccf::kv::Version startup_seqno = 0;
+      ::consensus::Index last_recovered_signed_idx = 0;
+      ccf::kv::Version recovery_target_seqno = 0;
+      ccf::kv::Version last_recovered_private_seqno = 0;
+    };
+
+    // Dedicated leaf mutex for read-only progress fields polled by /node/state
+    // and join/recovery helpers. Never held across snapshot deserialisation,
+    // ledger replay, KV operations, or NodeState::lock acquisition.
+    mutable ccf::ds::Mutex progress_lock;
+    PublishedProgress published_progress CCF_GUARDED_BY(progress_lock);
+
+    void advance_state(NodeStartupState next_state)
+    {
+      sm.advance(next_state);
+      ccf::ds::MutexGuard guard(progress_lock);
+      published_progress.state = next_state;
+      if (next_state != NodeStartupState::readingPrivateLedger)
+      {
+        published_progress.recovery_target_seqno = 0;
+        published_progress.last_recovered_private_seqno = 0;
+      }
+    }
+
+    void advance_to_reading_private_ledger(
+      ccf::kv::Version target_seqno, ccf::kv::Version recovered_seqno)
+    {
+      sm.advance(NodeStartupState::readingPrivateLedger);
+      ccf::ds::MutexGuard guard(progress_lock);
+      published_progress.state = NodeStartupState::readingPrivateLedger;
+      published_progress.recovery_target_seqno = target_seqno;
+      published_progress.last_recovered_private_seqno = recovered_seqno;
+    }
+
+    void publish_startup_progress(
+      ccf::kv::Version startup_seqno_,
+      ::consensus::Index last_recovered_signed_idx_)
+    {
+      ccf::ds::MutexGuard guard(progress_lock);
+      published_progress.startup_seqno = startup_seqno_;
+      published_progress.last_recovered_signed_idx = last_recovered_signed_idx_;
+    }
+
+    void publish_last_recovered_signed_idx(::consensus::Index idx)
+    {
+      ccf::ds::MutexGuard guard(progress_lock);
+      published_progress.last_recovered_signed_idx = idx;
+    }
+
+    void publish_private_recovery_progress(ccf::kv::Version recovered_seqno)
+    {
+      ccf::ds::MutexGuard guard(progress_lock);
+      published_progress.last_recovered_private_seqno = recovered_seqno;
+    }
+
     ccf::crypto::CurveID curve_id;
     std::vector<ccf::crypto::SubjectAltName> subject_alt_names;
 
@@ -834,6 +894,7 @@ namespace ccf
       startup_seqno = startup_snapshot_info->seqno;
       last_recovered_idx = startup_seqno;
       last_recovered_signed_idx = last_recovered_idx;
+      publish_startup_progress(startup_seqno, last_recovered_signed_idx);
 
       if (start_type == StartType::Join)
       {
@@ -874,7 +935,7 @@ namespace ccf
 
     void start_public_ledger_recovery_unsafe()
     {
-      sm.advance(NodeStartupState::readingPublicLedger);
+      advance_state(NodeStartupState::readingPublicLedger);
       start_ledger_recovery_unsafe();
     }
 
@@ -1121,6 +1182,7 @@ namespace ccf
       {
         last_recovered_signed_idx =
           resp.network_info->last_recovered_signed_idx;
+        publish_last_recovered_signed_idx(last_recovered_signed_idx);
         setup_recovery_hook();
         snapshotter->set_snapshot_generation(false);
       }
@@ -1218,13 +1280,13 @@ namespace ccf
 
       if (resp.network_info->public_only)
       {
-        sm.advance(NodeStartupState::partOfPublicNetwork);
+        advance_state(NodeStartupState::partOfPublicNetwork);
       }
       else
       {
         reset_data(quote_info.quote);
         reset_data(quote_info.endorsements);
-        sm.advance(NodeStartupState::partOfNetwork);
+        advance_state(NodeStartupState::partOfNetwork);
       }
 
       if (join_periodic_task != nullptr)
@@ -1333,7 +1395,7 @@ namespace ccf
       cmd_forwarder = std::make_shared<Forwarder<NodeToNode>>(
         rpc_sessions_, n2n_channels, rpc_map);
 
-      sm.advance(NodeStartupState::initialized);
+      advance_state(NodeStartupState::initialized);
 
       for (auto& [actor, fe] : rpc_map->frontends())
       {
@@ -1456,7 +1518,7 @@ namespace ccf
         {
           find_local_startup_snapshot();
 
-          sm.advance(NodeStartupState::pending);
+          advance_state(NodeStartupState::pending);
           start_join_timer();
           return;
         }
@@ -2278,6 +2340,7 @@ namespace ccf
             view_history.push_back(view_start_idx);
           }
           last_recovered_signed_idx = last_recovered_idx;
+          publish_last_recovered_signed_idx(last_recovered_signed_idx);
         }
       }
 
@@ -2290,7 +2353,7 @@ namespace ccf
       std::lock_guard<ds::Mutex> guard(lock);
       sm.expect(NodeStartupState::readingPublicLedger);
       history->start_signature_emit_timer();
-      sm.advance(NodeStartupState::partOfPublicNetwork);
+      advance_state(NodeStartupState::partOfPublicNetwork);
     }
 
     void advance_part_of_network()
@@ -2301,7 +2364,7 @@ namespace ccf
       auto_refresh_jwt_keys();
       reset_data(quote_info.quote);
       reset_data(quote_info.endorsements);
-      sm.advance(NodeStartupState::partOfNetwork);
+      advance_state(NodeStartupState::partOfNetwork);
     }
 
     void recover_public_ledger_end_unsafe()
@@ -2536,6 +2599,8 @@ namespace ccf
             // Note: rollback terms do not matter here as recovery store is
             // about to be discarded
             recovery_store->rollback({0, last_recovered_idx}, 0);
+            publish_private_recovery_progress(
+              recovery_store->current_version());
             recover_private_ledger_end_unsafe();
             return;
           }
@@ -2545,9 +2610,12 @@ namespace ccf
         {
           LOG_FAIL_FMT(
             "Failed to deserialise private ledger entry: {}", e.what());
+          publish_private_recovery_progress(recovery_store->current_version());
           recover_private_ledger_end_unsafe();
           return;
         }
+
+        publish_private_recovery_progress(recovery_store->current_version());
 
         if (result == ccf::kv::ApplyResult::PASS_SIGNATURE)
         {
@@ -2627,7 +2695,7 @@ namespace ccf
       }
       reset_data(quote_info.quote);
       reset_data(quote_info.endorsements);
-      sm.advance(NodeStartupState::partOfNetwork);
+      advance_state(NodeStartupState::partOfNetwork);
       if (recovered_service_opening.load() == RecoveredServiceOpening::Pending)
       {
         auto& board = ccf::tasks::get_main_job_board();
@@ -3177,14 +3245,16 @@ namespace ccf
 
     ExtendedState state() override
     {
-      std::lock_guard<ds::Mutex> guard(lock);
-      auto s = sm.value();
-      if (s == NodeStartupState::readingPrivateLedger)
+      ccf::ds::MutexGuard guard(progress_lock);
+      if (published_progress.state == NodeStartupState::readingPrivateLedger)
       {
-        return {s, recovery_v, recovery_store->current_version()};
+        return {
+          published_progress.state,
+          published_progress.recovery_target_seqno,
+          published_progress.last_recovered_private_seqno};
       }
 
-      return {s, std::nullopt, std::nullopt};
+      return {published_progress.state, std::nullopt, std::nullopt};
     }
 
     bool rekey_ledger(ccf::kv::Tx& tx) override
@@ -3228,8 +3298,8 @@ namespace ccf
 
     ccf::kv::Version get_startup_snapshot_seqno() override
     {
-      std::lock_guard<ds::Mutex> guard(lock);
-      return startup_seqno;
+      ccf::ds::MutexGuard guard(progress_lock);
+      return published_progress.startup_seqno;
     }
 
     SessionMetrics get_session_metrics() override
@@ -3511,8 +3581,9 @@ namespace ccf
         opening, RecoveredServiceOpening::Pending);
 
       // Start reading private security domain of ledger
-      sm.advance(NodeStartupState::readingPrivateLedger);
-      last_recovered_idx = recovery_store->current_version();
+      const auto initial_recovered_version = recovery_store->current_version();
+      advance_to_reading_private_ledger(recovery_v, initial_recovered_version);
+      last_recovered_idx = initial_recovered_version;
       read_ledger_entries(
         last_recovered_idx + 1, last_recovered_idx + recovery_batch_size);
     }
@@ -3888,8 +3959,8 @@ namespace ccf
       // from. If the primary changes while the network is public-only, the
       // new primary should also know at which version the new ledger secret
       // is applicable from.
-      std::lock_guard<ds::Mutex> guard(lock);
-      return last_recovered_signed_idx;
+      ccf::ds::MutexGuard guard(progress_lock);
+      return published_progress.last_recovered_signed_idx;
     }
 
     void setup_recovery_hook()
