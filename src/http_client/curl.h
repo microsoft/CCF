@@ -175,25 +175,74 @@ namespace ccf::http_client
       CHECK_CURL_EASY_SETOPT(p.get(), option, value);
     }
 
-    // Verify peer certificates against the system trust store. libcurl uses
-    // the CA bundle compiled into it by default, but ignores the OpenSSL
-    // environment variables, so SSL_CERT_FILE and SSL_CERT_DIR are applied
-    // here to override the CA bundle file and CA directory respectively.
-    void use_system_trust_store()
+    struct SystemTrustStoreLocations
     {
+      std::optional<std::string> ca_file;
+      std::optional<std::string> ca_dir;
+      bool overridden = false;
+    };
+
+    static SystemTrustStoreLocations system_trust_store_locations()
+    {
+      SystemTrustStoreLocations locations;
+
       // NOLINTNEXTLINE(concurrency-mt-unsafe)
       const char* cert_file = std::getenv("SSL_CERT_FILE");
       if (cert_file != nullptr && cert_file[0] != '\0')
       {
-        set_opt(CURLOPT_CAINFO, cert_file);
+        locations.ca_file = cert_file;
+        locations.overridden = true;
       }
 
       // NOLINTNEXTLINE(concurrency-mt-unsafe)
       const char* cert_dir = std::getenv("SSL_CERT_DIR");
       if (cert_dir != nullptr && cert_dir[0] != '\0')
       {
-        set_opt(CURLOPT_CAPATH, cert_dir);
+        locations.ca_dir = cert_dir;
+        locations.overridden = true;
       }
+
+      if (!locations.overridden)
+      {
+        if (const auto* info = curl_version_info(CURLVERSION_NOW);
+            info != nullptr && info->age >= CURLVERSION_SEVENTH)
+        {
+          if (info->cainfo != nullptr && info->cainfo[0] != '\0')
+          {
+            locations.ca_file = info->cainfo;
+          }
+          if (info->capath != nullptr && info->capath[0] != '\0')
+          {
+            locations.ca_dir = info->capath;
+          }
+        }
+      }
+
+      return locations;
+    }
+
+    // Verify peer certificates against the system trust store. libcurl uses
+    // the CA bundle compiled into it by default, but ignores the OpenSSL
+    // environment variables, so SSL_CERT_FILE and SSL_CERT_DIR are applied
+    // here. When either variable is set, the unset counterpart is explicitly
+    // cleared so libcurl does not also consult a compiled-in default CA source.
+    void use_system_trust_store()
+    {
+      set_opt(CURLOPT_SSL_VERIFYPEER, 1L);
+      set_opt(CURLOPT_SSL_VERIFYHOST, 2L);
+
+      const auto locations = system_trust_store_locations();
+      if (!locations.overridden)
+      {
+        return;
+      }
+
+      set_opt(
+        CURLOPT_CAINFO,
+        locations.ca_file.has_value() ? locations.ca_file->c_str() : nullptr);
+      set_opt(
+        CURLOPT_CAPATH,
+        locations.ca_dir.has_value() ? locations.ca_dir->c_str() : nullptr);
     }
   };
 

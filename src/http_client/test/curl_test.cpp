@@ -5,7 +5,9 @@
 #include "curl/curl.h"
 #include "ds/internal_logger.h"
 #include "http_client/curl.h"
+#include "node/quote_endorsements_client.h"
 #include "snapshots/fetch.h"
+#include "tasks/task_system.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -690,6 +692,159 @@ public:
     });
   }
 };
+
+TEST_CASE("QuoteEndorsementsClient enforces TLS verification")
+{
+  // NOLINTNEXTLINE(concurrency-mt-unsafe)
+  const char* tls_addr_env = std::getenv("TLS_SERVER_ADDR");
+  // NOLINTNEXTLINE(concurrency-mt-unsafe)
+  const char* tls_ca_env = std::getenv("TLS_SERVER_CA");
+  // NOLINTNEXTLINE(concurrency-mt-unsafe)
+  const char* snapshot_addr_env = std::getenv("SNAPSHOT_SERVER_ADDR");
+  // NOLINTNEXTLINE(concurrency-mt-unsafe)
+  const char* snapshot_ca_env = std::getenv("SNAPSHOT_SERVER_CA");
+  if (
+    tls_addr_env == nullptr || tls_ca_env == nullptr ||
+    snapshot_addr_env == nullptr || snapshot_ca_env == nullptr)
+  {
+    MESSAGE("Skipping: TLS server env not set (run via e2e_curl.py)");
+    return;
+  }
+
+  auto split_host_port = [](const std::string& addr) {
+    const auto colon = addr.rfind(':');
+    REQUIRE(colon != std::string::npos);
+    return std::pair<std::string, std::string>{
+      addr.substr(0, colon), addr.substr(colon + 1)};
+  };
+  const auto [mismatch_host, mismatch_port] = split_host_port(tls_addr_env);
+  const auto [valid_host, valid_port] = split_host_port(snapshot_addr_env);
+
+  struct FetchOutcome
+  {
+    bool succeeded = false;
+    bool timed_out = false;
+    std::vector<uint8_t> body;
+  };
+
+  auto run_fetch = [](const std::string& host, const std::string& port) {
+    // Drain any leftover tasks from earlier tests.
+    auto& job_board = ccf::tasks::get_main_job_board();
+    while (auto task = job_board.get_task())
+    {
+      task->do_task();
+    }
+
+    FetchOutcome outcome;
+    ccf::pal::snp::EndorsementEndpointsConfiguration::EndpointInfo endpoint;
+    endpoint.host = host;
+    endpoint.port = port;
+    endpoint.uri = "/endorsements-test";
+    endpoint.tls = true;
+    endpoint.response_is_der = false;
+    endpoint.response_is_thim_json = false;
+    endpoint.max_retries_count = 0;
+
+    ccf::pal::snp::EndorsementEndpointsConfiguration config;
+    config.servers.push_back({endpoint});
+
+    {
+      ccf::http_client::CurlmLibuvContextSingleton singleton(uv_default_loop());
+
+      uv_timer_t timer;
+      timer.data = &outcome;
+      REQUIRE(uv_timer_init(uv_default_loop(), &timer) == 0);
+      REQUIRE(
+        uv_timer_start(
+          &timer,
+          [](uv_timer_t* handle) {
+            auto* out = static_cast<FetchOutcome*>(handle->data);
+            auto& jb = ccf::tasks::get_main_job_board();
+            while (auto task = jb.get_task())
+            {
+              try
+              {
+                task->do_task();
+              }
+              catch (const ccf::pal::AttestationCollateralFetchingTimeout&)
+              {
+                out->timed_out = true;
+                uv_stop(handle->loop);
+                return;
+              }
+            }
+          },
+          5,
+          5) == 0);
+
+      auto client = std::make_shared<ccf::QuoteEndorsementsClient>(
+        config, [&outcome](std::vector<uint8_t>&& endorsements) {
+          outcome.succeeded = true;
+          outcome.body = std::move(endorsements);
+          uv_stop(uv_default_loop());
+        });
+      client->fetch_endorsements();
+      uv_run(uv_default_loop(), UV_RUN_DEFAULT);
+
+      uv_timer_stop(&timer);
+      uv_close(reinterpret_cast<uv_handle_t*>(&timer), nullptr);
+      uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+    }
+
+    return outcome;
+  };
+
+  SUBCASE("Rejects untrusted certificate")
+  {
+    const ScopedEnvVar cert_file("SSL_CERT_FILE", nullptr);
+    const ScopedEnvVar cert_dir("SSL_CERT_DIR", nullptr);
+    LogCapture logs;
+    const auto outcome = run_fetch(valid_host, valid_port);
+    REQUIRE_FALSE(outcome.succeeded);
+    REQUIRE(outcome.timed_out);
+    REQUIRE(
+      logs.contains("TLS verification failed while fetching endorsements"));
+    REQUIRE(logs.contains("SSL_CERT_FILE"));
+    REQUIRE(logs.contains("SSL_CERT_DIR"));
+  }
+
+  SUBCASE("Rejects trusted certificate with hostname mismatch")
+  {
+    const ScopedEnvVar cert_file("SSL_CERT_FILE", tls_ca_env);
+    const ScopedEnvVar cert_dir("SSL_CERT_DIR", nullptr);
+    LogCapture logs;
+    const auto outcome = run_fetch(mismatch_host, mismatch_port);
+    REQUIRE_FALSE(outcome.succeeded);
+    REQUIRE(outcome.timed_out);
+    REQUIRE(
+      logs.contains("TLS verification failed while fetching endorsements"));
+  }
+
+  SUBCASE("Reports guidance when SSL_CERT_FILE is unreadable")
+  {
+    const ScopedEnvVar cert_file(
+      "SSL_CERT_FILE", "/nonexistent/ccf_missing_ca_bundle.pem");
+    const ScopedEnvVar cert_dir("SSL_CERT_DIR", nullptr);
+    LogCapture logs;
+    const auto outcome = run_fetch(valid_host, valid_port);
+    REQUIRE_FALSE(outcome.succeeded);
+    REQUIRE(outcome.timed_out);
+    REQUIRE(
+      logs.contains("TLS verification failed while fetching endorsements"));
+    REQUIRE(logs.contains("SSL_CERT_FILE"));
+    REQUIRE(logs.contains("SSL_CERT_DIR"));
+  }
+
+  SUBCASE("Accepts trusted certificate matching host")
+  {
+    const ScopedEnvVar cert_file("SSL_CERT_FILE", snapshot_ca_env);
+    const ScopedEnvVar cert_dir("SSL_CERT_DIR", nullptr);
+    const auto outcome = run_fetch(valid_host, valid_port);
+    REQUIRE(outcome.succeeded);
+    REQUIRE_FALSE(outcome.timed_out);
+    REQUIRE_FALSE(outcome.body.empty());
+  }
+}
 
 static std::unique_ptr<ccf::http_client::CurlRequest> snapshot_test_request(
   ccf::RESTVerb method,

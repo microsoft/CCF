@@ -172,12 +172,16 @@ namespace ccf
           curl_easy_strerror(curl_response),
           std::to_underlying(curl_response),
           status_code);
-        if (curl_response == CURLE_PEER_FAILED_VERIFICATION)
+        if (
+          curl_response == CURLE_PEER_FAILED_VERIFICATION ||
+          curl_response == CURLE_SSL_CACERT_BADFILE)
         {
           LOG_INFO_FMT(
-            "TLS verification failed while fetching endorsements. Check that "
-            "the endorsement server certificate is trusted by the system trust "
-            "store, or by the trust store pointed to by SSL_CERT_FILE.");
+            "TLS verification failed while fetching endorsements ({}). Check "
+            "that the endorsement server certificate is trusted by the system "
+            "trust store, or that SSL_CERT_FILE and SSL_CERT_DIR point to "
+            "valid CA material.",
+            curl_easy_strerror(curl_response));
         }
 
         if (
@@ -288,6 +292,7 @@ namespace ccf
 
       if (endpoint.tls)
       {
+        curl_handle.set_opt(CURLOPT_PROTOCOLS_STR, "https");
         curl_handle.use_system_trust_store();
       }
 
