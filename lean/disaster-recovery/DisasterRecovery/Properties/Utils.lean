@@ -55,6 +55,7 @@ def actor : Model.Action -> Location
 def event : Model.Action -> Event
   | .local _ .retry => .retry
   | .local _ .timeout => .timeout
+  | .local _ .restart => .restart
   | .deliver envelope => Model.receive envelope.source envelope.payload
 
 /-- Step `step` of the trace, from state `step` to state `step + 1`, is taken by

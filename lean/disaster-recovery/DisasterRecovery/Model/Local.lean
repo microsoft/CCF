@@ -79,7 +79,7 @@ structure NodeState where
   restartRequested : Bool := false
 deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
-/-- A received message and its validation result, or a local timeout or retry. -/
+/-- A received message and its validation result, or a local timeout, retry, or restart. -/
 inductive Event where
   /-- Receive a source's recovered transaction ID and its validation result. -/
   | receiveGossip (source : Location) (txid : TxID) (validation : Validation)
@@ -91,6 +91,8 @@ inductive Event where
   | timeout
   /-- Resend the messages appropriate to the current phase. -/
   | retry
+  /-- Request a host restart to join the chosen recovery location. -/
+  | restart
 deriving Repr, BEq, Hashable
 
 /-- Messages emitted by a retry and delivered to another recovery node. -/
@@ -212,9 +214,8 @@ def advance (host : Capabilities Location Message Notification)
   | .joining =>
       match state.chosen with
       | none => failure
-      | some chosen =>
-          host.notify (.restart chosen)
-          return advanceTimeoutLane { state with restartRequested := true } timeout
+      | some _ =>
+          return advanceTimeoutLane state timeout
   | .opening =>
       if aligned then
         host.notify .completed
@@ -287,5 +288,11 @@ def step (host : Capabilities Location Message Notification) (config : Config)
             host.send .iAmOpen target
           return state
       | .joining | .open => failure
+  | .restart =>
+      match state.phase, state.chosen with
+      | .joining, some chosen =>
+          host.notify (.restart chosen)
+          return { state with restartRequested := true }
+      | _, _ => failure
 
 end DisasterRecovery.Model.Local

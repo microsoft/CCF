@@ -119,4 +119,30 @@ theorem aligned_opening_timeout_completes_witness
     step, advance, before, validTimeout, advanceTimeoutLane, advanceTimeoutState,
     Capabilities.record]
 
+theorem restart_requires_joining_witness
+    : forall (config : Properties.ValidConfig),
+        exists localStep : Properties.LocalStep,
+        exists (target : Location),
+          (Model.protocol config).ValidStep localStep
+          /\ .restart target ∈ localStep.effects.notifications := by
+  intro config
+  obtain ⟨node, txid, recovered⟩ := exists_recovered config
+  let before : NodeState := {
+    location := node, phase := .joining, chosen := some node
+  }
+  refine ⟨
+    {
+      node,
+      before
+      action := .restart
+      after := { before with restartRequested := true }
+      effects := { notifications := [.restart node] }
+    },
+    node,
+    ?_,
+    by simp
+  ⟩
+  simp [MultiNodeTransitionSystem.Protocol.ValidStep, Model.protocol, recovered,
+    step, before, Capabilities.record]
+
 end DisasterRecovery.Proofs.Witnesses

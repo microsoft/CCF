@@ -114,6 +114,15 @@ namespace ccf
     });
   }
 
+  void RecoveryDecisionProtocolSubsystem::record_trace_restart(
+    const sealing_recovery::Name& chosen) noexcept
+  {
+    trace_safely([&]() {
+      nlohmann::json record = {{"kind", "restart"}, {"chosen", chosen}};
+      emit_trace(std::move(record));
+    });
+  }
+
   void RecoveryDecisionProtocolSubsystem::prepare_trace_step(
     ccf::RpcContext& rpc_ctx,
     const char* kind,
@@ -408,8 +417,8 @@ namespace ccf
           ccf::crypto::cert_der_to_pem(node_config->service_cert_der);
         LOG_INFO_FMT("{}", service_cert.str());
 
-        trace.restart = true;
         trace.chosen = chosen_replica;
+        record_trace_restart(chosen_replica.value());
         node_state->request_restart();
       }
       case recovery_decision_protocol::StateMachine::OPENING:

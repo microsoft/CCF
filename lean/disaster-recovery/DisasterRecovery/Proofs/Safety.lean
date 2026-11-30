@@ -131,12 +131,8 @@ private def advance (config : Config) (state : NodeState) (timeout : Bool)
   | .joining =>
       match state.chosen with
       | none => none
-      | some chosen =>
-          some
-            {
-              state := advanceTimeoutLane { state with restartRequested := true } timeout
-              effects := [.restart chosen]
-            }
+      | some _ =>
+          some { state := advanceTimeoutLane state timeout }
   | .opening =>
       if aligned then
         some
@@ -199,6 +195,15 @@ private abbrev transitionSystem (config : Config) (location : Location)
                 .sendIAmOpen
           | .joining | .open => []
         pure { state, effects }
+    | .restart =>
+        match state.phase, state.chosen with
+        | .joining, some chosen =>
+            pure
+              {
+                state := { state with restartRequested := true }
+                effects := [.restart chosen]
+              }
+        | _, _ => none
 
 /-- The diagnostic associated with a disabled instrumented local event. -/
 private def rejectionReason (state : NodeState) : Event -> String
@@ -214,6 +219,7 @@ private def rejectionReason (state : NodeState) : Event -> String
       | _ => "join-without-chosen"
   | .timeout => "empty-gossip-timeout-aborts"
   | .retry => "retry-disabled"
+  | .restart => "restart-disabled"
 
 /-- Preserve rejected receives as stutters for the global delivery model. -/
 private def step (config : Config) (state : NodeState) (event : Event) : StepOutput :=
@@ -292,7 +298,7 @@ private structure State where
   /-- Nodes that completed opening, newest first. -/
   completed : List Location := []
 
-/-- A retry, delivery, or timeout in the decorated network. -/
+/-- A retry, delivery, timeout, or restart in the decorated network. -/
 private inductive Action where
   /-- Emit a location's current retry messages with their source-state snapshots. -/
   | retry (source : Location)
@@ -300,6 +306,8 @@ private inductive Action where
   | deliver (envelope : Envelope)
   /-- Fire a timeout at the target location. -/
   | timeout (target : Location)
+  /-- Request a host restart at the target location. -/
+  | restart (target : Location)
 
 /-- Looks up a node's current state in the decorated network. -/
 private def nodeState (state : State) (node : Location) : Option NodeState :=
@@ -396,6 +404,11 @@ private def next (config : Config) (state : State) : Action -> Option State
   | .timeout target => do
       guard (recoveredTxID config target).isSome
       let (system, output) <- systemStep config.protocol state.system target .timeout
+      guard output.accepted
+      pure (recordEffects target output.state output.effects { state with system })
+  | .restart target => do
+      guard (recoveredTxID config target).isSome
+      let (system, output) <- systemStep config.protocol state.system target .restart
       guard output.accepted
       pure (recordEffects target output.state output.effects { state with system })
 
@@ -617,11 +630,12 @@ private structure Received (state : NodeState) (event : Event) (received : NodeS
           acceptedVoteSource event = some source
           /\ received.votes = insertVote source state.votes
 
-/-- A local step either keeps the state without opening, or advances a related state. -/
+/-- A local step either keeps the state (up to `restartRequested`) without opening, or advances a related state. -/
 private def StepSpec (config : Execution.Local.Config) (state : NodeState) (event : Event)
     (out : StepOutput)
     : Prop :=
-  (out.state = state /\ forall kind, .opening kind ∉ out.effects)
+  ((exists flag, out.state = { state with restartRequested := flag })
+    /\ forall kind, .opening kind ∉ out.effects)
   \/ exists received timeout,
       Received state event received /\ advance config received timeout = some out
 
@@ -661,6 +675,7 @@ private def erase (state : Execution.Global.State) : Model.State :=
 private def eraseAction : Execution.Global.Action -> Model.Action
   | .retry source => .local source .retry
   | .timeout target => .local target .timeout
+  | .restart target => .local target .restart
   | .deliver envelope => .deliver (eraseEnvelope envelope)
 
 /-- Retains a decorated local step's state and notifications, ignoring send effects. -/
@@ -1040,6 +1055,11 @@ private theorem step_preserves_location
   | retry =>
       cases stepped
       rfl
+  | restart =>
+      cases phase : state.phase <;> cases chosen : state.chosen <;>
+        simp [Execution.Local.transitionSystem, phase, chosen] at stepped
+      cases stepped
+      rfl
 
 private theorem nodeState_location
     {state : State}
@@ -1316,6 +1336,23 @@ private theorem timeout_cases
   obtain ⟨recovered, ⟨system, output⟩, stepped, accepted, rfl⟩ := transition
   exact ⟨recovered, system, output, stepped, accepted, rfl⟩
 
+private theorem restart_cases
+    {config : Config}
+    {before after : State}
+    {target : Location}
+    (transition : next config before (.restart target) = some after)
+    : (recoveredTxID config target).isSome = true
+      /\ exists system output,
+          systemStep config.protocol before.system target .restart = some (system, output)
+          /\ output.accepted = true
+          /\ recordEffects target output.state output.effects { before with system }
+              = after := by
+  simp only [next, guard, failure, Option.bind_eq_bind, Option.bind_eq_some_iff,
+    Option.pure_def, Option.some.injEq, Option.ite_none_right_eq_some, exists_const,
+    and_true] at transition
+  obtain ⟨recovered, ⟨system, output⟩, stepped, accepted, rfl⟩ := transition
+  exact ⟨recovered, system, output, stepped, accepted, rfl⟩
+
 private theorem retry_system_eq
     {config : Config}
     {before after : State}
@@ -1454,6 +1491,42 @@ private theorem reachable_well_formed
       · exact wellFormed.historiesConfigured.openings
       · exact wellFormed.historiesConfigured.restarts
       · exact wellFormed.historiesConfigured.completed
+  have restart_preserves_well_formed
+      {config : Config}
+      {before after : State}
+      {target : Location}
+      (wellFormed : WellFormed config before)
+      (transition : next config before (.restart target) = some after)
+      : WellFormed config after := by
+    obtain ⟨targetRecovered, system, output, systemStep, _, stateEq⟩ := restart_cases transition
+    rw [←stateEq]
+    constructor
+    · simp only [recordEffects_system]
+      rw [systemStep_node_keys_eq systemStep]
+      exact wellFormed.nodeKeys
+    · rw [recordEffects_system, systemStep_node_keys_eq systemStep]
+      exact wellFormed.nodeKeysNodup
+    · simp only [recordEffects_system]
+      exact systemStep_preserves_node_locations
+        wellFormed.nodeLocations systemStep
+    · simpa using wellFormed.recoveredKeys
+    · intro sent membership
+      rw [recordEffects_sent] at membership
+      exact wellFormed.sentValid sent membership
+    · intro sent membership
+      rw [recordEffects_sent] at membership
+      exact wellFormed.sentSourceConfigured sent membership
+    · intro pending membership
+      rw [recordEffects_network] at membership
+      rw [recordEffects_sent]
+      exact wellFormed.networkSent pending membership
+    · apply recordEffects_preserves_histories_configured
+      · constructor
+        · simpa using wellFormed.historiesConfigured.openings
+        · simpa using wellFormed.historiesConfigured.restarts
+        · simpa using wellFormed.historiesConfigured.completed
+      · exact recovered_configured wellFormed.recoveredKeys
+          (Option.isSome_iff_ne_none.mp targetRecovered)
   have next_preserves_well_formed
       {config : Config}
       {before after : State}
@@ -1468,6 +1541,8 @@ private theorem reachable_well_formed
         exact deliver_preserves_well_formed wellFormed transition
     | timeout target =>
         exact timeout_preserves_well_formed wellFormed transition
+    | restart target =>
+        exact restart_preserves_well_formed wellFormed transition
   induction reachable
     using @CCF.TransitionSystem.Reachable.rec (transitionSystem config) with
   | initial initialized =>
@@ -1624,12 +1699,12 @@ private theorem step_spec (config : Execution.Local.Config) (state : NodeState)
       : StepSpec config state event
           ((advance config received timeout).getD (rejected state reason)) := by
     cases advanced : advance config received timeout with
-    | none => exact Or.inl ⟨rfl, by simp [rejected]⟩
+    | none => exact Or.inl ⟨⟨state.restartRequested, rfl⟩, by simp [rejected]⟩
     | some out => exact Or.inr ⟨received, timeout, related, advanced⟩
   have rejected_spec {config : Execution.Local.Config} {state : NodeState}
       {event : Event} (reason : String)
       : StepSpec config state event (rejected state reason) :=
-    Or.inl ⟨rfl, by simp [rejected]⟩
+    Or.inl ⟨⟨state.restartRequested, rfl⟩, by simp [rejected]⟩
   cases event with
   | receiveGossip source txid validation =>
       cases validation
@@ -1665,10 +1740,17 @@ private theorem step_spec (config : Execution.Local.Config) (state : NodeState)
           voting := fun voting => ⟨voting, rfl, Or.inl rfl⟩
           votes := Or.inl rfl }
   | retry =>
-      refine Or.inl ⟨rfl, ?_⟩
+      refine Or.inl ⟨⟨state.restartRequested, rfl⟩, ?_⟩
       simp only [step, Execution.Local.transitionSystem]
       split <;> try split
       all_goals simp
+  | restart =>
+      cases phase : state.phase <;> cases chosen : state.chosen
+      all_goals
+        simp only [step, Execution.Local.transitionSystem, phase, chosen]
+        first
+          | exact rejected_spec _
+          | exact Or.inl ⟨⟨true, by simp [phase, chosen]⟩, by simp⟩
 
 private theorem retry_sendVote_state
     {config : Execution.Local.Config} {state : NodeState} {target : Location}
@@ -1849,7 +1931,7 @@ private theorem systemStep_preserves_votes_nodup
       (event : Event)
       (nodup : state.votes.Nodup)
       : (step config state event).state.votes.Nodup := by
-    rcases step_spec config state event with ⟨same, _⟩ | ⟨received, _, fromState, advanced⟩
+    rcases step_spec config state event with ⟨⟨_, same⟩, _⟩ | ⟨received, _, fromState, advanced⟩
     · rw [same]
       exact nodup
     · rw [(advance_spec advanced).votes]
@@ -1891,7 +1973,7 @@ private theorem systemStep_preserves_voting_selections
       (before : state.phase = .voting -> NodeVotingSelection state)
       (voting : (step config state event).state.phase = .voting)
       : NodeVotingSelection (step config state event).state := by
-    rcases step_spec config state event with ⟨same, _⟩ | ⟨received, _, fromState, advanced⟩
+    rcases step_spec config state event with ⟨⟨_, same⟩, _⟩ | ⟨received, _, fromState, advanced⟩
     · rw [same] at voting ⊢
       exact before voting
     · have spec := advance_spec advanced
@@ -2048,7 +2130,7 @@ private theorem systemStep_preserves_node_votes_sent
         \/ exists source,
             acceptedVoteSource event = some source
             /\ (step config state event).state.votes = insertVote source state.votes := by
-    rcases step_spec config state event with ⟨same, _⟩ | ⟨received, _, fromState, advanced⟩
+    rcases step_spec config state event with ⟨⟨_, same⟩, _⟩ | ⟨received, _, fromState, advanced⟩
     · exact Or.inl (by rw [same])
     · rw [(advance_spec advanced).votes]
       exact fromState.votes
@@ -2126,7 +2208,7 @@ private theorem systemStep_preserves_vote_stability
       (event : Event)
       (pastGossip : state.phase ≠ .gossiping)
       : (step config state event).state.phase ≠ .gossiping := by
-    rcases step_spec config state event with ⟨same, _⟩ | ⟨received, _, fromState, advanced⟩
+    rcases step_spec config state event with ⟨⟨_, same⟩, _⟩ | ⟨received, _, fromState, advanced⟩
     · rw [same]
       exact pastGossip
     · exact (advance_spec advanced).nonGossiping
@@ -2138,7 +2220,7 @@ private theorem systemStep_preserves_vote_stability
       (pastGossip : state.phase ≠ .gossiping)
       (stillVoting : (step config state event).state.phase = .voting)
       : state.phase = .voting /\ (step config state event).state.chosen = state.chosen := by
-    rcases step_spec config state event with ⟨same, _⟩ | ⟨received, _, fromState, advanced⟩
+    rcases step_spec config state event with ⟨⟨_, same⟩, _⟩ | ⟨received, _, fromState, advanced⟩
     · rw [same] at stillVoting ⊢
       exact ⟨stillVoting, rfl⟩
     · rcases (advance_spec advanced).voting stillVoting with
@@ -2219,6 +2301,18 @@ private theorem next_timeout_inv
   rcases transition with ⟨_, system, output, stepped, _, stateEq⟩
   exact ⟨system, output, stepped, stateEq⟩
 
+/-- Inverts a successful restart transition. -/
+private theorem next_restart_inv
+    {config : Config} {before after : State} {target : Location}
+    (transition : next config before (.restart target) = some after)
+    : exists system output,
+        systemStep config.protocol before.system target .restart = some (system, output)
+        /\ recordEffects target output.state output.effects { before with system }
+            = after := by
+  simp [next, Option.bind_eq_some_iff] at transition
+  rcases transition with ⟨_, system, output, stepped, _, stateEq⟩
+  exact ⟨system, output, stepped, stateEq⟩
+
 private theorem next_preserves_node_votes_nodup
     {config : Config}
     {before after : State}
@@ -2239,6 +2333,12 @@ private theorem next_preserves_node_votes_nodup
         entry membership
   | timeout target =>
       rcases next_timeout_inv transition with ⟨system, output, systemStep, rfl⟩
+      intro entry membership
+      rw [recordEffects_system] at membership
+      exact systemStep_preserves_votes_nodup nodup systemStep
+        entry membership
+  | restart target =>
+      rcases next_restart_inv transition with ⟨system, output, systemStep, rfl⟩
       intro entry membership
       rw [recordEffects_system] at membership
       exact systemStep_preserves_votes_nodup nodup systemStep
@@ -2326,6 +2426,43 @@ private theorem timeout_preserves_node_votes_sent
   have introducedVote :
       forall newVoter,
         acceptedVoteSource (.timeout : Event) = some newVoter ->
+          SentVote afterState newVoter target := by
+    intro newVoter introduced
+    simp [acceptedVoteSource] at introduced
+  exact systemStep_preserves_node_votes_sent
+    (before := before.system)
+    (after := system)
+    (beforeState := before)
+    (afterState := afterState)
+    rfl votesSent carry introducedVote systemStep
+    entry membership voter vote
+
+private theorem restart_preserves_node_votes_sent
+    {config : Config}
+    {before after : State}
+    {target : Location}
+    (votesSent : NodeVotesSent before)
+    (transition : next config before (.restart target) = some after)
+    : NodeVotesSent after := by
+  rcases next_restart_inv transition with ⟨system, output, systemStep, stateEq⟩
+  rw [←stateEq]
+  intro entry membership voter vote
+  rw [recordEffects_system] at membership
+  let afterState :=
+    recordEffects target output.state output.effects
+      { before with system }
+  have carry :
+      forall oldVoter oldTarget,
+        SentVote before oldVoter oldTarget ->
+          SentVote afterState oldVoter oldTarget := by
+    intro oldVoter oldTarget oldVote
+    apply sentVote_mono (before := before) (after := afterState)
+    · intro sent sentMember
+      simpa [afterState] using sentMember
+    · exact oldVote
+  have introducedVote :
+      forall newVoter,
+        acceptedVoteSource (.restart : Event) = some newVoter ->
           SentVote afterState newVoter target := by
     intro newVoter introduced
     simp [acceptedVoteSource] at introduced
@@ -2465,6 +2602,67 @@ private theorem timeout_preserves_sent_votes_functional
   · simpa [SentVote] using firstVote
   · simpa [SentVote] using secondVote
 
+private theorem restart_preserves_openings_valid
+    {config : Config}
+    {before after : State}
+    {target : Location}
+    (wellFormed : WellFormed config before)
+    (votesNodup : NodeVotesNodup before)
+    (votesSent : NodeVotesSent before)
+    (valid : OpeningsValid config before)
+    (transition : next config before (.restart target) = some after)
+    : OpeningsValid config after := by
+  have afterNodup :=
+    next_preserves_node_votes_nodup votesNodup transition
+  have afterVotesSent :=
+    restart_preserves_node_votes_sent votesSent transition
+  rcases next_restart_inv transition with ⟨system, output, systemStep, stateEq⟩
+  rw [←stateEq] at afterNodup afterVotesSent ⊢
+  let restarted : State := { before with system }
+  apply recordEffects_preserves_openings_valid
+  · intro opening membership
+    apply opening_valid_of_sent_eq
+      (before := before) (after := restarted) rfl
+    exact valid opening membership
+  · intro kind openingEffect
+    have effectState :=
+      systemStep_opening_effect_state systemStep openingEffect
+    constructor
+    · exact systemStep_output_location
+        wellFormed.nodeLocations systemStep
+    · exact effectState.1
+    · exact effectState.2
+    · apply afterNodup (target, output.state)
+      rw [recordEffects_system]
+      exact systemStep_output_mem systemStep
+    · intro quorumKind
+      have kindEq : kind = .quorum := by simpa using quorumKind
+      rw [kindEq] at openingEffect
+      simpa using
+        systemStep_quorum_effect_has_threshold systemStep openingEffect
+    · intro voter vote
+      have sent :=
+        afterVotesSent (target, output.state)
+          (by
+            rw [recordEffects_system]
+            exact systemStep_output_mem systemStep)
+          voter vote
+      simpa [SentVote, restarted] using sent
+
+private theorem restart_preserves_sent_votes_functional
+    {config : Config}
+    {before after : State}
+    {target : Location}
+    (functional : SentVotesFunctional before)
+    (transition : next config before (.restart target) = some after)
+    : SentVotesFunctional after := by
+  rcases next_restart_inv transition with ⟨system, output, _, stateEq⟩
+  rw [←stateEq]
+  intro voter first second firstVote secondVote
+  apply functional voter first second
+  · simpa [SentVote] using firstVote
+  · simpa [SentVote] using secondVote
+
 private theorem reachable_quorum_invariant
     {config : Config}
     {state : State}
@@ -2538,6 +2736,12 @@ private theorem reachable_quorum_invariant
         rw [recordEffects_system] at membership
         exact systemStep_preserves_voting_selections valid systemStep
           entry membership voting
+    | restart target =>
+        rcases next_restart_inv transition with ⟨system, output, systemStep, rfl⟩
+        intro entry membership voting
+        rw [recordEffects_system] at membership
+        exact systemStep_preserves_voting_selections valid systemStep
+          entry membership voting
   have retry_preserves_sent_votes_selected
       {config : Config}
       {before after : State}
@@ -2588,6 +2792,18 @@ private theorem reachable_quorum_invariant
       (transition : next config before (.timeout target) = some after)
       : SentVotesSelected after := by
     rcases next_timeout_inv transition with ⟨system, output, _, stateEq⟩
+    rw [←stateEq]
+    intro vote membership payload
+    rw [recordEffects_sent] at membership
+    exact selected vote membership payload
+  have restart_preserves_sent_votes_selected
+      {config : Config}
+      {before after : State}
+      {target : Location}
+      (selected : SentVotesSelected before)
+      (transition : next config before (.restart target) = some after)
+      : SentVotesSelected after := by
+    rcases next_restart_inv transition with ⟨system, output, _, stateEq⟩
     rw [←stateEq]
     intro vote membership payload
     rw [recordEffects_sent] at membership
@@ -2681,6 +2897,22 @@ private theorem reachable_quorum_invariant
       (transition : next config before (.timeout target) = some after)
       : SentVoteStable after := by
     rcases next_timeout_inv transition with ⟨system, output, systemStep, stateEq⟩
+    rw [←stateEq]
+    intro envelope membership payload entry entryMember keyEq
+    rw [recordEffects_sent] at membership
+    rw [recordEffects_system] at entryMember
+    exact systemStep_preserves_vote_stability
+      (fun previous previousMember source =>
+        stable envelope membership payload previous previousMember source)
+      systemStep entry entryMember keyEq
+  have restart_preserves_sent_vote_stable
+      {config : Config}
+      {before after : State}
+      {target : Location}
+      (stable : SentVoteStable before)
+      (transition : next config before (.restart target) = some after)
+      : SentVoteStable after := by
+    rcases next_restart_inv transition with ⟨system, output, systemStep, stateEq⟩
     rw [←stateEq]
     intro envelope membership payload entry entryMember keyEq
     rw [recordEffects_sent] at membership
@@ -2851,6 +3083,23 @@ private theorem reachable_quorum_invariant
         · exact timeout_preserves_sent_votes_selected
             invariant.sentVotesSelected transition
         · exact timeout_preserves_openings_valid
+            wellFormed invariant.votesNodup invariant.votesSent
+              invariant.openingsValid transition
+    | restart target =>
+        constructor
+        · exact next_preserves_node_votes_nodup
+            invariant.votesNodup transition
+        · exact restart_preserves_node_votes_sent
+            invariant.votesSent transition
+        · exact restart_preserves_sent_vote_stable
+            invariant.sentVoteStable transition
+        · exact restart_preserves_sent_votes_functional
+            invariant.sentVotesFunctional transition
+        · exact next_preserves_voting_selections
+            invariant.votingSelections transition
+        · exact restart_preserves_sent_votes_selected
+            invariant.sentVotesSelected transition
+        · exact restart_preserves_openings_valid
             wellFormed invariant.votesNodup invariant.votesSent
               invariant.openingsValid transition
   induction reachable
@@ -3075,7 +3324,7 @@ private theorem advance_output (config : Config) (state : NodeState) (timeout : 
 /-- Receive events never disable the executable step; they match the instrumented step. -/
 private theorem receive_run (config : Config) (source : Location) (recovered : TxID)
     (state : NodeState) (event : Event) (notRetry : event ≠ .retry)
-    (notTimeout : event ≠ .timeout)
+    (notTimeout : event ≠ .timeout) (notRestart : event ≠ .restart)
     : (step (Capabilities.record source) config recovered state event).run {}
       = some (toRun source recovered (Execution.Local.step config state event)) := by
   have orElse_rejected (source : Location) (recovered : TxID)
@@ -3089,7 +3338,7 @@ private theorem receive_run (config : Config) (source : Location) (recovered : T
   rcases state with ⟨location, phase, timeoutState, gossips, votes, chosen, openKind, restart⟩
   unfold StateT.run
   cases event with
-  | retry | timeout => contradiction
+  | retry | timeout | restart => contradiction
   | receiveGossip sender txid validation =>
       cases validation
       · cases chosen
@@ -3238,8 +3487,14 @@ private theorem step_erases (config : Config) (recovered : TxID) (state : NodeSt
     show eraseOutput ((Execution.Local.advance config state true).getD _) = _
     rw [advanced]
     rfl
+  case restart =>
+    rcases state with ⟨location, phase, timeoutState, gossips, votes, chosen, openKind, restart⟩
+    cases phase <;> cases chosen <;>
+      simp [step, StateT.run, Capabilities.record] at h
+    subst h
+    rfl
   all_goals
-    rw [receive_run config source recovered state _ ?_ ?_] at h
+    rw [receive_run config source recovered state _ ?_ ?_ ?_] at h
     · cases h
       rfl
     all_goals nofun
@@ -3296,6 +3551,8 @@ private theorem transition_messages_empty (config : Config) (state : NodeState)
   | timeout =>
       refine advance_messages config _ true source recovered _ ?_
       rfl
+  | restart =>
+      cases phase <;> cases chosen <;> rfl
   | receiveGossip _ _ validation =>
       cases validation
       · cases chosen
@@ -3367,8 +3624,11 @@ private theorem local_step_run (config : Config) (source : Location) (recovered 
         simp only [Option.map_some, toRun,
           (advance_output _ _ _ output advanced source recovered).2]
         rfl
+  case restart =>
+    rcases state with ⟨location, phase, timeoutState, gossips, votes, chosen, openKind, restart⟩
+    cases phase <;> cases chosen <;> rfl
   all_goals
-    rw [receive_run config source recovered state _ ?_ ?_]
+    rw [receive_run config source recovered state _ ?_ ?_ ?_]
     · rfl
     all_goals nofun
 
@@ -3674,6 +3934,32 @@ private theorem step_lifts (config : Model.Config)
             Execution.Global.recordEffects node
               (Execution.Local.step config.protocol state .timeout).state
               (Execution.Local.step config.protocol state .timeout).effects
+              { before with system := {
+                nodes := before.system.nodes.map fun entry =>
+                  if entry.1 == node then (node, output.state) else entry } },
+            rfl, ?_, ?_⟩
+          · simp only [Execution.Global.next, ghostRecovered, system, Option.bind_eq_bind,
+              Option.bind_some, accepted]
+            rfl
+          · rw [erase_recordEffects, result, noMessages]
+            simp [erase]
+      | restart =>
+          rcases scheduled_step_some config (erase before) after node .restart h with
+            ⟨state, output, recovered, found, trans, recoveredFound, _, result⟩
+          have system := systemStep_of_result config before node .restart recovered state output found trans
+          have accepted : (Execution.Local.step config.protocol state .restart).accepted = true := by
+            rcases state with ⟨location, phase, timeoutState, gossips, votes, chosen, openKind, restart⟩
+            cases phase <;> cases chosen <;>
+              simp [step, StateT.run, Capabilities.record] at trans
+            rfl
+          have noMessages := transition_messages_empty config.protocol state .restart node recovered
+            (by intro impossible; cases impossible)
+          have ghostRecovered : Execution.Global.recoveredTxID config node = some recovered :=
+            recoveredFound
+          refine ⟨.restart node,
+            Execution.Global.recordEffects node
+              (Execution.Local.step config.protocol state .restart).state
+              (Execution.Local.step config.protocol state .restart).effects
               { before with system := {
                 nodes := before.system.nodes.map fun entry =>
                   if entry.1 == node then (node, output.state) else entry } },
@@ -4057,6 +4343,11 @@ private theorem step_genuine (config : Config) (state : NodeState) (event : Even
   | retry =>
       cases stepped
       exact prior
+  | restart =>
+      cases phase : state.phase <;> cases chosen : state.chosen <;>
+        simp [Execution.Local.transitionSystem, phase, chosen] at stepped
+      cases stepped
+      exact prior
 
 private theorem next_genuine {config : Config} {before after : State} {action : Action}
     (wf : Predicates.WellFormed config before)
@@ -4105,6 +4396,13 @@ private theorem next_genuine {config : Config} {before after : State} {action : 
             exact List.mem_of_find?_eq_some found
       simpa only [recordEffects_system] using systemStep_genuine prior incoming updated
   | timeout target =>
+      simp only [next, guard, failure, Option.bind_eq_bind, Option.bind_eq_some_iff,
+        Option.pure_def, Option.some.injEq, Option.ite_none_right_eq_some, exists_const,
+        and_true] at transition
+      obtain ⟨_, ⟨system, output⟩, updated, _, rfl⟩ := transition
+      simpa only [recordEffects_system]
+        using systemStep_genuine prior (by trivial) updated
+  | restart target =>
       simp only [next, guard, failure, Option.bind_eq_bind, Option.bind_eq_some_iff,
         Option.pure_def, Option.some.injEq, Option.ite_none_right_eq_some, exists_const,
         and_true] at transition
@@ -4186,6 +4484,11 @@ private theorem step_evolves (config : Execution.Local.Config) (state : NodeStat
   | retry =>
       cases stepped
       exact evolves_refl state
+  | restart =>
+      cases phase : state.phase <;> cases chosen : state.chosen <;>
+        simp [Execution.Local.transitionSystem, phase, chosen] at stepped
+      cases stepped
+      exact ⟨List.Subset.refl _, List.Subset.refl _, fun _ => ⟨by simp, rfl⟩⟩
 
 private theorem systemStep_evolves {config : Execution.Local.Config}
     {before after : SystemState} {target : Location} {event : Event} {output : StepOutput}
@@ -4226,6 +4529,12 @@ private theorem next_evolves {config : Config} {before after : State} {action : 
       obtain ⟨_, _, ⟨system, output⟩, updated, rfl⟩ := transition
       simpa only [recordEffects_system] using systemStep_evolves wf.nodeKeysNodup updated member
   | timeout target =>
+      simp only [next, guard, failure, Option.bind_eq_bind, Option.bind_eq_some_iff,
+        Option.pure_def, Option.some.injEq, Option.ite_none_right_eq_some, exists_const,
+        and_true] at transition
+      obtain ⟨_, ⟨system, output⟩, updated, _, rfl⟩ := transition
+      simpa only [recordEffects_system] using systemStep_evolves wf.nodeKeysNodup updated member
+  | restart target =>
       simp only [next, guard, failure, Option.bind_eq_bind, Option.bind_eq_some_iff,
         Option.pure_def, Option.some.injEq, Option.ite_none_right_eq_some, exists_const,
         and_true] at transition
@@ -4321,6 +4630,12 @@ private theorem next_frozen {config : Config} {before after : State} {action : A
       obtain ⟨_, _, ⟨system, output⟩, _, rfl⟩ := transition
       simpa only [FrozenVotes, recordEffects_sent] using carry
   | timeout target =>
+      simp only [next, guard, failure, Option.bind_eq_bind, Option.bind_eq_some_iff,
+        Option.pure_def, Option.some.injEq, Option.ite_none_right_eq_some, exists_const,
+        and_true] at transition
+      obtain ⟨_, ⟨system, output⟩, _, _, rfl⟩ := transition
+      simpa only [FrozenVotes, recordEffects_sent] using carry
+  | restart target =>
       simp only [next, guard, failure, Option.bind_eq_bind, Option.bind_eq_some_iff,
         Option.pure_def, Option.some.injEq, Option.ite_none_right_eq_some, exists_const,
         and_true] at transition
@@ -4443,6 +4758,11 @@ private theorem step_preserves_opening_threshold (config : Config) (state : Node
   | retry =>
       cases stepped
       exact threshold
+  | restart =>
+      cases phase : state.phase <;> cases chosen : state.chosen <;>
+        simp [Execution.Local.transitionSystem, phase, chosen] at stepped
+      cases stepped
+      exact threshold
 
 private theorem systemStep_preserves_opening_thresholds
     (config : Model.Config) (before after : SystemState)
@@ -4498,6 +4818,14 @@ private theorem next_preserves_opening_thresholds (config : Model.Config)
       rw [Invariants.recordEffects_system] at member
       exact systemStep_preserves_opening_thresholds config before.system system
         target .timeout output threshold systemStep entry member
+  | restart target =>
+      simp only [next, guard, failure, Option.bind_eq_bind, Option.bind_eq_some_iff,
+        Option.pure_def, Option.some.injEq] at trans
+      obtain ⟨_, _, ⟨system, output⟩, systemStep, _, _, rfl⟩ := trans
+      intro entry member
+      rw [Invariants.recordEffects_system] at member
+      exact systemStep_preserves_opening_thresholds config before.system system
+        target .restart output threshold systemStep entry member
 
 private theorem reachable_opening_thresholds {config : Model.Config} {state : State}
     (reachable : Reachable config state)

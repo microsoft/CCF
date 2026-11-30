@@ -41,4 +41,5 @@ RDP_TRACE {"batch":8,"kind":"send","message":"vote","node":"0","pre_version":28,
 RDP_TRACE {"batch":8,"kind":"send","message":"gossip","node":"0","pre_version":28,"sequence":40,"target":"0","txid":"2.21"}
 RDP_TRACE {"batch":8,"kind":"send","message":"gossip","node":"0","pre_version":28,"sequence":41,"target":"1","txid":"2.21"}
 RDP_TRACE {"batch":8,"kind":"send","message":"gossip","node":"0","pre_version":28,"sequence":42,"target":"2","txid":"2.21"}
-RDP_TRACE {"chosen":"2","kind":"iamopen_accepted","node":"0","post":"Joining","post_timeout":"Gossiping","pre":"Joining","pre_timeout":"Gossiping","restart":true,"sequence":43,"source":"2","version":30}
+RDP_TRACE {"chosen":"2","kind":"iamopen_accepted","node":"0","post":"Joining","post_timeout":"Gossiping","pre":"Joining","pre_timeout":"Gossiping","sequence":43,"source":"2","version":30}
+RDP_TRACE {"chosen":"2","kind":"restart","node":"0","sequence":44}

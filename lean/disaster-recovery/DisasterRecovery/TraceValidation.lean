@@ -120,6 +120,7 @@ private def localEvent (config : Model.Config) : Model.Action → Location × Ev
 private def actionName : Model.Action → String
   | .local _ .retry => "retry"
   | .local _ .timeout => "timeout"
+  | .local _ .restart => "restart"
   | .deliver _ => "receive"
 
 /--

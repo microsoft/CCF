@@ -42,7 +42,7 @@ namespace ccf::recovery_decision_protocol
   DECLARE_JSON_TYPE_WITH_BASE(IAmOpenRequest, TaggedWithNodeInfo);
   DECLARE_JSON_REQUIRED_FIELDS(IAmOpenRequest, prev_service_fingerprint, txid);
 
-  // What one execution of advance() read, wrote and requested. Trace only.
+  // What one execution of advance() read and wrote. Trace only.
   struct AdvanceTrace
   {
     StateMachine pre = StateMachine::GOSSIPING;
@@ -51,13 +51,12 @@ namespace ccf::recovery_decision_protocol
     StateMachine post_timeout = StateMachine::GOSSIPING;
     std::optional<sealing_recovery::Name> chosen = std::nullopt;
     std::optional<OpenKinds> open_kind = std::nullopt;
-    bool restart = false;
   };
 
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(AdvanceTrace);
   DECLARE_JSON_REQUIRED_FIELDS(
     AdvanceTrace, pre, pre_timeout, post, post_timeout);
-  DECLARE_JSON_OPTIONAL_FIELDS(AdvanceTrace, chosen, open_kind, restart);
+  DECLARE_JSON_OPTIONAL_FIELDS(AdvanceTrace, chosen, open_kind);
 }
 
 namespace ccf
@@ -136,6 +135,7 @@ namespace ccf
       const std::string& message,
       const sealing_recovery::Name& target,
       const nlohmann::json& request) noexcept;
+    void record_trace_restart(const sealing_recovery::Name& chosen) noexcept;
     void emit_trace(nlohmann::json&& record);
   };
 }

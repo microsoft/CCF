@@ -213,4 +213,29 @@ theorem aligned_opening_timeout_completes_witness
           /\ localStep.before.timeoutState = .opening := by
   exact Proofs.Witnesses.aligned_opening_timeout_completes_witness
 
+/-- A valid step emits a `restart` notification only from `joining` with `chosen`
+matching the restart target, via the `restart` action, leaving all other fields
+unchanged. -/
+theorem restart_requires_joining
+    : forall (config : Model.Config),
+      forall localStep : LocalStep,
+      forall (target : Location),
+        ((Model.protocol config).ValidStep localStep
+          /\ .restart target ∈ localStep.effects.notifications)
+        -> localStep.before.phase = .joining
+            /\ localStep.before.chosen = some target
+            /\ localStep.action = .restart
+            /\ localStep.after = { localStep.before with restartRequested := true } := by
+  exact Proofs.Local.restart_requires_joining
+
+/-- Witness: for every valid configuration, a valid step exists that emits a `restart`
+notification. -/
+theorem restart_requires_joining_witness
+    : forall (config : ValidConfig),
+        exists localStep : LocalStep,
+        exists (target : Location),
+          (Model.protocol config).ValidStep localStep
+          /\ .restart target ∈ localStep.effects.notifications := by
+  exact Proofs.Witnesses.restart_requires_joining_witness
+
 end DisasterRecovery.Properties

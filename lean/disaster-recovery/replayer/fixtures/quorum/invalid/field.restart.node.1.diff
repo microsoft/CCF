@@ -1,0 +1,5 @@
+--- a/platform_snp_platform_tests_recovery_decision_protocol_4.out
++++ b/platform_snp_platform_tests_recovery_decision_protocol_4.out
+@@ -36 +36 @@
+-RDP_TRACE {"chosen":"2","kind":"restart","node":"1","sequence":35}
++RDP_TRACE {"chosen":"2","kind":"restart","node":"0","sequence":35}

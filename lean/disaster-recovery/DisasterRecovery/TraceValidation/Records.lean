@@ -117,16 +117,16 @@ structure Execution where
   chosen : Option Location
   /-- Opening justification, if recorded by this execution. -/
   openKind : Option OpenKind
-  /-- Whether this execution recorded a restart request. -/
-  restart : Bool
 deriving Inhabited
 
-/-- Validated payload of a start, send, timeout, or accepted receive record. -/
+/-- Validated payload of a start, send, restart, timeout, or accepted receive record. -/
 inductive Body where
   /-- Initialize the protocol at a ledger version with the expected locations. -/
   | start (version : Nat) (expectedLocations : List Location)
   /-- Send one message in a retry batch that read `preVersion`. -/
   | send (batch : Nat) (target : Location) (message : Message) (preVersion : Nat)
+  /-- Request a host restart against the chosen recovery location. -/
+  | restart (chosen : Location)
   /-- Record a committed timeout execution. -/
   | timeout (execution : Execution)
   /-- Record a committed execution of an accepted message handler. -/
@@ -168,12 +168,13 @@ private def executionFields : List String :=
   common ++ ["pre", "pre_timeout", "post", "post_timeout", "version"]
 
 private def advanceFields : List String :=
-  ["chosen", "open_kind", "restart"]
+  ["chosen", "open_kind"]
 
 /-- The required and optional fields of each record kind. -/
 private def fieldsOf : String → Option (List String × List String)
   | "start" => some (common ++ ["version", "expected_locations"], [])
   | "send" => some (common ++ ["batch", "message", "target", "pre_version"], ["txid"])
+  | "restart" => some (common ++ ["chosen"], [])
   | "timeout" => some (executionFields, advanceFields)
   | "gossip_accepted" => some (executionFields ++ ["source", "txid"], advanceFields)
   | "vote_accepted"
@@ -252,6 +253,8 @@ def parseEvent (record : Record) : Checked TraceEvent := do
                 s!"invalid message {message.compress}, or a txid on one that is not gossip")
       event
         (.send (← natural "batch") (← name "target") message (← natural "pre_version"))
+  | "restart" =>
+      event (.restart (← name "chosen"))
   | _ =>
       let pre ← phase "pre"
       let post ← phase "post"
@@ -273,11 +276,6 @@ def parseEvent (record : Record) : Checked TraceEvent := do
           | .str "Quorum" => pure OpenKind.quorum
           | .str "Failover" => pure OpenKind.failover
           | _ => throw (invalid "invalid open_kind")
-      let restart ←
-        ifPresent "restart"
-          fun
-          | .bool flag => pure flag
-          | _ => throw (invalid "invalid restart")
       let chosen ← ifPresent "chosen" (parseName location)
       let execution : Execution :=
         {
@@ -288,8 +286,7 @@ def parseEvent (record : Record) : Checked TraceEvent := do
           version := ← natural "version",
           wrote,
           chosen,
-          openKind,
-          restart := restart.getD false
+          openKind
         }
       -- The replay only compares the fields that a record has. On the move to
       -- Voting, only `chosen` shows the node that advance() chose.

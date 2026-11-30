@@ -107,7 +107,7 @@ private def eventsFor (config : Config) : List Event :=
           .receiveIAmOpen source .accepted,
           .receiveIAmOpen source .rejected
         ]
-  messages ++ [.timeout, .retry]
+  messages ++ [.timeout, .retry, .restart]
 
 private def invariant (state : NodeState) : Bool :=
   let chosenReady := if state.phase == .voting then state.chosen.isSome else true
@@ -269,11 +269,18 @@ def run : IO Unit := do
     (machine.step misaligned .timeout
       == some { misaligned with timeoutState := .opening })
     "misaligned timeout must advance only the timeout lane"
+  expect ((machine.step initial .restart).isNone)
+    "restart outside joining must be disabled"
   let joining <- runLocal config initial (.receiveIAmOpen "B" .accepted)
-  expect (joining.1.phase == .joining && joining.1.restartRequested)
-    "IAmOpen did not request joining restart"
-  expect (joining.2.notifications == [.restart "B"] && joining.2.outgoing.isEmpty)
-    "joining failed to record the selected restart notification"
+  expect (joining.1.phase == .joining && !joining.1.restartRequested)
+    "IAmOpen must enter joining without requesting restart before commit"
+  expect (joining.2.notifications.isEmpty && joining.2.outgoing.isEmpty)
+    "IAmOpen emitted unexpected outputs"
+  let restarted <- runLocal config joining.1 .restart
+  expect (restarted.1.phase == .joining && restarted.1.restartRequested)
+    "restart in joining did not request restart"
+  expect (restarted.2.notifications == [.restart "B"] && restarted.2.outgoing.isEmpty)
+    "restart failed to record the selected restart notification"
   let globalConfig : Model.Config :=
     {
       protocol := config
@@ -397,13 +404,25 @@ def run : IO Unit := do
   expect (opener.phase == .opening && opener.openKind == some .quorum)
     "global strict-majority votes did not open the selected node"
   let advertised <- runGlobal globalConfig receivedBoth (.local "B" .retry)
+  expect
+    (((Model.transitionSystem globalConfig).step advertised (.local "A" .restart)).isNone)
+    "global restart before joining must be disabled"
   let joined <- deliverMessage globalConfig advertised "B" "A" .iAmOpen
   let joiner <- requireSome (MultiNodeTransitionSystem.nodeState joined "A")
                   "joiner disappeared"
   expect
-    (joiner.phase == .joining && joiner.chosen == some "B" && joiner.restartRequested)
-    "global IAmOpen did not request the selected restart"
-  let timeout1 <- runGlobal globalConfig joined (.local "B" .timeout)
+    (joiner.phase == .joining && joiner.chosen == some "B" && !joiner.restartRequested)
+    "global IAmOpen must enter joining without requesting restart"
+  let restartedGlobal <- runGlobal globalConfig joined (.local "A" .restart)
+  let restartedJoiner <- requireSome
+                          (MultiNodeTransitionSystem.nodeState restartedGlobal "A")
+                          "restarted joiner disappeared"
+  expect
+    (restartedJoiner.phase == .joining
+      && restartedJoiner.chosen == some "B"
+      && restartedJoiner.restartRequested)
+    "global restart did not request the selected restart"
+  let timeout1 <- runGlobal globalConfig restartedGlobal (.local "B" .timeout)
   let timeout2 <- runGlobal globalConfig timeout1 (.local "B" .timeout)
   let timeout3 <- runGlobal globalConfig timeout2 (.local "B" .timeout)
   let opened <- requireSome (MultiNodeTransitionSystem.nodeState timeout3 "B")
@@ -445,7 +464,7 @@ def run : IO Unit := do
   let (oneStates, oneEdges) <- enumerate
                                 { instanceId := "n1", expectedLocations := ["A"] } "A"
   let (twoStates, twoEdges) <- enumerate config "A"
-  expect (oneStates == 21 && oneEdges == 168 && twoStates == 151 && twoEdges == 2114)
+  expect (oneStates == 33 && oneEdges == 297 && twoStates == 247 && twoEdges == 3705)
     "canonical exploration changed its reachable states or event coverage"
   IO.println s!"canonical n=1: {oneStates} states, {oneEdges} event edges"
   IO.println s!"canonical n=2: {twoStates} states, {twoEdges} event edges"

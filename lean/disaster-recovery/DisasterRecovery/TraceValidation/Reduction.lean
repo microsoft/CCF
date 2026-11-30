@@ -24,12 +24,14 @@ structure Scenario where
   /-- Number of nodes expected to finish the scenario. -/
   participants : Nat
 
-/-- A replay unit: one retry's sends, or one execution. -/
+/-- A replay unit: one retry's sends, one execution, or one restart request. -/
 inductive Item where
   /-- All sends from one retry, replayed atomically. -/
   | retry (sends : Array TraceEvent)
   /-- One committed timeout or message-handler execution. -/
   | execution (event : TraceEvent)
+  /-- One host restart request. -/
+  | restart (event : TraceEvent)
 deriving Inhabited
 
 /-- Each node's records by sequence, which runs from 0 without repeats. -/
@@ -70,10 +72,10 @@ private def retryBatches (locations : List Location) (records : Array TraceEvent
         throw (.incomplete s!"{first.record.location}: batch is partly logged")
       return (version, batched.map (·.2.2))
 
-/-- One node's items in commit order, and the phase and open kind it ends in. -/
+/-- One node's items in commit order, its end phase and open kind, and whether it restarted. -/
 private def reduceNode (node : Location) (records : Array TraceEvent)
     (retries : List (Nat × Array TraceEvent))
-    : Checked (Array Item × Phase × Option OpenKind) := do
+    : Checked (Array Item × Phase × Option OpenKind × Bool) := do
   -- start: the protocol starts at the version of the transaction that wrote its
   -- initial phases.
   let starts :=
@@ -107,16 +109,30 @@ private def reduceNode (node : Location) (records : Array TraceEvent)
           s!"{sends[0]!.record.location}: no logged write is at the version {version} it read")
   let retriesAt (version : Nat) : Array Item :=
     (retries.filter (·.1 == version)).toArray.map (.retry ·.2)
-  let mut items := retriesAt initial
+  -- restart: logged immediately when requested, so it runs right after the
+  -- latest committed execution (in commit order) whose commit callback was
+  -- logged before it.
+  let restarts := records.filter fun event => event.body matches .restart _
+  let placement (restart : TraceEvent) : Option Nat :=
+    Id.run do
+      let mut after : Option Nat := none
+      for (event, _) in executions, idx in [:executions.size] do
+        if event.sequence < restart.sequence then
+          after := some idx
+      return after
+  let restartsAt (bucket : Option Nat) : Array Item :=
+    (restarts.filter fun event => placement event == bucket).map .restart
+  let mut items := retriesAt initial ++ restartsAt none
   let mut phase := Phase.gossiping
   let mut openKind : Option OpenKind := none
-  for (event, x) in executions do
+  for (event, x) in executions, idx in [:executions.size] do
     items := items.push (.execution event)
+    items := items ++ restartsAt (some idx)
     phase := x.post
     openKind := x.openKind <|> openKind
     if x.wrote then
       items := items ++ retriesAt x.version
-  return (items, phase, openKind)
+  return (items, phase, openKind, !restarts.isEmpty)
 
 /-- The actions and observations of one item, in replay order. -/
 private def Item.instructions : Item → Array Instruction
@@ -132,6 +148,16 @@ private def Item.instructions : Item → Array Instruction
         .action (.local node .retry) (sends.toList.map (·.origin "retry")),
         .outputs node sent [] (sends.toList.map (·.origin "retry-outputs"))
       ]
+  | .restart event =>
+      match event.body with
+      | .restart chosen =>
+          #[
+            .action (.local event.node .restart) [event.origin "restart"],
+            .outputs event.node [] [.restart chosen] [event.origin "restart-outputs"],
+            .state event.node { restartRequested := some true }
+              [event.origin "restart-post"]
+          ]
+      | _ => #[]
   | .execution event =>
       match event.execution? with
       | none => #[]
@@ -149,14 +175,11 @@ private def Item.instructions : Item → Array Instruction
               timeoutState := recorded.postTimeout
               chosen := recorded.chosen
               openKind := recorded.openKind
-              restartRequested := if recorded.restart then some true else none
             }
           -- Nodes do not log notifications, which follow from what advance() wrote.
           let notifications : List Notification :=
             if let some kind := recorded.openKind then
               [.opening kind]
-            else if recorded.restart then
-              (recorded.chosen.map .restart).toList
             else if recorded.pre == .opening && recorded.post == .open then
               [.completed]
             else
@@ -192,6 +215,7 @@ private def linearize (queues : Array (Array Item)) : Checked (Array Instruction
                     match event.body with
                     | .send _ target message _ => some (event.node, target, message)
                     | _ => none
+        | .restart _ => pure ()
         | .execution event =>
             if let .receive source message _ := event.body then
               let envelope := (source, event.node, message)
@@ -234,9 +258,10 @@ def reduce (records : Array Record) (scenario : Scenario) : Checked Reduced := d
   let mut queues := #[]
   let mut ends := []
   for (node, records) in nodes do
-    let (items, phase, kind) ← reduceNode node records (← retryBatches locations records)
+    let (items, phase, kind, restarted) ←
+      reduceNode node records (← retryBatches locations records)
     queues := queues.push items
-    ends := ends ++ [(node, phase, kind)]
+    ends := ends ++ [(node, phase, kind, restarted)]
   let instructions ← linearize queues
   let recovered :=
     events.toList.filterMap
@@ -244,16 +269,25 @@ def reduce (records : Array Record) (scenario : Scenario) : Checked Reduced := d
         match event.body with
         | .send _ _ (.gossip txid) _ => some (event.node, txid)
         | _ => none
-  -- scenario: participants end once they open or join.
+  -- scenario: participants end once they open or request a restart.
   let failed := ends.length > scenario.participants
   let status :=
     ends.map
-      fun (node, phase, kind) =>
-        s!"{node} is {phaseName phase}{(kind.map (s!" by {openKindName ·}")).getD ""}"
+      fun (node, phase, kind, restarted) =>
+        let suffix :=
+          if let some kind := kind then
+            s!" by {openKindName kind}"
+          else if phase == Phase.joining && !restarted then
+            " without restart"
+          else
+            ""
+        s!"{node} is {phaseName phase}{suffix}"
   unless failed
           || ends.length == scenario.participants
-              && ends.any (·.2.2.isSome)
-              && ends.all fun (_, phase, _) => phase != .gossiping && phase != .voting do
+              && ends.any (·.2.2.1.isSome)
+              && ends.all
+                  fun (_, phase, _, restarted) =>
+                    phase == .opening || phase == .open || restarted do
     throw (.incomplete s!"participants have not all opened or joined: {status}")
   return {
     header := .make locations (ends.map (·.1)) recovered

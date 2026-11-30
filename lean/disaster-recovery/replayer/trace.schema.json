@@ -14,6 +14,10 @@
       "properties": { "kind": { "const": "send" } }
     },
     {
+      "$ref": "#/$defs/restart",
+      "properties": { "kind": { "const": "restart" } }
+    },
+    {
       "$ref": "#/$defs/receive",
       "properties": {
         "kind": { "const": "gossip_accepted" },
@@ -86,6 +90,14 @@
       "else": { "properties": { "txid": false } },
       "unevaluatedProperties": false
     },
+    "restart": {
+      "$ref": "#/$defs/record",
+      "properties": {
+        "chosen": { "$ref": "#/$defs/name" }
+      },
+      "required": ["chosen"],
+      "unevaluatedProperties": false
+    },
     "execution": {
       "$ref": "#/$defs/record",
       "properties": {
@@ -95,11 +107,7 @@
         "post_timeout": { "$ref": "#/$defs/phase" },
         "version": { "$ref": "#/$defs/version" },
         "chosen": { "$ref": "#/$defs/name" },
-        "open_kind": { "enum": ["Quorum", "Failover"] },
-        "restart": {
-          "$comment": "Optional fields are only logged when they differ from their default",
-          "const": true
-        }
+        "open_kind": { "enum": ["Quorum", "Failover"] }
       },
       "required": ["pre", "pre_timeout", "post", "post_timeout", "version"]
     },

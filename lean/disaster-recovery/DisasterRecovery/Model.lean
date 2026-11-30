@@ -34,6 +34,8 @@ inductive Input where
   | retry
   /-- Fire the next timeout in the node's timeout schedule. -/
   | timeout
+  /-- Request a host restart after committing a joining decision. -/
+  | restart
 deriving Repr, BEq
 
 /-- A recovery protocol message in flight. -/
@@ -63,6 +65,7 @@ def protocol (config : Config)
   internal
     | .retry => .retry
     | .timeout => .timeout
+    | .restart => .restart
 
 /-- Composes recovery nodes.
 Initial states include every expected location but may also contain unused nodes. -/

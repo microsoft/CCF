@@ -81,4 +81,16 @@ example (config : Properties.ValidConfig)
   exact ⟨localStep,
     Properties.aligned_opening_timeout_completes config localStep ⟨valid, action, phase, timeoutState⟩⟩
 
+example (config : Properties.ValidConfig)
+    : exists localStep : Properties.LocalStep,
+    exists target : Location,
+      localStep.before.phase = .joining
+      /\ localStep.before.chosen = some target
+      /\ localStep.action = .restart
+      /\ localStep.after = { localStep.before with restartRequested := true } := by
+  obtain ⟨localStep, target, valid, notified⟩ :=
+    Properties.restart_requires_joining_witness config
+  exact ⟨localStep, target,
+    Properties.restart_requires_joining config localStep target ⟨valid, notified⟩⟩
+
 end DisasterRecovery.Tests.Witnesses

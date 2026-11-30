@@ -38,12 +38,14 @@ Every record has `node`, `sequence`, a per-node counter from 0, and `kind`:
 | `start`                                                           | The global hook sees the protocol start in Gossiping, at `version` |
 | `gossip_accepted`, `vote_accepted`, `iamopen_accepted`, `timeout` | The endpoint's locally committed function runs                     |
 | `send`                                                            | A retry is about to dispatch one `message` to its `target`         |
+| `restart`                                                         | The node is about to request a host restart to join `chosen`       |
 
 `start` also carries the `expected_locations`.
-Handler records hold the phase and timeout phase that `advance()` read and wrote (`pre`, `pre_timeout`, `post`, `post_timeout`), and any `chosen` node, `open_kind` or `restart` it read, wrote or requested.
+Handler records hold the phase and timeout phase that `advance()` read and wrote (`pre`, `pre_timeout`, `post`, `post_timeout`), and any `chosen` node or `open_kind` it read or wrote.
 An IAmOpen's `pre` and `chosen` are its own Joining writes, which `advance()` then reads.
 Only executions whose transaction committed are logged, with the seqno of the TxID that CCF reported as their `version`: the version the transaction committed at if it wrote, and the version it read at otherwise.
 A vote or IAmOpen always writes, and any other write that the replay can observe changes a phase, so the replayer treats an execution that changes neither phase as a read.
+`restart` records are emitted immediately before `request_restart()` runs, rather than deferred to a commit callback, so pre-commit restart requests appear with a lower `sequence` than their `iamopen_accepted` commit record.
 
 Receives name their sender in `source`.
 A send's `message` is `gossip`, `vote` or `iamopen`.
@@ -65,10 +67,12 @@ The replay checks everything else.
 | `delivery`     | Each receive takes an earlier send of its message from its `source` that no other receive has taken                |
 | `commit-order` | A node's executions run in version order; an execution that wrote nothing runs after the write at its version      |
 | `retry`        | A retry runs right after the `sm_state` write at the version it read                                               |
+| `restart`      | A restart runs right after the latest committed execution whose commit callback was logged before it               |
 | `scenario`     | No more nodes log than the participants, each ends Opening, Open or Joining after a restart request, and one opens |
 
 A replayed execution is its state observation, its action, the notifications it emitted and the state it recorded writing.
 A retry is its action and the messages it sent.
+A restart is its action, its restart notification for `chosen`, and its `restartRequested` state observation.
 Items of different nodes are interleaved so that each message is received after it is sent.
 As in the model's network, any queued copy of a message can be the one received, so receives are matched to sends by content.
 

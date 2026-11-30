@@ -115,6 +115,11 @@ private theorem step_ready (config : Local.Config) (state : NodeState)
         | cases chosen : state.chosen <;>
             simp_all [Option.bind_eq_some_iff, Option.map_eq_some_iff, Capabilities.record]
             <;> grind
+  | restart =>
+      cases phase : state.phase <;> cases chosen : state.chosen <;>
+        simp [Local.step, phase, chosen, StateT.run, Capabilities.record] at transition
+      obtain ⟨rfl, _⟩ := transition
+      simp [Ready]
   | receiveGossip sender txid validation =>
       cases validation <;> simp only [Local.step] at transition
       · split at transition
