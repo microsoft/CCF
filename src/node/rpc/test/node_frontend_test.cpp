@@ -807,20 +807,37 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
     }
   };
 
+  class RollbackingStore : public ccf::kv::Store
+  {
+  public:
+    std::function<void()> on_signature_lookup = nullptr;
+
+    std::shared_ptr<ccf::kv::AbstractMap> get_map(
+      ccf::kv::Version version, const std::string& name) override
+    {
+      if (name == Tables::SIGNATURES && on_signature_lookup != nullptr)
+      {
+        auto callback = std::exchange(on_signature_lookup, nullptr);
+        callback();
+      }
+      return ccf::kv::Store::get_map(version, name);
+    }
+  };
+
   NetworkState network;
+  auto store = std::make_shared<RollbackingStore>();
+  network.tables = store;
   network.tables->set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
   auto consensus = std::make_shared<ccf::kv::test::PrimaryStubConsensus>();
   network.tables->set_consensus(consensus);
+  network.tables->initialise_term(2);
 
-  // Record a higher signed seqno in the KV so pre-readiness checks fail if
-  // they accidentally read from the store instead of node progress metadata.
-  constexpr ccf::kv::Version kv_signed_seqno = 99;
-  {
+  auto publish_signature = [&](ccf::kv::Version reported_seqno) {
     const auto txid = network.tables->next_txid();
     auto tx = network.tables->create_reserved_tx(txid);
     tx.wo<ccf::Signatures>(Tables::SIGNATURES)
       ->put(
-        ccf::PrimarySignature(ccf::kv::test::PrimaryNodeId, kv_signed_seqno));
+        ccf::PrimarySignature(ccf::kv::test::PrimaryNodeId, reported_seqno));
     tx.wo<ccf::SerialisedMerkleTree>(Tables::SERIALISED_MERKLE_TREE)->put({});
     auto info = tx.commit_reserved();
     REQUIRE(info.success == ccf::kv::CommitResult::SUCCESS);
@@ -833,7 +850,12 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
           std::move(info.commit_evidence_digest),
           std::move(info.hooks)),
         true) == ccf::kv::CommitResult::SUCCESS);
-  }
+  };
+
+  // Record a higher signed seqno in the KV so pre-readiness checks fail if
+  // they accidentally read from the store instead of node progress metadata.
+  constexpr ccf::kv::Version kv_signed_seqno = 99;
+  publish_signature(kv_signed_seqno);
 
   MinimalNodeState node_state;
   StubNodeContext context;
@@ -897,6 +919,36 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
   CHECK(out.state == NodeStartupState::partOfNetwork);
   CHECK(out.startup_seqno == 10);
   CHECK(out.last_signed_seqno == kv_signed_seqno);
+
+  // Regression: if readiness flips to Ready after RpcFrontend enters
+  // process_command_without_kv(), a concurrent rollback during get_state()'s
+  // signature lookup throws CompactedVersionConflict (not a std::exception).
+  // The frontend must catch and retry it rather than terminating the node.
+  constexpr ccf::kv::Version post_rollback_seqno = 105;
+  bool transitioned_to_ready = false;
+  bool rollback_triggered = false;
+  network.tables->set_readiness(ccf::kv::StoreReadiness::Unavailable);
+  context.node_operation->on_state = [&]() {
+    transitioned_to_ready = true;
+    network.tables->set_readiness(ccf::kv::StoreReadiness::Ready);
+    context.node_operation->on_state = nullptr;
+  };
+  store->on_signature_lookup = [&]() {
+    rollback_triggered = true;
+    network.tables->rollback({2, 0}, 3);
+    consensus->view_history.rollback(0);
+    consensus->flush();
+    publish_signature(post_rollback_seqno);
+  };
+
+  const auto raced_response =
+    frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
+  CHECK(transitioned_to_ready);
+  CHECK(rollback_triggered);
+  REQUIRE(raced_response.status == HTTP_STATUS_OK);
+  CHECK_FALSE(raced_response.headers.contains(ccf::http::headers::CCF_TX_ID));
+  const auto raced_out = parse_response_body<GetState::Out>(raced_response);
+  CHECK(raced_out.last_signed_seqno == post_rollback_seqno);
 }
 
 TEST_CASE("Pending-node cleanup uses renewed client certificates")

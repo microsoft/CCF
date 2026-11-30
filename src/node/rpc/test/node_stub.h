@@ -22,9 +22,14 @@ namespace ccf
     ExtendedState extended_state = {NodeStartupState::partOfNetwork, {}, {}};
     ccf::kv::Version last_recovered_signed_idx = ccf::kv::NoVersion;
     ccf::kv::Version startup_snapshot_seqno = 0;
+    std::function<void()> on_state = nullptr;
 
     ExtendedState state() override
     {
+      if (on_state != nullptr)
+      {
+        on_state();
+      }
       return extended_state;
     }
 
