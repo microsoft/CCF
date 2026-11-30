@@ -135,6 +135,161 @@ jobs:
             --add-profile coverage_snp_genoa.profdata | tee coverage_report.txt
         shell: bash
 
+      - name: "Generate trace-validated coverage exports"
+        if: steps.coverage_report.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cd build
+
+          out_dir="${PWD}/trace_validated_json"
+          rm -rf "${out_dir}"
+          mkdir -p "${out_dir}"
+
+          tmp_dir=$(mktemp -d "${PWD}/.trace-validated-profraw.XXXXXX")
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          mkdir -p \
+            "${tmp_dir}/consensus" \
+            "${tmp_dir}/consistency" \
+            "${tmp_dir}/disaster-recovery" \
+            "${tmp_dir}/kv"
+
+          # 1. consensus: cft_scenario_test + virtual e2e node processes that
+          # emitted ccf.cft events to workspace/*_trace/*.msgpack captures.
+          env/bin/python3 - "${PWD}" "${tmp_dir}/consensus" <<'PY'
+          import os
+          import pathlib
+          import sys
+
+          import msgpack
+
+          build_dir = pathlib.Path(sys.argv[1])
+          dest_dir = pathlib.Path(sys.argv[2])
+
+          cft_scenarios = sorted(build_dir.glob("cft_scenario-*.profraw"))
+          if not cft_scenarios:
+              raise SystemExit("::error::No cft_scenario-*.profraw files found")
+          for path in cft_scenarios:
+              os.link(path, dest_dir / path.name)
+
+          # Map each traced PID to the trace directory labels where it emitted
+          # ccf.cft events (matching tests/cft_trace_validation.py).
+          pid_to_labels: dict[str, set[str]] = {}
+          workspace = build_dir / "workspace"
+          for capture_path in sorted(workspace.rglob("*_trace/*.msgpack")):
+              label = capture_path.parent.name.removesuffix("_trace")
+              with capture_path.open("rb") as capture:
+                  unpacker = msgpack.Unpacker(
+                      capture, raw=False, unicode_errors="replace"
+                  )
+                  for entry in unpacker:
+                      if (
+                          isinstance(entry, (list, tuple))
+                          and len(entry) == 3
+                          and entry[0] == "ccf.cft"
+                          and isinstance(entry[2], dict)
+                      ):
+                          raw_pid = entry[2].get("pid")
+                          if raw_pid is not None:
+                              pid = str(raw_pid).split("-", 1)[0]
+                              if pid.isdigit():
+                                  pid_to_labels.setdefault(pid, set()).add(label)
+
+          def label_matches_test(label: str, test_name: str) -> bool:
+              return (
+                  label == test_name
+                  or label.startswith(f"{test_name}_")
+                  or label.endswith(f"_{test_name}")
+                  or f"_{test_name}_" in label
+              )
+
+          e2e_matched = 0
+          for profraw in sorted(build_dir.glob("*.profraw")):
+              stem_pid = profraw.name.removesuffix(".profraw")
+              if "-" not in stem_pid:
+                  continue
+              test_name, pid = stem_pid.rsplit("-", 1)
+              if test_name == "cft_scenario" or not pid.isdigit():
+                  continue
+              labels = pid_to_labels.get(pid)
+              if labels and any(label_matches_test(lbl, test_name) for lbl in labels):
+                  os.link(profraw, dest_dir / profraw.name)
+                  e2e_matched += 1
+
+          if e2e_matched == 0:
+              raise SystemExit(
+                  "::error::No e2e .profraw files matched workspace/*_trace/*.msgpack ccf.cft events"
+              )
+          print(
+              f"consensus: linked {len(cft_scenarios)} cft_scenario and {e2e_matched} e2e .profraw file(s)"
+          )
+          PY
+
+          ../scripts/coverage.sh \
+            --profraw-dir "${tmp_dir}/consensus" \
+            -o "${tmp_dir}/consensus.profdata" \
+            --no-summary \
+            --json "${out_dir}/consensus.json.gz"
+
+          # 2. consistency: consistency_trace_validation + partitions.
+          shopt -s nullglob
+          consistency_profraws=(consistency_trace_validation-*.profraw)
+          partition_profraws=(partitions-*.profraw)
+          if [[ ${#consistency_profraws[@]} -eq 0 ]]; then
+            echo "::error::No consistency_trace_validation-*.profraw files found"
+            exit 1
+          fi
+          if [[ ${#partition_profraws[@]} -eq 0 ]]; then
+            echo "::error::No partitions-*.profraw files found"
+            exit 1
+          fi
+          for profraw in "${consistency_profraws[@]}" "${partition_profraws[@]}"; do
+            ln "${profraw}" "${tmp_dir}/consistency/${profraw}"
+          done
+          echo "consistency: linked ${#consistency_profraws[@]} consistency_trace_validation and ${#partition_profraws[@]} partitions .profraw file(s)"
+
+          ../scripts/coverage.sh \
+            --profraw-dir "${tmp_dir}/consistency" \
+            -o "${tmp_dir}/consistency.profdata" \
+            --no-summary \
+            --json "${out_dir}/consistency.json.gz"
+
+          # 3. disaster-recovery: virtual Recovery trace * unit test cases +
+          # SNP Genoa recovery-decision-protocol scenarios.
+          CCF_RECOVERY_TRACE=1 \
+            LLVM_PROFILE_FILE="${tmp_dir}/disaster-recovery/rdp-%p.profraw" \
+            ./recovery_decision_protocol_test \
+            --test-case="Recovery trace *" \
+            --case-sensitive=true
+
+          ../scripts/coverage.sh \
+            --profraw-dir "${tmp_dir}/disaster-recovery" \
+            --add-profile coverage_snp_genoa_dr_trace.profdata \
+            -o "${tmp_dir}/disaster-recovery.profdata" \
+            --no-summary \
+            --json "${out_dir}/disaster-recovery.json.gz"
+
+          # 4. kv: deterministic KV trace * cases + 8 fuzzer seeds (matching
+          # tests/kv_trace_validation.py --seeds 8).
+          LLVM_PROFILE_FILE="${tmp_dir}/kv/kv-suite-%p.profraw" \
+            ./kv_test \
+            --test-case="KV trace *" \
+            --test-case-exclude="KV trace concurrent operation fuzzer" \
+            --case-sensitive=true
+          for seed in $(seq 0 7); do
+            CCF_KV_FUZZ_SEED="${seed}" \
+              LLVM_PROFILE_FILE="${tmp_dir}/kv/kv-seed-${seed}-%p.profraw" \
+              ./kv_test \
+              --test-case="KV trace concurrent operation fuzzer" \
+              --case-sensitive=true
+          done
+
+          ../scripts/coverage.sh \
+            --profraw-dir "${tmp_dir}/kv" \
+            -o "${tmp_dir}/kv.profdata" \
+            --no-summary \
+            --json "${out_dir}/kv.json.gz"
+        shell: bash
+
       - name: "Restore previous coverage reports"
         if: always()
         run: |
@@ -211,6 +366,14 @@ jobs:
           if-no-files-found: ignore
         if: success() || failure()
 
+      - name: "Upload trace-validated JSON coverage exports"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-trace-validated-json
+          path: build/trace_validated_json/
+          if-no-files-found: ignore
+        if: success() || failure()
+
       - name: "Upload logs"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -272,13 +435,47 @@ jobs:
         shell: bash
         env:
           CCF_TEST_SYNC_AFTER_SETUP: 1
+          CCF_RECOVERY_TRACE: 1
           ELECTION_TIMEOUT_MS: 10000
 
       - name: "Merge coverage data"
         run: |
-          set -ex
+          set -euo pipefail
           cd build
           ../scripts/coverage.sh --merge-only -o coverage_snp_genoa.profdata
+
+          # Also merge only the SNP recovery-decision-protocol scenarios whose
+          # RDP_TRACE logs are validated by lean/disaster-recovery in CI.
+          dr_profraw_dir=$(mktemp -d "${PWD}/.dr-trace-profraw.XXXXXX")
+          trap 'rm -rf "${dr_profraw_dir}"' EXIT
+          shopt -s nullglob
+          matched=0
+          for out_log in workspace/*/out; do
+            if grep -a -q 'RDP_TRACE ' "${out_log}"; then
+              node_dir=$(dirname "${out_log}")
+              if [[ ! -f "${node_dir}/node.pid" ]]; then
+                echo "::error::Missing node.pid alongside RDP_TRACE log ${out_log}"
+                exit 1
+              fi
+              pid=$(tr -d '[:space:]' < "${node_dir}/node.pid")
+              profraw="snp_platform_tests-${pid}.profraw"
+              if [[ ! -f "${profraw}" ]]; then
+                echo "::error::Missing profile ${profraw} for RDP_TRACE node ${node_dir}"
+                exit 1
+              fi
+              ln -f "${profraw}" "${dr_profraw_dir}/${profraw}"
+              matched=$((matched + 1))
+            fi
+          done
+          if [[ "${matched}" -eq 0 ]]; then
+            echo "::error::No SNP recovery-decision-protocol RDP_TRACE profiles found"
+            exit 1
+          fi
+          echo "Collected ${matched} SNP recovery-decision-protocol .profraw file(s)"
+          ../scripts/coverage.sh --merge-only \
+            --profraw-dir "${dr_profraw_dir}" \
+            -o coverage_snp_genoa_dr_trace.profdata
+
           # Checked by Coverage Virtual, since profiles only match binaries built
           # by the same compiler
           clang++ -dumpversion > coverage_snp_genoa.clang-version
@@ -290,6 +487,7 @@ jobs:
           name: coverage-snp-genoa-profdata
           path: |
             build/coverage_snp_genoa.profdata
+            build/coverage_snp_genoa_dr_trace.profdata
             build/coverage_snp_genoa.clang-version
           if-no-files-found: error
 
