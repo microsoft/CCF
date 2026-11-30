@@ -78,6 +78,20 @@ DOCTEST_TEST_CASE("Complete request")
   }
 }
 
+template <typename T>
+concept CanSetBody =
+  requires(http::Request& req, T&& s) { req.set_body(std::forward<T>(s)); };
+
+DOCTEST_TEST_CASE("Message::set_body rejects temporary strings")
+{
+  static_assert(CanSetBody<const std::string&>);
+  static_assert(CanSetBody<std::string&>);
+  static_assert(!CanSetBody<std::string>);
+  static_assert(!CanSetBody<const std::string>);
+  static_assert(!CanSetBody<std::string&&>);
+  static_assert(!CanSetBody<const std::string&&>);
+}
+
 DOCTEST_TEST_CASE("Complete response")
 {
   for (const auto status :
