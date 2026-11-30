@@ -34,6 +34,7 @@ from coverage_summary import (
 DEFAULT_MAPPING = "lean/COVERAGE_MAPPING.md"
 DEFAULT_BRANCH = "main"
 EXPORT_JSON_ARTIFACT = "coverage-export-json"
+TRACE_VALIDATED_JSON_ARTIFACT = "coverage-trace-validated-json"
 HTML_REPORT_ARTIFACT = "coverage-report-html"
 
 _SPEC_HEADING_RE = re.compile(r"^##\s+.+?\(`lean/([^/`]+)`\)\s*$")
@@ -91,6 +92,12 @@ class SpecMetrics(NamedTuple):
     missed_branches: int
     masked: bool = False
     branches_available: bool = True
+    tv_lines: int = 0
+    tv_missed_lines: int = 0
+    tv_branches: int = 0
+    tv_missed_branches: int = 0
+    tv_available: bool = False
+    tv_branches_available: bool = False
 
     @property
     def lines_hit(self) -> int:
@@ -109,6 +116,18 @@ class SpecMetrics(NamedTuple):
         if not self.branches_available:
             return None
         return _percentage(self.branches, self.missed_branches)
+
+    @property
+    def tv_line_coverage(self) -> float | None:
+        if not self.tv_available:
+            return None
+        return _percentage(self.tv_lines, self.tv_missed_lines)
+
+    @property
+    def tv_branch_coverage(self) -> float | None:
+        if not (self.tv_available and self.tv_branches_available):
+            return None
+        return _percentage(self.tv_branches, self.tv_missed_branches)
 
 
 class RemovedMetrics(NamedTuple):
@@ -120,6 +139,12 @@ class RemovedMetrics(NamedTuple):
     branches: int
     missed_branches: int
     branches_available: bool = True
+    tv_lines: int = 0
+    tv_missed_lines: int = 0
+    tv_branches: int = 0
+    tv_missed_branches: int = 0
+    tv_available: bool = False
+    tv_branches_available: bool = False
 
     @property
     def lines_hit(self) -> int:
@@ -138,6 +163,18 @@ class RemovedMetrics(NamedTuple):
         if not self.branches_available:
             return None
         return _percentage(self.branches, self.missed_branches)
+
+    @property
+    def tv_line_coverage(self) -> float | None:
+        if not self.tv_available:
+            return None
+        return _percentage(self.tv_lines, self.tv_missed_lines)
+
+    @property
+    def tv_branch_coverage(self) -> float | None:
+        if not (self.tv_available and self.tv_branches_available):
+            return None
+        return _percentage(self.tv_branches, self.tv_missed_branches)
 
 
 class BranchRecord(NamedTuple):
@@ -160,6 +197,7 @@ class ReportSource(NamedTuple):
     run_id: int | None = None
     run_number: str | None = None
     detail_description: str | None = None
+    trace_validated_description: str | None = None
 
 
 def _percentage(total: int, missed: int) -> float | None:
@@ -970,7 +1008,7 @@ def _lines_from_llvm_segments(segments: Sequence[Sequence[Any]]) -> dict[int, in
             wrapped is not None
             and wrapped[2]
             and not wrapped[4]
-            and not (line_segs and line_segs[0][0] == 1 and not line_segs[0][2])
+            and not (line_segs and line_segs[0][0] == 1)
         )
         entry_counts = [seg[1] for seg in line_segs if seg[2] and seg[3] and not seg[4]]
         if wrapped_active or entry_counts:
@@ -1085,6 +1123,50 @@ def fetch_ci_detailed_coverage(
             load_html_coverage_dir(Path(tmpdir), target_files),
             HTML_REPORT_ARTIFACT,
         )
+
+
+def load_trace_validated_dir(
+    directory: Path,
+    spec_names: Sequence[str],
+) -> dict[str, dict[str, DetailedFileCoverage]]:
+    """Load per-spec ``<spec>.json.gz`` (or ``<spec>.json``) trace-validated exports."""
+    loaded: dict[str, dict[str, DetailedFileCoverage]] = {}
+    for name in spec_names:
+        for ext in (".json.gz", ".json"):
+            candidate = directory / f"{name}{ext}"
+            if candidate.is_file():
+                loaded[name] = load_export_json(candidate)
+                break
+    return loaded
+
+
+def fetch_ci_trace_validated_coverage(
+    repo: str,
+    run_id: int,
+    spec_names: Sequence[str],
+) -> tuple[dict[str, dict[str, DetailedFileCoverage]], str | None]:
+    """Fetch per-spec trace-validated JSON exports from CI if uploaded on ``run_id``."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        try:
+            _run_gh(
+                [
+                    "run",
+                    "download",
+                    str(run_id),
+                    "--repo",
+                    repo,
+                    "--name",
+                    TRACE_VALIDATED_JSON_ARTIFACT,
+                    "--dir",
+                    tmpdir,
+                ]
+            )
+        except RuntimeError:
+            return {}, None
+        loaded = load_trace_validated_dir(Path(tmpdir), spec_names)
+        if not loaded:
+            return {}, None
+        return loaded, TRACE_VALIDATED_JSON_ARTIFACT
 
 
 def _lookup_detailed_coverage(
@@ -1203,6 +1285,7 @@ def compute_metrics(
     coverage_files: Sequence[FileCoverage],
     spec_masks: dict[str, dict[str, set[int]]] | None = None,
     detailed_coverage: dict[str, DetailedFileCoverage] | None = None,
+    trace_validated_coverage: dict[str, dict[str, DetailedFileCoverage]] | None = None,
 ) -> tuple[list[SpecMetrics], SpecMetrics, int]:
     """Aggregate LoC and coverage metrics per specification and overall."""
     by_path: dict[str, FileCoverage] = {entry.path: entry for entry in coverage_files}
@@ -1227,10 +1310,14 @@ def compute_metrics(
 
         mask = (spec_masks or {}).get(mapping.name, {})
         spec_is_masked = any(path in mask for path in files)
+        tv_by_path = (trace_validated_coverage or {}).get(mapping.name)
 
         code_loc = 0
         lines = missed_lines = branches = missed_branches = 0
         branches_available = True
+        tv_lines = tv_missed_lines = tv_branches = tv_missed_branches = 0
+        tv_available = tv_by_path is not None
+        tv_branches_available = tv_available
         missing: list[str] = []
 
         for path in files:
@@ -1249,6 +1336,31 @@ def compute_metrics(
                     missed_branches += f_br_missed
                 else:
                     branches_available = False
+
+            if tv_by_path is not None:
+                tv_detail = _lookup_detailed_coverage(path, tv_by_path)
+                if tv_detail is not None:
+                    tl, tml, tbr, tmbr, tbr_ok = _summarize_detailed(
+                        tv_detail, included
+                    )
+                    tv_lines += tl
+                    tv_missed_lines += tml
+                    if tbr_ok:
+                        tv_branches += tbr
+                        tv_missed_branches += tmbr
+                    else:
+                        tv_branches_available = False
+                elif present:
+                    # File was instrumented in the full run but absent from the
+                    # trace-validated export (e.g. its binary never ran): count
+                    # all of its instrumented lines/branches as missed.
+                    tv_lines += f_lines
+                    tv_missed_lines += f_lines
+                    if f_br_ok:
+                        tv_branches += f_br
+                        tv_missed_branches += f_br
+                    else:
+                        tv_branches_available = False
 
             if path not in merged_masks:
                 all_unique_files.append(path)
@@ -1276,6 +1388,12 @@ def compute_metrics(
                 missed_branches=missed_branches,
                 masked=spec_is_masked,
                 branches_available=branches_available,
+                tv_lines=tv_lines,
+                tv_missed_lines=tv_missed_lines,
+                tv_branches=tv_branches,
+                tv_missed_branches=tv_missed_branches,
+                tv_available=tv_available,
+                tv_branches_available=tv_branches_available,
             )
         )
 
@@ -1300,6 +1418,12 @@ def compute_metrics(
             else:
                 total_branches_available = False
 
+    # Because specs are disjoint, summing each spec's own trace-validated
+    # counts gives the exact aggregate trace-validated coverage.
+    total_tv_available = bool(per_spec) and all(m.tv_available for m in per_spec)
+    total_tv_branches_available = total_tv_available and all(
+        m.tv_branches_available for m in per_spec
+    )
     total_metrics = SpecMetrics(
         name="Total (unique)",
         files=all_unique_files,
@@ -1313,6 +1437,20 @@ def compute_metrics(
         missed_branches=total_missed_branches,
         masked=any(m.masked for m in per_spec),
         branches_available=total_branches_available,
+        tv_lines=sum(m.tv_lines for m in per_spec) if total_tv_available else 0,
+        tv_missed_lines=(
+            sum(m.tv_missed_lines for m in per_spec) if total_tv_available else 0
+        ),
+        tv_branches=(
+            sum(m.tv_branches for m in per_spec) if total_tv_branches_available else 0
+        ),
+        tv_missed_branches=(
+            sum(m.tv_missed_branches for m in per_spec)
+            if total_tv_branches_available
+            else 0
+        ),
+        tv_available=total_tv_available,
+        tv_branches_available=total_tv_branches_available,
     )
 
     common_dir = repo_root / "lean" / "common"
@@ -1329,6 +1467,7 @@ def compute_removed_metrics(
     coverage_files: Sequence[FileCoverage],
     spec_masks: dict[str, dict[str, set[int]]],
     detailed_coverage: dict[str, DetailedFileCoverage] | None,
+    trace_validated_coverage: dict[str, dict[str, DetailedFileCoverage]] | None = None,
 ) -> tuple[list[RemovedMetrics], RemovedMetrics]:
     """Compute LoC and coverage over lines excluded by masks for each spec."""
     by_path: dict[str, FileCoverage] = {entry.path: entry for entry in coverage_files}
@@ -1339,9 +1478,13 @@ def compute_removed_metrics(
 
     for mapping in mappings:
         mask = spec_masks.get(mapping.name, {})
+        tv_by_path = (trace_validated_coverage or {}).get(mapping.name)
         masked_count = 0
         loc = lines = missed_lines = branches = missed_branches = 0
         branches_ok = True
+        tv_lines = tv_missed_lines = tv_branches = tv_missed_branches = 0
+        tv_available = tv_by_path is not None
+        tv_branches_ok = tv_available
 
         for path in mapping.files:
             included = mask.get(path)
@@ -1364,6 +1507,28 @@ def compute_removed_metrics(
                 else:
                     branches_ok = False
 
+            if tv_by_path is not None:
+                tv_detail = _lookup_detailed_coverage(path, tv_by_path)
+                if tv_detail is not None:
+                    tl, tml, tbr, tmbr, tbr_ok = _summarize_detailed(
+                        tv_detail, excluded
+                    )
+                    tv_lines += tl
+                    tv_missed_lines += tml
+                    if tbr_ok:
+                        tv_branches += tbr
+                        tv_missed_branches += tmbr
+                    else:
+                        tv_branches_ok = False
+                elif present:
+                    tv_lines += f_lines
+                    tv_missed_lines += f_lines
+                    if f_br_ok:
+                        tv_branches += f_br
+                        tv_missed_branches += f_br
+                    else:
+                        tv_branches_ok = False
+
         per_spec.append(
             RemovedMetrics(
                 name=mapping.name,
@@ -1374,6 +1539,12 @@ def compute_removed_metrics(
                 branches=branches,
                 missed_branches=missed_branches,
                 branches_available=branches_ok,
+                tv_lines=tv_lines,
+                tv_missed_lines=tv_missed_lines,
+                tv_branches=tv_branches,
+                tv_missed_branches=tv_missed_branches,
+                tv_available=tv_available,
+                tv_branches_available=tv_branches_ok,
             )
         )
         tot_files += masked_count
@@ -1386,6 +1557,8 @@ def compute_removed_metrics(
         else:
             tot_br_ok = False
 
+    tot_tv_ok = bool(per_spec) and all(m.tv_available for m in per_spec)
+    tot_tv_br_ok = tot_tv_ok and all(m.tv_branches_available for m in per_spec)
     total = RemovedMetrics(
         name="Total",
         masked_files=tot_files,
@@ -1395,47 +1568,97 @@ def compute_removed_metrics(
         branches=tot_br,
         missed_branches=tot_missed_br,
         branches_available=tot_br_ok,
+        tv_lines=sum(m.tv_lines for m in per_spec) if tot_tv_ok else 0,
+        tv_missed_lines=sum(m.tv_missed_lines for m in per_spec) if tot_tv_ok else 0,
+        tv_branches=sum(m.tv_branches for m in per_spec) if tot_tv_br_ok else 0,
+        tv_missed_branches=(
+            sum(m.tv_missed_branches for m in per_spec) if tot_tv_br_ok else 0
+        ),
+        tv_available=tot_tv_ok,
+        tv_branches_available=tot_tv_br_ok,
     )
     return per_spec, total
 
 
-def _format_table(
-    headers: Sequence[str],
+def _format_two_level_table(
+    leading_headers: Sequence[str],
+    group_headers: Sequence[tuple[str, Sequence[str]]],
     rows: Sequence[Sequence[str]],
     right_align: Sequence[bool],
     markdown: bool,
+    bold_last_row: bool = False,
 ) -> str:
-    widths = [len(h) for h in headers]
+    """Render a table with a two-level column header.
+
+    In Markdown mode, emits a GitHub-compatible HTML ``<table>`` using
+    ``rowspan="2"`` for ``leading_headers`` and ``colspan`` for each entry in
+    ``group_headers``. In text mode, emits an aligned two-row ASCII header.
+    """
+    sub_headers = [
+        *leading_headers,
+        *(col for _, cols in group_headers for col in cols),
+    ]
+    if markdown:
+        lines: list[str] = ["<table>", "  <thead>", "    <tr>"]
+        for i, header in enumerate(leading_headers):
+            align = "right" if right_align[i] else "left"
+            lines.append(f'      <th rowspan="2" align="{align}">{header}</th>')
+        for group_title, cols in group_headers:
+            lines.append(
+                f'      <th colspan="{len(cols)}" align="center">{group_title}</th>'
+            )
+        lines.extend(["    </tr>", "    <tr>"])
+        col_idx = len(leading_headers)
+        for _, cols in group_headers:
+            for col in cols:
+                align = "right" if right_align[col_idx] else "left"
+                lines.append(f'      <th align="{align}">{col}</th>')
+                col_idx += 1
+        lines.extend(["    </tr>", "  </thead>", "  <tbody>"])
+        for r_idx, row in enumerate(rows):
+            is_bold = bold_last_row and r_idx == len(rows) - 1
+            lines.append("    <tr>")
+            for i, cell in enumerate(row):
+                align = "right" if right_align[i] else "left"
+                content = f"<strong>{cell}</strong>" if is_bold and i == 0 else cell
+                lines.append(f'      <td align="{align}">{content}</td>')
+            lines.append("    </tr>")
+        lines.extend(["  </tbody>", "</table>"])
+        return "\n".join(lines)
+
+    widths = [len(h) for h in sub_headers]
     for row in rows:
         for i, cell in enumerate(row):
             widths[i] = max(widths[i], len(cell))
 
+    # Ensure each grouped column span is wide enough for its top-level header.
+    col_idx = len(leading_headers)
+    for group_title, cols in group_headers:
+        span_width = sum(widths[col_idx : col_idx + len(cols)]) + 2 * (len(cols) - 1)
+        if len(group_title) > span_width:
+            widths[col_idx + len(cols) - 1] += len(group_title) - span_width
+        col_idx += len(cols)
+
+    top_cells = [" " * widths[i] for i in range(len(leading_headers))]
+    col_idx = len(leading_headers)
+    for group_title, cols in group_headers:
+        span_width = sum(widths[col_idx : col_idx + len(cols)]) + 2 * (len(cols) - 1)
+        top_cells.append(group_title.center(span_width))
+        col_idx += len(cols)
+
     def render_row(cells: Sequence[str]) -> str:
-        formatted = [
+        return "  ".join(
             cell.rjust(widths[i]) if right_align[i] else cell.ljust(widths[i])
             for i, cell in enumerate(cells)
-        ]
-        if markdown:
-            return "| " + " | ".join(formatted) + " |"
-        return "  ".join(formatted)
+        )
 
-    lines = [render_row(headers)]
-    if markdown:
-        sep = [
-            (
-                ("-" * max(3, widths[i] - 1) + ":")
-                if right_align[i]
-                else ("-" * max(3, widths[i]))
-            )
-            for i in range(len(headers))
-        ]
-        lines.append("| " + " | ".join(sep) + " |")
-    else:
-        lines.append("  ".join("-" * w for w in widths))
-
-    for row in rows:
-        lines.append(render_row(row))
-    return "\n".join(lines)
+    out_lines = [
+        "  ".join(top_cells).rstrip(),
+        render_row(sub_headers),
+        "  ".join("-" * w for w in widths),
+    ]
+    out_lines.extend(render_row(row) for row in rows)
+    return "\n".join(out_lines)
 
 
 def render_report(
@@ -1451,17 +1674,18 @@ def render_report(
     detailed_coverage: dict[str, DetailedFileCoverage] | None = None,
     removed_per_spec: Sequence[RemovedMetrics] | None = None,
     removed_total: RemovedMetrics | None = None,
+    trace_validated_coverage: dict[str, dict[str, DetailedFileCoverage]] | None = None,
 ) -> str:
-    headers = [
+    leading_headers = [
         "Item",
         "Files",
         "Code LoC",
         "Spec LoC",
         "Total Lean LoC",
-        "Lines (Hit/Total)",
-        "Line Cov",
-        "Branches (Hit/Total)",
-        "Branch Cov",
+    ]
+    group_headers = [
+        ("Total", ["Line Cov", "Branch Cov"]),
+        ("Trace-validated", ["Line Cov", "Branch Cov"]),
     ]
     right_align = [False, True, True, True, True, True, True, True, True]
 
@@ -1470,35 +1694,43 @@ def render_report(
         name = item.name
         if item.masked and item is not total:
             name = f"{name} (masked)"
-        label = f"**{name}**" if markdown and item is total else name
-        branch_pair = (
-            f"{item.branches_hit:,}/{item.branches:,}"
-            if item.branches_available
-            else "-"
-        )
         rows.append(
             [
-                label,
+                name,
                 str(len(item.files)),
                 f"{item.code_loc:,}",
                 f"{item.spec_loc:,}",
                 f"{item.total_lean_loc:,}",
-                f"{item.lines_hit:,}/{item.lines:,}",
                 _format_percentage(item.line_coverage),
-                branch_pair,
                 _format_percentage(item.branch_coverage),
+                _format_percentage(item.tv_line_coverage),
+                _format_percentage(item.tv_branch_coverage),
             ]
         )
 
-    out: list[str] = [_format_table(headers, rows, right_align, markdown)]
+    out: list[str] = [
+        _format_two_level_table(
+            leading_headers,
+            group_headers,
+            rows,
+            right_align,
+            markdown,
+            bold_last_row=True,
+        )
+    ]
 
     detail_note = (
         f"; per-line/branch source: {source.detail_description}"
         if source.detail_description
         else ""
     )
+    tv_note = (
+        f"; trace-validated source: {source.trace_validated_description}"
+        if source.trace_validated_description
+        else ""
+    )
     notes = [
-        f"Coverage source: {source.description} (in-scope files{detail_note}).",
+        f"Coverage source: {source.description} (in-scope files{detail_note}{tv_note}).",
         (
             "Code LoC counts non-blank, non-comment C/C++ lines; "
             "Spec LoC counts non-blank, non-comment Lean lines in Model and Properties; "
@@ -1523,6 +1755,12 @@ def render_report(
             f"(artifact `{EXPORT_JSON_ARTIFACT}` or --export-json); "
             "rows with masked files show '-' for branches when only HTML line coverage is available."
         )
+    if any(not m.tv_available for m in per_spec):
+        notes.append(
+            "Trace-validated coverage requires per-spec llvm-cov JSON exports "
+            f"(artifact `{TRACE_VALIDATED_JSON_ARTIFACT}` or --trace-validated-dir); "
+            "rows without a trace-validated export show '-'."
+        )
     if total.missing_from_report:
         missing_list = ", ".join(
             f"`{p}`" if markdown else p for p in total.missing_from_report
@@ -1535,53 +1773,41 @@ def render_report(
     out.extend(notes)
 
     if removed_per_spec is not None and removed_total is not None:
-        rem_headers = [
-            "Removed regions",
-            "Masked Files",
-            "Excluded LoC",
-            "Lines (Hit/Total)",
-            "Line Cov",
-            "Branches (Hit/Total)",
-            "Branch Cov",
-        ]
+        rem_leading = ["Removed regions", "Masked Files", "Excluded LoC"]
         rem_align = [False, True, True, True, True, True, True]
         rem_rows: list[list[str]] = []
         for rem in [*removed_per_spec, removed_total]:
-            label = f"**{rem.name}**" if markdown and rem is removed_total else rem.name
-            branch_pair = (
-                f"{rem.branches_hit:,}/{rem.branches:,}"
-                if rem.branches_available
-                else "-"
-            )
             rem_rows.append(
                 [
-                    label,
+                    rem.name,
                     str(rem.masked_files),
                     f"{rem.code_loc:,}",
-                    f"{rem.lines_hit:,}/{rem.lines:,}",
                     _format_percentage(rem.line_coverage),
-                    branch_pair,
                     _format_percentage(rem.branch_coverage),
+                    _format_percentage(rem.tv_line_coverage),
+                    _format_percentage(rem.tv_branch_coverage),
                 ]
             )
         out.append("")
-        out.append(_format_table(rem_headers, rem_rows, rem_align, markdown))
+        out.append(
+            _format_two_level_table(
+                rem_leading,
+                group_headers,
+                rem_rows,
+                rem_align,
+                markdown,
+                bold_last_row=True,
+            )
+        )
 
     if per_file:
         by_path = {entry.path: entry for entry in coverage_files}
-        file_headers = [
-            "Item",
-            "File",
-            "Code LoC",
-            "Lines (Hit/Total)",
-            "Line Cov",
-            "Branches (Hit/Total)",
-            "Branch Cov",
-        ]
+        file_leading = ["Item", "File", "Code LoC"]
         file_align = [False, False, True, True, True, True, True]
         file_rows: list[list[str]] = []
         for item in per_spec:
             mask = (spec_masks or {}).get(item.name, {})
+            tv_by_path = (trace_validated_coverage or {}).get(item.name)
             for path in item.files:
                 included = mask.get(path)
                 loc = count_cpp_loc(
@@ -1591,20 +1817,37 @@ def render_report(
                     path, included, by_path, detailed_coverage
                 )
                 if not present:
-                    line_str = "-"
                     line_cov = "-"
-                    branch_str = "-"
                     branch_cov = "-"
                 else:
-                    line_str = f"{f_lines - f_missed:,}/{f_lines:,}"
                     line_cov = _format_percentage(_percentage(f_lines, f_missed))
-                    if f_br_ok:
-                        branch_str = f"{f_br - f_br_missed:,}/{f_br:,}"
-                        branch_cov = _format_percentage(_percentage(f_br, f_br_missed))
+                    branch_cov = (
+                        _format_percentage(_percentage(f_br, f_br_missed))
+                        if f_br_ok
+                        else "-"
+                    )
+                tv_line_cov = "-"
+                tv_branch_cov = "-"
+                if tv_by_path is not None and present:
+                    tv_detail = _lookup_detailed_coverage(path, tv_by_path)
+                    if tv_detail is not None:
+                        tl, tml, tbr, tmbr, tbr_ok = _summarize_detailed(
+                            tv_detail, included
+                        )
+                        tv_line_cov = _format_percentage(_percentage(tl, tml))
+                        tv_branch_cov = (
+                            _format_percentage(_percentage(tbr, tmbr))
+                            if tbr_ok
+                            else "-"
+                        )
                     else:
-                        branch_str = "-"
-                        branch_cov = "-"
-                file_label = f"`{path}`" if markdown else path
+                        tv_line_cov = _format_percentage(_percentage(f_lines, f_lines))
+                        tv_branch_cov = (
+                            _format_percentage(_percentage(f_br, f_br))
+                            if f_br_ok
+                            else "-"
+                        )
+                file_label = f"<code>{path}</code>" if markdown else path
                 if included is not None:
                     file_label += " (masked)"
                 file_rows.append(
@@ -1612,14 +1855,23 @@ def render_report(
                         item.name,
                         file_label,
                         f"{loc:,}",
-                        line_str,
                         line_cov,
-                        branch_str,
                         branch_cov,
+                        tv_line_cov,
+                        tv_branch_cov,
                     ]
                 )
         out.append("")
-        out.append(_format_table(file_headers, file_rows, file_align, markdown))
+        out.append(
+            _format_two_level_table(
+                file_leading,
+                group_headers,
+                file_rows,
+                file_align,
+                markdown,
+                bold_last_row=False,
+            )
+        )
 
     return "\n".join(out)
 
@@ -1663,6 +1915,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=(
             "Path to a local llvm-cov export JSON (.json or .json.gz) for "
             "uniform per-line and deduplicated per-branch coverage."
+        ),
+    )
+    parser.add_argument(
+        "--trace-validated-dir",
+        default=None,
+        help=(
+            "Directory containing per-spec trace-validated llvm-cov JSON exports "
+            "(<spec>.json.gz or <spec>.json)."
         ),
     )
     parser.add_argument(
@@ -1760,8 +2020,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             detail_description = f"artifact `{artifact_used}`"
 
+    spec_names = [mapping.name for mapping in mappings]
+    trace_validated_coverage: dict[str, dict[str, DetailedFileCoverage]] = {}
+    tv_description: str | None = None
+    if args.trace_validated_dir is not None:
+        tv_dir = Path(args.trace_validated_dir)
+        trace_validated_coverage = load_trace_validated_dir(tv_dir, spec_names)
+        tv_description = str(tv_dir)
+    elif source.run_id is not None:
+        trace_validated_coverage, tv_artifact = fetch_ci_trace_validated_coverage(
+            args.repo, source.run_id, spec_names
+        )
+        if tv_artifact is not None:
+            tv_description = f"artifact `{tv_artifact}`"
+
     if detail_description is not None and source.detail_description is None:
         source = source._replace(detail_description=detail_description)
+    if tv_description is not None:
+        source = source._replace(trace_validated_description=tv_description)
 
     if not coverage_files and detailed_coverage is None:
         print("No per-file coverage rows found in report.", file=sys.stderr)
@@ -1773,6 +2049,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         coverage_files=coverage_files,
         spec_masks=spec_masks,
         detailed_coverage=detailed_coverage,
+        trace_validated_coverage=trace_validated_coverage or None,
     )
 
     removed_per_spec = removed_total = None
@@ -1783,6 +2060,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             coverage_files=coverage_files,
             spec_masks=spec_masks,
             detailed_coverage=detailed_coverage,
+            trace_validated_coverage=trace_validated_coverage or None,
         )
 
     print(
@@ -1799,6 +2077,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             detailed_coverage=detailed_coverage,
             removed_per_spec=removed_per_spec,
             removed_total=removed_total,
+            trace_validated_coverage=trace_validated_coverage or None,
         )
     )
     return 0

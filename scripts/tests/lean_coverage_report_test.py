@@ -318,6 +318,130 @@ def g : Nat := 1
             )
             self.assertEqual((rem_total.lines, rem_total.branches), (1, 2))
 
+    def test_trace_validated_coverage_and_two_level_table(self) -> None:
+        full_payload = {
+            "data": [
+                {
+                    "files": [
+                        {
+                            "filename": "/__w/CCF/src/kv/a.h",
+                            "segments": [
+                                [1, 1, 5, True, True, False],
+                                [3, 1, 0, False, False, False],
+                            ],
+                            "branches": [[1, 5, 1, 10, 4, 1, 0, 0, 4]],
+                        },
+                        {
+                            "filename": "/__w/CCF/src/kv/b.h",
+                            "segments": [
+                                [1, 1, 3, True, True, False],
+                                [2, 1, 0, False, False, False],
+                            ],
+                            "branches": [[1, 5, 1, 10, 2, 1, 0, 0, 4]],
+                        },
+                    ]
+                }
+            ]
+        }
+        # Trace-validated run covers only line 1 of a.h (one branch arm hit)
+        # and does not execute b.h at all.
+        tv_payload = {
+            "data": [
+                {
+                    "files": [
+                        {
+                            "filename": "/__w/CCF/src/kv/a.h",
+                            "segments": [
+                                [1, 1, 2, True, True, False],
+                                [2, 1, 0, True, True, False],
+                                [3, 1, 0, False, False, False],
+                            ],
+                            "branches": [[1, 5, 1, 10, 2, 0, 0, 0, 4]],
+                        }
+                    ]
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/kv").mkdir(parents=True)
+            (root / "lean/kv/Kv").mkdir(parents=True)
+            (root / "tv").mkdir()
+            (root / "src/kv/a.h").write_text(
+                "if (a) {}\nint x = 1;\n", encoding="utf-8"
+            )
+            (root / "src/kv/b.h").write_text("if (b) {}\n", encoding="utf-8")
+            (root / "lean/kv/Kv/Model.lean").write_text(
+                "def x := 1\n", encoding="utf-8"
+            )
+            with gzip.open(root / "tv/kv.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump(tv_payload, fh)
+
+            full_details = lean_coverage_report.parse_llvm_cov_export_json(full_payload)
+            tv_by_spec = lean_coverage_report.load_trace_validated_dir(
+                root / "tv", ["kv"]
+            )
+            mappings = [
+                lean_coverage_report.SpecMapping(
+                    name="kv", files=["src/kv/a.h", "src/kv/b.h"]
+                )
+            ]
+            per_spec, total, common_loc = lean_coverage_report.compute_metrics(
+                repo_root=root,
+                mappings=mappings,
+                coverage_files=[],
+                detailed_coverage=full_details,
+                trace_validated_coverage=tv_by_spec,
+            )
+            kv = per_spec[0]
+            self.assertTrue(kv.tv_available)
+            self.assertTrue(kv.tv_branches_available)
+            # Total: 3/3 lines (100%), 4/4 branches (100%).
+            self.assertEqual((kv.lines, kv.missed_lines), (3, 0))
+            self.assertEqual((kv.branches, kv.missed_branches), (4, 0))
+            # Trace-validated: 1/3 lines (a.h:1 hit, a.h:2 missed, b.h:1 absent->missed)
+            # and 1/4 branches (a.h true hit, false missed; b.h absent->2 missed).
+            self.assertEqual((kv.tv_lines, kv.tv_missed_lines), (3, 2))
+            self.assertEqual((kv.tv_branches, kv.tv_missed_branches), (4, 3))
+            self.assertEqual((total.tv_lines, total.tv_missed_lines), (3, 2))
+            self.assertEqual((total.tv_branches, total.tv_missed_branches), (4, 3))
+
+            source = lean_coverage_report.ReportSource(text="", description="unit-test")
+            md_out = lean_coverage_report.render_report(
+                per_spec=per_spec,
+                total=total,
+                common_lean_loc=common_loc,
+                source=source,
+                per_file=False,
+                coverage_files=[],
+                repo_root=root,
+                markdown=True,
+                detailed_coverage=full_details,
+                trace_validated_coverage=tv_by_spec,
+            )
+            self.assertIn('<th colspan="2" align="center">Total</th>', md_out)
+            self.assertIn('<th colspan="2" align="center">Trace-validated</th>', md_out)
+            self.assertNotIn("Lines (Hit/Total)", md_out)
+            self.assertNotIn("Branches (Hit/Total)", md_out)
+            self.assertIn("33.33%", md_out)
+            self.assertIn("25.00%", md_out)
+
+            txt_out = lean_coverage_report.render_report(
+                per_spec=per_spec,
+                total=total,
+                common_lean_loc=common_loc,
+                source=source,
+                per_file=False,
+                coverage_files=[],
+                repo_root=root,
+                markdown=False,
+                detailed_coverage=full_details,
+                trace_validated_coverage=tv_by_spec,
+            )
+            self.assertIn("Total", txt_out)
+            self.assertIn("Trace-validated", txt_out)
+            self.assertIn("33.33%", txt_out)
+
     def test_repo_coverage_masks_are_valid(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]
         mappings = lean_coverage_report.parse_coverage_mapping(

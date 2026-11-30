@@ -54,38 +54,234 @@ All three tables below (in-scope masked, whole-file unmasked, and removed region
 
 ### In-scope modeled sections (masked)
 
-| Item                       | Files | Code LoC | Spec LoC | Total Lean LoC | Lines (Hit/Total) | Line Cov | Branches (Hit/Total) | Branch Cov |
-| -------------------------- | ----: | -------: | -------: | -------------: | ----------------: | -------: | -------------------: | ---------: |
-| consensus (masked)         |     4 |    2,418 |      957 |         12,915 |       1,894/1,946 |   97.33% |              476/504 |     94.44% |
-| consistency (masked)       |     5 |      682 |      594 |          5,001 |           558/571 |   97.72% |              133/138 |     96.38% |
-| disaster-recovery (masked) |     4 |    1,062 |      476 |          8,316 |           801/814 |   98.40% |              162/168 |     96.43% |
-| kv (masked)                |    13 |    1,642 |    1,070 |          4,651 |       1,116/1,129 |   98.85% |              243/246 |     98.78% |
-| **Total (unique)**         |    26 |    5,804 |    3,097 |         30,883 |       4,369/4,460 |   97.96% |          1,014/1,056 |     96.02% |
+<table>
+  <thead>
+    <tr>
+      <th rowspan="2" align="left">Item</th>
+      <th rowspan="2" align="right">Files</th>
+      <th rowspan="2" align="right">Code LoC</th>
+      <th rowspan="2" align="right">Spec LoC</th>
+      <th rowspan="2" align="right">Total Lean LoC</th>
+      <th colspan="2" align="center">Total</th>
+      <th colspan="2" align="center">Trace-validated</th>
+    </tr>
+    <tr>
+      <th align="right">Line Cov</th>
+      <th align="right">Branch Cov</th>
+      <th align="right">Line Cov</th>
+      <th align="right">Branch Cov</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="left">consensus (masked)</td>
+      <td align="right">4</td>
+      <td align="right">2,418</td>
+      <td align="right">957</td>
+      <td align="right">12,915</td>
+      <td align="right">97.33%</td>
+      <td align="right">94.44%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left">consistency (masked)</td>
+      <td align="right">5</td>
+      <td align="right">682</td>
+      <td align="right">594</td>
+      <td align="right">5,001</td>
+      <td align="right">97.72%</td>
+      <td align="right">96.38%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left">disaster-recovery (masked)</td>
+      <td align="right">4</td>
+      <td align="right">1,062</td>
+      <td align="right">476</td>
+      <td align="right">8,316</td>
+      <td align="right">98.40%</td>
+      <td align="right">96.43%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left">kv (masked)</td>
+      <td align="right">13</td>
+      <td align="right">1,642</td>
+      <td align="right">1,070</td>
+      <td align="right">4,651</td>
+      <td align="right">98.85%</td>
+      <td align="right">98.78%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left"><strong>Total (unique)</strong></td>
+      <td align="right">26</td>
+      <td align="right">5,804</td>
+      <td align="right">3,097</td>
+      <td align="right">30,883</td>
+      <td align="right">97.96%</td>
+      <td align="right">96.02%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+  </tbody>
+</table>
 
 ### Whole-file unmasked comparison (`--no-masks`, same export)
 
-| Item               | Files | Code LoC | Spec LoC | Total Lean LoC | Lines (Hit/Total) | Line Cov | Branches (Hit/Total) | Branch Cov |
-| ------------------ | ----: | -------: | -------: | -------------: | ----------------: | -------: | -------------------: | ---------: |
-| consensus          |     4 |    2,711 |      957 |         12,915 |       2,115/2,171 |   97.42% |              540/574 |     94.08% |
-| consistency        |     5 |    2,242 |      594 |          5,001 |       1,670/1,891 |   88.31% |              368/422 |     87.20% |
-| disaster-recovery  |     4 |    1,362 |      476 |          8,316 |         961/1,044 |   92.05% |              171/192 |     89.06% |
-| kv                 |    13 |    3,294 |    1,070 |          4,651 |       2,315/2,397 |   96.58% |              512/544 |     94.12% |
-| **Total (unique)** |    26 |    9,609 |    3,097 |         30,883 |       7,061/7,503 |   94.11% |          1,591/1,732 |     91.86% |
+<table>
+  <thead>
+    <tr>
+      <th rowspan="2" align="left">Item</th>
+      <th rowspan="2" align="right">Files</th>
+      <th rowspan="2" align="right">Code LoC</th>
+      <th rowspan="2" align="right">Spec LoC</th>
+      <th rowspan="2" align="right">Total Lean LoC</th>
+      <th colspan="2" align="center">Total</th>
+      <th colspan="2" align="center">Trace-validated</th>
+    </tr>
+    <tr>
+      <th align="right">Line Cov</th>
+      <th align="right">Branch Cov</th>
+      <th align="right">Line Cov</th>
+      <th align="right">Branch Cov</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="left">consensus</td>
+      <td align="right">4</td>
+      <td align="right">2,711</td>
+      <td align="right">957</td>
+      <td align="right">12,915</td>
+      <td align="right">97.42%</td>
+      <td align="right">94.08%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left">consistency</td>
+      <td align="right">5</td>
+      <td align="right">2,242</td>
+      <td align="right">594</td>
+      <td align="right">5,001</td>
+      <td align="right">88.31%</td>
+      <td align="right">87.20%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left">disaster-recovery</td>
+      <td align="right">4</td>
+      <td align="right">1,362</td>
+      <td align="right">476</td>
+      <td align="right">8,316</td>
+      <td align="right">92.05%</td>
+      <td align="right">89.06%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left">kv</td>
+      <td align="right">13</td>
+      <td align="right">3,294</td>
+      <td align="right">1,070</td>
+      <td align="right">4,651</td>
+      <td align="right">96.58%</td>
+      <td align="right">94.12%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left"><strong>Total (unique)</strong></td>
+      <td align="right">26</td>
+      <td align="right">9,609</td>
+      <td align="right">3,097</td>
+      <td align="right">30,883</td>
+      <td align="right">94.11%</td>
+      <td align="right">91.86%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+  </tbody>
+</table>
 
 ### Mask-excluded regions (`--show-removed`, same export)
 
-| Removed regions   | Masked Files | Excluded LoC | Lines (Hit/Total) | Line Cov | Branches (Hit/Total) | Branch Cov |
-| ----------------- | -----------: | -----------: | ----------------: | -------: | -------------------: | ---------: |
-| consensus         |            4 |          293 |           221/225 |   98.22% |                64/70 |     91.43% |
-| consistency       |            4 |        1,560 |       1,112/1,320 |   84.24% |              235/284 |     82.75% |
-| disaster-recovery |            3 |          300 |           160/230 |   69.57% |                 9/24 |     37.50% |
-| kv                |            9 |        1,652 |       1,199/1,268 |   94.56% |              269/298 |     90.27% |
-| **Total**         |           20 |        3,805 |       2,692/3,043 |   88.47% |              577/676 |     85.36% |
+<table>
+  <thead>
+    <tr>
+      <th rowspan="2" align="left">Removed regions</th>
+      <th rowspan="2" align="right">Masked Files</th>
+      <th rowspan="2" align="right">Excluded LoC</th>
+      <th colspan="2" align="center">Total</th>
+      <th colspan="2" align="center">Trace-validated</th>
+    </tr>
+    <tr>
+      <th align="right">Line Cov</th>
+      <th align="right">Branch Cov</th>
+      <th align="right">Line Cov</th>
+      <th align="right">Branch Cov</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="left">consensus</td>
+      <td align="right">4</td>
+      <td align="right">293</td>
+      <td align="right">98.22%</td>
+      <td align="right">91.43%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left">consistency</td>
+      <td align="right">4</td>
+      <td align="right">1,560</td>
+      <td align="right">84.24%</td>
+      <td align="right">82.75%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left">disaster-recovery</td>
+      <td align="right">3</td>
+      <td align="right">300</td>
+      <td align="right">69.57%</td>
+      <td align="right">37.50%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left">kv</td>
+      <td align="right">9</td>
+      <td align="right">1,652</td>
+      <td align="right">94.56%</td>
+      <td align="right">90.27%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+    <tr>
+      <td align="left"><strong>Total</strong></td>
+      <td align="right">20</td>
+      <td align="right">3,805</td>
+      <td align="right">88.47%</td>
+      <td align="right">85.36%</td>
+      <td align="right">-</td>
+      <td align="right">-</td>
+    </tr>
+  </tbody>
+</table>
 
 Code LoC counts non-blank, non-comment C/C++ lines.
 Spec LoC counts non-blank, non-comment Lean lines in `Model` and `Properties`.
 Total Lean LoC includes `Proofs`, `TraceValidation`/`Replay`, and `Tests` (shared `lean/common` adds 1,328 LoC).
 Line-range masks applied: [`lean/consensus/coverage_mask.json`](consensus/coverage_mask.json), [`lean/consistency/coverage_mask.json`](consistency/coverage_mask.json), [`lean/disaster-recovery/coverage_mask.json`](disaster-recovery/coverage_mask.json), and [`lean/kv/coverage_mask.json`](kv/coverage_mask.json).
+Trace-validated columns measure only the subset of CI tests whose execution traces are checked against each specification's Lean model (via artifact `coverage-trace-validated-json` or `--trace-validated-dir`); they show `-` until a Coverage run uploads `coverage-trace-validated-json`.
 Removed-region line coverage is higher than kept-region coverage for `consensus` (98.22% vs 97.33%), and lower for `kv` (94.56% vs 98.85%), `consistency` (84.24% vs 97.72%), and `disaster-recovery` (69.57% vs 98.40%, where the excluded regions include `RDP_TRACE` helpers and `start_failover_timers`), reflecting the targeted coverage additions merged in `#8869`, `#8870`, `#8871`, and `#8872`.
 Mapped files with 0 instrumented lines in `llvm-cov` (still counted in Code LoC): `src/node/recovery_decision_protocol.h`, `include/ccf/kv/untyped_map_handle.h`, `src/kv/tx_pimpl.h`, `include/ccf/kv/version.h` (plus `src/consensus/aft/cft_types.h` once its unmodeled `aft::Store`/`Adaptor` bridge and `std::formatter` are masked out).
 
