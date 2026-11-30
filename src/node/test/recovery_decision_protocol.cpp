@@ -471,8 +471,9 @@ namespace
     const ccf::crypto::Pem& caller_cert,
     llhttp_method method = HTTP_PUT)
   {
+    const auto dumped_body = body.is_null() ? std::string() : body.dump();
     ::http::Request req(path, method);
-    req.set_body(body.is_null() ? std::string() : body.dump());
+    req.set_body(dumped_body);
     auto serialised = req.build_request();
 
     auto caller_der = ccf::crypto::cert_pem_to_der(caller_cert);
