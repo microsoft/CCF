@@ -67,9 +67,11 @@ jobs:
 
       - name: "Check C++ case scopes"
         shell: bash
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || (github.base_ref && format('origin/{0}', github.base_ref)) || '' }}
         run: |
           set -ex
-          ./scripts/clang-tidier.py -p build -j auto
+          ./scripts/clang-tidier.py -p build -j auto --base "$BASE"
 
       - name: "Run tests for Python package"
         run: |

@@ -31,6 +31,7 @@ HEADER_EXTENSIONS = {
     ".tpp",
     ".def",
 }
+DEPS_HEADER_RE = re.compile(r"^(.+): #deps \d+, deps mtime -?\d+ \(VALID\)$")
 
 
 class CheckError(RuntimeError):
@@ -51,7 +52,9 @@ def find_clang_query(executable: str | None = None) -> str:
     )
 
 
-def compilation_sources(build_dir: Path, root: Path) -> list[Path]:
+def compilation_sources(
+    build_dir: Path, root: Path
+) -> tuple[list[Path], dict[Path, Path] | None]:
     database = build_dir / "compile_commands.json"
     try:
         entries = json.loads(database.read_text(encoding="utf-8"))
@@ -60,7 +63,8 @@ def compilation_sources(build_dir: Path, root: Path) -> list[Path]:
     if not isinstance(entries, list):
         raise CheckError(f"Expected a list of compile commands in {database}")
 
-    sources = set()
+    counts: dict[Path, int] = {}
+    outputs: dict[Path, Path] | None = {}
     for index, entry in enumerate(entries):
         if not isinstance(entry, dict) or any(
             not isinstance(entry.get(key), str) or not entry[key]
@@ -78,17 +82,74 @@ def compilation_sources(build_dir: Path, root: Path) -> list[Path]:
             continue
         if not source.is_file():
             raise CheckError(f"Compilation database source is missing: {source}")
-        sources.add(source)
+        counts[source] = counts.get(source, 0) + 1
+        if outputs is not None:
+            output = entry.get("output")
+            output_path = (
+                (directory / output).resolve()
+                if isinstance(output, str) and output
+                else None
+            )
+            if output_path is None or outputs.get(output_path, source) != source:
+                outputs = None
+            else:
+                outputs[output_path] = source
 
-    if not sources:
+    if not counts:
         raise CheckError(f"No first-party C++ translation units found in {database}")
-    # clang-query visits every compile command for a file, including variants.
-    return sorted(sources)
+    # clang-query visits every compile command for a file; run multi-variant TUs first.
+    return sorted(counts, key=lambda source: (-counts[source], source)), outputs
 
 
-def modified_sources(root: Path, sources: list[Path]) -> list[Path]:
+def ninja_dependents(
+    build_dir: Path, outputs: dict[Path, Path] | None
+) -> dict[Path, set[Path]] | None:
+    ninja = shutil.which("ninja")
+    if not outputs or ninja is None or not (build_dir / ".ninja_deps").is_file():
+        return None
+    result = subprocess.run(
+        [ninja, "-C", str(build_dir), "-t", "deps"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="surrogateescape",
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+
+    dependents: dict[Path, set[Path]] = {}
+    resolved: dict[str, Path] = {}
+    seen: set[Path] = set()
+    current: Path | None = None
+    for line in result.stdout.splitlines():
+        if line.startswith("    "):
+            if current is not None:
+                dep = resolved.get(line) or resolved.setdefault(
+                    line, (build_dir / line[4:]).resolve()
+                )
+                dependents.setdefault(dep, set()).add(current)
+        elif match := DEPS_HEADER_RE.match(line):
+            output = (build_dir / match.group(1)).resolve()
+            current = outputs.get(output)
+            if current is not None:
+                seen.add(output)
+        else:
+            current = None
+    return dependents if len(seen) == len(outputs) else None
+
+
+def modified_sources(
+    root: Path,
+    build_dir: Path,
+    sources: list[Path],
+    outputs: dict[Path, Path] | None,
+    base: str | None = None,
+) -> list[Path]:
     executable = shutil.which("git")
     if executable is None or not (root / ".git").exists():
+        if base is not None:
+            raise CheckError("Cannot use --base without a Git worktree.")
         print("Git worktree unavailable; checking all first-party C++ sources.")
         return sources
 
@@ -103,13 +164,18 @@ def modified_sources(root: Path, sources: list[Path]) -> list[Path]:
         ],
         ["diff", "--cached", "--name-only", "--no-renames", "-z"],
     ]
-    if os.environ.get("GITHUB_ACTIONS") == "true":
+    if base is None and os.environ.get("GITHUB_ACTIONS") == "true":
         base_ref = os.environ.get("GITHUB_BASE_REF")
         if not base_ref:
-            print("Non-PR GitHub Actions run; checking all first-party C++ sources.")
+            print(
+                "No base ref for GitHub Actions run; "
+                "checking all first-party C++ sources."
+            )
             return sources
-        comparison = f"origin/{base_ref}...HEAD"
-        print(f"Selecting pull request changes against {comparison}.")
+        base = f"origin/{base_ref}"
+    if base is not None:
+        comparison = f"{base}...HEAD"
+        print(f"Selecting changes against {comparison}.")
         commands = [["diff", "--name-only", "--no-renames", "-z", comparison, "--"]]
 
     changed = set()
@@ -129,9 +195,8 @@ def modified_sources(root: Path, sources: list[Path]) -> list[Path]:
             root / os.fsdecode(path) for path in result.stdout.split(b"\0") if path
         )
 
-    source_set = set(sources)
     if any(
-        path.suffix in HEADER_EXTENSIONS | {".c", ".cmake", ".in"}
+        path.suffix in {".c", ".cmake", ".in"}
         or "3rdparty" in path.relative_to(root).parts
         or path.name
         in {
@@ -141,13 +206,38 @@ def modified_sources(root: Path, sources: list[Path]) -> list[Path]:
             Path(__file__).name,
             QUERY_FILE.name,
         }
-        # Some .cpp files are included as headers rather than compiled separately.
-        or (path.suffix in CPP_EXTENSIONS and path.resolve() not in source_set)
+        # Schema JSON files are embedded into generated C++ headers by CMake.
+        or path.relative_to(root) == Path("doc/host_config_schema/host_config.json")
+        or path.relative_to(root).match("doc/schemas/gov/*/gov.json")
         for path in changed
     ):
         print("Shared C++ inputs or check configuration changed; checking all sources.")
         return sources
-    return [source for source in sources if source in changed]
+
+    source_set = set(sources)
+    selected = {path.resolve() for path in changed if path.resolve() in source_set}
+    # Some .cpp files are included as headers rather than compiled separately.
+    headers = {
+        path.resolve()
+        for path in changed
+        if path.resolve() not in source_set
+        and path.suffix in HEADER_EXTENSIONS | CPP_EXTENSIONS
+    }
+    if headers:
+        dependents = ninja_dependents(build_dir, outputs)
+        if dependents is None or any(header not in dependents for header in headers):
+            print(
+                "Header changes could not be scoped via Ninja deps; "
+                "checking all sources."
+            )
+            return sources
+        for header in headers:
+            selected.update(dependents[header])
+        print(
+            f"Scoped {len(headers)} header change(s) to "
+            f"{len(selected)} translation unit(s) via Ninja dependencies."
+        )
+    return [source for source in sources if source in selected]
 
 
 def check_source(
@@ -204,6 +294,10 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--base",
+        help="Git ref or commit to compare HEAD against instead of local changes",
+    )
+    parser.add_argument(
         "--all",
         action="store_true",
         help="check all first-party C++ sources instead of Git-selected changes",
@@ -219,10 +313,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--jobs must be positive")
     if args.all and args.sources:
         parser.error("--all cannot be combined with explicit sources")
+    if args.base and (args.all or args.sources):
+        parser.error("--base cannot be combined with --all or explicit sources")
 
     try:
         build_dir = args.build_dir.resolve()
-        sources = compilation_sources(build_dir, ROOT_DIR)
+        sources, outputs = compilation_sources(build_dir, ROOT_DIR)
         if args.sources:
             requested = {source.resolve() for source in args.sources}
             unknown = requested.difference(sources)
@@ -231,9 +327,11 @@ def main(argv: list[str] | None = None) -> int:
                     "Not first-party C++ compilation database sources: "
                     + ", ".join(str(source) for source in sorted(unknown))
                 )
-            sources = sorted(requested)
+            sources = [source for source in sources if source in requested]
         elif not args.all:
-            sources = modified_sources(ROOT_DIR, sources)
+            sources = modified_sources(
+                ROOT_DIR, build_dir, sources, outputs, base=args.base or None
+            )
             if not sources:
                 print(
                     "No modified first-party C++ sources to check. "
