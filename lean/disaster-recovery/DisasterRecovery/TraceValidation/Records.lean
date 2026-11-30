@@ -1,7 +1,9 @@
 module
 
 public import DisasterRecovery.TraceValidation
-public import Lean.Data.Json
+public import Lean.Data.Json.Basic
+public import Lean.Data.Json.Parser
+public import Lean.Data.Json.Printer
 
 public section
 
