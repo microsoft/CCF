@@ -4847,6 +4847,9 @@ def run_snp_tests(args):
     run_recovery_local_unsealing(args, recovery_f=1, suffix="_unsealing_with_f_equal_1")
     run_recovery_unsealing_validate_audit(args)
     run_error_message_on_failure_to_read_aci_sec_context(args)
+
+
+def run_snp_recovery_decision_protocol_tests(args):
     run_recovery_decision_protocol(args)
     run_recovery_decision_protocol_timeout_path(args)
     run_recovery_decision_protocol_multiple_timeout(args)

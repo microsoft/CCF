@@ -453,7 +453,6 @@ jobs:
         shell: bash
         env:
           CCF_TEST_SYNC_AFTER_SETUP: 1
-          CCF_RECOVERY_TRACE: 1
           ELECTION_TIMEOUT_MS: 10000
 
       - name: "Merge coverage data"
@@ -462,34 +461,20 @@ jobs:
           cd build
           ../scripts/coverage.sh --merge-only -o coverage_snp_genoa.profdata
 
-          # Also merge only the SNP recovery-decision-protocol scenarios whose
-          # RDP_TRACE logs are validated by lean/disaster-recovery in CI.
+          # Also merge only the SNP recovery-decision-protocol test target
+          # validated by lean/disaster-recovery in CI.
           dr_profraw_dir=$(mktemp -d "${PWD}/.dr-trace-profraw.XXXXXX")
           trap 'rm -rf "${dr_profraw_dir}"' EXIT
           shopt -s nullglob
-          matched=0
-          for out_log in workspace/*/out; do
-            if grep -a -q 'RDP_TRACE ' "${out_log}"; then
-              node_dir=$(dirname "${out_log}")
-              if [[ ! -f "${node_dir}/node.pid" ]]; then
-                echo "::error::Missing node.pid alongside RDP_TRACE log ${out_log}"
-                exit 1
-              fi
-              pid=$(tr -d '[:space:]' < "${node_dir}/node.pid")
-              profraw="snp_platform_tests-${pid}.profraw"
-              if [[ ! -f "${profraw}" ]]; then
-                echo "::error::Missing profile ${profraw} for RDP_TRACE node ${node_dir}"
-                exit 1
-              fi
-              ln -f "${profraw}" "${dr_profraw_dir}/${profraw}"
-              matched=$((matched + 1))
-            fi
-          done
-          if [[ "${matched}" -eq 0 ]]; then
-            echo "::error::No SNP recovery-decision-protocol RDP_TRACE profiles found"
+          dr_profraws=(snp_recovery_decision_protocol_tests-*.profraw)
+          if [[ ${#dr_profraws[@]} -eq 0 ]]; then
+            echo "::error::No snp_recovery_decision_protocol_tests-*.profraw files found"
             exit 1
           fi
-          echo "Collected ${matched} SNP recovery-decision-protocol .profraw file(s)"
+          for profraw in "${dr_profraws[@]}"; do
+            ln "${profraw}" "${dr_profraw_dir}/${profraw}"
+          done
+          echo "Collected ${#dr_profraws[@]} SNP recovery-decision-protocol .profraw file(s)"
           ../scripts/coverage.sh --merge-only \
             --profraw-dir "${dr_profraw_dir}" \
             -o coverage_snp_genoa_dr_trace.profdata

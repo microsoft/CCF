@@ -1830,6 +1830,16 @@ if(BUILD_TESTS)
     LABEL snp
     BUILD_DEPENDS logging
     CONFIGURATIONS snp
+    ADDITIONAL_ARGS --regex ^platform$
+  )
+
+  add_e2e_test(
+    NAME snp_recovery_decision_protocol_tests
+    PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/amd_snp.py
+    LABEL snp
+    BUILD_DEPENDS logging
+    CONFIGURATIONS snp
+    ADDITIONAL_ARGS --regex ^recovery_decision_protocol$
   )
 
   list(APPEND LTS_TEST_ARGS --ccf-version ${CCF_VERSION})
