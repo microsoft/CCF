@@ -5,7 +5,7 @@ module
 
 public import Consensus.Replay.Interpreter
 public import CCF.Execution
-public import MidTrace.Properties.InitInvariant
+public import MidTrace.Model.InitInvariant
 
 @[expose] public section
 

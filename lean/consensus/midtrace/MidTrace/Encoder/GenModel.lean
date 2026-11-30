@@ -4,7 +4,7 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import Consensus.Model
-public import MidTrace.GenLib
+public import MidTrace.Encoder.GenLib
 
 @[expose] public section
 

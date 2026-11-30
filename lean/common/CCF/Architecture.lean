@@ -20,6 +20,7 @@ def allowedCommonImport (owner dependency : Name) : Bool :=
 /-- Check an import against the standard layers of the specification rooted at `root`. -/
 def allowedImport (root owner dependency : Name) : Bool :=
   let model := root ++ `Model
+  let encoder := root ++ `Encoder
   let properties := root ++ `Properties
   let proofs := root ++ `Proofs
   if (`CCF).isPrefixOf owner then
@@ -30,8 +31,11 @@ def allowedImport (root owner dependency : Name) : Bool :=
       && ((`CCF.Proofs).isPrefixOf dependency || dependency == `CCF))
   else if model.isPrefixOf owner then
     model.isPrefixOf dependency && (owner == model || dependency != model)
+  else if encoder.isPrefixOf owner then
+    model.isPrefixOf dependency || encoder.isPrefixOf dependency
   else if owner == properties then
     model.isPrefixOf dependency
+    || encoder.isPrefixOf dependency
     || properties.isPrefixOf dependency
     || proofs.isPrefixOf dependency
   else if properties.isPrefixOf owner then
@@ -39,6 +43,7 @@ def allowedImport (root owner dependency : Name) : Bool :=
     || (dependency != properties && properties.isPrefixOf dependency)
   else if proofs.isPrefixOf owner then
     model.isPrefixOf dependency
+    || encoder.isPrefixOf dependency
     || proofs.isPrefixOf dependency
     || (dependency != properties && properties.isPrefixOf dependency)
   else

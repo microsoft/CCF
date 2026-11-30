@@ -3,12 +3,13 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
-public import MidTrace.Properties.Stretch
+public import MidTrace.Encoder.Stretch
+public import MidTrace.Properties.Certificate
 
 import all MidTrace.Proofs.Certificate
 import all Init.Control.State
 import all Consensus.Replay.Interpreter
-import all MidTrace.Properties.InitInvariant
+import all MidTrace.Model.InitInvariant
 
 namespace Consensus.MidTrace.Proofs.Stretch
 
@@ -19,69 +20,6 @@ open Replay
   Envelope Group Header Instruction NativeSend Origin Packet ReplayState StateSnapshot
     Step
   )
-
-private theorem eq_of_zip_all {α : Type} {test : α -> α -> Bool}
-    (sound : forall a b, test a b = true -> a = b)
-    {a b : List α} (size : a.length = b.length)
-    (same : (a.zip b).all (fun (x, y) => test x y) = true)
-    : a = b := by
-  induction a generalizing b with
-  | nil => simpa using size.symm
-  | cons x xs ih =>
-      cases b with
-      | nil => simp at size
-      | cons y ys =>
-          simp only [List.length_cons, Nat.add_right_cancel_iff] at size
-          simp only [List.zip_cons_cons, List.all_cons, Bool.and_eq_true] at same
-          rw [sound x y same.1, ih size same.2]
-
-private theorem sameOrigin_eq {a b : Origin} (same : sameOrigin a b = true) : a = b := by
-  cases a
-  cases b
-  simp_all [sameOrigin]
-
-private theorem sameSnapshot_eq {a b : StateSnapshot} (same : sameSnapshot a b = true)
-    : a = b := by
-  cases a
-  cases b
-  simp_all [sameSnapshot]
-
-private theorem sameNativeSend_eq {a b : NativeSend} (same : sameNativeSend a b = true)
-    : a = b := by
-  cases a
-  cases b
-  simp_all [sameNativeSend]
-  exact sameOrigin_eq same.2
-
-private theorem sameStep_eq {a b : Step} (same : sameStep a b = true) : a = b := by
-  cases a <;> cases b <;> simp_all [sameStep]
-
-private theorem sameInstruction_eq {a b : Instruction} (same : sameInstruction a b = true)
-    : a = b := by
-  cases a <;> cases b <;>
-    simp only [sameInstruction, Bool.and_eq_true, beq_iff_eq,
-      Instruction.action.injEq, Instruction.observeNodeState.injEq,
-      Instruction.observeSends.injEq] at same ⊢
-  all_goals try contradiction
-  · exact ⟨sameStep_eq same.1, sameOrigin_eq same.2⟩
-  · exact ⟨same.1.1, sameSnapshot_eq same.1.2, sameOrigin_eq same.2⟩
-  · exact ⟨eq_of_zip_all (fun _ _ => sameNativeSend_eq) same.1.1 same.1.2,
-      sameOrigin_eq same.2⟩
-
-private theorem sameGroup_eq {a b : Group} (same : sameGroup a b = true) : a = b := by
-  cases a
-  cases b
-  simp only [sameGroup, Bool.and_eq_true, beq_iff_eq, Group.mk.injEq] at same ⊢
-  obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, size⟩, same⟩ := same
-  simp only [true_and]
-  apply Array.toList_inj.mp
-  exact eq_of_zip_all (fun _ _ => sameInstruction_eq) (by simpa using size) same
-
-public theorem sameGroups_eq {a b : Array Group} (same : sameGroups a b = true)
-    : a = b := by
-  simp only [sameGroups, Bool.and_eq_true, beq_iff_eq] at same
-  apply Array.toList_inj.mp
-  exact eq_of_zip_all (fun _ _ => sameGroup_eq) (by simpa using same.1) same.2
 
 section Log
 
@@ -3670,8 +3608,47 @@ public theorem certifyStretched_sound (header : Header) (checkInvariant : Bool)
             exact ⟨fun _ => inv, ran⟩
       refine ⟨fun enabled => check_stretchSeams positive (invariant enabled), ?_⟩
       have replayed := replayFrom_stretch positive ordered checked
-      rw [stretch_start, sameGroups_eq same] at replayed
+      rw [stretch_start, beq_iff_eq.mp same] at replayed
       exact Certificate.replayFrom_sound header _ original _ replayed
+    · cases success
+  · cases success
+
+/-- Existential form of `certifyStretched_sound` exposing only `InitInvariant.check` and
+`Replay.replayFrom`. -/
+public theorem certifyStretched_exists (header : Header) (checkInvariant : Bool)
+    (s0 : Model.State) (compressed original : Array Group)
+    (seams : List (Nat × Nat)) (final : ReplayState)
+    (success
+      : certifyStretched header checkInvariant s0 compressed seams original = .ok final)
+    : exists s0',
+        (checkInvariant = true -> InitInvariant.check header.bootstrap s0' = .ok ())
+        /\ (Replay.replayFrom header { state := s0' } original).isOk := by
+  unfold certifyStretched at success
+  dsimp only at success
+  split at success
+  · rename_i valid
+    split at success
+    · rename_i same
+      obtain ⟨positive, ordered⟩ := seamsValid_spec valid
+      obtain ⟨invariant, checked⟩ :
+          (checkInvariant = true -> InitInvariant.check header.bootstrap s0 = .ok ())
+          /\ replayFromChecked header seams { state := s0 } compressed = .ok final := by
+        cases checkInvariant with
+        | false =>
+            refine ⟨?_, success⟩
+            intro impossible
+            cases impossible
+        | true =>
+            obtain ⟨⟨⟩, inv, ran⟩ := bind_eq_ok success
+            exact ⟨fun _ => inv, ran⟩
+      have replayed := replayFrom_stretch positive ordered checked
+      rw [stretch_start, beq_iff_eq.mp same] at replayed
+      refine ⟨
+        stretchStateSeams seams s0,
+        fun enabled => check_stretchSeams positive (invariant enabled),
+        ?_
+      ⟩
+      simp [replayed, Except.isOk, Except.toBool]
     · cases success
   · cases success
 

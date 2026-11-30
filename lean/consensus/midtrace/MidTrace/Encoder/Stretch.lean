@@ -3,7 +3,8 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
-public import MidTrace.Properties.Certificate
+public import Consensus.Replay.Interpreter
+public import MidTrace.Model.InitInvariant
 
 @[expose] public section
 
@@ -224,62 +225,8 @@ def replayFromChecked (header : Header) (seams : List (Nat × Nat)) (start : Rep
         replay)
     start
 
-/-- Structural equality on `Origin`. -/
-def sameOrigin (a b : Origin) : Bool :=
-  a.file == b.file && a.line == b.line && a.rule == b.rule
-
-/-- Structural equality on `StateSnapshot`. -/
-def sameSnapshot (a b : StateSnapshot) : Bool :=
-  a.node_id == b.node_id
-  && a.current_view == b.current_view
-  && a.last_idx == b.last_idx
-  && a.commit_idx == b.commit_idx
-  && a.leadership_state == b.leadership_state
-  && a.membership_state == b.membership_state
-  && a.committable_indices == b.committable_indices
-  && a.retirement_phase == b.retirement_phase
-  && a.retirement_idx == b.retirement_idx
-  && a.retirement_committable_idx == b.retirement_committable_idx
-  && a.retired_committed_idx == b.retired_committed_idx
-
-/-- Structural equality on `NativeSend`. -/
-def sameNativeSend (a b : NativeSend) : Bool :=
-  a.target == b.target && a.packet == b.packet && sameOrigin a.origin b.origin
-
-/-- Structural equality on `Step`. -/
-def sameStep : Step -> Step -> Bool
-  | .local n1 i1, .local n2 i2 => n1 == n2 && i1 == i2
-  | .receive s1 d1 p1, .receive s2 d2 p2 => s1 == s2 && d1 == d2 && p1 == p2
-  | .initAsBackup n1 i1 v1, .initAsBackup n2 i2 v2 => n1 == n2 && i1 == i2 && v1 == v2
-  | _, _ => false
-
-/-- Structural equality on `Instruction`. -/
-def sameInstruction : Instruction -> Instruction -> Bool
-  | .action s1 o1, .action s2 o2 => sameStep s1 s2 && sameOrigin o1 o2
-  | .observeNodeState n1 e1 o1, .observeNodeState n2 e2 o2 =>
-      n1 == n2 && sameSnapshot e1 e2 && sameOrigin o1 o2
-  | .observeSends s1 o1, .observeSends s2 o2 =>
-      s1.length == s2.length
-      && (s1.zip s2).all (fun (x, y) => sameNativeSend x y)
-      && sameOrigin o1 o2
-  | _, _ => false
-
-/-- Structural equality on `Group`. -/
-def sameGroup (a b : Group) : Bool :=
-  a.node == b.node
-  && a.start == b.start
-  && a.m_ts == b.m_ts
-  && a.ts == b.ts
-  && a.instructions.size == b.instructions.size
-  && (a.instructions.toList.zip b.instructions.toList).all
-      fun (x, y) => sameInstruction x y
-
-/-- Structural equality on arrays of groups. -/
-def sameGroups (a b : Array Group) : Bool :=
-  a.size == b.size && (a.toList.zip b.toList).all fun (x, y) => sameGroup x y
-
 /--
-Single trusted certification gate for compressed mid-trace witnesses.
+Single certification gate for compressed mid-trace witnesses.
 Checks seam ordering, verifies that stretching `compressed` reproduces `original`,
 checks `InitInvariant` when enabled, and replays `compressed` ensuring no append crosses
 any seam.
@@ -289,7 +236,7 @@ def certifyStretched (header : Header) (checkInvariant : Bool) (s0 : Model.State
     : Except String ReplayState := do
   unless seamsValid seams do
     throw "invalid stretch seams"
-  unless sameGroups (stretchGroupsSeams seams compressed) original do
+  unless stretchGroupsSeams seams compressed == original do
     throw "stretched groups do not match original trace"
   if checkInvariant then
     InitInvariant.check header.bootstrap s0

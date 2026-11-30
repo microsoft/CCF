@@ -4,12 +4,12 @@ module
 -- Licensed under the Apache 2.0 License.
 
 meta import Consensus.Replay.Interpreter
-meta import MidTrace.GenLower
-meta import MidTrace.InitInvariant
+meta import MidTrace.Encoder.GenLower
+meta import MidTrace.Encoder.InitInvariant
 
 public import Consensus.Replay.Interpreter
-public import MidTrace.GenLower
-public import MidTrace.InitInvariant
+public import MidTrace.Encoder.GenLower
+public import MidTrace.Encoder.InitInvariant
 
 @[expose] public section
 

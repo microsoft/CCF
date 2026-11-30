@@ -3,9 +3,9 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
-meta import MidTrace.GenLower
+meta import MidTrace.Encoder.GenLower
 
-public import MidTrace.GenLower
+public import MidTrace.Encoder.GenLower
 
 @[expose] public section
 

@@ -4,7 +4,7 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import MidTrace.Properties
-public import MidTrace.Compress
+public import MidTrace.Encoder.Compress
 public import MidTrace.GenDriver
 public import MidTrace.Cut
 public import MidTrace.StateJson

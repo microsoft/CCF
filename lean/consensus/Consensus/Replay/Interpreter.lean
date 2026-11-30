@@ -21,7 +21,7 @@ structure Origin where
   file : String
   line : Nat
   rule : String
-deriving Inhabited
+deriving Inhabited, DecidableEq
 
 def Origin.label (origin : Origin) : String :=
   s!"{origin.file}:{origin.line} [{origin.rule}]"
@@ -49,6 +49,7 @@ inductive Step where
   | receive (source destination : String) (packet : Packet)
   /-- Initialize from a node's committed prefix ending at `index` in term `view`. -/
   | initAsBackup (node : String) (index view : Nat)
+deriving DecidableEq
 
 def Step.name : Step → String
   | .local _ (.append _) => "append"
@@ -68,6 +69,7 @@ structure NativeSend where
   target : String
   packet : Packet
   origin : Origin
+deriving DecidableEq
 
 /-- Direct model actions and boundary snapshots; there is no replay wire schema. -/
 inductive Instruction where
@@ -75,6 +77,7 @@ inductive Instruction where
   | observeNodeState (node : String) (expected : StateSnapshot) (origin : Origin)
   /-- The envelopes queued since the last send observation must equal `sends`, as a multiset. -/
   | observeSends (sends : List NativeSend) (origin : Origin)
+deriving DecidableEq
 
 def Instruction.origin : Instruction → Origin
   | .action _ origin
@@ -96,6 +99,7 @@ structure Group where
   ts : Option Nat
   /-- What the group's rule emitted, run with no other group's actions in between. -/
   instructions : Array Instruction
+deriving DecidableEq
 
 /-- Where the group starts, with its rule. -/
 def Group.label (group : Group) : String :=

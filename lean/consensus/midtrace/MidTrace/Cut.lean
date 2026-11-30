@@ -4,16 +4,11 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import Consensus.Replay.Groups
-public import Std.Data.HashMap
+public import MidTrace.Encoder.OrderGroups
 
 @[expose] public section
 
 namespace Consensus.MidTrace
-
-deriving instance
-  Hashable
-for
-  Replay.Packet.AppendEntries, Replay.Packet.AppendEntriesResponse, Replay.Packet.RequestVote, Replay.Packet.RequestVoteResponse, Replay.Packet.ProposeRequestVote, Replay.Packet
 
 /-- The groups of a successful strict schedule, in the order it ran them. -/
 def scheduleGroups (header : Replay.Header) (queues : Array (Array Replay.Group))
@@ -29,66 +24,5 @@ def cutGroups (header : Replay.Header) (queues : Array (Array Replay.Group)) (cu
   let before := groups.extract 0 cut
   let atCut ← Replay.replayFrom header { state := header.initial } before
   return (atCut.state, before, groups.extract cut groups.size)
-
-/-- A packet on a channel: source, destination and packet. -/
-private abbrev Wire := String × String × Replay.Packet
-
-/-- The receive a group starts with, which decides whether it waits. -/
-private def firstReceive (g : Replay.Group) : Option Wire :=
-  match g.instructions.find? (· matches .action ..) with
-  | some (.action (.receive src dst pkt) _) => some (src, dst, pkt)
-  | _ => none
-
-/-- The packets a group natively sends. -/
-private def sends (g : Replay.Group) : Array Wire :=
-  g.instructions.flatMap
-    fun
-    | .observeSends sends _ => sends.toArray.map fun s => (g.node, s.target, s.packet)
-    | _ => #[]
-
-private def bump (counts : Std.HashMap Wire Nat) (w : Wire) (delta : Int)
-    : Std.HashMap Wire Nat :=
-  counts.insert w (counts.getD w 0 + delta).toNat
-
-/--
-Merge queue heads without replay or bootstrap. A backwards clock cannot reorder a queue.
-Clocks of different processes may disagree, so a receive waits while no scheduled group
-has sent its packet and its sender still sends it later; the packet may otherwise come
-from the network at the cut. The earliest ready head runs, then by queue; if every head
-waits, as in a cycle, the earliest head runs anyway.
--/
-@[no_expose]
-def orderGroups (queues : Array (Array Replay.Group)) : Array Replay.Group :=
-  Id.run do
-    -- Sends of unscheduled groups, and sends of scheduled groups not yet received.
-    let mut pending : Std.HashMap Wire Nat := {}
-    for q in queues do
-      for g in q do
-        for w in sends g do
-          pending := bump pending w 1
-    let mut sent : Std.HashMap Wire Nat := {}
-    let mut next := Array.replicate queues.size 0
-    let mut ordered := #[]
-    for _ in [:queues.foldl (· + ·.size) 0] do
-      let mut ready : Option (Nat × Nat × Replay.Group) := none
-      let mut any : Option (Nat × Nat × Replay.Group) := none
-      for h : i in [:queues.size] do
-        if let some g := queues[i][next[i]!]? then
-          let time := g.ts.getD g.m_ts
-          if any.all (time < ·.1) then any := some (time, i, g)
-          let waits :=
-            match firstReceive g with
-            | some w => sent.getD w 0 == 0 && pending.getD w 0 > 0
-            | none => false
-          if !waits && ready.all (time < ·.1) then ready := some (time, i, g)
-      if let some (_, i, g) := ready.orElse fun _ => any then
-        if let some w := firstReceive g then
-          if sent.getD w 0 > 0 then sent := bump sent w (-1)
-        for w in sends g do
-          sent := bump sent w 1
-          pending := bump pending w (-1)
-        ordered := ordered.push g
-        next := next.modify i (· + 1)
-    return ordered
 
 end Consensus.MidTrace

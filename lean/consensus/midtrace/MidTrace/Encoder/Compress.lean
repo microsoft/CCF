@@ -3,7 +3,7 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
-public import MidTrace.Properties.Stretch
+public import MidTrace.Encoder.Stretch
 
 @[expose] public section
 
@@ -21,9 +21,9 @@ namespace Consensus.MidTrace
 
 open Model.Node
 open Replay (Group Instruction Packet StateSnapshot Step)
-open Consensus.MidTrace.Properties (stretchGroupsSeams sameGroups seamsValid)
+open Consensus.MidTrace.Properties (stretchGroupsSeams seamsValid)
 
-/-- Collect every log index mentioned in `groups`. -/
+/-- Collect every log index mentioned in `groups`, including post-append endpoints `last_idx + es.length`. -/
 private def mentionedIndices (groups : Array Group) : Array Nat :=
   Id.run do
     let mut out : Array Nat := #[0, 1]
@@ -37,9 +37,11 @@ private def mentionedIndices (groups : Array Group) : Array Nat :=
       | .requestVote p | .requestPreVote p => xs.push p.last_committable_idx
       | _ => xs
     for g in groups do
+      let mut prevObs : Option (String × Nat) := none
       for inst in g.instructions do
         match inst with
-        | .observeNodeState _ s _ =>
+        | .observeNodeState node s _ =>
+            prevObs := s.last_idx.map (node, ·)
             out := pushOpt out s.last_idx
             out := pushOpt out s.commit_idx
             if let some cis := s.committable_indices then
@@ -49,19 +51,60 @@ private def mentionedIndices (groups : Array Group) : Array Nat :=
             out := pushOpt out s.retirement_committable_idx
             out := pushOpt out s.retired_committed_idx
         | .observeSends sends _ =>
+            prevObs := none
             for s in sends do
               out := pushPkt out s.packet
         | .action step _ =>
             match step with
             | .local _ (.sendEntries _ endIdx) => out := out.push endIdx
-            | .local _ (.append entries) =>
+            | .local node (.append entries) =>
+                if let some (obsNode, len) := prevObs then
+                  if obsNode == node then
+                    out := out.push (len + entries.length)
                 for e in entries do
                   for (_, idx) in e.flushes do
                     out := out.push idx
             | .receive _ _ pkt => out := pushPkt out pkt
             | .initAsBackup _ idx _ => out := out.push idx
             | _ => pure ()
+            prevObs := none
     return out
+
+/-- Check that every local `.append` immediately follows an `observeNodeState` on the same
+node with `last_idx = some len` outside every original gap `(lo, hi]`, and no `sendEntries`
+or flush end index lands on `hi + 1`. -/
+private def gapsAdmissible (groups : Array Group) (origGaps : Array (Nat × Nat)) : Bool :=
+  groups.all
+    fun g =>
+      Id.run do
+        let mut prevObs : Option (String × Nat) := none
+        for inst in g.instructions do
+          match inst with
+          | .observeNodeState node s _ =>
+              prevObs := s.last_idx.map (node, ·)
+          | .observeSends .. =>
+              prevObs := none
+          | .action step _ =>
+              match step with
+              | .local node (.append entries) =>
+                  match prevObs with
+                  | some (obsNode, len) =>
+                      if obsNode != node then return false
+                      for (lo, hi) in origGaps do
+                        unless len + entries.length <= lo || hi < len do
+                          return false
+                  | none => return false
+                  for e in entries do
+                    for (_, idx) in e.flushes do
+                      for (_, hi) in origGaps do
+                        if idx == hi + 1 then return false
+              | .local _ (.sendEntries _ endIdx) =>
+                  for (_, hi) in origGaps do
+                    if endIdx == hi + 1 then return false
+              | .local _ (.initAsBackup _) => return false
+              | _ => pure ()
+              prevObs := none
+        return true
 
 /-- Map an original index down to compressed coordinates given ascending original cuts `(origLo, shift)`. -/
 private def compressIdx (cuts : Array (Nat × Nat)) (i : Nat) : Nat :=
@@ -143,23 +186,15 @@ def compressGroups (groups : Array Group) (margin : Nat := 4)
             | .action (.local _ (.initAsBackup _)) _ => true
             | _ => false
     if hasLiteralInit then return (groups, [])
-    let mut appendsByNode : Std.HashMap String Nat := {}
-    for g in groups do
-      let mut added := 0
-      for inst in g.instructions do
-        if let .action (.local _ (.append entries)) _ := inst then
-          added := added + entries.length
-      if added > 0 then
-        appendsByNode := appendsByNode.insert g.node (appendsByNode.getD g.node 0 + added)
-    let maxNodeAppends := appendsByNode.fold (fun m _ v => max m v) 0
-    let k := max margin 3 + maxNodeAppends
+    let k := max margin 3
     let raw := (mentionedIndices groups).qsort (· < ·)
     let mut pts : Array Nat := #[]
     for x in raw do
       if pts.back? != some x then
         pts := pts.push x
-    -- Build ascending `(origThreshold, D)` cuts and ascending `(compressedP, D)` seams.
+    -- Build ascending `(origThreshold, D)` cuts, original gaps `(lo, hi]`, and `(compressedP, D)` seams.
     let mut cuts : Array (Nat × Nat) := #[]
+    let mut origGaps : Array (Nat × Nat) := #[]
     let mut ascSeams : Array (Nat × Nat) := #[]
     let mut totalShift : Nat := 0
     for i in [0:pts.size - 1] do
@@ -171,13 +206,16 @@ def compressGroups (groups : Array Group) (margin : Nat := 4)
         let compP := origP - totalShift
         if compP >= 1 && d > 0 then
           cuts := cuts.push (origP, d)
+          origGaps := origGaps.push (origP, origP + d)
           ascSeams := ascSeams.push (compP, d)
           totalShift := totalShift + d
     if ascSeams.isEmpty then return (groups, [])
+    unless gapsAdmissible groups origGaps do
+      return (groups, [])
     let seams := ascSeams.toList.reverse
     let f := compressIdx cuts
     let compressed := groups.map (compressGroup f)
-    if seamsValid seams && sameGroups (stretchGroupsSeams seams compressed) groups then
+    if seamsValid seams && stretchGroupsSeams seams compressed == groups then
       return (compressed, seams)
     else
       return (groups, [])

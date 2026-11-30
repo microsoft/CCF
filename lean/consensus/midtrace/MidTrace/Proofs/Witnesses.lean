@@ -4,13 +4,15 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import Consensus.Replay.Interpreter
+public import MidTrace.Encoder.OrderGroups
+public import MidTrace.Encoder.Stretch
 public import MidTrace.Properties.Certificate
-public import MidTrace.Properties.Stretch
 
 import all Consensus.Replay.Interpreter
+import all MidTrace.Encoder.OrderGroups
+import all MidTrace.Encoder.Stretch
+import all MidTrace.Model.InitInvariant
 import all MidTrace.Properties.Certificate
-import all MidTrace.Properties.InitInvariant
-import all MidTrace.Properties.Stretch
 
 namespace Consensus.MidTrace.Proofs.Witnesses
 
@@ -111,5 +113,12 @@ public theorem reachable_implies_initInvariant_witness
   simp only [s0, List.mem_singleton] at member
   subst entry
   rfl
+
+public theorem orderGroups_perm_witness
+    : exists (queues : Array (Array Group)),
+        queues.size = 2 /\ (orderGroups queues).size = 2 := by
+  let g1 : Group := ⟨"A", 0, 1, none, #[]⟩
+  let g2 : Group := ⟨"B", 0, 2, none, #[]⟩
+  exact ⟨#[#[g1], #[g2]], rfl, rfl⟩
 
 end Consensus.MidTrace.Proofs.Witnesses

@@ -3,10 +3,10 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
-public import MidTrace.Properties.InitInvariant
+public import MidTrace.Model.InitInvariant
 public import MidTrace.Properties.Certificate
 
-import all MidTrace.Properties.InitInvariant
+import all MidTrace.Model.InitInvariant
 import all MidTrace.Properties.Certificate
 import all Consensus.Replay.Interpreter
 import all Consensus.Proofs.SafetyInvariant

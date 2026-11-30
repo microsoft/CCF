@@ -3,8 +3,8 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
-public import MidTrace.GenModel
-public import MidTrace.Properties.InitInvariant
+public import MidTrace.Encoder.GenModel
+public import MidTrace.Model.InitInvariant
 
 @[expose] public section
 

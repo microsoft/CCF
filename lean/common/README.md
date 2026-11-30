@@ -101,8 +101,9 @@ The same rules apply to every specification namespace, including multi-component
 - `Model` and its submodules cannot import `CCF.Proofs` or the `CCF` entrypoint that reexports it, so models depend only on shared definitions.
 - `Model` and its submodules can import only model modules within the specification.
   Model submodules cannot import the assembled `Model` entrypoint.
-- The `Properties` entrypoint can import model modules, property helpers, and proofs.
-- Property helpers can import model modules and other property helpers, but not proofs or the `Properties` entrypoint.
-- Proofs can import model modules, property helpers, and other proofs, but not the `Properties` entrypoint.
+- `Encoder` and its submodules can import model modules and other encoder modules within the specification, but not properties or proofs.
+- The `Properties` entrypoint can import model modules, encoder modules, property helpers, and proofs.
+- Property helpers can import model modules and other property helpers, but not encoder modules, proofs, or the `Properties` entrypoint.
+- Proofs can import model modules, encoder modules, property helpers, and other proofs, but not the `Properties` entrypoint.
 - Other modules, such as tests and trace validation, are unrestricted.
   Imports outside the specification namespace are unrestricted except for the `CCF` restrictions above.
