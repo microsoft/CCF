@@ -29,6 +29,10 @@ bucket_c:
   e2e_redirects
   tls_stress_test
 
+trace_replay:
+  cft_trace_validation
+  recovery_trace_validation
+
 no_bucket:
   map_bench
   logger_bench

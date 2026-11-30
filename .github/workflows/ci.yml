@@ -298,20 +298,6 @@ jobs:
           tests/infra/platform_detection.py snp genoa
         shell: bash
 
-      - name: "Build Lean recovery trace replayer"
-        run: |
-          set -euo pipefail
-          curl --proto '=https' --tlsv1.2 -sSf \
-            https://raw.githubusercontent.com/leanprover/elan/58e8d545e33641f66dbcbd22c4283109e71757be/elan-init.sh \
-            -o /tmp/elan-init.sh
-          sh /tmp/elan-init.sh -y --default-toolchain none
-          rm /tmp/elan-init.sh
-          export PATH="${HOME}/.elan/bin:${PATH}"
-          elan toolchain install "$(cat lean/lean-toolchain)"
-          cd lean/disaster-recovery
-          lake build disaster-recovery-replay
-        shell: bash
-
       - name: "Build Debug"
         run: |
           set -ex
@@ -335,7 +321,6 @@ jobs:
         env:
           CCF_TEST_SYNC_AFTER_SETUP: 1
           CCF_RECOVERY_TRACE: 1
-          CCF_LEAN_TRACE_REPLAYER: ${{ github.workspace }}/lean/disaster-recovery/.lake/build/bin/disaster-recovery-replay
           ELECTION_TIMEOUT_MS: 10000
 
       - name: "Capture dmesg"
@@ -361,14 +346,15 @@ jobs:
             build/workspace/*/*.ledger.*/*
             build/workspace/*/stack_trace
             build/workspace/*_trace/*.msgpack
+            build/workspace/*_recovery_trace.json
             build/workspace/**/openapi_coverage.json
           if-no-files-found: ignore
         if: success() || failure()
 
-  cft_replay:
-    name: "Replay e2e consensus traces"
-    needs: [vmss-virtual-a, vmss-virtual-b, vmss-virtual-c]
-    # Replay uploaded logs even if a Virtual job fails, but skip if cancelled.
+  trace_replay:
+    name: "Replay e2e traces"
+    needs: [vmss-virtual-a, vmss-virtual-b, vmss-virtual-c, aci_snp_genoa]
+    # Replay uploaded logs even if an upstream job fails, but skip if cancelled.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -380,7 +366,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Cache CCF consensus replay
-        id: replay_cache
+        id: consensus_replay_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: lean/consensus/.lake/build/bin/consensus-replay
@@ -389,16 +375,35 @@ jobs:
               hashFiles('lean/lean-toolchain', 'lean/common/**', 'lean/consensus/**')
             }}
 
+      - name: Cache disaster recovery replay
+        id: recovery_replay_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: lean/disaster-recovery/.lake/build/bin/disaster-recovery-replay
+          key: >-
+            disaster-recovery-replay-${{ runner.os }}-${{ runner.arch }}-${{
+              hashFiles('lean/lean-toolchain', 'lean/common/**', 'lean/disaster-recovery/**')
+            }}
+
       - name: Install Lean
-        if: steps.replay_cache.outputs.cache-hit != 'true'
+        if: >-
+          steps.consensus_replay_cache.outputs.cache-hit != 'true' ||
+          steps.recovery_replay_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-lean
 
       - name: Build CCF consensus replay
-        if: steps.replay_cache.outputs.cache-hit != 'true'
+        if: steps.consensus_replay_cache.outputs.cache-hit != 'true'
         working-directory: lean/consensus
         run: |
           set -euo pipefail
           lake build --wfail consensus-replay
+
+      - name: Build disaster recovery replay
+        if: steps.recovery_replay_cache.outputs.cache-hit != 'true'
+        working-directory: lean/disaster-recovery
+        run: |
+          set -euo pipefail
+          lake build --wfail disaster-recovery-replay
 
       - name: Download e2e logs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -406,14 +411,19 @@ jobs:
           pattern: logs-azurelinux-virtual-*
           path: ${{ runner.temp }}/e2e-logs
 
+      - name: Download SNP logs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: logs-caci-snp-genoa
+          path: ${{ runner.temp }}/snp-logs
+
       - name: Install msgpack
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3-msgpack
 
-      - name: Validate e2e consensus traces
+      - name: Validate e2e traces
         run: |
           set -euo pipefail
-          tests/cft_trace_validation.py \
-            lean/consensus/.lake/build/bin/consensus-replay "$RUNNER_TEMP/e2e-logs"
+          tests/trace_replay.py "$RUNNER_TEMP"
