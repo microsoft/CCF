@@ -57,9 +57,8 @@ inductive FoldKind where
 deriving BEq, Hashable, Inhabited, Repr
 
 inductive Op where
-  /-- A scalar unknown with bounds (`none` is unbounded); only explicit branch selectors
-  get backbone probes. -/
-  | var (lo hi : Option Int) (selector : Bool := false)
+  /-- A scalar unknown with bounds (`none` is unbounded). -/
+  | var (lo hi : Option Int)
   /-- Scalar cells at any depth have these bounds. -/
   | arrVar (lo hi : Option Int)
   /-- The array whose cells are all `0`, `false` or `zero`. -/
@@ -174,11 +173,11 @@ def fresh (op : Op) (srt : Srt) : GM Tm := do
 
 /-! ## Unknowns -/
 
-def declare (isBool : Bool) (lo hi : Option Int := none) (selector := false) : GM Tm :=
+def declare (isBool : Bool) (lo hi : Option Int := none) : GM Tm :=
   if isBool then
-    fresh (.var (some 0) (some 1) selector) .bool
+    fresh (.var (some 0) (some 1)) .bool
   else
-    fresh (.var lo hi selector) .int
+    fresh (.var lo hi) .int
 
 def declareBool : GM Tm := declare true
 
@@ -248,7 +247,7 @@ def eqT (a b : Tm) : GM Tm := do
   | .bool true, t | t, .bool true => return t
   | .bool false, t | t, .bool false => notT t
   | _, _ =>
-      let (a, b) := if b.smt < a.smt then (b, a) else (a, b)
+      let (a, b) := if Smt.Tm.lt b a then (b, a) else (a, b)
       mk .eq #[a, b] .bool
 
 def eqK (a : Tm) (k : Int) : GM Tm := eqT a (.int k)
@@ -295,7 +294,7 @@ def maxT (a b : Tm) : GM Tm := do
   match a, b with
   | .int x, .int y => return .int (max x y)
   | _, _ =>
-      let (a, b) := if b.smt < a.smt then (b, a) else (a, b)
+      let (a, b) := if Smt.Tm.lt b a then (b, a) else (a, b)
       mk .max #[a, b] .int
 
 def minT (a b : Tm) : GM Tm := do
@@ -303,7 +302,7 @@ def minT (a b : Tm) : GM Tm := do
   match a, b with
   | .int x, .int y => return .int (min x y)
   | _, _ =>
-      let (a, b) := if b.smt < a.smt then (b, a) else (a, b)
+      let (a, b) := if Smt.Tm.lt b a then (b, a) else (a, b)
       mk .min #[a, b] .int
 
 def countT (bits : Array Tm) : GM Tm := do
@@ -417,64 +416,5 @@ def require (t : Tm) (description : String) : GM Unit := do
 
 def setInstruction (index : Nat) : GM Unit :=
   modify fun ir => { ir with instruction := index, cmds := ir.cmds.push (.instr index) }
-
-/-! ## Inspection -/
-
-/-- A lower bound for display. -/
-def showLo (lo : Option Int) : String := lo.elim "-inf" toString
-
-/-- An upper bound for display. -/
-def showHi (hi : Option Int) : String := hi.elim "inf" toString
-
-def Op.name : Op → String
-  | .var lo hi selector =>
-      s!"{if selector then "selector" else "var"}[{showLo lo},{showHi hi}]"
-  | .arrVar lo hi => s!"arrVar[{showLo lo},{showHi hi}]"
-  | .zero _ => "zero"
-  | .bvar => "bvar"
-  | .not => "not"
-  | .and => "and"
-  | .or => "or"
-  | .ite => "ite"
-  | .eq => "="
-  | .le => "<="
-  | .add => "+"
-  | .sub => "-"
-  | .mul2 => "*2"
-  | .min => "min"
-  | .max => "max"
-  | .count => "count"
-  | .select => "select"
-  | .store => "store"
-  | .lam => "lam"
-  | .fold .last => "fold-last"
-  | .fold .first => "fold-first"
-  | .fold .any => "fold-any"
-  | .fold .all => "fold-all"
-  | .fold .sum => "fold-sum"
-  | .fold .max => "fold-max"
-  | .scan => "scan"
-
-def Ir.dump (ir : Ir) : String :=
-  Id.run do
-    let mut lines := #[]
-    let mut ni := 0
-    for cmd in ir.cmds do
-      match cmd with
-      | .instr i =>
-          while ni < ir.nodes.size && ir.nodes[ni]!.instr < i do
-            let node := ir.nodes[ni]!
-            let args := " ".intercalate (node.args.map (·.smt)).toList
-            lines := lines.push s!"(v{ni} ({node.op.name} {args}))"
-            ni := ni + 1
-          lines := lines.push s!"; instruction {i + 1}"
-      | .require t description =>
-          lines := lines.push s!"(require {t.smt}) ; {description}"
-    while ni < ir.nodes.size do
-      let node := ir.nodes[ni]!
-      let args := " ".intercalate (node.args.map (·.smt)).toList
-      lines := lines.push s!"(v{ni} ({node.op.name} {args}))"
-      ni := ni + 1
-    return "\n".intercalate lines.toList ++ "\n"
 
 end Consensus.MidTrace.Gen

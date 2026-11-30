@@ -48,22 +48,6 @@ private def overwrites : IO Unit := do
 
 #eval overwrites
 
-#eval
-  show IO Unit from do
-    let ((choice, observation), ir) :=
-      (do
-        let choice ← declare false (some 0) (some 32) (selector := true)
-        let state ← declare false (some 0) (some 4)
-        return (choice, ← eqK state 2)).run
-        {}
-    let action := do
-      discard <| lowerS {} observation
-      lowerS {} choice
-    let ((selected, _), enc) := ((action.run ir).run {}).run {}
-    let .ref id := selected | throw (IO.userError "expected a symbolic choice")
-    unless enc.selectors.size == 1 && enc.selectors.contains id do
-      throw (IO.userError "only the explicit branch choice should be probed")
-
 -- An unbounded term may equal any literal, however large.
 #eval
   show IO Unit from do

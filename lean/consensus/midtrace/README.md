@@ -117,7 +117,7 @@ It then solves them with `yices-smt2` (or `z3`) and certifies every witness thro
 | Ambiguous packet headers causing whole-log branching                                    | Unordered delivery filtered by the observed packet; concrete headers and entry windows injected on `AppendEntries`, no branching on other packet kinds | Exact                                             | `rep_160`: 74.9 s / 1.25M SMT lines -> 10.2 s / 142k                                    |
 | `Q!` permutations of interchangeable pre-cut packet slots when no starting state exists | Consume initial slots `0..Q-1` in ascending order and require their presence to be monotonic                                                           | Exact                                             | `Q=12` impossible case: > 60 s -> 0.06 s; `Q=16`: 0.07 s                                |
 | `O(n^2)` pairwise committed-log comparisons across `n` nodes                            | Compare each node's committed prefix against one shared canonical log (`O(n)`)                                                                         | Exact                                             | 12-node `reconfiguration_partitions`: 2.35x faster translation; 18-node traces feasible |
-| Unconstrained integer ranges during translation                                         | Narrow value intervals from earlier hard observations and guards                                                                                       | Exact                                             | `suffix_collision_3`: 1.9 s by default, > 60 s timeout with `--no-refine`               |
+| Unconstrained integer ranges during translation                                         | Narrow value intervals from earlier hard observations and guards                                                                                       | Exact                                             | `suffix_collision_3`: 1.9 s with narrowing, > 60 s timeout without                      |
 
 Headline results:
 
@@ -255,11 +255,8 @@ It declares the nodes the capture names, plus any `--bootstrap` and `--node` nam
 | `--slack N`           | `4`          | Added to `maxNat` to give `L`, and minimum margin kept on each side of compressed log gaps.                                                                     |
 | `--retry N`           | `4`          | After `invalidBounded`, rerun once with `Q` and `slack` multiplied by `N` and report that verdict; `0` and `1` disable it.                                      |
 | `--invariant on\|off` | `on`         | Constrain and check `s0` with `InitInvariant`.                                                                                                                  |
-| `--backbone N`        | `0`          | Opt-in: ask the solver which choices are forced at instruction `N`, `2N`, `4N`, ... and fix them; `0` disables this.                                            |
-| `--no-refine`         | refine on    | Disable interval narrowing from hard assertions.                                                                                                                |
-| `--json`              | off          | Print the verdict, assumptions, timings and statistics as JSON.                                                                                                 |
+| `--json`              | off          | Print the verdict, assumptions (including compressed `seams`), timings and statistics as JSON.                                                                  |
 | `--dump PATH`         | none         | Write the SMT-LIB script sent to the solver.                                                                                                                    |
-| `--ir-dump PATH`      | none         | Write the internal symbolic representation before it is translated to SMT-LIB.                                                                                  |
 | `--dump-witness PATH` | none         | Atomically write a `validCertified` witness as state JSON ([`StateJson`](MidTrace/StateJson.lean)); otherwise write none and remove any earlier file at `PATH`. |
 
 </details>

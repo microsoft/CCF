@@ -23,9 +23,8 @@ private def usage :=
 SLICE:
   --from-cut [--lenient]  --cut N  --tail K  --head K
 OPTIONS (check):
-  --solver PATH  --timeout N  --Q N  --slack N  --retry N  --backbone N
-  --invariant on|off  --no-refine
-  --bootstrap NODE  --node NODE  --dump PATH  --ir-dump PATH  --dump-witness PATH  --json
+  --solver PATH  --timeout N  --Q N  --slack N  --retry N  --invariant on|off
+  --bootstrap NODE  --node NODE  --dump PATH  --dump-witness PATH  --json
 EXIT CODES (check):
   0 validCertified  1 invalidBounded  2 usage or input error  3 unknown"
 
@@ -71,8 +70,6 @@ private def parse (check : Bool) (args : List String) (o : Options := {})
       parse check rest { o with nodes := o.nodes ++ [node] }
   | "--json" :: rest =>
       if check then parse check rest { o with json := true } else throw usage
-  | "--no-refine" :: rest =>
-      if check then parse check rest { o with settings.refine := false } else throw usage
   | key :: value :: rest =>
       if !key.startsWith "--" then
         return ← parse check (value :: rest) { o with paths := o.paths.push key }
@@ -89,9 +86,7 @@ private def parse (check : Bool) (args : List String) (o : Options := {})
         | "--Q" => do pure { s with Q := ← number value }
         | "--slack" => do pure { s with slack := ← number value }
         | "--retry" => do pure { s with retry := ← number value }
-        | "--backbone" => do pure { s with backbone := ← number value }
         | "--dump" => pure { s with dump := some value }
-        | "--ir-dump" => pure { s with irDump := some value }
         | _ => throw s!"unknown option {key}"
       parse check rest { o with settings }
   | [path] =>
@@ -194,7 +189,6 @@ private def resultJson (r : Gen.Outcome) (o : Options) (header : Replay.Header)
           [
             ("buildMs", toJson r.buildMs),
             ("lowerMs", toJson r.lowerMs),
-            ("probeMs", toJson r.probeMs),
             ("solveMs", toJson r.solveMs),
             ("certifyMs", toJson r.certifyMs)
           ]
@@ -205,8 +199,6 @@ private def resultJson (r : Gen.Outcome) (o : Options) (header : Replay.Header)
           [
             ("irNodes", toJson r.irNodes),
             ("smtLines", toJson r.smtLines),
-            ("probes", toJson r.probes),
-            ("pinned", toJson r.pinned),
             ("compressedSeams", toJson r.seams.length),
             ("foldPoints", toJson r.foldPoints)
           ]

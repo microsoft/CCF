@@ -25,7 +25,7 @@ def node (c : Ctx) (s : NodeState) : GM SNode := do
     | .preVoteCandidate => ROLE_PREVOTE
     | .candidate => ROLE_CANDIDATE
     | .primary => ROLE_PRIMARY
-  let code (o : Option Nat) := Smt.Tm.int ((o.map Int.ofNat).getD (-1))
+  let code (o : Option Nat) : Smt.Tm := .int ((o.map Int.ofNat).getD (-1))
   return {
     role := .int role,
     ct := .int s.currentTerm,

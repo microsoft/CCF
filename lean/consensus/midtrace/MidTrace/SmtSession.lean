@@ -4,6 +4,7 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import Lean.Data.Json
+public import MidTrace.Model.SmtAst
 public import Std.Data.HashMap
 
 @[expose] public section
@@ -21,6 +22,7 @@ structure Assumptions where
   L : Nat
   slack : Nat
   gapPolicy : String
+  seams : List (Nat × Nat) := []
   invariant : String
   retried : Bool
   /-- The solver time limit in seconds, if any. -/
@@ -28,6 +30,39 @@ structure Assumptions where
 deriving Lean.ToJson
 
 namespace Smt
+
+/-- Print an atomic QF_LIA term in SMT-LIB2 syntax. -/
+def printAtom : SmtAst.Atom → String
+  | .int value => if value < 0 then s!"(- {-value})" else toString value
+  | .bool value => if value then "true" else "false"
+  | .ref id => s!"v{id}"
+
+/-- Print a flat QF_LIA expression in SMT-LIB2 syntax. -/
+def printExpr : SmtAst.Expr → String
+  | .atom a => printAtom a
+  | .not a => s!"(not {printAtom a})"
+  | .and parts => "(and " ++ " ".intercalate (parts.map printAtom).toList ++ ")"
+  | .or parts => "(or " ++ " ".intercalate (parts.map printAtom).toList ++ ")"
+  | .ite c a b => s!"(ite {printAtom c} {printAtom a} {printAtom b})"
+  | .eq a b => s!"(= {printAtom a} {printAtom b})"
+  | .le a b => s!"(<= {printAtom a} {printAtom b})"
+  | .add a b => s!"(+ {printAtom a} {printAtom b})"
+  | .sub a b => s!"(- {printAtom a} {printAtom b})"
+  | .mulK k a => s!"(* {printAtom (.int k)} {printAtom a})"
+  | .count bits known =>
+      let terms := bits.toList.map fun b => s!"(ite {printAtom b} 1 0)"
+      "(+ " ++ " ".intercalate terms ++ s!" {printAtom (.int known)})"
+
+/-- Print a single QF_LIA command in SMT-LIB2 syntax. -/
+def printCmd : SmtAst.Cmd → String
+  | .declare id isBool => s!"(declare-const v{id} {if isBool then "Bool" else "Int"})"
+  | .define id isBool expr =>
+      s!"(define-fun v{id} () {if isBool then "Bool" else "Int"} {printExpr expr})"
+  | .assert expr => s!"(assert {printExpr expr})"
+
+/-- Print a full QF_LIA script with preamble and `(check-sat)`. -/
+def printScript (preamble : String) (cmds : Array SmtAst.Cmd) : String :=
+  preamble ++ "\n".intercalate (cmds.map printCmd).toList ++ "\n(check-sat)\n"
 
 inductive SExp where
   | atom (text : String)

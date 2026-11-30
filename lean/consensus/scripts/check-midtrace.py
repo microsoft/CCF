@@ -93,10 +93,6 @@ def main():
     result = check(path, "--bootstrap", "0")
     assert result["bootstrap"] == ["0"], result
 
-    # Backbone probing is opt-in; `--backbone 16` first probes at instruction 16.
-    result = check(path, "--backbone", "16")
-    assert result["stats"]["probes"] > 0, result
-
     # `--tail K` and `--head K` select a trailing or leading slice of groups.
     result = check(path, "--tail", "5")
     assert result["groups"] == 5, result
@@ -121,10 +117,7 @@ def main():
     window = fixture("replication")[4:]  # Drop the entire bootstrap group.
     assert any(r["msg"].get("function") == "init_as_backup" for r in window)
     window_path = pack("window", window)
-    result = check(
-        window_path, "--from-cut", "--backbone", "1", "--dump-witness", state
-    )
-    assert result["stats"]["probes"] > 0
+    check(window_path, "--from-cut", "--dump-witness", state)
     cli("replay-from", "--from-cut", state, window_path)
 
     # The witness names only declared nodes, also inside envelopes.

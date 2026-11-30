@@ -4,11 +4,13 @@ module
 -- Licensed under the Apache 2.0 License.
 
 meta import MidTrace.Cut
+meta import MidTrace.Encoder.Encode
 meta import MidTrace.SmtSession
 meta import MidTrace.StateJson
 meta import MidTrace.Tests.InitInvariant
 
 public import MidTrace.Cut
+public import MidTrace.Encoder.Encode
 public import MidTrace.SmtSession
 public import MidTrace.StateJson
 public import MidTrace.Tests.InitInvariant
@@ -112,8 +114,40 @@ private def cuts : Except String Unit := do
   unless ties.map (·.m_ts) == #[10, 9, 0] do
     throw "unstable head merge"
 
+/-- Reject non-reducer group shapes and out-of-range bootstrap IDs in `Encoder.encode`. -/
+private def inputGuards : Except String Unit := do
+  let okHeader : Replay.Header := { bootstrap := {0}, declared := ["A", "B"] }
+  let badBootstrap : Replay.Header := { bootstrap := {0, 99}, declared := ["A"] }
+  let gNom : Replay.Group :=
+    ⟨"A", 0, 0, none, #[.action (.local "A" .nominateSuccessor) default]⟩
+  if (Gen.encode badBootstrap {} #[gNom]).isOk then
+    throw "accepted undeclared bootstrap id"
+  let crossNode : Replay.Group :=
+    ⟨"A", 0, 0, none, #[.action (.local "B" (.timeout .election)) default]⟩
+  if (Gen.encode okHeader {} #[crossNode]).isOk then
+    throw "accepted cross-node action inside group"
+  let recvPkt : Replay.Packet := .proposeRequestVote { term := 2 }
+  let recvAfterSend : Replay.Group :=
+    ⟨
+      "A",
+      0,
+      0,
+      none,
+      #[
+        .action (.local "A" .nominateSuccessor) default,
+        .action (.receive "B" "A" recvPkt) default,
+        .observeSends [] default
+      ]
+    ⟩
+  if (Gen.encode okHeader {} #[recvAfterSend]).isOk then
+    throw "accepted receive after unobserved action"
+  match Gen.encode okHeader {} #[gNom] with
+  | .error why => throw s!"rejected valid input: {why}"
+  | .ok _ => pure ()
+
 #eval IO.ofExcept roundTrip
 #eval IO.ofExcept cuts
 #eval IO.ofExcept sexps
+#eval IO.ofExcept inputGuards
 
 end Consensus.MidTrace.Tests.Validation

@@ -196,12 +196,7 @@ mutual
     let fuel + 1 := fuel | exhausted (.s (.int 0))
     let args := node.args
     match node.op with
-    | .var lo hi selector =>
-        let t ← Smt.declare (node.srt == .bool) lo hi
-        if selector then
-          if let .ref x := t then
-            modifyThe Smt.Enc fun enc => { enc with selectors := enc.selectors.insert x }
-        return .s t
+    | .var lo hi => return .s (← Smt.declare (node.srt == .bool) lo hi)
     | .arrVar .. => return .a (← intern (.base id #[]))
     | .zero srt => defaultVal srt
     | .bvar => return .s (env.getD id (.int 0))
@@ -488,9 +483,7 @@ def lowerS (env : BEnv) (t : Tm) : LM Tm :=
 
 def lowerCmd (cmd : Cmd) : LM Unit := do
   match cmd with
-  | .instr i =>
-      modifyThe Smt.Enc
-        fun enc => { enc with instruction := i, out := enc.out.push s!"; instr {i}" }
+  | .instr i => modifyThe Smt.Enc fun enc => { enc with instruction := i }
   | .require t description => Smt.require (← lowerS {} t) description
   modify fun s => { s with bound := {} }
 

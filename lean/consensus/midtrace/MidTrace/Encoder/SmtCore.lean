@@ -3,6 +3,7 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
+public import MidTrace.Model.SmtAst
 public import Std.Data.HashMap
 public import Std.Data.HashSet
 
@@ -11,8 +12,9 @@ public import Std.Data.HashSet
 /-!
 # SMT terms
 
-A term is a literal or a reference `vN` to an SMT-LIB definition. Definitions
-are hash-consed on their text, so an unchanged value is never re-encoded.
+A term is an `SmtAst.Atom` (literal or variable reference `vN`). Definitions
+are hash-consed on their structured `SmtAst.Expr`, so an unchanged value is
+never re-encoded and no SMT-LIB2 strings are formatted during encoding.
 
 Every definition carries an interval. Constructors fold literals and decide
 comparisons from intervals. Hard assertions (actions' guards and
@@ -42,16 +44,18 @@ def leB : Option Int → Option Int → Bool
   | some a, some b => a <= b
   | _, _ => false
 
-inductive Tm where
-  | int (value : Int)
-  | bool (value : Bool)
-  | ref (id : Nat)
-deriving BEq, Hashable, Inhabited, Repr
+abbrev Tm := SmtAst.Atom
 
-def Tm.smt : Tm → String
-  | .int value => if value < 0 then s!"(- {-value})" else toString value
-  | .bool value => if value then "true" else "false"
-  | .ref id => s!"v{id}"
+/-- Total order on atoms for canonicalizing commutative equalities. -/
+def Tm.lt : Tm → Tm → Bool
+  | .int a, .int b => a < b
+  | .int _, _ => true
+  | .bool _, .int _ => false
+  | .bool a, .bool b => !a && b
+  | .bool _, .ref _ => true
+  | .ref _, .int _ => false
+  | .ref _, .bool _ => false
+  | .ref a, .ref b => a < b
 
 /-- How a definition relates to other terms, for propagating narrowings. -/
 inductive Shape where
@@ -93,20 +97,24 @@ def Info.tighten (i : Info) : Option Info :=
   Id.run do
     let mut lo := i.lo
     let mut hi := i.hi
-    while lo.any fun l => hi.all (l <= ·) && i.holes.contains l do
-      lo := lo.map (· + 1)
-    while hi.any fun h => lo.all (· <= h) && i.holes.contains h do
-      hi := hi.map (· - 1)
+    for _ in [:i.holes.size] do
+      if lo.any fun l => hi.all (l <= ·) && i.holes.contains l then
+        lo := lo.map (· + 1)
+      else
+        break
+    for _ in [:i.holes.size] do
+      if hi.any fun h => lo.all (· <= h) && i.holes.contains h then
+        hi := hi.map (· - 1)
+      else
+        break
     if ltB hi lo then return none
     return some
       { i with lo, hi, holes := i.holes.filter fun h => lo.all (· < h) && hi.all (h < ·) }
 
 structure Enc where
   infos : Array Info := #[]
-  cons : Std.HashMap String Nat := {}
-  out : Array String := #[]
-  /-- Narrow intervals with hard assertions. -/
-  refine : Bool := true
+  cons : Std.HashMap SmtAst.Expr Nat := {}
+  cmds : Array SmtAst.Cmd := #[]
   /-- The instruction being encoded, zero-based. -/
   instruction : Nat := 0
   /-- The first hard assertion found false while encoding. -/
@@ -116,13 +124,11 @@ structure Enc where
   is then unknown.
   -/
   unsupported : Option (Nat × String) := none
-  /-- Branch selectors explicitly marked for backbone probes. -/
-  selectors : Std.HashSet Nat := {}
 
 abbrev M := StateM Enc
 
-def emit (line : String) : M Unit :=
-  modify fun enc => { enc with out := enc.out.push line }
+def emit (cmd : SmtAst.Cmd) : M Unit :=
+  modify fun enc => { enc with cmds := enc.cmds.push cmd }
 
 def info (id : Nat) : M Info := do
   return (← get).infos[id]!
@@ -238,26 +244,26 @@ def isBoolTm (t : Tm) : M Bool := do
   | .int _ => return false
   | .ref id => return (← info id).isBool
 
-def define (isBool : Bool) (text : String) (lo hi : Option Int) (shape : Shape := .none)
+def define (isBool : Bool) (expr : SmtAst.Expr) (lo hi : Option Int)
+    (shape : Shape := .none)
     : M Tm := do
   if let (some l, some h) := (lo, hi) then
     if l == h then return literal isBool l
   let enc ← get
-  if let some id := enc.cons[text]? then return .ref id
+  if let some id := enc.cons[expr]? then return .ref id
   let id := enc.infos.size
-  let sort := if isBool then "Bool" else "Int"
   set
     {
       enc with
         infos := enc.infos.push { isBool, lo, hi, shape }
-        cons := enc.cons.insert text id
-        out := enc.out.push s!"(define-fun v{id} () {sort} {text})"
+        cons := enc.cons.insert expr id
+        cmds := enc.cmds.push (.define id isBool expr)
     }
   return .ref id
 
 /-- A Boolean definition. -/
-def defineBool (text : String) (shape : Shape := .none) : M Tm :=
-  define true text (some 0) (some 1) shape
+def defineBool (expr : SmtAst.Expr) (shape : Shape := .none) : M Tm :=
+  define true expr (some 0) (some 1) shape
 
 /-- A fresh constant; integers get their finite bounds asserted. -/
 def declare (isBool : Bool) (lo hi : Option Int := none) : M Tm := do
@@ -265,11 +271,11 @@ def declare (isBool : Bool) (lo hi : Option Int := none) : M Tm := do
   let id := enc.infos.size
   let lo := if isBool then some 0 else lo
   let hi := if isBool then some 1 else hi
-  let mut out := enc.out.push s!"(declare-const v{id} {if isBool then "Bool" else "Int"})"
+  let mut cmds := enc.cmds.push (.declare id isBool)
   if !isBool then
-    if let some lo := lo then out := out.push s!"(assert (<= {(Tm.int lo).smt} v{id}))"
-    if let some hi := hi then out := out.push s!"(assert (<= v{id} {(Tm.int hi).smt}))"
-  set { enc with infos := enc.infos.push { isBool, lo, hi }, out }
+    if let some lo := lo then cmds := cmds.push (.assert (.le (.int lo) (.ref id)))
+    if let some hi := hi then cmds := cmds.push (.assert (.le (.ref id) (.int hi)))
+  set { enc with infos := enc.infos.push { isBool, lo, hi }, cmds }
   return .ref id
 
 def declareBool : M Tm := declare true
@@ -283,7 +289,7 @@ def notT (a : Tm) : M Tm := do
   | .ref id =>
       match (← info id).shape with
       | .not x => norm (.ref x)
-      | _ => defineBool s!"(not v{id})" (.not id)
+      | _ => defineBool (.not (.ref id)) (.not id)
 
 def refIds (parts : Array Tm) : Array Nat :=
   parts.filterMap
@@ -294,35 +300,35 @@ def refIds (parts : Array Tm) : Array Nat :=
 
 def andL (items : List Tm) : M Tm := do
   let mut parts : Array Tm := #[]
+  let mut seen : Std.HashSet Tm := {}
   for item in items do
     match ← norm item with
     | .bool true => pure ()
     | .bool false => return .bool false
     | t =>
-        unless parts.contains t do
+        unless seen.contains t do
+          seen := seen.insert t
           parts := parts.push t
   match parts.size with
   | 0 => return .bool true
   | 1 => return parts[0]!
-  | _ =>
-      defineBool ("(and " ++ " ".intercalate (parts.map (·.smt)).toList ++ ")")
-        (.and (refIds parts))
+  | _ => defineBool (.and parts) (.and (refIds parts))
 
 def orL (items : List Tm) : M Tm := do
   let mut parts : Array Tm := #[]
+  let mut seen : Std.HashSet Tm := {}
   for item in items do
     match ← norm item with
     | .bool false => pure ()
     | .bool true => return .bool true
     | t =>
-        unless parts.contains t do
+        unless seen.contains t do
+          seen := seen.insert t
           parts := parts.push t
   match parts.size with
   | 0 => return .bool false
   | 1 => return parts[0]!
-  | _ =>
-      defineBool ("(or " ++ " ".intercalate (parts.map (·.smt)).toList ++ ")")
-        (.or (refIds parts))
+  | _ => defineBool (.or parts) (.or (refIds parts))
 
 def impliesT (a b : Tm) : M Tm := do
   orL [← notT a, b]
@@ -349,7 +355,7 @@ def le (a b : Tm) : M Tm := do
     | .ref x, .int k => Shape.le x k
     | .int k, .ref x => Shape.ge x k
     | _, _ => .none
-  defineBool s!"(<= {a.smt} {b.smt})" shape
+  defineBool (.le a b) shape
 
 def eqT (a b : Tm) : M Tm := do
   let (a, b) ←
@@ -377,14 +383,14 @@ def eqT (a b : Tm) : M Tm := do
         | .ref x, .int k | .int k, .ref x => pure ((← info x).holes.contains k)
         | _, _ => pure false
       if excluded then return .bool false
-      let (a, b) := if b.smt < a.smt then (b, a) else (a, b)
+      let (a, b) := if Tm.lt b a then (b, a) else (a, b)
       let shape :=
         match a, b with
         | .ref x, .int k => Shape.eq x k
         | .int k, .ref x => Shape.eq x k
         | .ref x, .ref y => Shape.eqv x y
         | _, _ => .none
-      defineBool s!"(= {a.smt} {b.smt})" shape
+      defineBool (.eq a b) shape
 
 def eqK (a : Tm) (k : Int) : M Tm := eqT a (.int k)
 
@@ -394,7 +400,7 @@ def iteT (c a b : Tm) : M Tm := do
   | .bool false => norm b
   | .int _ => norm b
   | .ref cid =>
-      let c := Tm.ref cid
+      let c : Tm := .ref cid
       -- `ite c (ite c x _) (ite c _ y)` is `ite c x y`.
       let branch (t : Tm) (then_ : Bool) : M Tm := do
         let t ← norm t
@@ -413,25 +419,23 @@ def iteT (c a b : Tm) : M Tm := do
         | .bool false, _ => andL [← notT c, b]
         | _, .bool true => orL [← notT c, a]
         | _, .bool false => andL [c, a]
-        | _, _ => defineBool s!"(ite {c.smt} {a.smt} {b.smt})" (.ite cid a b)
+        | _, _ => defineBool (.ite c a b) (.ite cid a b)
       else
         let (la, ha) ← range a
         let (lb, hb) ← range b
-        define false s!"(ite {c.smt} {a.smt} {b.smt})" (both min la lb) (both max ha hb)
-          (.ite cid a b)
+        define false (.ite c a b) (both min la lb) (both max ha hb) (.ite cid a b)
 
 def addK (a : Tm) (k : Int) : M Tm := do
   let (a, k) ←
     match ← offsetOf a with
-    | (.ref x, j) => pure (Tm.ref x, k + j)
+    | (.ref x, j) => pure ((.ref x : Tm), k + j)
     | _ => pure (← norm a, k)
   if k == 0 then return a
   match a with
   | .int value => return .int (value + k)
   | .ref id =>
       let (lo, hi) ← range a
-      define false s!"(+ {a.smt} {(Tm.int k).smt})" (lo.map (· + k)) (hi.map (· + k))
-        (.add id k)
+      define false (.add a (.int k)) (lo.map (· + k)) (hi.map (· + k)) (.add id k)
   | _ => return a
 
 def addT (a b : Tm) : M Tm := do
@@ -445,7 +449,7 @@ def addT (a b : Tm) : M Tm := do
         match a, b with
         | .ref x, .ref y => Shape.sum x y
         | _, _ => .none
-      define false s!"(+ {a.smt} {b.smt})" (both (· + ·) la lb) (both (· + ·) ha hb) shape
+      define false (.add a b) (both (· + ·) la lb) (both (· + ·) ha hb) shape
 
 def subT (a b : Tm) : M Tm := do
   match ← norm a, ← norm b with
@@ -454,7 +458,7 @@ def subT (a b : Tm) : M Tm := do
       if a == b then return .int 0
       let (la, ha) ← range a
       let (lb, hb) ← range b
-      define false s!"(- {a.smt} {b.smt})" (both (· - ·) la hb) (both (· - ·) ha lb)
+      define false (.sub a b) (both (· - ·) la hb) (both (· - ·) ha lb)
 
 def maxT (a b : Tm) : M Tm := do
   iteT (← le a b) b a
@@ -471,27 +475,21 @@ def mulK (a : Tm) (k : Int) : M Tm := do
       if k == 1 then return a
       let (lo, hi) ← range a
       let (lo, hi) := if k > 0 then (lo, hi) else (hi, lo)
-      define false s!"(* {(Tm.int k).smt} {a.smt})" (lo.map (· * k)) (hi.map (· * k))
+      define false (.mulK k a) (lo.map (· * k)) (hi.map (· * k))
 
 /-- The number of true terms in `bits`. -/
 def countT (bits : Array Tm) : M Tm := do
   let mut known : Int := 0
-  let mut parts : Array String := #[]
+  let mut parts : Array Tm := #[]
   for bit in bits do
     match ← norm bit with
     | .bool true => known := known + 1
     | .bool false => pure ()
-    | t => parts := parts.push s!"(ite {t.smt} 1 0)"
+    | t => parts := parts.push t
   if parts.isEmpty then return .int known
-  let sum := "(+ " ++ " ".intercalate parts.toList ++ s!" {known})"
-  define false sum (some known) (some (known + parts.size))
+  define false (.count parts known) (some known) (some (known + parts.size))
 
-def doubleT (a : Tm) : M Tm := do
-  match ← norm a with
-  | .int value => return .int (2 * value)
-  | a =>
-      let (lo, hi) ← range a
-      define false s!"(* 2 {a.smt})" (lo.map (2 * ·)) (hi.map (2 * ·))
+def doubleT (a : Tm) : M Tm := mulK a 2
 
 /-!
 ## Narrowing
@@ -617,10 +615,10 @@ def unsupported (what : String) : M Unit :=
 def require (t : Tm) (description : String) : M Unit := do
   let t ← norm t
   if t == .bool true then return
-  emit s!"(assert {t.smt})"
+  emit (.assert (.atom t))
   if t == .bool false then
     falsify description
-  else if (← get).refine then
+  else
     unless ← narrowTm (← narrowFuel) t (some 1) (some 1) do
       falsify description
 

@@ -63,7 +63,7 @@ private def compareStep (name : String) (c : Ctx) (self : Nat) (before : NodeSta
   let (_, enc) := lower (build.run {}).2 {}
   if let some (_, reason) := enc.unsupported then throw s!"{name}: {reason}"
   if let some (_, reason) := enc.falsified then throw s!"{name}: {reason}"
-  if enc.out.any (·.startsWith "(assert") then
+  if enc.cmds.any (· matches .assert ..) then
     throw s!"{name}: expected literal results"
 
 private def scenarios : Except String Unit := do
