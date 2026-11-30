@@ -1760,18 +1760,29 @@ if(BUILD_TESTS)
   )
 
   add_e2e_test(
-    NAME partitions
+    NAME partitions_consistency_tests
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/partitions_test.py
     LABEL partitions
     BUILD_DEPENDS logging
     DETECT_DEADLOCKS
     CONFIGURATIONS partitions
+    ADDITIONAL_ARGS --group-subset consistency-traced
+  )
+
+  add_e2e_test(
+    NAME partitions_ledger_tests
+    PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/partitions_test.py
+    LABEL partitions
+    BUILD_DEPENDS logging
+    DETECT_DEADLOCKS
+    CONFIGURATIONS partitions
+    ADDITIONAL_ARGS --group-subset untraced
   )
 
   # Azure Linux 3 installs iptables extensions outside the default search path.
   if(EXISTS "/usr/lib/iptables")
     set_property(
-      TEST partitions
+      TEST partitions_consistency_tests partitions_ledger_tests
       APPEND
       PROPERTY ENVIRONMENT "XTABLES_LIBDIR=/usr/lib/iptables"
     )

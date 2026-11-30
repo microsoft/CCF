@@ -196,19 +196,20 @@ jobs:
               --no-summary \
               --json "${out_dir}/consensus.json.gz"
 
-          # 2. consistency: consistency_trace_validation + partitions.
+          # 2. consistency: consistency_trace_validation + recorder-backed
+          # partitions groups (excluding untraced ledger/restart groups).
           shopt -s nullglob
           consistency_profraws=(consistency_trace_validation-*.profraw)
-          partition_profraws=(partitions-*.profraw)
+          partition_profraws=(partitions_consistency_tests-*.profraw)
           if [[ ${#consistency_profraws[@]} -eq 0 ]]; then
             echo "::error::No consistency_trace_validation-*.profraw files found"
             exit 1
           fi
           if [[ ${#partition_profraws[@]} -eq 0 ]]; then
-            echo "::error::No partitions-*.profraw files found"
+            echo "::error::No partitions_consistency_tests-*.profraw files found"
             exit 1
           fi
-          echo "consistency: selected ${#consistency_profraws[@]} consistency_trace_validation and ${#partition_profraws[@]} partitions .profraw file(s)"
+          echo "consistency: selected ${#consistency_profraws[@]} consistency_trace_validation and ${#partition_profraws[@]} partitions_consistency_tests .profraw file(s)"
           printf '%s\n' "${consistency_profraws[@]}" "${partition_profraws[@]}" |
             ../scripts/coverage.sh \
               --profiles-file - \
