@@ -436,22 +436,37 @@ TEST_CASE("SPSC concurrent byte limit blocks and resumes after draining")
   constexpr uint64_t count = 10000;
   const auto deadline =
     std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  std::atomic<size_t> blocked = 0;
+  std::atomic<bool> start_draining = false;
+  std::atomic<bool> initial_backpressure_hit = false;
   std::thread writer([&] {
     std::array<uint8_t, 37> payload = {};
     for (uint64_t i = 0; i < count; ++i)
     {
       payload.fill(static_cast<uint8_t>(i % 251));
       std::memcpy(payload.data(), &i, sizeof(i));
+      if (i == 2)
+      {
+        // Queue holds 2 x 37 = 74 bytes while consumer has not started, so
+        // this push must fail on the byte limit before draining begins.
+        const bool pushed = queue.push(payload);
+        initial_backpressure_hit.store(!pushed, std::memory_order_relaxed);
+        start_draining.store(true, std::memory_order_release);
+        if (pushed)
+          continue;
+      }
       while (!queue.push(payload))
       {
-        blocked.fetch_add(1, std::memory_order_relaxed);
         if (std::chrono::steady_clock::now() >= deadline)
           return;
         std::this_thread::yield();
       }
     }
   });
+  while (!start_draining.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < deadline)
+  {
+    std::this_thread::yield();
+  }
   uint64_t expected = 0;
   while (expected < count && std::chrono::steady_clock::now() < deadline)
   {
@@ -470,8 +485,8 @@ TEST_CASE("SPSC concurrent byte limit blocks and resumes after draining")
       std::this_thread::yield();
   }
   writer.join();
+  CHECK(initial_backpressure_hit.load(std::memory_order_relaxed));
   CHECK(expected == count);
-  CHECK(blocked.load(std::memory_order_relaxed) > 0);
   CHECK(queue.size() == 0);
   CHECK(queue.pop() == nullptr);
 }
