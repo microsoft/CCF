@@ -1760,18 +1760,29 @@ if(BUILD_TESTS)
   )
 
   add_e2e_test(
-    NAME partitions
+    NAME partitions_consistency_tests
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/partitions_test.py
     LABEL partitions
     BUILD_DEPENDS logging
     DETECT_DEADLOCKS
     CONFIGURATIONS partitions
+    ADDITIONAL_ARGS --group-subset consistency-traced
+  )
+
+  add_e2e_test(
+    NAME partitions_ledger_tests
+    PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/partitions_test.py
+    LABEL partitions
+    BUILD_DEPENDS logging
+    DETECT_DEADLOCKS
+    CONFIGURATIONS partitions
+    ADDITIONAL_ARGS --group-subset untraced
   )
 
   # Azure Linux 3 installs iptables extensions outside the default search path.
   if(EXISTS "/usr/lib/iptables")
     set_property(
-      TEST partitions
+      TEST partitions_consistency_tests partitions_ledger_tests
       APPEND
       PROPERTY ENVIRONMENT "XTABLES_LIBDIR=/usr/lib/iptables"
     )
@@ -1830,6 +1841,16 @@ if(BUILD_TESTS)
     LABEL snp
     BUILD_DEPENDS logging
     CONFIGURATIONS snp
+    ADDITIONAL_ARGS --regex ^platform$
+  )
+
+  add_e2e_test(
+    NAME snp_recovery_decision_protocol_tests
+    PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/amd_snp.py
+    LABEL snp
+    BUILD_DEPENDS logging
+    CONFIGURATIONS snp
+    ADDITIONAL_ARGS --regex ^recovery_decision_protocol$
   )
 
   list(APPEND LTS_TEST_ARGS --ccf-version ${CCF_VERSION})

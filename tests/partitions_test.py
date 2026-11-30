@@ -1565,23 +1565,45 @@ def run_recovery_elections(args):
 
 
 if __name__ == "__main__":
-    cr = ConcurrentRunner()
+
+    def add_options(parser):
+        parser.add_argument(
+            "--group-subset",
+            choices=("all", "consistency-traced", "untraced"),
+            default="all",
+            help="Select all groups, only consistency-traced groups, or only untraced groups",
+        )
+
+    cr = ConcurrentRunner(add_options=add_options)
     cr.args.snapshot_tx_interval = (
         20  # Increase snapshot frequency for faster reconfigurations
     )
 
-    # Each group below runs on its own network, concurrently, and preserves the
-    # relative order of the tests it contains.
-    for name, target in (
+    # Groups that wrap their network in partitioned_network() (which records
+    # traces for lean/consistency) vs groups that construct raw networks.
+    consistency_traced_groups = (
         ("basic", run_basic_partitions),
         ("certs", run_certificate_partitions),
         ("isolate-reconnect", run_isolate_and_reconnect),
         ("reconfiguration", run_reconfiguration_partitions),
         ("sessions", run_sessions),
         ("recovery-elections", run_recovery_elections),
+    )
+    untraced_groups = (
         ("ledger-chunks", run_ledger_chunk_bytes_check),
         ("in-place-restart", run_in_place_restart_uncommittable_ledger_check),
-    ):
+    )
+
+    if cr.args.group_subset == "consistency-traced":
+        selected_groups = consistency_traced_groups
+    elif cr.args.group_subset == "untraced":
+        selected_groups = untraced_groups
+    else:
+        selected_groups = consistency_traced_groups + untraced_groups
+
+    # Each group below runs on its own network, concurrently, and preserves the
+    # relative order of the tests it contains.
+    for name, target in selected_groups:
         cr.add(
             name,
             target,
