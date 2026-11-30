@@ -83,7 +83,7 @@ On Confidential ACI, review the CCF container's environment allowlist in the gen
   Also ensure that the approved image and entrypoint do not set them.
 - If an override is needed, allow only the exact ``NAME=value`` pair for an absolute path to measured, read-only CA material, such as ``SSL_CERT_FILE=/etc/ccf/trust/roots.pem`` when that file is baked into the approved container image.
   In a CCE ``env_rules`` entry, use the ``string`` strategy and mark the rule ``required`` if the node must not fall back to the default store.
-  Apply the same restriction to ``SSL_CERT_DIR`` if it is used.
+  When only one of ``SSL_CERT_FILE`` or ``SSL_CERT_DIR`` is set, CCF clears the other CA source so the compiled-in default is not also trusted; keep the unused variable out of the allowlist (or apply the same exact-match rule if both are used) so the host cannot supply additional roots through it.
 
 A read-only host mount does not qualify: it prevents the container from writing to the mount, but does not measure the contents supplied by the host.
 

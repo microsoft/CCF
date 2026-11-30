@@ -86,9 +86,16 @@ The issuer can be created with auto-refresh enabled:
 
 .. note::
 
-    The key refresh interval is set via the ``jwt.key_refresh_interval`` configuration entry, where the default is 30 min (1800 seconds). Failed refreshes are retried after the lesser of 5 seconds and the configured interval, with exponential backoff capped at the configured interval. The maximum response body size accepted when fetching OpenID metadata and JWKS is set via ``jwt.key_refresh_max_response_size``, where the default is 1 MB.
+    The key refresh interval is set via the ``jwt.key_refresh_interval`` configuration entry, where the default is 30 min (1800 seconds).
+    Failed refreshes are retried after the lesser of 5 seconds and the configured interval, with exponential backoff capped at the configured interval.
+    The maximum response body size accepted when fetching OpenID metadata and JWKS is set via ``jwt.key_refresh_max_response_size``, where the default is 1 MB.
     If auto-refresh fails with a TLS certificate verification error, make sure the IdP's issuing root CA is installed in the trust store used by the CCF node.
-    Alternatively, point the node process at a PEM bundle with the ``SSL_CERT_FILE`` environment variable, or at a directory of hashed certificates with ``SSL_CERT_DIR``. These replace the system CA bundle and CA directory respectively, so they must also contain any public roots the node needs.
+    Alternatively, point the node process at a PEM bundle with the ``SSL_CERT_FILE`` environment variable, or at a directory of hashed certificates with ``SSL_CERT_DIR``.
+    Setting either variable replaces the compiled-in default trust store and disables the unset counterpart, so the configured file or directory (or both, if both are set) must contain all roots the node needs.
+
+    To restrict an issuer to a subset of the roots in the node's trust store (for example, to isolate private CAs across issuers), pass ``ca_cert_fingerprints`` in ``set_jwt_issuer`` as a non-empty list of 64-character lowercase hex SHA-256 certificate fingerprints.
+    Only matching roots loaded from the node's trust store at startup are trusted for that issuer's OpenID discovery and JWKS requests; if none match, refresh fails closed.
+    Note that any issuer without ``ca_cert_fingerprints`` trusts all roots in the node's trust store, so when private CAs are added alongside public roots, either pin other issuers with ``ca_cert_fingerprints`` as well or constrain private CAs with X.509 Name Constraints.
 
     Set these overrides only at node startup, and keep the configured paths and the CA material they point to immutable for the lifetime of the node process.
     CCF does not guarantee that a running node will reload its trust store.

@@ -685,6 +685,23 @@ def run_code_upgrade_from(
                 and to_uses_node_trust
             ):
                 LOG.info(
+                    "Register a new auto-refreshing issuer on the new primary "
+                    "while the old constitution is still active"
+                )
+                pre_update_issuer = infra.jwt_issuer.JwtIssuer(
+                    "https://localhost",
+                    refresh_interval=args.jwt_key_refresh_interval_s,
+                )
+                trust_store.trust(pre_update_issuer)
+                with pre_update_issuer.start_openid_server():
+                    pre_update_issuer.register(network)
+                    pre_update_issuer.refresh_keys()
+                    pre_update_issuer.wait_for_refresh(network, args)
+                    network.consortium.remove_jwt_issuer(
+                        primary, pre_update_issuer.issuer_url
+                    )
+
+                LOG.info(
                     "Remove legacy CA bundle before updating to the new constitution"
                 )
                 network.consortium.remove_ca_cert_bundle(
@@ -785,21 +802,24 @@ def run_live_compatibility_with_latest(
             from_container_image=lts_container_image,
             to_container_image=local_container_image,
         )
-        LOG.info(
-            f"From LTS {lts_version} to local {local_branch} branch (deferred constitution update)"
-        )
-        deferred_args = copy.deepcopy(args)
-        deferred_args.label = f"{args.label}_deferred_constitution"
-        run_code_upgrade_from(
-            deferred_args,
-            from_install_path=lts_install_path,
-            to_install_path=local_install_path,
-            from_version=lts_version,
-            to_version=local_version,
-            from_container_image=lts_container_image,
-            to_container_image=local_container_image,
-            update_constitution_before_upgrade=False,
-        )
+        if not infra.jwt_issuer.JwtIssuer.uses_node_trust_store(
+            lts_version
+        ) and infra.jwt_issuer.JwtIssuer.uses_node_trust_store(local_version):
+            LOG.info(
+                f"From LTS {lts_version} to local {local_branch} branch (deferred constitution update)"
+            )
+            deferred_args = copy.deepcopy(args)
+            deferred_args.label = f"{args.label}_deferred_constitution"
+            run_code_upgrade_from(
+                deferred_args,
+                from_install_path=lts_install_path,
+                to_install_path=local_install_path,
+                from_version=lts_version,
+                to_version=local_version,
+                from_container_image=lts_container_image,
+                to_container_image=local_container_image,
+                update_constitution_before_upgrade=False,
+            )
     return lts_version
 
 
