@@ -63,6 +63,42 @@ jobs:
           ./tests.sh --output-on-failure -L unit -j$(nproc --all)
         shell: bash
 
+      # Run the trace-validated unit test subsets (gated by lean.yml) into
+      # dedicated subdirectories under build/ before the baseline merge so their
+      # exact .profraw files contribute to both coverage.json.gz and the
+      # per-spec exports, keeping every per-spec export a strict subset of the
+      # baseline.
+      - name: "Run trace-validated unit subsets"
+        run: |
+          set -euo pipefail
+          cd build
+
+          profraw_root="${PWD}/trace_validated_profraw"
+          rm -rf "${profraw_root}"
+          mkdir -p \
+            "${profraw_root}/disaster-recovery" \
+            "${profraw_root}/kv"
+
+          CCF_RECOVERY_TRACE=1 \
+            LLVM_PROFILE_FILE="${profraw_root}/disaster-recovery/rdp-%p.profraw" \
+            ./recovery_decision_protocol_test \
+            --test-case="Recovery trace *" \
+            --case-sensitive=true
+
+          LLVM_PROFILE_FILE="${profraw_root}/kv/kv-suite-%p.profraw" \
+            ./kv_test \
+            --test-case="KV trace *" \
+            --test-case-exclude="KV trace concurrent operation fuzzer" \
+            --case-sensitive=true
+          for seed in $(seq 0 7); do
+            CCF_KV_FUZZ_SEED="${seed}" \
+              LLVM_PROFILE_FILE="${profraw_root}/kv/kv-seed-${seed}-%p.profraw" \
+              ./kv_test \
+              --test-case="KV trace concurrent operation fuzzer" \
+              --case-sensitive=true
+          done
+        shell: bash
+
       - name: "End to end tests except partition"
         run: |
           set -ex
@@ -135,6 +171,9 @@ jobs:
             --add-profile coverage_snp_genoa.profdata | tee coverage_report.txt
         shell: bash
 
+      # Export per-spec JSON coverage from the trace-validated test subsets
+      # gated by ci.yml and lean.yml, reusing profiles already included in the
+      # baseline coverage.json.gz above.
       - name: "Generate trace-validated coverage exports"
         if: steps.coverage_report.outcome == 'success'
         run: |
@@ -149,9 +188,7 @@ jobs:
           trap 'rm -rf "${tmp_dir}"' EXIT
           mkdir -p \
             "${tmp_dir}/consensus" \
-            "${tmp_dir}/consistency" \
-            "${tmp_dir}/disaster-recovery" \
-            "${tmp_dir}/kv"
+            "${tmp_dir}/consistency"
 
           # 1. consensus: cft_scenario_test + virtual e2e node processes that
           # emitted ccf.cft events to workspace/*_trace/*.msgpack captures.
@@ -255,14 +292,8 @@ jobs:
 
           # 3. disaster-recovery: virtual Recovery trace * unit test cases +
           # SNP Genoa recovery-decision-protocol scenarios.
-          CCF_RECOVERY_TRACE=1 \
-            LLVM_PROFILE_FILE="${tmp_dir}/disaster-recovery/rdp-%p.profraw" \
-            ./recovery_decision_protocol_test \
-            --test-case="Recovery trace *" \
-            --case-sensitive=true
-
           ../scripts/coverage.sh \
-            --profraw-dir "${tmp_dir}/disaster-recovery" \
+            --profraw-dir trace_validated_profraw/disaster-recovery \
             --add-profile coverage_snp_genoa_dr_trace.profdata \
             -o "${tmp_dir}/disaster-recovery.profdata" \
             --no-summary \
@@ -270,21 +301,8 @@ jobs:
 
           # 4. kv: deterministic KV trace * cases + 8 fuzzer seeds (matching
           # tests/kv_trace_validation.py --seeds 8).
-          LLVM_PROFILE_FILE="${tmp_dir}/kv/kv-suite-%p.profraw" \
-            ./kv_test \
-            --test-case="KV trace *" \
-            --test-case-exclude="KV trace concurrent operation fuzzer" \
-            --case-sensitive=true
-          for seed in $(seq 0 7); do
-            CCF_KV_FUZZ_SEED="${seed}" \
-              LLVM_PROFILE_FILE="${tmp_dir}/kv/kv-seed-${seed}-%p.profraw" \
-              ./kv_test \
-              --test-case="KV trace concurrent operation fuzzer" \
-              --case-sensitive=true
-          done
-
           ../scripts/coverage.sh \
-            --profraw-dir "${tmp_dir}/kv" \
+            --profraw-dir trace_validated_profraw/kv \
             -o "${tmp_dir}/kv.profdata" \
             --no-summary \
             --json "${out_dir}/kv.json.gz"
