@@ -9,6 +9,7 @@ public import MidTrace.GenDriver
 public import MidTrace.Cut
 public import MidTrace.StateJson
 
+import MidTrace.Proofs.SmtCore
 import MidTrace.Tests.InitInvariant
 import MidTrace.Tests.Lowering
 import MidTrace.Tests.Model

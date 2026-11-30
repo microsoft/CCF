@@ -92,23 +92,27 @@ def Info.value? (i : Info) : Option Int :=
   | some lo, some hi => if lo == hi then some lo else none
   | _, _ => none
 
+private def tightenEnd (advance : Int → Int) (canAdvance : Int → Bool)
+    : Nat → Option Int → Option Int
+  | 0, end_ => end_
+  | fuel + 1, end_ =>
+      if end_.any canAdvance then
+        tightenEnd advance canAdvance fuel (end_.map advance)
+      else
+        end_
+
 /-- Moves the bounds of `i` past excluded values; `none` if no value remains. -/
+@[no_expose]
 def Info.tighten (i : Info) : Option Info :=
-  Id.run do
-    let mut lo := i.lo
-    let mut hi := i.hi
-    for _ in [:i.holes.size] do
-      if lo.any fun l => hi.all (l <= ·) && i.holes.contains l then
-        lo := lo.map (· + 1)
-      else
-        break
-    for _ in [:i.holes.size] do
-      if hi.any fun h => lo.all (· <= h) && i.holes.contains h then
-        hi := hi.map (· - 1)
-      else
-        break
-    if ltB hi lo then return none
-    return some
+  let lo :=
+    tightenEnd (· + 1) (fun l => i.hi.all (l <= ·) && i.holes.contains l) i.holes.size
+      i.lo
+  let hi :=
+    tightenEnd (· - 1) (fun h => lo.all (· <= h) && i.holes.contains h) i.holes.size i.hi
+  if ltB hi lo then
+    none
+  else
+    some
       { i with lo, hi, holes := i.holes.filter fun h => lo.all (· < h) && hi.all (h < ·) }
 
 structure Enc where
@@ -141,6 +145,60 @@ def literal (isBool : Bool) (value : Int) : Tm :=
 
 def NORM_DEPTH : Nat := 4
 
+private def normBounds (t : Tm) : M (Option Int × Option Int × Array Int) := do
+  match t with
+  | .int value => pure (some value, some value, #[])
+  | .bool value => pure (if value then (some 1, some 1, #[]) else (some 0, some 0, #[]))
+  | .ref other => do
+      let o ← info other
+      pure (o.lo, o.hi, o.holes)
+
+private def normComparison (shape : Shape) (k : Int)
+    (lo hi : Option Int) (holes : Array Int)
+    : Option Tm :=
+  match shape with
+  | .le _ _ =>
+      if hi.any (· <= k) then
+        some (.bool true)
+      else if lo.any (k < ·) then
+        some (.bool false)
+      else
+        none
+  | .ge _ _ =>
+      if lo.any (k <= ·) then
+        some (.bool true)
+      else if hi.any (· < k) then
+        some (.bool false)
+      else
+        none
+  | _ =>
+      if lo == some k && hi == some k then
+        some (.bool true)
+      else if lo.any (k < ·) || hi.any (· < k) || holes.contains k then
+        some (.bool false)
+      else
+        none
+
+private def normResolve (recur : Tm → M Tm) (shape : Shape) : M (Option Tm) := do
+  match shape with
+  | .ite c a b =>
+      match ← recur (.ref c) with
+      | .bool true => pure (some a)
+      | .bool false => pure (some b)
+      | _ => pure none
+  | .not x =>
+      match ← recur (.ref x) with
+      | .bool value => pure (some (.bool !value))
+      | _ => pure none
+  | .add x k =>
+      match ← recur (.ref x) with
+      | .int value => pure (some (.int (value + k)))
+      | _ => pure none
+  | .le x k | .ge x k | .eq x k =>
+      let (lo, hi, holes) ← normBounds (← recur (.ref x))
+      pure (normComparison shape k lo hi holes)
+  | _ => pure none
+
 /--
 The simplest known form of `t`. Definitions whose operands have since become
 known are re-evaluated up to `depth` levels and aliased to the result.
@@ -148,6 +206,7 @@ known are re-evaluated up to `depth` levels and aliased to the result.
 Each nested call is on an older definition (an operand, a branch or an alias), so `fuel`
 equal to the number of definitions never runs out. If it did, `t` would be returned as is.
 -/
+@[no_expose]
 def normD (fuel depth : Nat) (t : Tm) : M Tm := do
   let .ref id := t | return t
   let fuel + 1 := fuel | return t
@@ -159,57 +218,7 @@ def normD (fuel depth : Nat) (t : Tm) : M Tm := do
     return result
   if let some value := i.value? then return literal i.isBool value
   if depth == 0 then return t
-  let resolved : Option Tm ←
-    match i.shape with
-    | .ite c a b =>
-        match ← normD fuel (depth - 1) (.ref c) with
-        | .bool true => pure (some a)
-        | .bool false => pure (some b)
-        | _ => pure none
-    | .not x =>
-        match ← normD fuel (depth - 1) (.ref x) with
-        | .bool value => pure (some (.bool !value))
-        | _ => pure none
-    | .add x k =>
-        match ← normD fuel (depth - 1) (.ref x) with
-        | .int value => pure (some (.int (value + k)))
-        | _ => pure none
-    | .le x k | .ge x k | .eq x k =>
-        let x' ← normD fuel (depth - 1) (.ref x)
-        let (lo, hi, holes) ←
-          match x' with
-          | .int value => pure (some value, some value, #[])
-          | .bool value =>
-              pure (if value then (some 1, some 1, #[]) else (some 0, some 0, #[]))
-          | .ref other => do
-              let o ← info other
-              pure (o.lo, o.hi, o.holes)
-        match i.shape with
-        | .le _ _ =>
-            pure
-              (if hi.any (· <= k) then
-                  some (.bool true)
-                else if lo.any (k < ·) then
-                  some (.bool false)
-                else
-                  none)
-        | .ge _ _ =>
-            pure
-              (if lo.any (k <= ·) then
-                  some (.bool true)
-                else if hi.any (· < k) then
-                  some (.bool false)
-                else
-                  none)
-        | _ =>
-            pure
-              (if lo == some k && hi == some k then
-                  some (.bool true)
-                else if lo.any (k < ·) || hi.any (· < k) || holes.contains k then
-                  some (.bool false)
-                else
-                  none)
-    | _ => pure none
+  let resolved ← normResolve (normD fuel (depth - 1)) i.shape
   match resolved with
   | some target =>
       let result ← normD fuel depth target
@@ -298,132 +307,149 @@ def refIds (parts : Array Tm) : Array Nat :=
       | .ref id => some id
       | _ => none
 
-def andL (items : List Tm) : M Tm := do
-  let mut parts : Array Tm := #[]
-  let mut seen : Std.HashSet Tm := {}
-  for item in items do
-    match ← norm item with
-    | .bool true => pure ()
-    | .bool false => return .bool false
-    | t =>
-        unless seen.contains t do
-          seen := seen.insert t
-          parts := parts.push t
-  match parts.size with
-  | 0 => return .bool true
-  | 1 => return parts[0]!
-  | _ => defineBool (.and parts) (.and (refIds parts))
+private def collectLogic (identity : Bool) (parts : Array Tm) (seen : Std.HashSet Tm)
+    : List Tm → M (Option (Array Tm))
+  | [] => pure (some parts)
+  | item :: items => do
+      match ← norm item with
+      | .bool value =>
+          if value == identity then
+            collectLogic identity parts seen items
+          else
+            return none
+      | t =>
+          if seen.contains t then
+            collectLogic identity parts seen items
+          else
+            collectLogic identity (parts.push t) (seen.insert t) items
 
-def orL (items : List Tm) : M Tm := do
-  let mut parts : Array Tm := #[]
-  let mut seen : Std.HashSet Tm := {}
-  for item in items do
-    match ← norm item with
-    | .bool false => pure ()
-    | .bool true => return .bool true
-    | t =>
-        unless seen.contains t do
-          seen := seen.insert t
-          parts := parts.push t
+private def logicTail (identity : Bool) (parts : Array Tm) : M Tm :=
   match parts.size with
-  | 0 => return .bool false
-  | 1 => return parts[0]!
-  | _ => defineBool (.or parts) (.or (refIds parts))
+  | 0 => pure (.bool identity)
+  | 1 => pure parts[0]!
+  | _ =>
+      if identity then
+        defineBool (.and parts) (.and (refIds parts))
+      else
+        defineBool (.or parts) (.or (refIds parts))
+
+private def logicL (identity : Bool) (items : List Tm) : M Tm := do
+  let some parts ← collectLogic identity #[] {} items | return .bool !identity
+  logicTail identity parts
+
+@[no_expose] def andL (items : List Tm) : M Tm := logicL true items
+
+@[no_expose] def orL (items : List Tm) : M Tm := logicL false items
 
 def impliesT (a b : Tm) : M Tm := do
   orL [← notT a, b]
 
+private def cmpArgs (isEq : Bool) (a b : Tm) : M (Tm × Tm) := do
+  let ai ← offsetOf a
+  let bj ← offsetOf b
+  let (x, i) := ai
+  let (y, j) := bj
+  if x == y then return (.int i, .int j)
+  let shifted :=
+    match x, y with
+    | .int k, .ref _ => some (.int (k + i - j), y)
+    | .ref _, .int k => some (x, .int (k + j - i))
+    | .int k, _ => if isEq then none else some (.int (k + i - j), y)
+    | _, .int k => if isEq then none else some (x, .int (k + j - i))
+    | _, _ => none
+  if let some result := shifted then return result
+  return (← norm a, ← norm b)
+
+private def leShape (a b : Tm) : Shape :=
+  match a, b with
+  | .ref x, .int k => .le x k
+  | .int k, .ref x => .ge x k
+  | _, _ => .none
+
 /-- `a <= b` -/
+@[no_expose]
 def le (a b : Tm) : M Tm := do
-  let (a, b) ←
-    match ← offsetOf a, ← offsetOf b with
-    | (x, i), (y, j) =>
-        if x == y then
-          pure (.int i, .int j)
-        else
-          match x, y with
-          | .int x, _ => pure (.int (x + i - j), y)
-          | _, .int y => pure (x, .int (y + j - i))
-          | _, _ => pure (← norm a, ← norm b)
+  let (a, b) ← cmpArgs false a b
   if a == b then return .bool true
   let (la, ha) ← range a
   let (lb, hb) ← range b
   if leB ha lb then return .bool true
   if ltB hb la then return .bool false
-  let shape :=
-    match a, b with
-    | .ref x, .int k => Shape.le x k
-    | .int k, .ref x => Shape.ge x k
-    | _, _ => .none
-  defineBool (.le a b) shape
+  defineBool (.le a b) (leShape a b)
 
-def eqT (a b : Tm) : M Tm := do
-  let (a, b) ←
-    match ← offsetOf a, ← offsetOf b with
-    | (x, i), (y, j) =>
-        if x == y then
-          pure (.int i, .int j)
-        else
-          match x, y with
-          | .int x, .ref _ => pure (.int (x + i - j), y)
-          | .ref _, .int y => pure (x, .int (y + j - i))
-          | _, _ => pure (← norm a, ← norm b)
+private def eqShape (a b : Tm) : Shape :=
+  match a, b with
+  | .ref x, .int k | .int k, .ref x => .eq x k
+  | .ref x, .ref y => .eqv x y
+  | _, _ => .none
+
+private def eqExcluded (a b : Tm) : M Bool := do
+  match a, b with
+  | .ref x, .int k | .int k, .ref x => pure ((← info x).holes.contains k)
+  | _, _ => pure false
+
+private def eqEmit (a b : Tm) : M Tm :=
+  let (a, b) := if Tm.lt b a then (b, a) else (a, b)
+  defineBool (.eq a b) (eqShape a b)
+
+private def eqResidual (a b : Tm) : M Tm := do
+  let (la, ha) ← range a
+  let (lb, hb) ← range b
+  if ltB ha lb || ltB hb la then return .bool false
+  if ← eqExcluded a b then return .bool false
+  eqEmit a b
+
+private def eqTail (a b : Tm) : M Tm := do
   if a == b then return .bool true
   match a, b with
   | .bool x, .bool y => return .bool (x == y)
   | .int x, .int y => return .bool (x == y)
   | .bool true, t | t, .bool true => return t
   | .bool false, t | t, .bool false => notT t
-  | _, _ =>
-      let (la, ha) ← range a
-      let (lb, hb) ← range b
-      if ltB ha lb || ltB hb la then return .bool false
-      let excluded ←
-        match a, b with
-        | .ref x, .int k | .int k, .ref x => pure ((← info x).holes.contains k)
-        | _, _ => pure false
-      if excluded then return .bool false
-      let (a, b) := if Tm.lt b a then (b, a) else (a, b)
-      let shape :=
-        match a, b with
-        | .ref x, .int k => Shape.eq x k
-        | .int k, .ref x => Shape.eq x k
-        | .ref x, .ref y => Shape.eqv x y
-        | _, _ => .none
-      defineBool (.eq a b) shape
+  | _, _ => eqResidual a b
+
+@[no_expose]
+def eqT (a b : Tm) : M Tm := do
+  let (a, b) ← cmpArgs true a b
+  eqTail a b
 
 def eqK (a : Tm) (k : Int) : M Tm := eqT a (.int k)
 
+-- `ite c (ite c x _) (ite c _ y)` is `ite c x y`.
+private def iteBranch (cid : Nat) (t : Tm) (then_ : Bool) : M Tm := do
+  let t ← norm t
+  let .ref id := t | return t
+  match (← info id).shape with
+  | .ite c' x y => if c' == cid then norm (if then_ then x else y) else return t
+  | _ => return t
+
+private def iteBoolTail (cid : Nat) (a b : Tm) : M Tm := do
+  let c : Tm := .ref cid
+  match a, b with
+  | .bool true, .bool false => return c
+  | .bool false, .bool true => notT c
+  | .bool true, _ => orL [c, b]
+  | .bool false, _ => andL [← notT c, b]
+  | _, .bool true => orL [← notT c, a]
+  | _, .bool false => andL [c, a]
+  | _, _ => defineBool (.ite c a b) (.ite cid a b)
+
+private def iteIntTail (cid : Nat) (a b : Tm) : M Tm := do
+  let (la, ha) ← range a
+  let (lb, hb) ← range b
+  define false (.ite (.ref cid) a b) (both min la lb) (both max ha hb) (.ite cid a b)
+
+@[no_expose]
 def iteT (c a b : Tm) : M Tm := do
   match ← norm c with
   | .bool true => norm a
   | .bool false => norm b
   | .int _ => norm b
   | .ref cid =>
-      let c : Tm := .ref cid
-      -- `ite c (ite c x _) (ite c _ y)` is `ite c x y`.
-      let branch (t : Tm) (then_ : Bool) : M Tm := do
-        let t ← norm t
-        let .ref id := t | return t
-        match (← info id).shape with
-        | .ite c' x y => if c' == cid then norm (if then_ then x else y) else return t
-        | _ => return t
-      let a ← branch a true
-      let b ← branch b false
+      let a ← iteBranch cid a true
+      let b ← iteBranch cid b false
       if a == b then return a
-      if ← isBoolTm a then
-        match a, b with
-        | .bool true, .bool false => return c
-        | .bool false, .bool true => notT c
-        | .bool true, _ => orL [c, b]
-        | .bool false, _ => andL [← notT c, b]
-        | _, .bool true => orL [← notT c, a]
-        | _, .bool false => andL [c, a]
-        | _, _ => defineBool (.ite c a b) (.ite cid a b)
-      else
-        let (la, ha) ← range a
-        let (lb, hb) ← range b
-        define false (.ite c a b) (both min la lb) (both max ha hb) (.ite cid a b)
+      if ← isBoolTm a then iteBoolTail cid a b else iteIntTail cid a b
 
 def addK (a : Tm) (k : Int) : M Tm := do
   let (a, k) ←
@@ -466,9 +492,8 @@ def maxT (a b : Tm) : M Tm := do
 def minT (a b : Tm) : M Tm := do
   iteT (← le a b) a b
 
-/-- `k * a` -/
-def mulK (a : Tm) (k : Int) : M Tm := do
-  match ← norm a with
+private def mulTail (k : Int) (a : Tm) : M Tm := do
+  match a with
   | .int value => return .int (value * k)
   | a =>
       if k == 0 then return .int 0
@@ -477,15 +502,22 @@ def mulK (a : Tm) (k : Int) : M Tm := do
       let (lo, hi) := if k > 0 then (lo, hi) else (hi, lo)
       define false (.mulK k a) (lo.map (· * k)) (hi.map (· * k))
 
+/-- `k * a` -/
+@[no_expose]
+def mulK (a : Tm) (k : Int) : M Tm := do
+  mulTail k (← norm a)
+
+private def collectCount (acc : Int × Array Tm) (bit : Tm) : M (Int × Array Tm) := do
+  let (known, parts) := acc
+  match ← norm bit with
+  | .bool true => return (known + 1, parts)
+  | .bool false => return (known, parts)
+  | t => return (known, parts.push t)
+
 /-- The number of true terms in `bits`. -/
+@[no_expose]
 def countT (bits : Array Tm) : M Tm := do
-  let mut known : Int := 0
-  let mut parts : Array Tm := #[]
-  for bit in bits do
-    match ← norm bit with
-    | .bool true => known := known + 1
-    | .bool false => pure ()
-    | t => parts := parts.push t
+  let (known, parts) ← bits.foldlM collectCount (0, #[])
   if parts.isEmpty then return .int known
   define false (.count parts known) (some known) (some (known + parts.size))
 
@@ -504,8 +536,53 @@ never runs out. If it did, propagation would stop there; narrowing less is alway
 def narrowFuel : M Nat := do
   return 3 * (← get).infos.size + 1
 
+private def propagate
+    (narrow : Nat → Option Int → Option Int → M Bool) (exclude : Nat → Int → M Bool)
+    (narrowIte : Nat → Tm → Tm → Option Int → Option Int → M Bool)
+    (i n : Info)
+    : M Bool := do
+  let nlo := n.lo
+  let nhi := n.hi
+  if i.isBool then
+    if nlo != nhi then return true
+    let value := nlo == some 1
+    let bit : Option Int := some (if value then 0 else 1)
+    match i.shape with
+    | .not x => narrow x bit bit
+    | .and parts =>
+        if value then
+          parts.allM fun part => narrow part (some 1) (some 1)
+        else
+          return true
+    | .or parts =>
+        if value then
+          return true
+        else
+          parts.allM fun part => narrow part (some 0) (some 0)
+    | .le x k =>
+        if value then narrow x none (some k) else narrow x (some (k + 1)) none
+    | .ge x k =>
+        if value then narrow x (some k) none else narrow x none (some (k - 1))
+    | .eq x k =>
+        if value then narrow x (some k) (some k) else exclude x k
+    | .eqv x y =>
+        if value then
+          let ox ← info x
+          let oy ← info y
+          return (← narrow x oy.lo oy.hi) && (← narrow y ox.lo ox.hi)
+        else
+          return true
+    | .ite c a b => narrowIte c a b nlo nhi
+    | _ => return true
+  else
+    match i.shape with
+    | .add x k => narrow x (nlo.map (· - k)) (nhi.map (· - k))
+    | .ite c a b => narrowIte c a b nlo nhi
+    | _ => return true
+
 mutual
   /-- Narrows `t` to `[lo, hi]`; `false` if that is empty. -/
+  @[no_expose]
   def narrowTm (fuel : Nat) (t : Tm) (lo hi : Option Int) : M Bool := do
     let fuel + 1 := fuel | return true
     match ← norm t with
@@ -516,6 +593,7 @@ mutual
     | .ref id => narrow fuel id lo hi
   termination_by structural fuel
 
+  @[no_expose]
   def narrow (fuel : Nat) (id : Nat) (lo hi : Option Int) : M Bool := do
     let fuel + 1 := fuel | return true
     let i ← info id
@@ -526,48 +604,11 @@ mutual
     let nhi := n.hi
     if nlo == i.lo && nhi == i.hi then return true
     setInfo id n
-    if i.isBool then
-      if nlo != nhi then return true
-      let value := nlo == some 1
-      let bit : Option Int := some (if value then 0 else 1)
-      match i.shape with
-      | .not x => narrow fuel x bit bit
-      | .and parts =>
-          if value then
-            parts.allM fun part => narrow fuel part (some 1) (some 1)
-          else
-            return true
-      | .or parts =>
-          if value then
-            return true
-          else
-            parts.allM fun part => narrow fuel part (some 0) (some 0)
-      | .le x k =>
-          if value then narrow fuel x none (some k) else narrow fuel x (some (k + 1)) none
-      | .ge x k =>
-          if value then narrow fuel x (some k) none else narrow fuel x none (some (k - 1))
-      | .eq x k =>
-          if value then
-            narrow fuel x (some k) (some k)
-          else
-            exclude fuel x k
-      | .eqv x y =>
-          if value then
-            let ox ← info x
-            let oy ← info y
-            return (← narrow fuel x oy.lo oy.hi) && (← narrow fuel y ox.lo ox.hi)
-          else
-            return true
-      | .ite c a b => narrowIte fuel c a b nlo nhi
-      | _ => return true
-    else
-      match i.shape with
-      | .add x k => narrow fuel x (nlo.map (· - k)) (nhi.map (· - k))
-      | .ite c a b => narrowIte fuel c a b nlo nhi
-      | _ => return true
+    propagate (narrow fuel) (exclude fuel) (narrowIte fuel) i n
   termination_by structural fuel
 
   /-- Excludes `k` from the values of `x`; `false` if none remain. -/
+  @[no_expose]
   def exclude (fuel : Nat) (x : Nat) (k : Int) : M Bool := do
     let fuel + 1 := fuel | return true
     let o ← info x
@@ -580,6 +621,7 @@ mutual
     narrow fuel x n.lo n.hi
   termination_by structural fuel
 
+  @[no_expose]
   def narrowIte (fuel : Nat) (c : Nat) (a b : Tm) (lo hi : Option Int) : M Bool := do
     let fuel + 1 := fuel | return true
     let (la, ha) ← range a
@@ -595,13 +637,20 @@ end
 
 /-! ## Assertions -/
 
-def falsify (description : String) : M Unit :=
+private def markFalsified (description : String) : M Unit :=
   modify
     fun enc =>
       if enc.falsified.isSome then
         enc
       else
         { enc with falsified := some (enc.instruction, description) }
+
+/-- Record a contradiction not already represented by a hard assertion. -/
+@[no_expose]
+def falsify (description : String) : M Unit := do
+  unless (← get).falsified.isSome do
+    emit (.assert (.atom (.bool false)))
+    markFalsified description
 
 def unsupported (what : String) : M Unit :=
   modify
@@ -612,14 +661,15 @@ def unsupported (what : String) : M Unit :=
         { enc with unsupported := some (enc.instruction, what) }
 
 /-- A hard assertion: an action's guard or an observation. -/
+@[no_expose]
 def require (t : Tm) (description : String) : M Unit := do
   let t ← norm t
   if t == .bool true then return
   emit (.assert (.atom t))
   if t == .bool false then
-    falsify description
+    markFalsified description
   else
     unless ← narrowTm (← narrowFuel) t (some 1) (some 1) do
-      falsify description
+      markFalsified description
 
 end Consensus.MidTrace.Smt
