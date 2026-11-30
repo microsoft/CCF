@@ -269,7 +269,7 @@ namespace ccf::node
       {
         auto node_operation =
           node_context.get_subsystem<AbstractNodeOperation>();
-        auto& self_iamopen_request =
+        const auto& self_iamopen_request =
           node_operation->recovery_decision_protocol().get_iamopen_request(
             args.tx);
 

@@ -736,7 +736,7 @@ namespace ccf
       std::move(curl_request));
   }
 
-  recovery_decision_protocol::RequestNodeInfo&
+  const recovery_decision_protocol::RequestNodeInfo&
   RecoveryDecisionProtocolSubsystem::get_node_info(kv::ReadOnlyTx& tx)
   {
     std::lock_guard<ds::Mutex> guard(recovery_decision_protocol_lock);
@@ -812,7 +812,7 @@ namespace ccf
       node_state->node_sign_kp->private_key_pem());
   }
 
-  recovery_decision_protocol::IAmOpenRequest&
+  const recovery_decision_protocol::IAmOpenRequest&
   RecoveryDecisionProtocolSubsystem::get_iamopen_request(kv::ReadOnlyTx& tx)
   {
     {
@@ -831,18 +831,20 @@ namespace ccf
         "Previous service identity not found in table but expected as "
         "recovering");
     }
-    auto previous_service_identity_fingerprint =
+
+    recovery_decision_protocol::IAmOpenRequest request;
+    request.info = get_node_info(tx);
+    request.prev_service_fingerprint =
       recovery_decision_protocol::service_fingerprint_from_pem(
         previous_service_cert.value());
-
-    auto& node_info = get_node_info(tx);
+    request.txid = get_last_recovered_signed_txid();
 
     std::lock_guard<ds::Mutex> guard(recovery_decision_protocol_lock);
-    auto& request = iamopen_request_cache.emplace();
-    request.info = node_info;
-    request.prev_service_fingerprint = previous_service_identity_fingerprint;
-    request.txid = get_last_recovered_signed_txid();
-    return request;
+    if (!iamopen_request_cache.has_value())
+    {
+      iamopen_request_cache.emplace(std::move(request));
+    }
+    return iamopen_request_cache.value();
   }
 
   void RecoveryDecisionProtocolSubsystem::send_iamopen_unsafe(
