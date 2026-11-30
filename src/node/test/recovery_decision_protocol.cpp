@@ -146,6 +146,7 @@ namespace
       QuoteVerificationResult::Verified;
     std::optional<std::optional<ccf::NodeId>> primary_override = std::nullopt;
     bool throw_on_rdp = false;
+    std::function<void()> on_rdp_access = nullptr;
 
     using ccf::NodeOperation::NodeOperation;
 
@@ -182,6 +183,12 @@ namespace
 
     RecoveryDecisionProtocolSubsystem& recovery_decision_protocol() override
     {
+      if (on_rdp_access != nullptr)
+      {
+        auto fn = std::move(on_rdp_access);
+        on_rdp_access = nullptr;
+        fn();
+      }
       if (throw_on_rdp)
       {
         throw std::logic_error("Simulated protocol failure");
@@ -1402,6 +1409,11 @@ TEST_CASE("Recovery trace quorum open complete")
   CHECK(n1.receive_iamopen(n2).status == HTTP_STATUS_NO_CONTENT);
   CHECK(n0.current_sm_state() == StateMachine::JOINING);
   CHECK(n1.current_sm_state() == StateMachine::JOINING);
+  // The restart is only requested once JOINING is committed
+  CHECK(n0.fix.runtime_control.restart_count == 0);
+  CHECK(n1.fix.runtime_control.restart_count == 0);
+  n0.fix.network.tables->compact(n0.fix.network.tables->current_version());
+  n1.fix.network.tables->compact(n1.fix.network.tables->current_version());
   CHECK(n0.fix.runtime_control.restart_count == 1);
   CHECK(n1.fix.runtime_control.restart_count == 1);
 
@@ -1491,6 +1503,8 @@ TEST_CASE("Recovery trace voting zero votes timeout failover")
   n1.run_retry();
   CHECK(n0.receive_iamopen(n1).status == HTTP_STATUS_NO_CONTENT);
   CHECK(n0.current_sm_state() == StateMachine::JOINING);
+  CHECK(n0.fix.runtime_control.restart_count == 0);
+  n0.fix.network.tables->compact(n0.fix.network.tables->current_version());
   CHECK(n0.fix.runtime_control.restart_count == 1);
   n0.run_retry();
   CHECK(n0.retry_task->is_cancelled());
@@ -1660,6 +1674,8 @@ TEST_CASE("Recovery trace protocol rejections")
   n2.run_retry();
   CHECK(n0.receive_iamopen(n2).status == HTTP_STATUS_NO_CONTENT);
   CHECK(n1.receive_iamopen(n2).status == HTTP_STATUS_NO_CONTENT);
+  n0.fix.network.tables->compact(n0.fix.network.tables->current_version());
+  n1.fix.network.tables->compact(n1.fix.network.tables->current_version());
   n0.run_retry();
   n1.run_retry();
   CHECK(n0.retry_task->is_cancelled());
@@ -1676,6 +1692,135 @@ TEST_CASE("Recovery trace protocol rejections")
   CHECK(n2.current_sm_state() == StateMachine::OPEN);
   n2.run_retry();
   CHECK(n2.retry_task->is_cancelled());
+}
+
+TEST_CASE("Recovery decision restart is only requested by a committed JOINING")
+{
+  drain_main_job_board();
+
+  const std::vector<sealing_recovery::Location> locations = {
+    {"node0", "127.0.0.1:8200"}, {"node1", "127.0.0.1:8201"}};
+  const auto prev_cert =
+    make_self_signed_cert(ccf::crypto::make_ec_key_pair(), "CN=PrevRestart");
+  VirtualRecoveryNode n0(locations, 0, {2, 5}, prev_cert);
+  VirtualRecoveryNode n1(locations, 1, {2, 10}, prev_cert);
+  // Installs the global hook which requests the restart
+  n0.start();
+  auto& tables = *n0.fix.network.tables;
+
+  SUBCASE("An IAmOpen which conflicts requests no restart")
+  {
+    // Interleave a competing transaction that only writes SMState = OPENING
+    // after the IAmOpen handler has read/written SMState and before commit.
+    bool interleaved = false;
+    n0.node_op->on_rdp_access = [&]() {
+      interleaved = true;
+      auto competing = tables.create_tx();
+      competing.rw<SMState>(Tables::RECOVERY_DECISION_PROTOCOL_SM_STATE)
+        ->put(StateMachine::OPENING);
+      REQUIRE(competing.commit() == ccf::kv::CommitResult::SUCCESS);
+    };
+
+    const auto resp = n0.receive_iamopen(n1);
+    CHECK(interleaved);
+    CHECK(resp.status == HTTP_STATUS_BAD_REQUEST);
+    const auto err = parse_error_json(resp)["error"];
+    CHECK(err["code"] == ccf::errors::InvalidNodeState);
+    CHECK(err["message"] == "Node is already open, ignoring iamopen request");
+    CHECK(n0.current_sm_state() == StateMachine::OPENING);
+
+    tables.compact(tables.current_version());
+    CHECK(n0.fix.runtime_control.restart_count == 0);
+  }
+
+  SUBCASE("A JOINING which is rolled back requests no restart")
+  {
+    const auto before = tables.current_txid();
+    REQUIRE(n0.receive_iamopen(n1).status == HTTP_STATUS_NO_CONTENT);
+    CHECK(n0.current_sm_state() == StateMachine::JOINING);
+
+    // A retry tick before global commit must not cancel timers.
+    n0.run_retry();
+    CHECK_FALSE(n0.retry_task->is_cancelled());
+
+    tables.rollback(before, before.view + 1);
+    // Commit and compact a new transaction past the rolled-back version.
+    REQUIRE(n0.receive_gossip(n0).status == HTTP_STATUS_NO_CONTENT);
+    tables.compact(tables.current_version());
+    CHECK(n0.current_sm_state() == StateMachine::GOSSIPING);
+    CHECK(n0.fix.runtime_control.restart_count == 0);
+    CHECK_FALSE(n0.retry_task->is_cancelled());
+  }
+
+  SUBCASE("A second IAmOpen while JOINING is ignored")
+  {
+    const auto third_locations = std::vector<sealing_recovery::Location>{
+      {"node0", "127.0.0.1:8200"},
+      {"node1", "127.0.0.1:8201"},
+      {"node2", "127.0.0.1:8202"}};
+    VirtualRecoveryNode m0(third_locations, 0, {2, 5}, prev_cert);
+    VirtualRecoveryNode m1(third_locations, 1, {2, 10}, prev_cert);
+    VirtualRecoveryNode m2(third_locations, 2, {2, 10}, prev_cert);
+    m0.start();
+
+    REQUIRE(m0.receive_iamopen(m1).status == HTTP_STATUS_NO_CONTENT);
+    CHECK(m0.current_sm_state() == StateMachine::JOINING);
+
+    const auto dup_resp = m0.receive_iamopen(m2);
+    CHECK(dup_resp.status == HTTP_STATUS_BAD_REQUEST);
+    const auto err = parse_error_json(dup_resp)["error"];
+    CHECK(err["code"] == ccf::errors::InvalidNodeState);
+    CHECK(
+      err["message"] == "Node is already joining, ignoring iamopen request");
+
+    // Subsequent messages processed while JOINING must not request a second
+    // restart.
+    CHECK(m0.receive_vote(m2).status == HTTP_STATUS_NO_CONTENT);
+
+    auto& m0_tables = *m0.fix.network.tables;
+    m0_tables.compact(m0_tables.current_version());
+    CHECK(m0.fix.runtime_control.restart_count == 1);
+    auto ro = m0_tables.create_read_only_tx();
+    CHECK(
+      ro.ro<ChosenNode>(Tables::RECOVERY_DECISION_PROTOCOL_CHOSEN_NODE)
+        ->get() == "node1");
+  }
+
+  SUBCASE("A timeout in JOINING does not fall through into OPENING")
+  {
+    REQUIRE(n0.receive_iamopen(n1).status == HTTP_STATUS_NO_CONTENT);
+    auto tx = tables.create_tx();
+    tx.rw<TimeoutSMState>(Tables::RECOVERY_DECISION_PROTOCOL_TIMEOUT_SM_STATE)
+      ->put(StateMachine::JOINING);
+    AdvanceTrace trace;
+    n0.fix.rdp().advance(tx, true, trace);
+    CHECK(trace.post == StateMachine::JOINING);
+    CHECK(
+      tx.ro<SMState>(Tables::RECOVERY_DECISION_PROTOCOL_SM_STATE)->get() ==
+      StateMachine::JOINING);
+  }
+
+  SUBCASE("A JOINING write from before try_start requests no restart")
+  {
+    VirtualRecoveryNode fresh(locations, 0, {2, 5}, prev_cert);
+    auto& fresh_tables = *fresh.fix.network.tables;
+    {
+      auto tx = fresh_tables.create_tx();
+      tx.rw<SMState>(Tables::RECOVERY_DECISION_PROTOCOL_SM_STATE)
+        ->put(StateMachine::JOINING);
+      REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+      fresh_tables.compact(tx.commit_version());
+    }
+
+    fresh.start();
+    CHECK(fresh.current_sm_state() == StateMachine::GOSSIPING);
+    CHECK(fresh.fix.runtime_control.restart_count == 0);
+
+    REQUIRE(fresh.receive_iamopen(n1).status == HTTP_STATUS_NO_CONTENT);
+    CHECK(fresh.fix.runtime_control.restart_count == 0);
+    fresh_tables.compact(fresh_tables.current_version());
+    CHECK(fresh.fix.runtime_control.restart_count == 1);
+  }
 }
 
 int main(int argc, char** argv)
