@@ -18,10 +18,13 @@ then call this script from the build directory.
 
 Options:
   -d <dir>          Build directory containing coverage_binaries.txt,
-                    compile_commands.json, and (unless --profraw-dir is given)
-                    .profraw files (default: .)
+                    compile_commands.json, and (unless --profraw-dir or
+                    --profiles-file is given) .profraw files (default: .)
   --profraw-dir <dir>
                     Directory to search for .profraw files instead of -d
+  --profiles-file <file>
+                    Read newline-separated .profraw/.profdata paths from <file>
+                    (or '-' for stdin) instead of scanning for .profraw files
   -o <file>         Output merged profile file (default: <profraw-dir>/coverage.profdata)
   --add-profile <file>
                     Also merge <file>, a .profraw or .profdata file such as one
@@ -86,6 +89,7 @@ EOF
 
 BUILD_DIR="."
 PROFRAW_DIR=""
+PROFILES_FILE=""
 OUTPUT_FILE=""
 ADDITIONAL_PROFILES=()
 MERGE_ONLY=0
@@ -101,6 +105,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -d) BUILD_DIR="$2"; shift 2 ;;
     --profraw-dir) PROFRAW_DIR="$2"; shift 2 ;;
+    --profiles-file) PROFILES_FILE="$2"; shift 2 ;;
     -o) OUTPUT_FILE="$2"; shift 2 ;;
     --add-profile) ADDITIONAL_PROFILES+=("$2"); shift 2 ;;
     --merge-only) MERGE_ONLY=1; shift ;;
@@ -114,6 +119,11 @@ while [[ $# -gt 0 ]]; do
     *) BINARIES+=("$1"); shift ;;
   esac
 done
+
+if [[ -n "${PROFILES_FILE}" && -n "${PROFRAW_DIR}" ]]; then
+  echo "Error: --profiles-file cannot be combined with --profraw-dir." >&2
+  exit 1
+fi
 
 if [[ -z "${PROFRAW_DIR}" ]]; then
   PROFRAW_DIR="${BUILD_DIR}"
@@ -176,17 +186,34 @@ if [[ "${MERGE_ONLY}" -eq 0 && ${#BINARIES[@]} -eq 0 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Collect .profraw files
+# Collect profile files
 # ---------------------------------------------------------------------------
-mapfile -t PROFRAW_FILES < <(find "${PROFRAW_DIR}" -name "*.profraw" -type f | sort)
+if [[ -n "${PROFILES_FILE}" ]]; then
+  if [[ "${PROFILES_FILE}" == "-" ]]; then
+    mapfile -t PROFRAW_FILES < <(grep -v '^[[:space:]]*$' || true)
+  else
+    if [[ ! -f "${PROFILES_FILE}" ]]; then
+      echo "Error: profiles file '${PROFILES_FILE}' not found." >&2
+      exit 1
+    fi
+    mapfile -t PROFRAW_FILES < <(grep -v '^[[:space:]]*$' "${PROFILES_FILE}" || true)
+  fi
+  if [[ ${#PROFRAW_FILES[@]} -eq 0 ]]; then
+    echo "No profile files provided via '${PROFILES_FILE}'." >&2
+    exit 1
+  fi
+  echo "Using ${#PROFRAW_FILES[@]} profile file(s) from '${PROFILES_FILE}'"
+else
+  mapfile -t PROFRAW_FILES < <(find "${PROFRAW_DIR}" -name "*.profraw" -type f | sort)
 
-if [[ ${#PROFRAW_FILES[@]} -eq 0 ]]; then
-  echo "No .profraw files found in '${PROFRAW_DIR}'." >&2
-  echo "Make sure tests were built and run with -DCOVERAGE=ON." >&2
-  exit 1
+  if [[ ${#PROFRAW_FILES[@]} -eq 0 ]]; then
+    echo "No .profraw files found in '${PROFRAW_DIR}'." >&2
+    echo "Make sure tests were built and run with -DCOVERAGE=ON." >&2
+    exit 1
+  fi
+
+  echo "Found ${#PROFRAW_FILES[@]} .profraw file(s) in '${PROFRAW_DIR}'"
 fi
-
-echo "Found ${#PROFRAW_FILES[@]} .profraw file(s) in '${PROFRAW_DIR}'"
 
 # ---------------------------------------------------------------------------
 # Merge profile data

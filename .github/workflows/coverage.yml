@@ -184,88 +184,17 @@ jobs:
           rm -rf "${out_dir}"
           mkdir -p "${out_dir}"
 
-          tmp_dir=$(mktemp -d "${PWD}/.trace-validated-profraw.XXXXXX")
+          tmp_dir=$(mktemp -d "${PWD}/.trace-validated-profdata.XXXXXX")
           trap 'rm -rf "${tmp_dir}"' EXIT
-          mkdir -p \
-            "${tmp_dir}/consensus" \
-            "${tmp_dir}/consistency"
 
           # 1. consensus: cft_scenario_test + virtual e2e node processes that
           # emitted ccf.cft events to workspace/*_trace/*.msgpack captures.
-          env/bin/python3 - "${PWD}" "${tmp_dir}/consensus" <<'PY'
-          import os
-          import pathlib
-          import sys
-
-          import msgpack
-
-          build_dir = pathlib.Path(sys.argv[1])
-          dest_dir = pathlib.Path(sys.argv[2])
-
-          cft_scenarios = sorted(build_dir.glob("cft_scenario-*.profraw"))
-          if not cft_scenarios:
-              raise SystemExit("::error::No cft_scenario-*.profraw files found")
-          for path in cft_scenarios:
-              os.link(path, dest_dir / path.name)
-
-          # Map each traced PID to the trace directory labels where it emitted
-          # ccf.cft events (matching tests/cft_trace_validation.py).
-          pid_to_labels: dict[str, set[str]] = {}
-          workspace = build_dir / "workspace"
-          for capture_path in sorted(workspace.rglob("*_trace/*.msgpack")):
-              label = capture_path.parent.name.removesuffix("_trace")
-              with capture_path.open("rb") as capture:
-                  unpacker = msgpack.Unpacker(
-                      capture, raw=False, unicode_errors="replace"
-                  )
-                  for entry in unpacker:
-                      if (
-                          isinstance(entry, (list, tuple))
-                          and len(entry) == 3
-                          and entry[0] == "ccf.cft"
-                          and isinstance(entry[2], dict)
-                      ):
-                          raw_pid = entry[2].get("pid")
-                          if raw_pid is not None:
-                              pid = str(raw_pid).split("-", 1)[0]
-                              if pid.isdigit():
-                                  pid_to_labels.setdefault(pid, set()).add(label)
-
-          def label_matches_test(label: str, test_name: str) -> bool:
-              return (
-                  label == test_name
-                  or label.startswith(f"{test_name}_")
-                  or label.endswith(f"_{test_name}")
-                  or f"_{test_name}_" in label
-              )
-
-          e2e_matched = 0
-          for profraw in sorted(build_dir.glob("*.profraw")):
-              stem_pid = profraw.name.removesuffix(".profraw")
-              if "-" not in stem_pid:
-                  continue
-              test_name, pid = stem_pid.rsplit("-", 1)
-              if test_name == "cft_scenario" or not pid.isdigit():
-                  continue
-              labels = pid_to_labels.get(pid)
-              if labels and any(label_matches_test(lbl, test_name) for lbl in labels):
-                  os.link(profraw, dest_dir / profraw.name)
-                  e2e_matched += 1
-
-          if e2e_matched == 0:
-              raise SystemExit(
-                  "::error::No e2e .profraw files matched workspace/*_trace/*.msgpack ccf.cft events"
-              )
-          print(
-              f"consensus: linked {len(cft_scenarios)} cft_scenario and {e2e_matched} e2e .profraw file(s)"
-          )
-          PY
-
-          ../scripts/coverage.sh \
-            --profraw-dir "${tmp_dir}/consensus" \
-            -o "${tmp_dir}/consensus.profdata" \
-            --no-summary \
-            --json "${out_dir}/consensus.json.gz"
+          env/bin/python3 ../scripts/coverage_cft_profiles.py . |
+            ../scripts/coverage.sh \
+              --profiles-file - \
+              -o "${tmp_dir}/consensus.profdata" \
+              --no-summary \
+              --json "${out_dir}/consensus.json.gz"
 
           # 2. consistency: consistency_trace_validation + partitions.
           shopt -s nullglob
@@ -279,16 +208,13 @@ jobs:
             echo "::error::No partitions-*.profraw files found"
             exit 1
           fi
-          for profraw in "${consistency_profraws[@]}" "${partition_profraws[@]}"; do
-            ln "${profraw}" "${tmp_dir}/consistency/${profraw}"
-          done
-          echo "consistency: linked ${#consistency_profraws[@]} consistency_trace_validation and ${#partition_profraws[@]} partitions .profraw file(s)"
-
-          ../scripts/coverage.sh \
-            --profraw-dir "${tmp_dir}/consistency" \
-            -o "${tmp_dir}/consistency.profdata" \
-            --no-summary \
-            --json "${out_dir}/consistency.json.gz"
+          echo "consistency: selected ${#consistency_profraws[@]} consistency_trace_validation and ${#partition_profraws[@]} partitions .profraw file(s)"
+          printf '%s\n' "${consistency_profraws[@]}" "${partition_profraws[@]}" |
+            ../scripts/coverage.sh \
+              --profiles-file - \
+              -o "${tmp_dir}/consistency.profdata" \
+              --no-summary \
+              --json "${out_dir}/consistency.json.gz"
 
           # 3. disaster-recovery: virtual Recovery trace * unit test cases +
           # SNP Genoa recovery-decision-protocol scenarios.
@@ -463,21 +389,17 @@ jobs:
 
           # Also merge only the SNP recovery-decision-protocol test target
           # validated by lean/disaster-recovery in CI.
-          dr_profraw_dir=$(mktemp -d "${PWD}/.dr-trace-profraw.XXXXXX")
-          trap 'rm -rf "${dr_profraw_dir}"' EXIT
           shopt -s nullglob
           dr_profraws=(snp_recovery_decision_protocol_tests-*.profraw)
           if [[ ${#dr_profraws[@]} -eq 0 ]]; then
             echo "::error::No snp_recovery_decision_protocol_tests-*.profraw files found"
             exit 1
           fi
-          for profraw in "${dr_profraws[@]}"; do
-            ln "${profraw}" "${dr_profraw_dir}/${profraw}"
-          done
           echo "Collected ${#dr_profraws[@]} SNP recovery-decision-protocol .profraw file(s)"
-          ../scripts/coverage.sh --merge-only \
-            --profraw-dir "${dr_profraw_dir}" \
-            -o coverage_snp_genoa_dr_trace.profdata
+          printf '%s\n' "${dr_profraws[@]}" |
+            ../scripts/coverage.sh --merge-only \
+              --profiles-file - \
+              -o coverage_snp_genoa_dr_trace.profdata
 
           # Checked by Coverage Virtual, since profiles only match binaries built
           # by the same compiler
