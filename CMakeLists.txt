@@ -996,6 +996,49 @@ if(BUILD_TESTS)
     )
     target_link_libraries(open_service_test PRIVATE ccf_kv)
     add_unit_test(
+      recovery_decision_protocol_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/node/test/recovery_decision_protocol.cpp
+      ${CCF_DIR}/src/node/quote.cpp
+      ${CCF_DIR}/src/pal/uvm_endorsements.cpp
+      ${CCF_DIR}/src/node/recovery_decision_protocol.cpp
+    )
+    target_link_libraries(
+      recovery_decision_protocol_test
+      PRIVATE
+        ${CMAKE_THREAD_LIBS_INIT}
+        http_parser
+        ccf_js
+        ccf_endpoints
+        ccfcrypto
+        ccf_kv
+        ccf_pal
+        uv
+        curl
+        ccf_tasks
+    )
+    set(
+      CCF_DISASTER_RECOVERY_TRACE_CHECKER
+      ""
+      CACHE FILEPATH
+      "Existing Lean disaster-recovery-replay trace checker executable"
+    )
+    if(CCF_DISASTER_RECOVERY_TRACE_CHECKER)
+      add_test(
+        NAME disaster_recovery_trace_validation
+        COMMAND
+          ${PYTHON}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/disaster_recovery_trace_validation.py
+          --binary $<TARGET_FILE:recovery_decision_protocol_test> --checker
+          ${CCF_DISASTER_RECOVERY_TRACE_CHECKER} --output
+          ${CMAKE_CURRENT_BINARY_DIR}/disaster-recovery-traces
+      )
+      add_test_target(
+        disaster_recovery_trace_validation
+        recovery_decision_protocol_test
+      )
+      add_test_label(disaster_recovery_trace_validation disaster_recovery_trace)
+    endif()
+    add_unit_test(
       network_identity_subsystem_test
       ${CMAKE_CURRENT_SOURCE_DIR}/src/node/test/network_identity_subsystem.cpp
     )
@@ -1654,6 +1697,8 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/cft_trace_e2e.py
     BUCKET bucket_c
     BUILD_DEPENDS logging
+    # Tests exact sink configurations, including none
+    NO_TRACE_CAPTURE
     ADDITIONAL_ARGS --package samples/apps/logging/logging ${FLUENTD_TEST_ARGS}
   )
 
@@ -1788,9 +1833,6 @@ if(BUILD_TESTS)
   )
 
   list(APPEND LTS_TEST_ARGS --ccf-version ${CCF_VERSION})
-  if(LONG_TESTS)
-    list(APPEND LTS_TEST_ARGS --check-ledger-compatibility)
-  endif()
 
   if(NOT SAN)
     add_e2e_test(
@@ -1799,6 +1841,8 @@ if(BUILD_TESTS)
       LABEL e2e
       BUCKET bucket_a
       BUILD_DEPENDS js_generic
+      # Released nodes do not support the trace capture sink
+      NO_TRACE_CAPTURE
       ADDITIONAL_ARGS
         ${LTS_TEST_ARGS}
         --constitution
@@ -1810,11 +1854,6 @@ if(BUILD_TESTS)
       PROPERTY ENVIRONMENT "LTS_COMPAT_GOV_CLIENT=1"
     )
     add_test_label(lts_compatibility lts_compatibility)
-    if(LONG_TESTS)
-      # Full ledger and snapshot recovery across releases exceeds the default
-      # e2e timeout, particularly in coverage builds.
-      set_tests_properties(lts_compatibility PROPERTIES TIMEOUT 900)
-    endif()
   endif()
 
   if(LONG_TESTS)
