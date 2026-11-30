@@ -29,16 +29,19 @@
 #include "tasks/task_system.h"
 
 #define DOCTEST_CONFIG_IMPLEMENT
+#include <barrier>
 #include <chrono>
 #include <cstdlib>
 #include <doctest/doctest.h>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <uv.h>
 #include <vector>
 
@@ -1032,6 +1035,58 @@ TEST_CASE("get_iamopen_request and metadata helpers report missing state")
       static_cast<void>(fix.rdp().get_iamopen_request(ro)),
       "Could not find view for last recovered signed seqno 0",
       std::logic_error);
+    // A failed initialization must not leave a partially populated cache.
+    REQUIRE_THROWS_WITH_AS(
+      static_cast<void>(fix.rdp().get_iamopen_request(ro)),
+      "Could not find view for last recovered signed seqno 0",
+      std::logic_error);
+
+    RecoveryDecisionProtocolTestAccess::set_last_recovered_signed_idx(
+      *fix.node_state, 5);
+    const auto& req = fix.rdp().get_iamopen_request(ro);
+    CHECK(req.txid == ccf::TxID{2, 5});
+  }
+}
+
+TEST_CASE("get_iamopen_request concurrent initialization")
+{
+  RecoveryDecisionProtocolFixture fix;
+  fix.commit_service_and_self_node();
+
+  const auto expected_fingerprint =
+    service_fingerprint_from_pem(fix.prev_service_cert);
+  const auto expected_cert_der =
+    ccf::crypto::cert_pem_to_der(fix.network.identity->cert);
+
+  for (int iter = 0; iter < 200; ++iter)
+  {
+    RecoveryDecisionProtocolSubsystem rdp(fix.node_state.get());
+    std::barrier start(2);
+    const IAmOpenRequest* req_a = nullptr;
+    const IAmOpenRequest* req_b = nullptr;
+    bool ok_a = false;
+    bool ok_b = false;
+
+    auto worker = [&](const IAmOpenRequest*& out_ptr, bool& out_ok) {
+      auto ro = fix.network.tables->create_read_only_tx();
+      start.arrive_and_wait();
+      const auto& req = rdp.get_iamopen_request(ro);
+      out_ptr = &req;
+      out_ok = req.prev_service_fingerprint == expected_fingerprint &&
+        req.info.location.name == "node0" &&
+        req.info.service_cert_der == expected_cert_der &&
+        req.txid == ccf::TxID{2, 5};
+    };
+
+    std::thread t1(worker, std::ref(req_a), std::ref(ok_a));
+    std::thread t2(worker, std::ref(req_b), std::ref(ok_b));
+    t1.join();
+    t2.join();
+
+    REQUIRE(ok_a);
+    REQUIRE(ok_b);
+    REQUIRE(req_a != nullptr);
+    REQUIRE(req_a == req_b);
   }
 }
 
