@@ -3,8 +3,6 @@
 
 module
 
-public import Std
-
 @[expose] public section
 
 /-! KV data, computed observations, dependencies, and live references. -/

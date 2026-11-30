@@ -4,7 +4,8 @@
 module
 
 public import Kv.TraceValidation.Transitions
-public import Lean.Data.Json
+public import Lean.Data.Json.Basic
+public import Lean.Data.Json.Parser
 
 public section
 
