@@ -103,6 +103,47 @@ DOCTEST_TEST_CASE(
   }
 }
 
+DOCTEST_TEST_CASE(
+  "Retired primary sends a single entry but not a heartbeat" *
+  doctest::test_suite("retirement"))
+{
+  const auto self = ccf::kv::test::PrimaryNodeId;
+  const auto peer = ccf::kv::test::FirstBackupNodeId;
+  auto kv_store = std::make_shared<Store>(self);
+  auto state = std::make_shared<aft::State>(self);
+  TCft cft(
+    cft_settings,
+    std::make_unique<Adaptor>(kv_store),
+    std::make_unique<aft::LedgerStubProxy>(self),
+    std::make_shared<aft::ChannelStubProxy>(),
+    state,
+    nullptr);
+  aft::Configuration::Nodes config;
+  config[self] = {};
+  config[peer] = {};
+  cft.add_configuration(0, config);
+  cft.force_become_primary();
+  auto channels = channel_stub_proxy(cft);
+  channels->messages.clear();
+  auto entry = std::make_shared<std::vector<uint8_t>>(3, 1);
+  DOCTEST_REQUIRE(cft.replicate(
+    ccf::kv::BatchVector{{1, entry, true, hooks}}, cft.get_view()));
+
+  // Synthetic state: committing retirement normally clears the primary role.
+  state->membership_state = ccf::kv::MembershipState::Retired;
+  state->retirement_phase = ccf::kv::RetirementPhase::RetiredCommitted;
+  cft.periodic(request_timeout);
+  auto message = channels->pop_first(aft::append_entries, peer);
+  DOCTEST_REQUIRE(message.has_value());
+  const uint8_t* data = message->data();
+  auto size = message->size();
+  const auto ae = serialized::read<aft::AppendEntries>(data, size);
+  DOCTEST_CHECK(ae.idx == 1);
+  DOCTEST_CHECK(ae.prev_idx == 0);
+  cft.periodic(request_timeout);
+  DOCTEST_CHECK(channels->messages.empty());
+}
+
 DOCTEST_TEST_CASE("cft owns its periodic timer" * doctest::test_suite("single"))
 {
   const auto self = ccf::kv::test::PrimaryNodeId;
