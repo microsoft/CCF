@@ -13,7 +13,7 @@ import ccf.receipt
 import ccf.signatures
 import pytest
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa, utils
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 CLAIM = sha256(b"test claim").digest()
@@ -23,22 +23,12 @@ IAT = 1700000000
 COSE_SIGN1_TAG = 18
 
 
-def _mldsa():
-    """Return the ML-DSA module, skipping the test without ML-DSA support."""
-    mldsa = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.mldsa")
-    try:
-        mldsa.MLDSA44PrivateKey.generate()
-    except Exception as exc:
-        pytest.skip(f"cryptography has no ML-DSA support: {exc}")
-    return mldsa
-
-
 def _ec_key():
     return ec.generate_private_key(ec.SECP384R1())
 
 
 def _mldsa_key():
-    return _mldsa().MLDSA65PrivateKey.generate()
+    return mldsa.MLDSA65PrivateKey.generate()
 
 
 KEY_FACTORIES = {"CLASSICAL": _ec_key, "PQ": _mldsa_key}

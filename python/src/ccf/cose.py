@@ -18,7 +18,7 @@ import cwt.enums
 import cwt.utils
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa
 from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePublicKey
 from cryptography.hazmat.primitives.asymmetric.types import (
     CertificatePublicKeyTypes,
@@ -284,10 +284,6 @@ def _decode_cose_sign1(value: Any, _immutable: bool) -> cbor2.CBORTag:
 
 def _is_mldsa_key(key: PublicKeyTypes) -> bool:
     """Return whether key is an ML-DSA public key."""
-    try:
-        from cryptography.hazmat.primitives.asymmetric import mldsa
-    except ImportError:  # cryptography < 47 has no ML-DSA
-        return False
     return isinstance(
         key, (mldsa.MLDSA44PublicKey, mldsa.MLDSA65PublicKey, mldsa.MLDSA87PublicKey)
     )
@@ -303,15 +299,9 @@ def verify_cose_sign1_mldsa(
     The protected alg must be the algorithm of its parameter set, and a kid, if
     present, the hexadecimal SHA-256 of the key's DER encoding.
     payload is the detached payload, for a message with a nil payload.
-    ML-DSA requires cryptography 48 or later. Raises TypeError if the key is
-    not an ML-DSA key, and ValueError if the message is malformed or not signed
-    by the key.
+    Raises TypeError if the key is not an ML-DSA key, and ValueError if the
+    message is malformed or not signed by the key.
     """
-    try:
-        from cryptography.hazmat.primitives.asymmetric import mldsa
-    except ImportError as exc:  # cryptography < 47 has no ML-DSA
-        raise ValueError("ML-DSA verification requires cryptography >= 48") from exc
-
     key = load_der_public_key(spki_der)
     if isinstance(key, mldsa.MLDSA44PublicKey):
         alg = COSE_ALG_ML_DSA_44

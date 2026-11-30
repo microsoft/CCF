@@ -360,7 +360,7 @@ def verify_cose(
     this does not establish trust in their older roots.
 
     The service key is an EC key for a CLASSICAL receipt, or an ML-DSA key for
-    a PQ receipt, which requires cryptography 48 or later.
+    a PQ receipt.
     For a receipt signed by a previous service identity, endorsements is the
     COSE endorsements chain of the receipt, newest first, and key is the
     trusted current service key. The receipt must then be signed by the key
