@@ -184,6 +184,9 @@ class NodeTrustStore(AbstractContextManager):
         self._ca_cert_pem = infra.crypto.generate_cert(
             self._ca_priv_pem, cn=self.TEST_CA_CN, ca=True
         )
+        self._ca_fingerprint = infra.crypto.compute_cert_der_hash_hex_from_pem(
+            self._ca_cert_pem
+        )
         self._file = tempfile.NamedTemporaryFile(  # noqa: SIM115 - closed in __exit__
             prefix="ccf_trust_store_", mode="w+"
         )
@@ -205,6 +208,22 @@ class NodeTrustStore(AbstractContextManager):
     @property
     def env(self):
         return {"SSL_CERT_FILE": self.path}
+
+    @property
+    def ca_cert_fingerprint(self):
+        return self._ca_fingerprint
+
+    def add_ca(self, cn="ccf_test_secondary_node_trust_store_ca"):
+        """
+        Add an extra independent test root CA to the startup bundle before
+        nodes launch, returning its lowercase hex SHA-256 fingerprint.
+        """
+        ca_priv_pem, _ = infra.crypto.generate_ec_keypair(ec.SECP256R1)
+        ca_cert_pem = infra.crypto.generate_cert(ca_priv_pem, cn=cn, ca=True)
+        self._file.write(ca_cert_pem)
+        self._file.write("\n")
+        self._file.flush()
+        return infra.crypto.compute_cert_der_hash_hex_from_pem(ca_cert_pem)
 
     def trust(self, issuer):
         if issuer.tls_ca_cert == self._ca_cert_pem:
@@ -229,6 +248,15 @@ class JwtIssuer:
         return CCFVersion(version) > CCFVersion(
             cls.LAST_RELEASE_WITH_GOVERNED_CA_BUNDLES
         )
+
+    @classmethod
+    def constitution_requires_ca_cert_bundle(cls, network, primary):
+        gov_api_version = network.consortium.gov_api_impl.API_VERSION
+        with primary.api_versioned_client(api_version=gov_api_version) as c:
+            r = c.get("/gov/service/constitution")
+            if r.status_code == HTTPStatus.OK:
+                return '"set_ca_cert_bundle"' in r.body.text()
+        return not cls.uses_node_trust_store(primary.version)
 
     def _generate_auth_data(self, cn=None):
         if self._alg == JwtAlg.RS256:
@@ -356,7 +384,9 @@ class JwtIssuer:
         primary, _ = network.find_primary()
 
         issuer = {"issuer": self.issuer_url, "auto_refresh": self.auto_refresh}
-        if self.auto_refresh and not self.uses_node_trust_store(primary.version):
+        if self.auto_refresh and self.constitution_requires_ca_cert_bundle(
+            network, primary
+        ):
             with tempfile.NamedTemporaryFile(
                 prefix="ccf", mode="w+"
             ) as ca_cert_bundle_fp:

@@ -2,6 +2,7 @@
 # Licensed under the Apache 2.0 License.
 import base64
 import json
+import os
 import socket
 import tempfile
 import time
@@ -117,6 +118,68 @@ def test_jwt_issuer_and_jwks_validation(network, args):
                 "jwks": {"keys": [{**ec_key, "alg": wrong_alg}]},
             },
         )
+
+    def check_ca_cert_metadata_rules(label):
+        valid_fp = "a" * 64
+        for bad_fps in (
+            "not-an-array",
+            [],
+            ["short"],
+            ["A" * 64],
+            ["g" * 64],
+            [valid_fp, valid_fp],
+        ):
+            assert_set_jwt_issuer_rejected(
+                network,
+                primary,
+                {"issuer": issuer.name, "ca_cert_fingerprints": bad_fps},
+            )
+
+        legacy_issuer = f"https://legacy-{label}.issuer"
+        with tempfile.NamedTemporaryFile(prefix="ccf", mode="w+") as metadata_fp:
+            json.dump(
+                {
+                    "issuer": legacy_issuer,
+                    "auto_refresh": False,
+                    "ca_cert_bundle_name": "legacy_bundle",
+                    "ca_cert_fingerprints": [valid_fp],
+                },
+                metadata_fp,
+            )
+            metadata_fp.flush()
+            network.consortium.set_jwt_issuer(primary, metadata_fp.name)
+
+        try:
+            public_state, _ = network.get_latest_ledger_public_state()
+            issuers_table = public_state["public:ccf.gov.jwt.issuers"]
+            stored = json.loads(issuers_table[legacy_issuer.encode()].decode("utf-8"))
+            assert "ca_cert_bundle_name" not in stored, stored
+            assert stored["ca_cert_fingerprints"] == [valid_fp], stored
+        finally:
+            network.consortium.remove_jwt_issuer(primary, legacy_issuer)
+
+    check_ca_cert_metadata_rules("default")
+
+    # Verify the same stripping and ca_cert_fingerprints validation in the
+    # minimal_ccf sample constitution.
+    minimal_dir = os.path.abspath(
+        os.path.join(
+            os.path.dirname(os.path.realpath(__file__)),
+            "..",
+            "samples",
+            "minimal_ccf",
+            "app",
+        )
+    )
+    minimal_constitution = [
+        os.path.join(minimal_dir, f)
+        for f in ("actions.js", "validate.js", "resolve.js", "apply.js")
+    ]
+    network.consortium.set_constitution(primary, minimal_constitution)
+    try:
+        check_ca_cert_metadata_rules("minimal")
+    finally:
+        network.consortium.set_constitution(primary, args.constitution)
 
 
 @reqs.description("Refresh JWT issuer")
@@ -507,6 +570,70 @@ def test_jwt_key_auto_refresh_tls_failure(network, args):
             with_timeout(
                 lambda: check_refresh_failures_increased(primary, failures_before),
                 timeout=5,
+            )
+        finally:
+            network.consortium.remove_jwt_issuer(primary, issuer_name)
+
+
+def test_jwt_key_auto_refresh_ca_cert_fingerprints(network, args):
+    primary, _ = network.find_nodes()
+    remove_all_jwt_issuers(network, args, primary)
+    issuer_host = "127.0.0.1"
+    issuer = infra.jwt_issuer.JwtIssuer(f"https://{issuer_host}", cn=issuer_host)
+    trust_jwt_issuer(args, issuer)
+    kid = "pinned_root_kid"
+
+    good_fp = args.node_trust_store.ca_cert_fingerprint
+    other_trusted_fp = args.secondary_ca_fingerprint
+    unknown_fp = "0" * 64
+
+    LOG.info("Start OpenID endpoint server for ca_cert_fingerprints tests")
+    with issuer.start_openid_server(0, kid) as server:
+        issuer_name = f"https://{issuer_host}:{server.bind_port}"
+
+        def set_pinned_issuer(fingerprints):
+            with tempfile.NamedTemporaryFile(prefix="ccf", mode="w+") as metadata_fp:
+                json.dump(
+                    {
+                        "issuer": issuer_name,
+                        "auto_refresh": True,
+                        "ca_cert_fingerprints": fingerprints,
+                    },
+                    metadata_fp,
+                )
+                metadata_fp.flush()
+                network.consortium.set_jwt_issuer(primary, metadata_fp.name)
+
+        try:
+            LOG.info(
+                "Pin issuer to another CA in the node trust store; refresh must fail"
+            )
+            failures_before = get_jwt_refresh_endpoint_metrics(primary)["failures"]
+            set_pinned_issuer([other_trusted_fp])
+            with_timeout(
+                lambda: check_refresh_failures_increased(primary, failures_before),
+                timeout=5,
+            )
+            check_kv_jwt_key_matches(args, network, kid, None)
+
+            LOG.info("Pin issuer to a fingerprint absent from the node trust store")
+            failures_before = get_jwt_refresh_endpoint_metrics(primary)["failures"]
+            set_pinned_issuer([unknown_fp])
+            with_timeout(
+                lambda: check_refresh_failures_increased(primary, failures_before),
+                timeout=5,
+            )
+            check_kv_jwt_key_matches(args, network, kid, None)
+
+            LOG.info(
+                "Pin issuer to its signing CA fingerprint (plus a rotating root); refresh must succeed"
+            )
+            set_pinned_issuer([unknown_fp, good_fp])
+            with_timeout(
+                lambda: check_kv_jwt_key_matches(
+                    args, network, kid, issuer.key_pub_pem
+                ),
+                timeout=15,
             )
         finally:
             network.consortium.remove_jwt_issuer(primary, issuer_name)
@@ -980,6 +1107,7 @@ def run_manual(args):
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         args.node_trust_store = trust_store
+        args.secondary_ca_fingerprint = trust_store.add_ca()
         network.start_and_open(args, env=trust_store.env)
         test_jwt_key_initial_refresh(network, args)
 
@@ -990,6 +1118,7 @@ def run_manual(args):
         test_jwt_key_initial_refresh(network, args, timeout_s=30)
         test_jwt_key_auto_refresh_connection_failure(network, args)
         test_jwt_key_auto_refresh_tls_failure(network, args)
+        test_jwt_key_auto_refresh_ca_cert_fingerprints(network, args)
         test_jwt_key_auto_refresh_invalid_metadata_issuer(network, args)
         test_jwt_key_auto_refresh_cross_authority_jwks_uri(network, args)
         test_jwt_key_auto_refresh_response_size_limit(network, args)

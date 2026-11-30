@@ -687,6 +687,7 @@ class Consortium:
             "issuer": obj["issuer"],
             # Required for auto-refresh on releases that use governance CA bundles.
             "ca_cert_bundle_name": obj.get("ca_cert_bundle_name"),
+            "ca_cert_fingerprints": obj.get("ca_cert_fingerprints"),
             "auto_refresh": obj.get("auto_refresh", False),
             "jwks": obj.get("jwks"),
         }

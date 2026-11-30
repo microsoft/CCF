@@ -2,10 +2,13 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
+#include "ccf/crypto/openssl/openssl_wrappers.h"
+#include "ccf/ds/hex.h"
 #include "ccf/ds/json.h"
 #include "ccf/ds/locking.h"
 #include "ccf/ds/nonstd.h"
 #include "ccf/service/tables/jwt.h"
+#include "ds/files.h"
 #include "http/http_builder.h"
 #include "http_client/curl.h"
 #include "node/retry_on_compacted_version_conflict.h"
@@ -16,15 +19,131 @@
 #include "tasks/task_system.h"
 
 #include <algorithm>
+#include <array>
 #include <curl/curl.h>
+#include <filesystem>
 #include <format>
 #include <map>
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace ccf
 {
+  namespace jwt_trust_store_detail
+  {
+    static constexpr uintmax_t max_ca_file_size = 16ULL * 1024ULL * 1024ULL;
+
+    inline void index_pem_file(
+      const std::filesystem::path& path,
+      std::map<std::string, std::string>& certs_by_fingerprint)
+    {
+      std::error_code ec;
+      const auto file_size = std::filesystem::file_size(path, ec);
+      if (ec || file_size == 0 || file_size > max_ca_file_size)
+      {
+        return;
+      }
+
+      const auto contents = files::slurp(path.string(), true);
+      if (contents.empty())
+      {
+        return;
+      }
+
+      try
+      {
+        ccf::crypto::OpenSSL::Unique_BIO bio(contents.data(), contents.size());
+        while (true)
+        {
+          ERR_clear_error();
+          X509* raw_cert =
+            PEM_read_bio_X509_AUX(bio, nullptr, nullptr, nullptr);
+          if (raw_cert == nullptr)
+          {
+            const auto err = ERR_peek_last_error();
+            if (
+              ERR_GET_LIB(err) == ERR_LIB_PEM &&
+              ERR_GET_REASON(err) == PEM_R_NO_START_LINE)
+            {
+              ERR_clear_error();
+              break;
+            }
+            LOG_INFO_FMT(
+              "JWT key auto-refresh: Failed to parse certificate in trust "
+              "store '{}': {}",
+              path.string(),
+              ccf::crypto::OpenSSL::first_error());
+            break;
+          }
+
+          ccf::crypto::OpenSSL::Unique_X509 cert(raw_cert, true);
+          std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
+          unsigned int digest_len = 0;
+          ccf::crypto::OpenSSL::CHECK1(
+            X509_digest(cert, EVP_sha256(), digest.data(), &digest_len));
+          const auto fingerprint = ccf::ds::to_hex(
+            std::span<const uint8_t>(digest.data(), digest_len));
+
+          // Preserve OpenSSL auxiliary trust/reject attributes if present.
+          ccf::crypto::OpenSSL::Unique_BIO out_bio;
+          ccf::crypto::OpenSSL::CHECK1(PEM_write_bio_X509_AUX(out_bio, cert));
+          BUF_MEM* bptr = nullptr;
+          ccf::crypto::OpenSSL::CHECKPOSITIVE(BIO_get_mem_ptr(out_bio, &bptr));
+          ccf::crypto::OpenSSL::CHECKNULL(bptr);
+          if (bptr->data != nullptr && bptr->length > 0)
+          {
+            certs_by_fingerprint.try_emplace(
+              fingerprint, bptr->data, bptr->length);
+          }
+        }
+      }
+      catch (const std::exception& e)
+      {
+        LOG_INFO_FMT(
+          "JWT key auto-refresh: Failed to index trust store '{}': {}",
+          path.string(),
+          e.what());
+      }
+    }
+
+    inline std::map<std::string, std::string> load_system_trust_store_index()
+    {
+      std::map<std::string, std::string> certs_by_fingerprint;
+      const auto locations =
+        ccf::http_client::UniqueCURL::system_trust_store_locations();
+
+      if (locations.ca_file.has_value())
+      {
+        index_pem_file(*locations.ca_file, certs_by_fingerprint);
+      }
+
+      if (locations.ca_dir.has_value())
+      {
+        std::error_code ec;
+        if (std::filesystem::is_directory(*locations.ca_dir, ec) && !ec)
+        {
+          for (const auto& entry :
+               std::filesystem::directory_iterator(*locations.ca_dir, ec))
+          {
+            if (ec)
+            {
+              break;
+            }
+            std::error_code entry_ec;
+            if (entry.is_regular_file(entry_ec) && !entry_ec)
+            {
+              index_pem_file(entry.path(), certs_by_fingerprint);
+            }
+          }
+        }
+      }
+
+      return certs_by_fingerprint;
+    }
+  }
+
   class JwtKeyAutoRefresh
     : public std::enable_shared_from_this<JwtKeyAutoRefresh>
   {
@@ -38,6 +157,7 @@ namespace ccf
     std::atomic_size_t attempts;
     std::atomic_bool stopped;
     size_t max_response_size;
+    std::map<std::string, std::string> trust_store_certs;
 
     ccf::tasks::Task periodic_refresh_task;
 
@@ -172,11 +292,70 @@ namespace ccf
       ccf::tasks::add_delayed_task(retry_task, std::chrono::seconds(delay_s));
     }
 
+    std::optional<std::string> resolve_ca_bundle(
+      const JwtIssuer& issuer,
+      const JwtIssuerMetadata& metadata,
+      bool& failed) const
+    {
+      failed = false;
+      if (!metadata.ca_cert_fingerprints.has_value())
+      {
+        return std::nullopt;
+      }
+
+      if (metadata.ca_cert_fingerprints->empty())
+      {
+        LOG_INFO_FMT(
+          "JWT key auto-refresh: ca_cert_fingerprints for issuer '{}' is "
+          "empty; refusing refresh",
+          issuer);
+        failed = true;
+        return std::nullopt;
+      }
+
+      std::string bundle;
+      for (auto fingerprint : *metadata.ca_cert_fingerprints)
+      {
+        ccf::nonstd::to_lower(fingerprint);
+        const auto it = trust_store_certs.find(fingerprint);
+        if (it != trust_store_certs.end())
+        {
+          if (!bundle.empty() && bundle.back() != '\n')
+          {
+            bundle.push_back('\n');
+          }
+          bundle.append(it->second);
+        }
+        else
+        {
+          LOG_DEBUG_FMT(
+            "JWT key auto-refresh: Configured root fingerprint '{}' for "
+            "issuer '{}' was not found in the node's trust store",
+            fingerprint,
+            issuer);
+        }
+      }
+
+      if (bundle.empty())
+      {
+        LOG_INFO_FMT(
+          "JWT key auto-refresh: None of the configured ca_cert_fingerprints "
+          "for issuer '{}' were found in the node's trust store. Check the "
+          "system trust store, SSL_CERT_FILE, or SSL_CERT_DIR.",
+          issuer);
+        failed = true;
+        return std::nullopt;
+      }
+
+      return bundle;
+    }
+
   protected:
     // Issues an outbound HTTPS GET. Virtual so that unit tests can substitute
     // the transport, without a live libcurl/libuv context.
     virtual void send_curl_get(
       const std::string& url,
+      const std::optional<std::string>& ca_bundle_pem,
       ccf::http_client::CurlRequest::ResponseCallback callback)
     {
       ccf::http_client::UniqueCURL curl_handle;
@@ -191,7 +370,18 @@ namespace ccf
       // https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYHOST.html
       curl_handle.set_opt(CURLOPT_SSL_VERIFYHOST, 2L);
       curl_handle.set_opt(CURLOPT_PROTOCOLS_STR, "https");
-      curl_handle.use_system_trust_store();
+      if (ca_bundle_pem.has_value())
+      {
+        curl_handle.set_blob_opt(
+          CURLOPT_CAINFO_BLOB,
+          reinterpret_cast<const uint8_t*>(ca_bundle_pem->data()),
+          ca_bundle_pem->size());
+        curl_handle.set_opt(CURLOPT_CAPATH, nullptr);
+      }
+      else
+      {
+        curl_handle.use_system_trust_store();
+      }
 
       ccf::http_client::UniqueSlist headers;
 
@@ -216,7 +406,9 @@ namespace ccf
       const std::shared_ptr<ccf::RPCMap>& rpc_map,
       ccf::crypto::ECKeyPairPtr node_sign_kp,
       ccf::crypto::Pem node_cert,
-      size_t max_response_size) :
+      size_t max_response_size,
+      std::optional<std::map<std::string, std::string>> trust_store_certs_ =
+        std::nullopt) :
       refresh_interval_s(refresh_interval_s),
       network(network),
       consensus(consensus),
@@ -225,7 +417,11 @@ namespace ccf
       node_cert(std::move(node_cert)),
       attempts(0),
       stopped(false),
-      max_response_size(max_response_size)
+      max_response_size(max_response_size),
+      trust_store_certs(
+        trust_store_certs_.has_value() ?
+          std::move(*trust_store_certs_) :
+          jwt_trust_store_detail::load_system_trust_store_index())
     {}
 
     virtual ~JwtKeyAutoRefresh()
@@ -397,6 +593,7 @@ namespace ccf
 
     void handle_jwt_metadata_response(
       const std::string& issuer,
+      const std::optional<std::string>& ca_bundle_pem,
       ccf::http_status status,
       std::vector<uint8_t>&& data)
     {
@@ -519,7 +716,7 @@ namespace ccf
             }));
         };
 
-      send_curl_get(jwks_url_str, std::move(response_callback));
+      send_curl_get(jwks_url_str, ca_bundle_pem, std::move(response_callback));
     }
 
     void refresh_issuer_jwt_keys(
@@ -541,6 +738,15 @@ namespace ccf
       LOG_DEBUG_FMT(
         "JWT key auto-refresh: Refreshing keys for issuer '{}'", issuer);
 
+      bool ca_bundle_failed = false;
+      auto ca_bundle_pem =
+        resolve_ca_bundle(issuer, metadata, ca_bundle_failed);
+      if (ca_bundle_failed)
+      {
+        send_refresh_jwt_keys_error(issuer);
+        return;
+      }
+
       auto metadata_url = issuer + "/.well-known/openid-configuration";
 
       LOG_DEBUG_FMT(
@@ -548,7 +754,7 @@ namespace ccf
 
       const auto self = weak_from_this();
       auto response_callback =
-        [self, issuer](
+        [self, issuer, ca_bundle_pem](
           std::unique_ptr<ccf::http_client::CurlRequest>&& request,
           CURLcode curl_response,
           long status_code) {
@@ -557,8 +763,13 @@ namespace ccf
             request->get_response_body() != nullptr ?
               std::move(request->get_response_body()->buffer) :
               std::vector<uint8_t>{});
-          ccf::tasks::add_task(ccf::tasks::make_basic_task(
-            [self, issuer, curl_response, http_status, response_body_sp]() {
+          ccf::tasks::add_task(
+            ccf::tasks::make_basic_task([self,
+                                         issuer,
+                                         ca_bundle_pem,
+                                         curl_response,
+                                         http_status,
+                                         response_body_sp]() {
               const auto self_sp = self.lock();
               if (self_sp == nullptr || self_sp->stopped.load())
               {
@@ -577,11 +788,14 @@ namespace ccf
                 return;
               }
               self_sp->handle_jwt_metadata_response(
-                issuer, http_status, std::move(*response_body_sp));
+                issuer,
+                ca_bundle_pem,
+                http_status,
+                std::move(*response_body_sp));
             }));
         };
 
-      send_curl_get(metadata_url, std::move(response_callback));
+      send_curl_get(metadata_url, ca_bundle_pem, std::move(response_callback));
     }
 
     void refresh_jwt_keys()

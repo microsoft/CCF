@@ -253,6 +253,31 @@ function checkRecoverySharesChange() {
   }
 }
 
+function checkCaCertFingerprints(value, field) {
+  if (!Array.isArray(value)) {
+    throw new Error(`${field} must be an array`);
+  }
+  if (value.length === 0) {
+    throw new Error(`${field} must not be empty`);
+  }
+  const digestLength = 64;
+  const re = new RegExp(`^[0-9a-f]{${digestLength}}$`);
+  const seen = new Set();
+  for (let i = 0; i < value.length; i++) {
+    const fp = value[i];
+    checkType(fp, "string", `${field}[${i}]`);
+    if (fp.length !== digestLength || !re.test(fp)) {
+      throw new Error(
+        `${field}[${i}] must be a ${digestLength}-character lowercase hex SHA-256 fingerprint`,
+      );
+    }
+    if (seen.has(fp)) {
+      throw new Error(`Duplicate ${field} entry: ${fp}`);
+    }
+    seen.add(fp);
+  }
+}
+
 function checkJwks(value, field) {
   checkType(value, "object", field);
   checkType(value.keys, "array", `${field}.keys`);
@@ -1087,6 +1112,12 @@ const actions = new Map([
         checkType(args.jwks, "object?", "jwks");
         if (args.jwks) {
           checkJwks(args.jwks, "jwks");
+        }
+        if (args.ca_cert_fingerprints !== undefined) {
+          checkCaCertFingerprints(
+            args.ca_cert_fingerprints,
+            "ca_cert_fingerprints",
+          );
         }
         let url;
         try {

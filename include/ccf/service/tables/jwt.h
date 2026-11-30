@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace ccf
 {
@@ -26,12 +27,15 @@ namespace ccf
     std::optional<std::string> ca_cert_bundle_name;
     /// Whether to auto-refresh keys from the issuer
     bool auto_refresh = false;
+    /// Optional list of SHA-256 certificate fingerprints (hex) restricting
+    /// outbound TLS trust for this issuer to a subset of the node's trust store
+    std::optional<std::vector<std::string>> ca_cert_fingerprints;
   };
 
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(JwtIssuerMetadata);
   DECLARE_JSON_REQUIRED_FIELDS(JwtIssuerMetadata);
   DECLARE_JSON_OPTIONAL_FIELDS(
-    JwtIssuerMetadata, ca_cert_bundle_name, auto_refresh);
+    JwtIssuerMetadata, ca_cert_bundle_name, auto_refresh, ca_cert_fingerprints);
 
   using JwtIssuer = std::string;
   using JwtKeyId = std::string;
