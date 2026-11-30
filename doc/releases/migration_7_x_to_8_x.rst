@@ -52,12 +52,14 @@ If an issuer's private CA is trusted only through governance, refresh will fail 
    Install them in every new node's trust store before starting the node, or use the ``SSL_CERT_FILE`` and ``SSL_CERT_DIR`` overrides described in :ref:`build_apps/auth/jwt:Setting up a token issuer with automatic key refresh`.
    Check from the new node environment that TLS verification succeeds for issuer discovery, JWKS and any configured HTTPS endorsement endpoints.
    On SEV-SNP, follow the :ref:`snp-outbound-tls-trust` guidance to restrict the overrides in the attested execution policy and protect the CA material from the untrusted host.
-2. Keep the existing CA bundles and issuer ``ca_cert_bundle_name`` values while any 7.x node can still become primary.
-   During the mixed-version rollout, continue to include the legacy bundle name when creating or updating auto-refreshing issuers.
+2. If your service relies on separate per-issuer CA bundles to isolate private CAs, update each affected issuer *before* joining the first 8.x node by passing both its existing ``ca_cert_bundle_name`` and ``ca_cert_fingerprints`` (a list of 64-character lowercase hex SHA-256 digests of the allowed root certificates from the node trust store) in ``set_jwt_issuer``.
+   The default 7.x constitution preserves ``ca_cert_fingerprints`` in ``public:ccf.gov.jwt.issuers`` while 7.x nodes continue to verify against ``ca_cert_bundle_name``, and the first 8.x node immediately enforces ``ca_cert_fingerprints`` without an unpinned transition window.
+   Custom 7.x constitutions that filter ``set_jwt_issuer`` arguments should pass ``ca_cert_fingerprints`` through before starting the rollout, or private CAs should enforce X.509 Name Constraints.
+3. Keep the existing CA bundles and issuer ``ca_cert_bundle_name`` values while any 7.x node can still become primary.
+   During the mixed-version rollout, continue to include the legacy bundle name (and ``ca_cert_fingerprints``, where used) when creating or updating auto-refreshing issuers.
    During this window, :http:GET:`/gov/service/jwk` returns ``caCertBundleName`` and ``caCertBundles`` from 7.x nodes, while 8.x nodes omit ``caCertBundleName`` and return an empty ``caCertBundles`` object even while legacy entries remain in the KV.
-3. After retiring the 7.x nodes and confirming that an 8.x primary can refresh the issuers' keys, update the constitution and stop sending ``ca_cert_bundle_name`` in issuer proposals.
+4. After retiring the 7.x nodes and confirming that an 8.x primary can refresh the issuers' keys, update the constitution and stop sending ``ca_cert_bundle_name`` in issuer proposals.
    If you also want to clear legacy entries from ``public:ccf.gov.tls.ca_cert_bundles``, run ``remove_ca_cert_bundle`` after retiring the 7.x nodes and before updating the constitution.
-   Deployments that previously relied on per-issuer CA bundles to isolate private CAs can pass ``ca_cert_fingerprints`` on ``set_jwt_issuer`` after updating the constitution to restrict each issuer to a specific subset of root SHA-256 fingerprints from the node's trust store (see :ref:`build_apps/auth/jwt:Setting up a token issuer with automatic key refresh`).
 
 The same trust-store preparation applies to disaster recovery from a 7.x ledger or snapshot onto 8.x nodes: 8.x nodes ignore the recovered governance CA bundles even while the recovered 7.x constitution is still installed, so every recovering node must trust the required CAs at startup.
 

@@ -379,11 +379,13 @@ class JwtIssuer:
             jwks["keys"].append(self._create_jwks(kid))
         return jwks
 
-    def register(self, network, kid=None):
+    def register(self, network, kid=None, ca_cert_fingerprints=None):
         kid_ = kid or self.default_kid
         primary, _ = network.find_primary()
 
         issuer = {"issuer": self.issuer_url, "auto_refresh": self.auto_refresh}
+        if ca_cert_fingerprints is not None:
+            issuer["ca_cert_fingerprints"] = ca_cert_fingerprints
         if self.auto_refresh and self.constitution_requires_ca_cert_bundle(
             network, primary
         ):

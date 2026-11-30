@@ -149,10 +149,12 @@ namespace ccf
   {
     std::string issuer;
     JsonWebKeySet jwks;
+    std::optional<std::vector<std::string>> ca_cert_fingerprints = std::nullopt;
   };
 
-  DECLARE_JSON_TYPE(SetJwtPublicSigningKeys);
+  DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(SetJwtPublicSigningKeys);
   DECLARE_JSON_REQUIRED_FIELDS(SetJwtPublicSigningKeys, issuer, jwks);
+  DECLARE_JSON_OPTIONAL_FIELDS(SetJwtPublicSigningKeys, ca_cert_fingerprints);
 
   struct ConsensusNodeConfig
   {
@@ -1757,6 +1759,20 @@ namespace ccf
           HTTP_STATUS_INTERNAL_SERVER_ERROR,
           ccf::errors::InternalError,
           std::format("{} does not have auto_refresh enabled.", parsed.issuer));
+      }
+
+      if (issuer_metadata.ca_cert_fingerprints != parsed.ca_cert_fingerprints)
+      {
+        LOG_INFO_FMT(
+          "JWT key auto-refresh: trust policy for issuer {} changed during "
+          "refresh, rejecting stale keys",
+          parsed.issuer);
+        return make_error(
+          HTTP_STATUS_CONFLICT,
+          ccf::errors::InternalError,
+          std::format(
+            "Trust policy for issuer {} changed during refresh.",
+            parsed.issuer));
       }
 
       if (!set_jwt_public_signing_keys(

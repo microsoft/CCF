@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import shutil
+import time
 from contextlib import ExitStack
 
 import ccf.ledger
@@ -442,12 +443,15 @@ def run_code_upgrade_from(
         from_uses_node_trust = jwt_issuer.uses_node_trust_store(from_version)
         to_uses_node_trust = jwt_issuer.uses_node_trust_store(to_version)
         trust_env = {}
+        trust_store = None
+        secondary_ca_fp = None
         if from_uses_node_trust or to_uses_node_trust:
             # This virtual-only test fetches JWT keys from its local provider.
             trust_store = cleanup.enter_context(
                 infra.jwt_issuer.NodeTrustStore(include_system_roots=False)
             )
             trust_store.trust(jwt_issuer)
+            secondary_ca_fp = trust_store.add_ca()
             trust_env = trust_store.env
         cleanup.enter_context(jwt_issuer.start_openid_server())
         txs = app.LoggingTxs(jwt_issuer=jwt_issuer)
@@ -493,6 +497,17 @@ def run_code_upgrade_from(
                     "upgrade_user", args.participants_curve
                 )
                 network.consortium.add_user(primary, upgrade_user.local_id)
+            elif not from_uses_node_trust and to_uses_node_trust:
+                LOG.info(
+                    "Pin ca_cert_fingerprints alongside ca_cert_bundle_name "
+                    "before joining upgraded nodes"
+                )
+                jwt_issuer.register(
+                    network,
+                    ca_cert_fingerprints=[trust_store.ca_cert_fingerprint],
+                )
+                jwt_issuer.refresh_keys()
+                jwt_issuer.wait_for_refresh(network, args)
 
             new_measurement = infra.utils.get_measurement(
                 infra.platform_detection.get_platform(),
@@ -686,7 +701,8 @@ def run_code_upgrade_from(
             ):
                 LOG.info(
                     "Register a new auto-refreshing issuer on the new primary "
-                    "while the old constitution is still active"
+                    "while the old constitution is still active, verifying "
+                    "pre-rollout ca_cert_fingerprints enforcement"
                 )
                 pre_update_issuer = infra.jwt_issuer.JwtIssuer(
                     "https://localhost",
@@ -694,7 +710,34 @@ def run_code_upgrade_from(
                 )
                 trust_store.trust(pre_update_issuer)
                 with pre_update_issuer.start_openid_server():
-                    pre_update_issuer.register(network)
+                    # Pin to another CA present in the shared node trust store
+                    # to prove the upgraded primary enforces pins before the
+                    # constitution update.
+                    with primary.client() as c:
+                        r = c.get("/node/jwt_keys/refresh/metrics")
+                        assert r.status_code == 200, r
+                        failures_before = r.body.json()["failures"]
+                    pre_update_issuer.register(
+                        network, ca_cert_fingerprints=[secondary_ca_fp]
+                    )
+                    end_time = datetime.datetime.now(datetime.UTC) + datetime.timedelta(
+                        seconds=args.jwt_key_refresh_interval_s * 3
+                    )
+                    while True:
+                        with primary.client() as c:
+                            r = c.get("/node/jwt_keys/refresh/metrics")
+                            assert r.status_code == 200, r
+                            if r.body.json()["failures"] > failures_before:
+                                break
+                        assert (
+                            datetime.datetime.now(datetime.UTC) < end_time
+                        ), "Expected refresh failure for mismatched ca_cert_fingerprints"
+                        time.sleep(0.1)
+
+                    pre_update_issuer.register(
+                        network,
+                        ca_cert_fingerprints=[trust_store.ca_cert_fingerprint],
+                    )
                     pre_update_issuer.refresh_keys()
                     pre_update_issuer.wait_for_refresh(network, args)
                     network.consortium.remove_jwt_issuer(

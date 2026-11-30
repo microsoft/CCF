@@ -20,12 +20,14 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <curl/curl.h>
 #include <filesystem>
 #include <format>
 #include <map>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -35,9 +37,59 @@ namespace ccf
   {
     static constexpr uintmax_t max_ca_file_size = 16ULL * 1024ULL * 1024ULL;
 
+    // Parses OpenSSL hashed CA-directory filenames matching "<8-lower-hex>.<n>"
+    // (as produced by `openssl rehash` and probed by X509_LOOKUP_hash_dir).
+    inline std::optional<std::pair<unsigned long, unsigned int>>
+    parse_hashed_ca_filename(std::string_view name)
+    {
+      constexpr size_t hash_hex_len = 8;
+      if (name.size() < hash_hex_len + 2 || name[hash_hex_len] != '.')
+      {
+        return std::nullopt;
+      }
+
+      for (size_t i = 0; i < hash_hex_len; ++i)
+      {
+        const char c = name[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+        {
+          return std::nullopt;
+        }
+      }
+
+      const auto suffix = name.substr(hash_hex_len + 1);
+      if (suffix.empty() || (suffix.size() > 1 && suffix[0] == '0'))
+      {
+        return std::nullopt;
+      }
+
+      unsigned long subject_hash = 0;
+      const auto hash_res = std::from_chars(
+        name.data(), name.data() + hash_hex_len, subject_hash, 16);
+      if (
+        hash_res.ec != std::errc{} ||
+        hash_res.ptr != name.data() + hash_hex_len)
+      {
+        return std::nullopt;
+      }
+
+      unsigned int index = 0;
+      const auto idx_res = std::from_chars(
+        suffix.data(), suffix.data() + suffix.size(), index, 10);
+      if (
+        idx_res.ec != std::errc{} ||
+        idx_res.ptr != suffix.data() + suffix.size())
+      {
+        return std::nullopt;
+      }
+
+      return std::pair{subject_hash, index};
+    }
+
     inline void index_pem_file(
       const std::filesystem::path& path,
-      std::map<std::string, std::string>& certs_by_fingerprint)
+      std::map<std::string, std::string>& certs_by_fingerprint,
+      std::optional<unsigned long> expected_subject_hash = std::nullopt)
     {
       std::error_code ec;
       const auto file_size = std::filesystem::file_size(path, ec);
@@ -79,6 +131,19 @@ namespace ccf
           }
 
           ccf::crypto::OpenSSL::Unique_X509 cert(raw_cert, true);
+          if (expected_subject_hash.has_value())
+          {
+            int ok = 0;
+            const auto* subject = X509_get_subject_name(cert);
+            const auto subject_hash = subject != nullptr ?
+              X509_NAME_hash_ex(subject, nullptr, nullptr, &ok) :
+              0UL;
+            if (ok != 1 || subject_hash != *expected_subject_hash)
+            {
+              continue;
+            }
+          }
+
           std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
           unsigned int digest_len = 0;
           ccf::crypto::OpenSSL::CHECK1(
@@ -108,6 +173,68 @@ namespace ccf
       }
     }
 
+    inline void index_hashed_ca_dir(
+      const std::filesystem::path& dir,
+      std::map<std::string, std::string>& certs_by_fingerprint)
+    {
+      std::error_code ec;
+      if (!std::filesystem::is_directory(dir, ec) || ec)
+      {
+        return;
+      }
+
+      std::map<unsigned long, std::map<unsigned int, std::filesystem::path>>
+        hashed_entries;
+      auto it = std::filesystem::directory_iterator(dir, ec);
+      if (ec)
+      {
+        LOG_INFO_FMT(
+          "JWT key auto-refresh: Failed to open trust store directory '{}': {}",
+          dir.string(),
+          ec.message());
+        return;
+      }
+
+      const std::filesystem::directory_iterator end;
+      while (!ec && it != end)
+      {
+        std::error_code entry_ec;
+        if (it->is_regular_file(entry_ec) && !entry_ec)
+        {
+          const auto filename = it->path().filename().string();
+          if (const auto parsed = parse_hashed_ca_filename(filename);
+              parsed.has_value())
+          {
+            hashed_entries[parsed->first].emplace(parsed->second, it->path());
+          }
+        }
+        it.increment(ec);
+      }
+
+      if (ec)
+      {
+        LOG_INFO_FMT(
+          "JWT key auto-refresh: Error scanning trust store directory '{}': {}",
+          dir.string(),
+          ec.message());
+      }
+
+      // Mirror OpenSSL X509_LOOKUP_hash_dir lookup: for each subject hash,
+      // only consecutive indices starting from .0 are reachable.
+      for (const auto& [subject_hash, files_by_index] : hashed_entries)
+      {
+        for (unsigned int idx = 0;; ++idx)
+        {
+          const auto file_it = files_by_index.find(idx);
+          if (file_it == files_by_index.end())
+          {
+            break;
+          }
+          index_pem_file(file_it->second, certs_by_fingerprint, subject_hash);
+        }
+      }
+    }
+
     inline std::map<std::string, std::string> load_system_trust_store_index()
     {
       std::map<std::string, std::string> certs_by_fingerprint;
@@ -121,22 +248,24 @@ namespace ccf
 
       if (locations.ca_dir.has_value())
       {
-        std::error_code ec;
-        if (std::filesystem::is_directory(*locations.ca_dir, ec) && !ec)
+        const std::string_view dir_list(*locations.ca_dir);
+        size_t start = 0;
+        while (start <= dir_list.size())
         {
-          for (const auto& entry :
-               std::filesystem::directory_iterator(*locations.ca_dir, ec))
+          const auto sep = dir_list.find(':', start);
+          const auto segment = sep == std::string_view::npos ?
+            dir_list.substr(start) :
+            dir_list.substr(start, sep - start);
+          if (!segment.empty())
           {
-            if (ec)
-            {
-              break;
-            }
-            std::error_code entry_ec;
-            if (entry.is_regular_file(entry_ec) && !entry_ec)
-            {
-              index_pem_file(entry.path(), certs_by_fingerprint);
-            }
+            index_hashed_ca_dir(
+              std::filesystem::path(segment), certs_by_fingerprint);
           }
+          if (sep == std::string_view::npos)
+          {
+            break;
+          }
+          start = sep + 1;
         }
       }
 
@@ -531,6 +660,7 @@ namespace ccf
     void handle_jwt_jwks_response(
       const std::string& issuer,
       const std::optional<std::string>& issuer_constraint,
+      const std::optional<std::vector<std::string>>& ca_cert_fingerprints,
       ccf::http_status status,
       std::vector<uint8_t>&& data)
     {
@@ -579,7 +709,7 @@ namespace ccf
       }
 
       // call internal endpoint to update keys
-      auto msg = SetJwtPublicSigningKeys{issuer, jwks};
+      auto msg = SetJwtPublicSigningKeys{issuer, jwks, ca_cert_fingerprints};
 
       if (send_refresh_jwt_keys(msg))
       {
@@ -594,6 +724,7 @@ namespace ccf
     void handle_jwt_metadata_response(
       const std::string& issuer,
       const std::optional<std::string>& ca_bundle_pem,
+      const std::optional<std::vector<std::string>>& ca_cert_fingerprints,
       ccf::http_status status,
       std::vector<uint8_t>&& data)
     {
@@ -675,7 +806,7 @@ namespace ccf
 
       const auto self = weak_from_this();
       auto response_callback =
-        [self, issuer, issuer_constraint](
+        [self, issuer, issuer_constraint, ca_cert_fingerprints](
           std::unique_ptr<ccf::http_client::CurlRequest>&& request,
           CURLcode curl_response,
           long status_code) {
@@ -688,6 +819,7 @@ namespace ccf
             ccf::tasks::make_basic_task([self,
                                          issuer,
                                          issuer_constraint,
+                                         ca_cert_fingerprints,
                                          curl_response,
                                          http_status,
                                          response_body_sp]() {
@@ -711,6 +843,7 @@ namespace ccf
               self_sp->handle_jwt_jwks_response(
                 issuer,
                 issuer_constraint,
+                ca_cert_fingerprints,
                 http_status,
                 std::move(*response_body_sp));
             }));
@@ -747,6 +880,7 @@ namespace ccf
         return;
       }
 
+      const auto ca_cert_fingerprints = metadata.ca_cert_fingerprints;
       auto metadata_url = issuer + "/.well-known/openid-configuration";
 
       LOG_DEBUG_FMT(
@@ -754,7 +888,7 @@ namespace ccf
 
       const auto self = weak_from_this();
       auto response_callback =
-        [self, issuer, ca_bundle_pem](
+        [self, issuer, ca_bundle_pem, ca_cert_fingerprints](
           std::unique_ptr<ccf::http_client::CurlRequest>&& request,
           CURLcode curl_response,
           long status_code) {
@@ -767,6 +901,7 @@ namespace ccf
             ccf::tasks::make_basic_task([self,
                                          issuer,
                                          ca_bundle_pem,
+                                         ca_cert_fingerprints,
                                          curl_response,
                                          http_status,
                                          response_body_sp]() {
@@ -790,6 +925,7 @@ namespace ccf
               self_sp->handle_jwt_metadata_response(
                 issuer,
                 ca_bundle_pem,
+                ca_cert_fingerprints,
                 http_status,
                 std::move(*response_body_sp));
             }));
