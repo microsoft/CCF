@@ -42,7 +42,7 @@ Each node will then immediately restore the public entries of its ledger (``ledg
 
 .. note::
 
-    From CCF 8.0, :http:GET:`/node/state` is non-transactional: it does not return the ``x-ms-ccf-transaction-id`` header, and ``last_signed_seqno`` reports node progress rather than a KV snapshot. The endpoint is available throughout public ledger recovery and snapshot installation, before the KV store is ready.
+    From CCF 8.0, :http:GET:`/node/state` is non-transactional: it does not return the ``x-ms-ccf-transaction-id`` header, and ``last_signed_seqno`` reports node progress rather than a KV snapshot. The endpoint is served before the KV store is ready, including during public ledger recovery.
 
 At startup, the host discovers the latest committed chunk end across all configured ledger directories before restoring mutable chunks. Mutable chunks whose reconstructed end is at or before this committed frontier, including incomplete chunks without an end index in their filename, are renamed with an ``.ignored`` suffix rather than reused for new appends. Chunks which overlap the committed history but extend beyond that frontier are retained.
 

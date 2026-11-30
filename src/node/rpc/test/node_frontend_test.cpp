@@ -636,8 +636,209 @@ TEST_CASE("Self certificate authentication")
 
 TEST_CASE("Node state is explicitly nontransactional metadata")
 {
+  class MinimalNodeState : public ccf::AbstractNodeState
+  {
+    ccf::CCFConfig config = {};
+    nlohmann::json node_data = nullptr;
+
+  public:
+    void transition_service_to_open(
+      ccf::kv::Tx&, AbstractGovernanceEffects::ServiceIdentities) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    bool rekey_ledger(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    void trigger_recovery_shares_refresh(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    void trigger_ledger_chunk(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    void trigger_snapshot(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    [[nodiscard]] bool is_in_initialised_state() const override
+    {
+      return false;
+    }
+
+    [[nodiscard]] bool is_part_of_public_network() const override
+    {
+      return false;
+    }
+
+    [[nodiscard]] bool is_primary() const override
+    {
+      return false;
+    }
+
+    bool can_replicate() override
+    {
+      return false;
+    }
+
+    std::optional<ccf::NodeId> get_primary() override
+    {
+      return std::nullopt;
+    }
+
+    [[nodiscard]] bool is_reading_public_ledger() const override
+    {
+      return false;
+    }
+
+    [[nodiscard]] bool is_reading_private_ledger() const override
+    {
+      return false;
+    }
+
+    [[nodiscard]] bool is_part_of_network() const override
+    {
+      return false;
+    }
+
+    ccf::kv::Version get_last_recovered_signed_idx() override
+    {
+      return 0;
+    }
+
+    void initiate_private_recovery(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    ExtendedState state() override
+    {
+      return {NodeStartupState::uninitialized, std::nullopt, std::nullopt};
+    }
+
+    QuoteVerificationResult verify_quote(
+      ccf::kv::ReadOnlyTx&,
+      const QuoteInfo&,
+      const std::vector<uint8_t>&,
+      pal::PlatformAttestationMeasurement&,
+      const std::optional<std::vector<uint8_t>>&,
+      std::shared_ptr<NetworkIdentitySubsystemInterface>) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    ccf::kv::Version get_startup_snapshot_seqno() override
+    {
+      return 0;
+    }
+
+    SessionMetrics get_session_metrics() override
+    {
+      return {};
+    }
+
+    ccf::crypto::Pem get_self_signed_certificate() override
+    {
+      return {};
+    }
+
+    const ccf::COSESignaturesConfig& get_cose_signatures_config() override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    RecoveryDecisionProtocolSubsystem& get_recovery_decision_protocol() override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    void shuffle_sealed_shares(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    [[nodiscard]] const ccf::CCFConfig& get_node_config() const override
+    {
+      return config;
+    }
+
+    [[nodiscard]] const nlohmann::json& get_node_data() const override
+    {
+      return node_data;
+    }
+
+    ccf::crypto::Pem get_network_cert() override
+    {
+      return {};
+    }
+
+    void stop_notice() override {}
+
+    bool has_received_stop_notice() override
+    {
+      return false;
+    }
+
+    bool is_member_frontend_open() override
+    {
+      return false;
+    }
+
+    bool is_user_frontend_open() override
+    {
+      return false;
+    }
+
+    [[nodiscard]] bool is_accessible_to_members() const override
+    {
+      return false;
+    }
+
+    std::shared_ptr<ccf::kv::Store> get_store() override
+    {
+      return nullptr;
+    }
+  };
+
   NetworkState network;
+  network.tables->set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+  auto consensus = std::make_shared<ccf::kv::test::PrimaryStubConsensus>();
+  network.tables->set_consensus(consensus);
+
+  // Record a higher signed seqno in the KV so pre-readiness checks fail if
+  // they accidentally read from the store instead of node progress metadata.
+  constexpr ccf::kv::Version kv_signed_seqno = 99;
+  {
+    const auto txid = network.tables->next_txid();
+    auto tx = network.tables->create_reserved_tx(txid);
+    tx.wo<ccf::Signatures>(Tables::SIGNATURES)
+      ->put(
+        ccf::PrimarySignature(ccf::kv::test::PrimaryNodeId, kv_signed_seqno));
+    tx.wo<ccf::SerialisedMerkleTree>(Tables::SERIALISED_MERKLE_TREE)->put({});
+    auto info = tx.commit_reserved();
+    REQUIRE(info.success == ccf::kv::CommitResult::SUCCESS);
+    REQUIRE(
+      network.tables->commit(
+        txid,
+        std::make_unique<ccf::kv::MovePendingTx>(
+          std::move(info.data),
+          std::move(info.claims_digest),
+          std::move(info.commit_evidence_digest),
+          std::move(info.hooks)),
+        true) == ccf::kv::CommitResult::SUCCESS);
+  }
+
+  MinimalNodeState node_state;
   StubNodeContext context;
+  context.install_subsystem(std::make_shared<NodeConfigurationSubsystem>(
+    node_state, NodeConfigurationSubsystem::InterfaceRegexes{}));
   TestNodeRpcFrontend frontend(network, context);
   frontend.open();
 
@@ -654,6 +855,48 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
     endpoint->properties.forwarding_required ==
     ccf::endpoints::ForwardingRequired::Never);
   CHECK(endpoint->authn_policies.empty());
+
+  for (const auto readiness :
+       {ccf::kv::StoreReadiness::Unavailable,
+        ccf::kv::StoreReadiness::InstallingSnapshot})
+  {
+    network.tables->set_readiness(readiness);
+    context.node_operation->extended_state = {
+      NodeStartupState::readingPublicLedger, std::nullopt, std::nullopt};
+
+    for (const auto& [recovered, startup, expected] : std::vector<
+           std::tuple<ccf::kv::Version, ccf::kv::Version, ccf::kv::Version>>{
+           {25, 10, 25}, {10, 40, 40}})
+    {
+      context.node_operation->last_recovered_signed_idx = recovered;
+      context.node_operation->startup_snapshot_seqno = startup;
+
+      const auto response =
+        frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
+      REQUIRE(response.status == HTTP_STATUS_OK);
+      CHECK_FALSE(response.headers.contains(ccf::http::headers::CCF_TX_ID));
+
+      const auto out = parse_response_body<GetState::Out>(response);
+      CHECK(out.state == NodeStartupState::readingPublicLedger);
+      CHECK(out.startup_seqno == startup);
+      CHECK(out.last_signed_seqno == expected);
+    }
+  }
+
+  network.tables->set_readiness(ccf::kv::StoreReadiness::Ready);
+  context.node_operation->extended_state = {
+    NodeStartupState::partOfNetwork, std::nullopt, std::nullopt};
+  context.node_operation->last_recovered_signed_idx = 0;
+  context.node_operation->startup_snapshot_seqno = 10;
+
+  const auto response =
+    frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
+  REQUIRE(response.status == HTTP_STATUS_OK);
+  CHECK_FALSE(response.headers.contains(ccf::http::headers::CCF_TX_ID));
+  const auto out = parse_response_body<GetState::Out>(response);
+  CHECK(out.state == NodeStartupState::partOfNetwork);
+  CHECK(out.startup_seqno == 10);
+  CHECK(out.last_signed_seqno == kv_signed_seqno);
 }
 
 TEST_CASE("Pending-node cleanup uses renewed client certificates")
