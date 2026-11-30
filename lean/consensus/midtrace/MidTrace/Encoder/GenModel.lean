@@ -454,11 +454,7 @@ def sendEntries (c : Ctx) (self : Nat) (st : SNode) (destination : Nat) (endInde
           ← le endIndex st.log.len,
           ← (← messageEntries st.log previousIndex endIndex).all
               fun entry => eqT entry[E_TERM]! endTerm,
-          ← orL
-              [
-                ← notT (← st.isRetiredCommitted c self),
-                ← lt (← addK previousIndex 1) endIndex
-              ]
+          ← orL [← notT (← st.isRetiredCommitted c self), ← lt previousIndex endIndex]
         ])
   sendE (← makeAppendEntriesRequest c st destination endIndex) destination
   return { st with sent := st.sent.set! destination endIndex }

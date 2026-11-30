@@ -71,8 +71,8 @@ private def mentionedIndices (groups : Array Group) : Array Nat :=
     return out
 
 /-- Check that every local `.append` immediately follows an `observeNodeState` on the same
-node with `last_idx = some len` outside every original gap `(lo, hi]`, and no `sendEntries`
-or flush end index lands on `hi + 1`. -/
+node with `last_idx = some len` outside every original gap `(lo, hi]`, and no literal
+`Input.initAsBackup` appears. -/
 private def gapsAdmissible (groups : Array Group) (origGaps : Array (Nat × Nat)) : Bool :=
   groups.all
     fun g =>
@@ -80,10 +80,8 @@ private def gapsAdmissible (groups : Array Group) (origGaps : Array (Nat × Nat)
         let mut prevObs : Option (String × Nat) := none
         for inst in g.instructions do
           match inst with
-          | .observeNodeState node s _ =>
-              prevObs := s.last_idx.map (node, ·)
-          | .observeSends .. =>
-              prevObs := none
+          | .observeNodeState node s _ => prevObs := s.last_idx.map (node, ·)
+          | .observeSends .. => prevObs := none
           | .action step _ =>
               match step with
               | .local node (.append entries) =>
@@ -94,13 +92,6 @@ private def gapsAdmissible (groups : Array Group) (origGaps : Array (Nat × Nat)
                         unless len + entries.length <= lo || hi < len do
                           return false
                   | none => return false
-                  for e in entries do
-                    for (_, idx) in e.flushes do
-                      for (_, hi) in origGaps do
-                        if idx == hi + 1 then return false
-              | .local _ (.sendEntries _ endIdx) =>
-                  for (_, hi) in origGaps do
-                    if endIdx == hi + 1 then return false
               | .local _ (.initAsBackup _) => return false
               | _ => pure ()
               prevObs := none

@@ -1000,13 +1000,11 @@ private theorem sendEntries_stretch (s : NodeState) (self dest : NodeID) (idx : 
       · rw [stretchLog_all _ (fun entry => entry.term == termAt s.log idx) (fun _ => rfl)]
         exact test.2.2.2.2.1
       · exact test.2.2.2.2.1
-    · rcases test.2.2.2.2.2 with notRetired | multiple
+    · rcases test.2.2.2.2.2 with notRetired | nonEmpty
       · exact .inl (fun retired =>
           notRetired (show (s.retirement self).phase = _ from (phase_stretch s self).symm ▸ retired))
       · right
-        change stretchIdx p D (s.sentIndex dest) + 1 < stretchIdx p D idx
-        unfold stretchIdx
-        split <;> split <;> omega
+        exact idx_lt.mpr nonEmpty
   · intro _
     refine sim_bind (sim_send self dest (.appendEntriesRequest (makeAppendEntriesRequest s dest idx))) ?_
     intro _
