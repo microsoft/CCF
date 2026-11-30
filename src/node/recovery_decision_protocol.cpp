@@ -203,13 +203,21 @@ namespace ccf
         Tables::RECOVERY_DECISION_PROTOCOL_TIMEOUT_SM_STATE)
       ->put(recovery_decision_protocol::StateMachine::GOSSIPING);
 
-    // Delay start of message retry and failover timers until after commit
+    // Delay the start of the message retry and failover timers, and the
+    // restart to join, until after commit. Ignore any older SMState writes
+    // already in the store before this start (for example, replayed from a
+    // recovered ledger before the hook was installed).
+    const auto start_version = node_state->network.tables->current_version();
     node_state->network.tables->set_global_hook(
       Tables::RECOVERY_DECISION_PROTOCOL_SM_STATE,
       recovery_decision_protocol::SMState::wrap_commit_hook(
-        [this](
+        [this, start_version](
           ccf::kv::Version hook_version,
           const recovery_decision_protocol::SMState::Write& w) {
+          if (hook_version <= start_version)
+          {
+            return;
+          }
           if (
             w.has_value() &&
             w.value() == recovery_decision_protocol::StateMachine::GOSSIPING)
@@ -227,6 +235,15 @@ namespace ccf
             });
             start_message_retry_timers();
             start_failover_timers();
+          }
+          else if (
+            w.has_value() &&
+            w.value() == recovery_decision_protocol::StateMachine::JOINING)
+          {
+            LOG_INFO_FMT(
+              "Recovery-decision-protocol joining committed, requesting "
+              "restart");
+            node_state->request_restart();
           }
         }));
   }
@@ -397,19 +414,21 @@ namespace ccf
             chosen_replica.value()));
         }
 
+        auto service_cert =
+          ccf::crypto::cert_der_to_pem(node_config->service_cert_der);
         LOG_INFO_FMT(
-          "Recovery-decision-protocol joining {} at {} with fingerprint {}",
+          "Recovery-decision-protocol preparing to join {} at {} with "
+          "fingerprint {}",
           node_config->location.name,
           node_config->location.address,
           recovery_decision_protocol::service_fingerprint_from_pem(
-            ccf::crypto::cert_der_to_pem(node_config->service_cert_der)));
-        auto service_cert =
-          ccf::crypto::cert_der_to_pem(node_config->service_cert_der);
+            service_cert));
         LOG_INFO_FMT("{}", service_cert.str());
 
+        // The global hook requests the restart once JOINING is committed
         trace.restart = true;
         trace.chosen = chosen_replica;
-        node_state->request_restart();
+        break;
       }
       case recovery_decision_protocol::StateMachine::OPENING:
       {
@@ -546,6 +565,17 @@ namespace ccf
             break;
           }
           case recovery_decision_protocol::StateMachine::JOINING:
+          {
+            // Keep timers armed until JOINING is globally committed so a
+            // rolled-back join can resume sending messages.
+            if (
+              sm_state_handle->get_globally_committed() ==
+              recovery_decision_protocol::StateMachine::JOINING)
+            {
+              stop_timers();
+            }
+            return;
+          }
           case recovery_decision_protocol::StateMachine::OPEN:
           {
             stop_timers();
