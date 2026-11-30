@@ -1070,7 +1070,7 @@ namespace aft
     {
       const auto prev_idx = start_idx - 1;
 
-      if (is_retired_committed() && start_idx >= end_idx)
+      if (is_retired_committed() && start_idx > end_idx)
       {
         // Continue to replicate, but do not send heartbeats if we know our
         // retirement is committed
