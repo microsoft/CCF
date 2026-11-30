@@ -5,6 +5,8 @@ module
 
 public import Kv.TraceValidation
 
+import Lean.Data.Json.Printer
+
 public section
 
 open Kv.TraceValidation

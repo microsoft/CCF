@@ -4,6 +4,9 @@
 module
 
 public import Kv.TraceValidation.Records
+public import Lean.Data.Json.FromToJson.Basic
+
+meta import Lean.Data.Json.FromToJson
 
 public section
 
