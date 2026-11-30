@@ -3585,8 +3585,10 @@ TEST_CASE("Reads of committed recovery chunks are ordered with open")
   // the rename would report a spurious NotFound. No such window exists:
   // committed recovery files stay in Ledger::files until open, so commit()
   // never advances end_of_committed_files_idx past them and they are never
-  // classified as immutable during recovery. Their reads therefore run inside
-  // the lane, in strict order with open, on both sides of the rename.
+  // classified as immutable during recovery. Pre-open reads therefore run
+  // inside the lane ahead of open, and open advances
+  // end_of_committed_files_idx only after renaming each committed file to its
+  // final name so post-open reads and chunk lookups observe it immediately.
   auto dir = AutoDeleteFolder(ledger_dir);
   Ledger ledger(ledger_dir);
   ccf::tasks::JobBoard job_board;
@@ -3621,11 +3623,11 @@ TEST_CASE("Reads of committed recovery chunks are ordered with open")
   run_all_tasks(job_board);
   REQUIRE_FALSE(fs::exists(recovery_name));
   REQUIRE(fs::exists(open_name));
-  REQUIRE_FALSE(subsystem.committed_ledger_path_with_idx(1).has_value());
+  REQUIRE(ledger.is_in_committed_file(1));
+  REQUIRE(subsystem.committed_ledger_path_with_idx(1) == open_name);
 
-  // Post-open read: still not classified as committed, still inline, and
-  // finds the file under its new name.
-  REQUIRE_FALSE(ledger.is_in_committed_file(1));
+  // Post-open read: now classified as committed and finds the file under its
+  // final name immediately, without waiting for another chunk commit.
   std::optional<consensus::LedgerRangeResult> after_open;
   REQUIRE(subsystem.get_range(1, 1, [&](consensus::LedgerRangeResult&& r) {
     after_open = std::move(r);
@@ -3634,13 +3636,100 @@ TEST_CASE("Reads of committed recovery chunks are ordered with open")
   REQUIRE(after_open.has_value());
   REQUIRE(after_open->status == consensus::LedgerRangeStatus::Found);
   REQUIRE(after_open->entries == entry);
+}
 
-  // The next normal chunk commit advances the boundary past the renamed file.
-  REQUIRE(subsystem.append(
-    make_ledger_entry(2, ccf::kv::FORCE_LEDGER_CHUNK_AFTER), true));
-  REQUIRE(subsystem.commit(2));
-  run_all_tasks(job_board);
-  REQUIRE(subsystem.committed_ledger_path_with_idx(1) == open_name);
+TEST_CASE("Opening recovery publishes committed chunks and trailing prefixes")
+{
+  SUBCASE(
+    "Multiple committed recovery chunks plus an uncommitted recovery chunk")
+  {
+    auto dir = AutoDeleteFolder(ledger_dir);
+    Ledger ledger(ledger_dir);
+
+    // Pre-recovery committed chunk: 1-1
+    const auto pre_entry =
+      make_ledger_entry(1, ccf::kv::FORCE_LEDGER_CHUNK_AFTER);
+    REQUIRE(ledger.write_entry(pre_entry.data(), pre_entry.size(), true) == 1);
+    ledger.commit(1);
+    const auto pre_chunk = fs::path(ledger_dir) / "ledger_1-1.committed";
+    REQUIRE(ledger.committed_ledger_path_with_idx(1) == pre_chunk);
+
+    // Enter recovery at seqno 1
+    ledger.truncate(1, true);
+    ledger.set_recovery_start_idx(1);
+
+    // Two committed recovery chunks (2-2 and 3-4) and a trailing uncommitted
+    // recovery chunk containing committed entry 5
+    const auto e2 = make_ledger_entry(2, ccf::kv::FORCE_LEDGER_CHUNK_AFTER);
+    const auto e3 = make_ledger_entry(3);
+    const auto e4 = make_ledger_entry(4, ccf::kv::FORCE_LEDGER_CHUNK_AFTER);
+    const auto e5 = make_ledger_entry(5);
+    REQUIRE(ledger.write_entry(e2.data(), e2.size(), true) == 2);
+    REQUIRE(ledger.write_entry(e3.data(), e3.size(), true) == 3);
+    REQUIRE(ledger.write_entry(e4.data(), e4.size(), true) == 4);
+    REQUIRE(ledger.write_entry(e5.data(), e5.size(), true) == 5);
+    ledger.commit(5);
+
+    // Before open, none of the recovery entries are served as committed chunks
+    // or committed prefixes.
+    REQUIRE(ledger.is_in_committed_file(1));
+    REQUIRE_FALSE(ledger.is_in_committed_file(2));
+    REQUIRE_FALSE(ledger.is_in_committed_file(4));
+    REQUIRE_FALSE(ledger.is_in_committed_file(5));
+    REQUIRE_FALSE(ledger.committed_ledger_path_with_idx(2).has_value());
+    REQUIRE_FALSE(ledger.committed_ledger_path_with_idx(3).has_value());
+    REQUIRE_FALSE(ledger.committed_ledger_prefix_range_with_idx(5).has_value());
+
+    // After open, the renamed committed recovery chunks are immediately
+    // servable, while the uncommitted chunk stops below the committed-file
+    // boundary and is servable as a committed prefix.
+    ledger.complete_recovery();
+
+    const auto chunk_2 = fs::path(ledger_dir) / "ledger_2-2.committed";
+    const auto chunk_3_4 = fs::path(ledger_dir) / "ledger_3-4.committed";
+    REQUIRE(ledger.is_in_committed_file(2));
+    REQUIRE(ledger.is_in_committed_file(4));
+    REQUIRE_FALSE(ledger.is_in_committed_file(5));
+    REQUIRE(ledger.committed_ledger_path_with_idx(2) == chunk_2);
+    REQUIRE(ledger.committed_ledger_path_with_idx(3) == chunk_3_4);
+    REQUIRE(ledger.committed_ledger_path_with_idx(4) == chunk_3_4);
+    REQUIRE_FALSE(ledger.committed_ledger_path_with_idx(5).has_value());
+
+    const auto prefix_range = ledger.committed_ledger_prefix_range_with_idx(5);
+    REQUIRE(prefix_range.has_value());
+    REQUIRE(prefix_range->start_idx == 5);
+    REQUIRE(prefix_range->end_idx == 5);
+  }
+
+  SUBCASE(
+    "Uncommitted recovery chunk alone does not advance committed boundary")
+  {
+    auto dir = AutoDeleteFolder(ledger_dir);
+    Ledger ledger(ledger_dir);
+
+    const auto pre_entry =
+      make_ledger_entry(1, ccf::kv::FORCE_LEDGER_CHUNK_AFTER);
+    REQUIRE(ledger.write_entry(pre_entry.data(), pre_entry.size(), true) == 1);
+    ledger.commit(1);
+    REQUIRE(ledger.is_in_committed_file(1));
+
+    ledger.truncate(1, true);
+    ledger.set_recovery_start_idx(1);
+
+    const auto e2 = make_ledger_entry(2);
+    REQUIRE(ledger.write_entry(e2.data(), e2.size(), true) == 2);
+    ledger.commit(2);
+
+    ledger.complete_recovery();
+
+    REQUIRE(ledger.is_in_committed_file(1));
+    REQUIRE_FALSE(ledger.is_in_committed_file(2));
+    REQUIRE_FALSE(ledger.committed_ledger_path_with_idx(2).has_value());
+    const auto prefix_range = ledger.committed_ledger_prefix_range_with_idx(2);
+    REQUIRE(prefix_range.has_value());
+    REQUIRE(prefix_range->start_idx == 2);
+    REQUIRE(prefix_range->end_idx == 2);
+  }
 }
 
 TEST_CASE("Typed ledger shutdown completes accepted mutations only")
