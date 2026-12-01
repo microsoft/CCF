@@ -261,7 +261,6 @@ namespace ccf
       chains.emplace(
         IdentityType::CLASSICAL, std::move(cose_endorsements.value()));
 
-      // The PQ chain may not reach back to the epoch of this receipt
       if (state->receipt->cose_signatures.contains(IdentityType::PQ))
       {
         auto pq_endorsements =
