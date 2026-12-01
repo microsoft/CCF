@@ -864,7 +864,11 @@ where
 /-- Advance the clock of `node`, as `periodic` in `cft.h`. -/
 private def periodic (node : NodeID) (ms : Nat) : IO Unit := do
   let state ← get node
-  stateEvent "tick" node state
+  let tracedTick ← IO.mkRef false
+  let emitTick : IO Unit := do
+    unless ← tracedTick.get do
+      stateEvent "tick" node state
+      tracedTick.set true
   driver.modify
     fun d =>
       { d with elapsed := fun other => d.elapsed other + if other == node then ms else 0 }
@@ -881,7 +885,9 @@ private def periodic (node : NodeID) (ms : Nat) : IO Unit := do
       let limit := ((← driver.get).batching node).limit
       for peer in (eligiblePeers state node).sort do
         for stop in ranges state.log (state.sentIndex peer) limit do
-          let events (pre _post : NodeState) : IO NodeState := entriesSent node pre
+          let events (pre _post : NodeState) : IO NodeState := do
+            emitTick
+            entriesSent node pre
           unless ← perform (.local node (.sendEntries peer stop)) events do
             break
     -- cft.h counts the time since a peer acknowledged from when it first knows that peer
@@ -903,11 +909,14 @@ private def periodic (node : NodeID) (ms : Nat) : IO Unit := do
     unless (← get node).activeConfigurations.all
             fun configuration => live configuration >= configuration.nodes.card / 2 + 1 do
       let events (_pre post : NodeState) : IO NodeState := do
+        emitTick
         stateEvent "become_follower" node post [configurations post]
         return post
       discard <| perform (.local node (.timeout .checkQuorum)) events
   else if elapsed >= electionTimeout && !decide (state.isRetiredCommitted node) then
-    let events (pre _post : NodeState) : IO NodeState := timedOut node pre
+    let events (pre _post : NodeState) : IO NodeState := do
+      emitTick
+      timedOut node pre
     discard <| perform (.local node (.timeout .election)) events
 
 /-! ## Replication -/
