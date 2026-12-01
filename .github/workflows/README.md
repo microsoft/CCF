@@ -244,6 +244,10 @@ Triggered on tags matching `ccf-[78].*`, and manually with an optional dry run.
 The output of a non-dry-run job is a draft release, which needs to be published manually.
 Publishing triggers the downstream jobs listed below.
 
+The build and package test jobs run in Azure Linux 4 containers.
+The build container is pinned by digest, but its packages are not pinned to a snapshot time, because dnf5 on Azure Linux 4 has no equivalent of `tdnf --snapshottime` yet.
+The release therefore does not test that the RPM is reproducible, and does not publish `reproduce.json` or `start_container_and_reproduce_rpm.sh`.
+
 Python packages are built and published separately by the [OneBranch pipeline](../../.pipelines/README.md), without attestations.
 
 Release-build tests, installed-package tests, and the recovery benchmark use the latest released `ccf` Python package from PyPI. The release job sets `CCF_USE_RELEASED_PYTHON_PACKAGE=1`; normal development and CI tests continue to use the local package.
