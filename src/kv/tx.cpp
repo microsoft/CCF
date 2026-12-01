@@ -196,12 +196,11 @@ namespace ccf::kv
     KV_TRACE(pimpl->trace_attempt.bind(store_));
   }
 
-  BaseTx::BaseTx(
-    AbstractStore* store_,
-    ccf::SeqNo read_version,
-    Version read_rollback_count) :
+  BaseTx::BaseTx(AbstractStore* store_, MaterialisedReadOnlyTag) :
     BaseTx(store_)
   {
+    const auto [read_version, read_rollback_count] =
+      pimpl->store->materialised_read_state();
     pimpl->role = PrivateImpl::Role::MaterialisedReadOnly;
     pimpl->read_txid = TxID(ccf::VIEW_UNKNOWN, read_version);
     pimpl->read_rollback_count = read_rollback_count;

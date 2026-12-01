@@ -5,7 +5,6 @@
 #include "ccf/crypto/sha256_hash.h"
 #include "ccf/kv/abstract_handle.h"
 #include "ccf/kv/map_access.h"
-#include "ccf/kv/version.h"
 #include "ccf/tx_id.h"
 
 #include <cstdint>
@@ -127,11 +126,11 @@ namespace ccf::kv
     }
 
   public:
+    struct MaterialisedReadOnlyTag
+    {};
+
     BaseTx(AbstractStore* store_);
-    BaseTx(
-      AbstractStore* store_,
-      ccf::SeqNo read_version,
-      Version read_rollback_count);
+    BaseTx(AbstractStore* store_, MaterialisedReadOnlyTag);
 
     // To avoid accidental copies and promote use of pass-by-reference, this is
     // non-copyable

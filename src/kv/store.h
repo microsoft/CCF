@@ -1593,8 +1593,8 @@ namespace ccf::kv
       }
     }
 
-  private:
-    std::pair<Version, Version> materialised_read_state()
+  public:
+    std::pair<Version, Version> materialised_read_state() override
     {
       std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
       // Consensus may compact synchronously in replicate(), before
@@ -1603,7 +1603,6 @@ namespace ccf::kv
         std::max(last_replicated, compacted.load()), rollback_count.load()};
     }
 
-  public:
     ReadOnlyTx create_read_only_tx() override
     {
       if (is_historical)
@@ -1617,10 +1616,8 @@ namespace ccf::kv
     {
       if (is_historical)
       {
-        const auto [read_version, read_rollback_count] =
-          materialised_read_state();
         return std::make_unique<ReadOnlyTx>(
-          this, read_version, read_rollback_count);
+          this, BaseTx::MaterialisedReadOnlyTag{});
       }
       return std::make_unique<ReadOnlyTx>(this);
     }
@@ -1629,18 +1626,14 @@ namespace ccf::kv
     {
       if (is_historical)
       {
-        const auto [read_version, read_rollback_count] =
-          materialised_read_state();
-        return {this, read_version, read_rollback_count};
+        return {this, BaseTx::MaterialisedReadOnlyTag{}};
       }
       return {this};
     }
 
     ReadOnlyTx create_read_only_tx_at_replicated_state()
     {
-      const auto [read_version, read_rollback_count] =
-        materialised_read_state();
-      return {this, read_version, read_rollback_count};
+      return {this, BaseTx::MaterialisedReadOnlyTag{}};
     }
 
     CommittableTx create_tx()

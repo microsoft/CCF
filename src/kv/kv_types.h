@@ -839,6 +839,7 @@ namespace ccf::kv
     virtual Version current_version() = 0;
     virtual ccf::TxID current_txid() = 0;
     virtual std::pair<ccf::TxID, Term> current_txid_and_commit_term() = 0;
+    virtual std::pair<Version, Version> materialised_read_state() = 0;
 
     virtual Version compacted_version() = 0;
     virtual Term commit_view() = 0;
