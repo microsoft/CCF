@@ -1,6 +1,6 @@
 # Local QuickJS patches
 
-The vendored snapshot is upstream commit `1febd3c32a91a246a452428b33020a4a5ebc2c21`.
+The vendored snapshot is upstream commit `802848b558554f74b026a02dff169a5b2a881a1a`.
 `cmake/quickjs.cmake` applies the patches in numbered order to a generated copy of `quickjs.c`, leaving the vendored source unchanged.
 Patch application disables fuzz and automatic reversal, and a failure stops the build.
 
