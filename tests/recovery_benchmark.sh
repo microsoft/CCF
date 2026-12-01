@@ -73,9 +73,7 @@ function poll_for_service_open()
 }
 
 function cleanup() {
-  # jobs -p prints one PID per line, so it must be split into separate arguments
-  # shellcheck disable=SC2046
-  kill $(jobs -p) 2>/dev/null || true
+  kill "$(jobs -p)"
 }
 trap cleanup EXIT
 
