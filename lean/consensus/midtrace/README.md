@@ -1,10 +1,13 @@
 # Mid-trace validation
 
 `consensus-midtrace` checks a suffix of a native consensus trace whose start is missing, by asking an SMT solver (a tool that searches for values satisfying a set of logical constraints) for _some_ starting state that satisfies consensus invariants and from which the [consensus model](../README.md) concretely replays the suffix.
-Any starting state it finds is confirmed by ordinary concrete replay through the single checked `certify` gate, independently of the solver.
+By default, `check` uses the solver's answer without decoding or replaying a model; `--dump-witness PATH` requests a concrete starting state and independently checks it before writing it.
 It reduces MessagePack traces in-process with `Consensus.Replay`, and selects a mid-trace suffix with `--cut N`, `--tail K`, `--head K`, or `--from-cut` (for captures with no bootstrap).
 
 Just running the tool? Jump to [Running and troubleshooting](#running-and-troubleshooting).
+
+The [pure encoder](MidTrace/Encoder/Encode.lean) builds symbolic expressions, reifies shared subexpressions as a DAG, then lowers the DAG to the [SMT command AST](MidTrace/Model/SmtAst.lean).
+The [kernel-checked contracts](MidTrace/Properties.lean) connect satisfiability of these commands to concrete replay.
 
 ## Why SMT?
 
@@ -36,11 +39,11 @@ exists s0. InitInvariant(s0) /\ Replay.replayFrom header { state := s0 } suffix 
 With `--invariant off`, `InitInvariant(s0)` is dropped, leaving only replayability.
 Reachability of `s0` from bootstrap is an explicit non-goal: reconstructing a missing boot history is impractical, so necessary safety invariants rule out impossible starting states instead.
 
-| Verdict          | Exit code | What it proves (and does not prove)                                                                                                                                                                                                                                                                 |
-| ---------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `validCertified` | `0`       | The solver found `s0`, `InitInvariant.check` accepted it (when `--invariant on`), and concrete `Replay.replayFrom` replayed the suffix. This proves the suffix is consistent with the checked contract, **not** that `s0` is reachable from bootstrap. It does not depend on the symbolic encoding. |
-| `invalidBounded` | `1`       | No `s0` exists within the declared bounds, gap policy and schedule. This is not a proof that the suffix is invalid in general.                                                                                                                                                                      |
-| `unknown`        | `3`       | No verdict: a solver failure, an unsupported construct, a witness rejected by concrete certification (`ENGINE-BUG`), or a relaxed retry that itself returned `unknown`.                                                                                                                             |
+| Verdict          | Exit code | What it proves (and does not prove)                                                                                                                                     |
+| ---------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `validCertified` | `0`       | SAT implies that some `s0` replays the suffix and passes the selected invariant. This does **not** establish reachability from bootstrap.                               |
+| `invalidBounded` | `1`       | No `s0` exists within the declared bounds, gap policy and schedule. This is not a proof that the suffix is invalid in general.                                          |
+| `unknown`        | `3`       | No verdict: a solver failure, an unsupported construct, a witness rejected by concrete certification (`ENGINE-BUG`), or a relaxed retry that itself returned `unknown`. |
 
 Exit code `2` reports a command-line usage error or input that cannot be checked: an unreadable or empty trace, a cut past the end of the trace, an empty slice, or a blank node name.
 
@@ -53,7 +56,7 @@ _Search bounds and assumptions_ restrict what `invalidBounded` rules out.
 - `L = maxNat + slack` (default `slack = 4`): the maximum log index and log length, where `maxNat` is the largest index or count mentioned in the suffix.
   Terms are **unbounded**.
 - Gap policy (`gapPolicy` in `--json`): untouched log gaps wider than `2 * margin + 1` between mentioned indices are collapsed before solving (`compressed`), keeping a margin around every mentioned index and post-cut append.
-  Every `validCertified` witness is certified on the small compressed trace and lifted back to the original uncompressed trace by the kernel-checked `certifyStretched_sound` theorem in [`MidTrace/Properties.lean`](MidTrace/Properties.lean), so neither the compressor nor the SMT encoder is trusted.
+  The encoder theorems cover the original, uncompressed suffix; `--dump-witness` additionally certifies the decoded state on the compressed trace and checks that stretching recovers the original.
   The gap compression restricts `s0` to plain filler entries inside collapsed gaps, so `invalidBounded` remains bounded by that compression.
 - Schedule (`--from-cut`): one timestamp-ordered group schedule is validated, not every cross-node interleaving.
   Clocks of different processes may disagree, so the merge is causal: a receive waits while its sender still has a matching unscheduled send, unless an earlier scheduled send already supplies the packet.
@@ -69,13 +72,13 @@ _Equivalence-preserving reductions_ preserve satisfiability and never drop a val
 
 Without both `InitInvariant` and the per-channel `Q` bound on pre-cut messages, the solver could explain every delivered message in the suffix as having been sent "before the trace" (sitting in the initial network `s0.network`), severing the link between post-cut sends and receives.
 Even with `Q` bounded, an unconstrained pre-cut network can still fabricate impossible packets, for example a packet carrying a term higher than its sender's term at the cut.
-The [concrete checker](MidTrace/Properties/InitInvariant.lean) and its [symbolic counterpart](MidTrace/InitInvariant.lean) check the single-state and cut-network consequences of the consensus invariants, omitting clauses that only make sense over a history.
+The [concrete checker](MidTrace/Model/InitInvariant.lean) and its [symbolic counterpart](MidTrace/Encoder/InitInvariant.lean) check the single-state and cut-network consequences of the consensus invariants, omitting clauses that only make sense over a history.
 
-Certification goes through one checked gate, [`Properties.certifyStretched`](MidTrace/Properties/Stretch.lean) (or [`Properties.certify`](MidTrace/Properties/Certificate.lean) for uncompressed `replay-from`): every `validCertified` witness is independently checked by `InitInvariant.check` (when `--invariant on`) and by `Replay.replayFrom` on the compressed trace, then lifted to the original trace by `certifyStretched_sound`.
-An encoder or compressor bug therefore cannot produce a false `validCertified`; a bad witness is caught and reported as `unknown` with an `ENGINE-BUG` detail instead.
-An encoder bug or a too-tight bound can still produce a false `invalidBounded`.
-See [`MidTrace/Properties.lean`](MidTrace/Properties.lean) for the checked certification theorems (`certify_sound`, `certifyStretched_sound`, `replayFrom_sound`, `reachable_implies_initInvariant`) and their witnesses.
-[`GenModel.lean`](MidTrace/GenModel.lean) mirrors [`Consensus/Model/`](../Consensus/Model/) symbolically, so it must be kept in sync whenever `Model/` changes; [`MidTrace/Tests/Model.lean`](MidTrace/Tests/Model.lean) compares the two on concrete cases of each transition kind whenever `MidTrace` is built, including in CI.
+[`encode_sound`](MidTrace/Properties.lean) proves that a satisfying assignment implies replay of the original groups, without a bound in its conclusion.
+`encode_exact` proves the converse for states satisfying [`Bounds.holds`](MidTrace/Encoder/Bounds.lean).
+These theorems cover the command AST, not trace decoding, the SMT-LIB printer or the external solver's answer.
+Default `check` therefore trusts that answer and reports `certifyMs: 0`.
+With `--dump-witness`, [`certifyStretched`](MidTrace/Encoder/Stretch.lean) also checks the actual decoded cut; a rejected witness yields `unknown` with an `ENGINE-BUG` detail and no output file.
 
 The invariant measurably adds detection power.
 Across 210 group-head and packet mutants of 15 native scenarios checked with `--from-cut`, `invariant=on` returned `invalidBounded` on 142/210 (67.6%, with 68 `validCertified`), against 135/210 (64.3%) with `invariant=off`.
@@ -109,7 +112,7 @@ Groups carry no bootstrap membership, so `rooted_logs` leaves the genesis member
 ## Making it practical (performance)
 
 `consensus-midtrace` reduces MessagePack events into groups in-process with `Consensus.Replay`, builds symbolic constraints over `s0` lazily, and simplifies them in command order as it translates them for the solver.
-It then solves them with `yices-smt2` (or `z3`) and certifies every witness through `Properties.certify`.
+It then asks `yices-smt2` (or `z3`) whether the commands are satisfiable.
 
 | Bottleneck on real traces                                                               | Remedy                                                                                                                                                 | Preserves answer?                                 | Measured impact                                                                         |
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- | --------------------------------------------------------------------------------------- |

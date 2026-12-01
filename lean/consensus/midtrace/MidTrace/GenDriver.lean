@@ -3,6 +3,7 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
+public import MidTrace.Encoder.Denotation
 public import Consensus.Replay.Interpreter
 public import MidTrace.Encoder.Encode
 public import MidTrace.Properties.Certificate
@@ -22,6 +23,7 @@ structure Settings where
   retry : Nat := 4
   invariant : Bool := true
   dump : Option String := none
+  wantWitness : Bool := false
   /-- The solver time limit in seconds, if any. -/
   timeout : Option Nat := none
 
@@ -29,22 +31,33 @@ def Settings.toConfig (s : Settings) : Config :=
   { Q := s.Q, slack := s.slack, invariant := s.invariant }
 
 private structure Valuation where
-  memo : Std.HashMap Nat Val
-  cells : Std.HashMap (Nat × Int) Tm
+  memo : Std.HashMap Nat Dag.Val
+  cells : Std.HashMap (Nat × Array Int × Int) Smt.Tm
   values : Std.HashMap Nat Int
+  nodes : Array Dag.Node
 
-private def Valuation.smt (v : Valuation) : Tm → Int
+private def Valuation.smt (v : Valuation) : Smt.Tm → Int
   | .ref i => v.values[i]!
   | .bool b => if b then 1 else 0
   | .int n => n
 
+private def Valuation.input (v : Valuation) (id : Nat) (path : Array Int) : Srt → Value
+  | .arr s => .arr fun k => v.input id (path.push k) s
+  | sort =>
+      let n :=
+        match path.back? with
+        | some k => (v.cells[(id, path.pop, k)]?.map v.smt).getD 0
+        | none =>
+            match v.memo[id]? with
+            | some (.s a) => v.smt a
+            | _ => 0
+      if sort == .bool then .bool (n != 0) else .int n
+
 private def Valuation.scalar (v : Valuation) (t : Tm) : Int :=
-  match t with
-  | .ref i =>
-      match v.memo[i]? with
-      | some (.s s) => v.smt s
-      | _ => 0 -- Unknown never lowered; zero is in every initial scalar domain.
-  | _ => v.smt t
+  match t.eval (fun id => v.input id #[] v.nodes[id]!.srt) (fun _ => .int 0) with
+  | .int n => n
+  | .bool b => if b then 1 else 0
+  | .arr _ => 0
 
 private def Valuation.log (v : Valuation) (n : Nat) (log : SList) (bases : Array Tm)
     (canonBases : Option (Array Tm) := none) (commitIndex : Nat := 0)
@@ -60,7 +73,7 @@ private def Valuation.log (v : Valuation) (n : Nat) (log : SList) (bases : Array
         | none => bases
       let field (i : Nat) (fallback : Int := 0) : Int :=
         match srcBases[i]! with
-        | .ref id => (v.cells[(id, key)]?.map v.smt).getD fallback
+        | .ref id _ => (v.cells[(id, (#[] : Array Int), key)]?.map v.smt).getD fallback
         | _ => fallback
       let members (offset : Nat) :=
         CCF.Finset.ofList ((List.range n).filter fun j => field (offset + j) != 0)
@@ -135,7 +148,7 @@ private def Valuation.message (v : Valuation) (n : Nat) (slot : InitialSlot) : M
   | 5 => .requestPreVoteResponse response
   | _ => .proposeRequestVoteRequest term
 
-private def witness (session : Smt.Session) (ir : Ir) (ls : LState) (sys : Sys)
+private def witness (session : Smt.Session) (ir : Dag.Ir) (ls : Dag.LState) (sys : Sys)
     : IO (Except String Model.State) := do
   let mut ids := #[]
   for h : i in [:ir.nodes.size] do
@@ -143,14 +156,13 @@ private def witness (session : Smt.Session) (ir : Ir) (ls : LState) (sys : Sys)
       if let some (.s (.ref sid)) := ls.memo[i]? then ids := ids.push sid
   let mut cells := {}
   for (id, path, k, t) in ls.baseCells do
-    if path.isEmpty then
-      cells := cells.insert (id, k) t
-      if let .ref sid := t then ids := ids.push sid
+    cells := cells.insert (id, path, k) t
+    if let .ref sid := t then ids := ids.push sid
   let values ←
     match ← session.values ids with
     | .ok values => pure values
     | .error why => return .error why
-  let v : Valuation := ⟨ls.memo, cells, values⟩
+  let v : Valuation := ⟨ls.memo, cells, values, ir.nodes⟩
   let n := sys.initial.size
   return .ok
     {
@@ -214,6 +226,8 @@ private def solve (session : Smt.Session) (header : Replay.Header) (settings : S
             ++ bootstrapGapNote header encoded.bounds.seams
       }
   | "sat" =>
+      if !settings.wantWitness then
+        return { base with verdict := .validCertified, seams := encoded.bounds.seams }
       let t ← IO.monoMsNow
       let state ←
         match ← witness session encoded.ir encoded.ls encoded.sys with

@@ -258,7 +258,8 @@ def main (args : List String) : IO UInt32 := do
         if let some file := o.witness then
           if ← System.FilePath.pathExists file then IO.FS.removeFile file
         let (header, groups) ← loadGroups path o
-        let result ← Gen.run header groups o.settings
+        let result ←
+          Gen.run header groups {o.settings with wantWitness := o.witness.isSome}
         if let some file := o.witness then dumpWitness file header result
         if o.json then
           IO.println (resultJson result o header groups.size).compress

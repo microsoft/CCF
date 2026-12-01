@@ -61,6 +61,8 @@ def main():
         assert result["schemaVersion"] == 2, result
         assert result["verdict"] == verdict, result
         assert result["certified"] == (verdict == "validCertified"), result
+        if "--dump-witness" not in options:
+            assert result["timings"]["certifyMs"] == 0, result
         print(path.name, *options, f"({result['groups']} groups)", verdict)
         return result
 
@@ -406,7 +408,7 @@ def main():
     assert [entry["term"] for entry in log[60:]] == [3] * 68
     cli("replay-from", "--from-cut", state, reordered)
 
-    # Million-entry deep log: compressed before solving and certified via stretch in ms.
+    # A million-entry deep log uses compression without materializing a witness.
     deep = capture(
         "deep-million",
         [
@@ -437,7 +439,6 @@ def main():
     )
     result = check(deep, "--from-cut")
     assert result["stats"]["compressedSeams"] > 0, result
-    assert result["timings"]["certifyMs"] < 1000, result
 
     # An orphan follow-on become_leader in a mid-run lenient window must be trimmed
     # rather than halting reduction and dropping later groups on that node.
