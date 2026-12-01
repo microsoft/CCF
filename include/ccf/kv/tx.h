@@ -130,7 +130,7 @@ namespace ccf::kv
     {};
 
     BaseTx(AbstractStore* store_);
-    BaseTx(AbstractStore* store_, MaterialisedReadOnlyTag);
+    BaseTx(AbstractStore* store_, MaterialisedReadOnlyTag /*tag*/);
 
     // To avoid accidental copies and promote use of pass-by-reference, this is
     // non-copyable

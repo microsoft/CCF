@@ -196,7 +196,7 @@ namespace ccf::kv
     KV_TRACE(pimpl->trace_attempt.bind(store_));
   }
 
-  BaseTx::BaseTx(AbstractStore* store_, MaterialisedReadOnlyTag) :
+  BaseTx::BaseTx(AbstractStore* store_, MaterialisedReadOnlyTag /*tag*/) :
     BaseTx(store_)
   {
     const auto [read_version, read_rollback_count] =
