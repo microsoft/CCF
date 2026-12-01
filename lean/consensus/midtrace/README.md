@@ -75,7 +75,7 @@ Even with `Q` bounded, an unconstrained pre-cut network can still fabricate impo
 The [concrete checker](MidTrace/Model/InitInvariant.lean) and its [symbolic counterpart](MidTrace/Encoder/InitInvariant.lean) check the single-state and cut-network consequences of the consensus invariants, omitting clauses that only make sense over a history.
 
 [`encode_sound`](MidTrace/Properties.lean) proves that a satisfying assignment implies replay of the original groups, without a bound in its conclusion.
-`encode_exact` proves the converse for states satisfying [`Bounds.holds`](MidTrace/Encoder/Bounds.lean).
+`encode_exact` proves the converse for states satisfying [`Bounds.holds`](MidTrace/Model/Bounds.lean).
 These theorems cover the command AST, not trace decoding, the SMT-LIB printer or the external solver's answer.
 Default `check` therefore trusts that answer and reports `certifyMs: 0`.
 With `--dump-witness`, [`certifyStretched`](MidTrace/Encoder/Stretch.lean) also checks the actual decoded cut; a rejected witness yields `unknown` with an `ENGINE-BUG` detail and no output file.

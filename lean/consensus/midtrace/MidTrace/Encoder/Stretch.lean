@@ -4,18 +4,14 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import Consensus.Replay.Interpreter
+public import MidTrace.Model.Bounds
 public import MidTrace.Model.InitInvariant
 
 @[expose] public section
 
 /-!
-Log-gap stretching for compressed mid-trace certification.
-
-A seam `(p, D)` with `p >= 1` inserts `D` plain non-signature, non-configuration
-transaction entries of term `termAt log (p + 1)` immediately after one-based index `p`
-of any log strictly longer than `p`, shifting every index strictly above `p` by `+ D`.
-Applying seams in strictly descending order of `p` composes cleanly without shifting
-earlier seams.
+Log-gap stretching for compressed mid-trace certification (packets, instructions,
+groups, and `certifyStretched`). State-level stretching lives in `MidTrace.Model.Bounds`.
 -/
 
 namespace Consensus.MidTrace.Properties
@@ -26,75 +22,6 @@ open Replay
   Envelope Group Header Instruction NativeSend Origin Packet ReplayState StateSnapshot
     Step
   )
-
-/-- Shift a one-based log index across seam `(p, D)`. -/
-def stretchIdx (p D i : Nat) : Nat :=
-  if i <= p then i else i + D
-
-/-- Plain filler entry inserted at seam `p`, carrying the term at `p + 1`. -/
-def stretchFiller (term : Nat) : Entry :=
-  { term, content := .transaction 0 {} }
-
-/-- Stretch a log across seam `(p, D)` when it extends strictly past `p`. -/
-def stretchLog (p D : Nat) (log : List Entry) : List Entry :=
-  if log.length <= p then
-    log
-  else
-    log.take p ++ List.replicate D (stretchFiller (termAt log (p + 1))) ++ log.drop p
-
-/-- Stretch a node state across seam `(p, D)`. -/
-def stretchNode (p D : Nat) (state : NodeState) : NodeState :=
-  {
-    state with
-      log := stretchLog p D state.log
-      commitIndex := stretchIdx p D state.commitIndex
-      sentIndex := fun peer => stretchIdx p D (state.sentIndex peer)
-      matchIndex := fun peer => stretchIdx p D (state.matchIndex peer)
-      retiredCommittedIndex := state.retiredCommittedIndex.map (stretchIdx p D)
-  }
-
-/-- Stretch an AppendEntries request across seam `(p, D)`. -/
-def stretchAE (p D : Nat) (r : AppendEntriesRequest) : AppendEntriesRequest :=
-  let entries :=
-    if r.prevLogIndex <= p && p < r.prevLogIndex + r.entries.length then
-      let off := p - r.prevLogIndex
-      r.entries.take off
-      ++ List.replicate D (stretchFiller (termAt r.entries (off + 1)))
-      ++ r.entries.drop off
-    else
-      r.entries
-  {
-    r with
-      prevLogIndex := stretchIdx p D r.prevLogIndex
-      entries
-      primaryCommit := stretchIdx p D r.primaryCommit
-  }
-
-/-- Stretch a protocol message across seam `(p, D)`. -/
-def stretchMessage (p D : Nat) : Message -> Message
-  | .appendEntriesRequest r => .appendEntriesRequest (stretchAE p D r)
-  | .appendEntriesResponse r =>
-      .appendEntriesResponse { r with lastLogIndex := stretchIdx p D r.lastLogIndex }
-  | .requestVoteRequest r =>
-      .requestVoteRequest
-        { r with lastCommittableIndex := stretchIdx p D r.lastCommittableIndex }
-  | .requestPreVoteRequest r =>
-      .requestPreVoteRequest
-        { r with lastCommittableIndex := stretchIdx p D r.lastCommittableIndex }
-  | .requestVoteResponse r => .requestVoteResponse r
-  | .requestPreVoteResponse r => .requestPreVoteResponse r
-  | .proposeRequestVoteRequest t => .proposeRequestVoteRequest t
-
-/-- Stretch an envelope across seam `(p, D)`. -/
-def stretchEnvelope (p D : Nat) (e : Envelope) : Envelope :=
-  { e with payload := stretchMessage p D e.payload }
-
-/-- Stretch a full network state across seam `(p, D)`. -/
-def stretchState (p D : Nat) (state : Model.State) : Model.State :=
-  {
-    nodes := state.nodes.map fun (id, ns) => (id, stretchNode p D ns)
-    network := state.network.map (stretchEnvelope p D)
-  }
 
 /-- Stretch a replay state across seam `(p, D)`. -/
 def stretchReplayState (p D : Nat) (replay : ReplayState) : ReplayState :=
@@ -174,10 +101,6 @@ def stretchGroup (p D : Nat) (group : Group) : Group :=
 /-- Stretch an array of replay groups across seam `(p, D)`. -/
 def stretchGroups (p D : Nat) (groups : Array Group) : Array Group :=
   groups.map (stretchGroup p D)
-
-/-- Apply a list of seams sequentially to a model state. -/
-def stretchStateSeams (seams : List (Nat × Nat)) (state : Model.State) : Model.State :=
-  seams.foldl (fun acc (p, D) => stretchState p D acc) state
 
 /-- Apply a list of seams sequentially to a replay state. -/
 def stretchReplayStateSeams (seams : List (Nat × Nat)) (replay : ReplayState)

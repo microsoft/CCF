@@ -3,9 +3,9 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
+public import MidTrace.Model.Bounds
 public import MidTrace.Model.InitInvariant
 public import MidTrace.Model.SmtAst
-public import MidTrace.Encoder.Bounds
 public import MidTrace.Encoder.Encode
 public import Consensus.Replay.Interpreter
 

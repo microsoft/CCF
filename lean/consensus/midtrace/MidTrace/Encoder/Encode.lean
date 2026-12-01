@@ -4,7 +4,7 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import Consensus.Replay.Interpreter
-public import MidTrace.Encoder.Bounds
+public import MidTrace.Model.Bounds
 public import MidTrace.Encoder.Compress
 public import MidTrace.Encoder.Reify
 public import MidTrace.Encoder.InitInvariant
