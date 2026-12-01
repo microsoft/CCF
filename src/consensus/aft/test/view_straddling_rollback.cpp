@@ -123,6 +123,7 @@ TEST_CASE(
   CHECK(fixture.cft->ledger->ledger.size() == 3);
   CHECK(fixture.store->current_txid() == ccf::TxID(reelection_view, 3));
   CHECK(read_value(*fixture.store, fixture.table, 2) == 3);
+  CHECK(read_signature_seqno(*fixture.store) == 2);
 
   INFO("The next transaction gets a fresh seqno and replicates normally");
   auto next_tx = fixture.store->create_tx();
