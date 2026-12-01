@@ -322,8 +322,7 @@ namespace loggingapp
         max_historical_range_seqnos_per_page);
     }
 
-    // Returns nullopt and sets an error on ctx if the identity type is invalid
-    static std::optional<ccf::IdentityType> get_identity_type_param(
+    static std::optional<ccf::IdentityType> parse_identity_type_or_set_error(
       ccf::endpoints::ReadOnlyEndpointContext& ctx)
     {
       std::string error_reason;
@@ -1987,7 +1986,7 @@ namespace loggingapp
     {
       auto historical_tx = historical_state->store->create_read_only_tx();
 
-      const auto identity_type = get_identity_type_param(ctx);
+      const auto identity_type = parse_identity_type_or_set_error(ctx);
       if (!identity_type.has_value())
       {
         return;
@@ -2047,7 +2046,7 @@ namespace loggingapp
     {
       auto historical_tx = historical_state->store->create_read_only_tx();
 
-      const auto identity_type = get_identity_type_param(ctx);
+      const auto identity_type = parse_identity_type_or_set_error(ctx);
       if (!identity_type.has_value())
       {
         return;
@@ -2075,7 +2074,7 @@ namespace loggingapp
       ccf::endpoints::ReadOnlyEndpointContext& ctx,
       ccf::historical::StatePtr historical_state)
     {
-      const auto identity_type = get_identity_type_param(ctx);
+      const auto identity_type = parse_identity_type_or_set_error(ctx);
       if (!identity_type.has_value())
       {
         return;
