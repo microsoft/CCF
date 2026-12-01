@@ -1593,7 +1593,6 @@ namespace ccf::kv
       }
     }
 
-  public:
     std::pair<Version, Version> materialised_read_state() override
     {
       std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
