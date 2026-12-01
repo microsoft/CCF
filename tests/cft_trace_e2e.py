@@ -65,7 +65,29 @@ def run(args):
                 False,
             ),
             (
-                [{"host": "127.0.0.1", "port": "24224", "max_queued_bytes": "1B"}],
+                [{"host": "127.0.0.1", "port": "24224", "max_record_bytes": "0"}],
+                False,
+            ),
+            (
+                [
+                    {
+                        "host": "127.0.0.1",
+                        "port": "24224",
+                        "max_queued_bytes": "2MB",
+                        "max_record_bytes": "1MB",
+                    }
+                ],
+                False,
+            ),
+            (
+                [
+                    {
+                        "host": "127.0.0.1",
+                        "port": "24224",
+                        "max_queued_bytes": "4B",
+                        "max_record_bytes": "1B",
+                    }
+                ],
                 True,
             ),
             (
@@ -98,6 +120,7 @@ def run(args):
                     "Trace queue capacity",
                     "max_queued_records",
                     "max_queued_bytes",
+                    "max_record_bytes",
                 )
             ), output
         for endpoint, diagnostic in (

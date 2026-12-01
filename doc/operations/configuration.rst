@@ -123,10 +123,9 @@ Choose a ``delivery`` policy per collector:
 
 Each producer thread has one queue per array entry, shared by that thread's logs and traces.
 Optional ``max_queued_records`` limits the records in each queue and defaults to 4096.
-Optional ``max_queued_bytes`` is a hard limit (size string) on the encoded record bytes in each queue and defaults to ``"4MB"``.
-Both limits must be greater than zero; the node rejects invalid values at startup.
-To enforce ``max_queued_bytes`` without sizing records before checking space, new records are admitted only while queued bytes are below half of ``max_queued_bytes`` and each encoded record is capped at half of ``max_queued_bytes`` (rounded up for odd sizes).
-In normal operation a queue fills to at most 50% of ``max_queued_bytes``, and total queued bytes never exceed ``max_queued_bytes``.
+Optional ``max_queued_bytes`` limits the encoded record bytes in each queue (size string) and defaults to ``"10MB"``.
+Optional ``max_record_bytes`` limits the size of a single encoded record (size string) and defaults to ``"1MB"``.
+All three limits must be greater than zero, and ``max_record_bytes`` must be less than half of ``max_queued_bytes``; the node rejects invalid values at startup.
 Unbound producers share one additional queue with the same limits.
 A queue that has reached either limit drops new records under either policy, without formatting or encoding them; larger limits use more memory.
 

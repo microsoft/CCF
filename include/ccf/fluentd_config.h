@@ -26,8 +26,9 @@ namespace ccf
     Delivery delivery = Delivery::BUFFERED_BEST_EFFORT;
     std::vector<std::string> tag_prefix_allow_list = {"ccf.log"};
     // Hard byte limit per producer thread; max_queued_records is the hard
-    // record limit.
-    ccf::ds::SizeString max_queued_bytes = {"4MB"};
+    // record limit and max_record_bytes caps each encoded record.
+    ccf::ds::SizeString max_queued_bytes = {"10MB"};
+    ccf::ds::SizeString max_record_bytes = {"1MB"};
 
     bool operator==(const FluentdConfig&) const = default;
   };

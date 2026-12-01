@@ -228,16 +228,20 @@ TEST_CASE("SPSC queue owns records, rejects before allocating and wraps")
   CHECK(empty->empty());
 }
 
-TEST_CASE("SPSC queue enforces hard byte limit via half-capacity threshold")
+TEST_CASE("SPSC queue enforces hard byte and record size limits")
 {
   using Queue = ccf::tracing::SPSCQueue;
-  CHECK_THROWS_AS(Queue(8, 0), std::invalid_argument);
-  // Hard limit 200 -> admission threshold and max record size are 100.
-  Queue queue(8, 200);
+  CHECK_THROWS_AS(Queue(8, 0, 1), std::invalid_argument);
+  CHECK_THROWS_AS(Queue(8, 100, 0), std::invalid_argument);
+  CHECK_THROWS_AS(Queue(8, 100, 50), std::invalid_argument);
+  CHECK_THROWS_AS(Queue(8, 100, 51), std::invalid_argument);
+  // Hard limit 200, max record 90 -> byte_threshold = 200 - 90 + 1 = 111.
+  // Admitted while queued <= 110, so queued + record <= 200.
+  Queue queue(8, 200, 90);
   std::vector<uint8_t> payload(60);
   for (size_t round = 0; round < 16; ++round)
   {
-    // Admitted while queued bytes < 100 (0, then 60); total 120 <= 200.
+    // Admitted while queued bytes <= 110 (0, then 60); total 120 <= 200.
     CHECK(queue.has_space());
     REQUIRE(queue.push(payload));
     CHECK(queue.has_space());
@@ -249,7 +253,7 @@ TEST_CASE("SPSC queue enforces hard byte limit via half-capacity threshold")
     CHECK_FALSE(full);
     CHECK(after == before);
     CHECK(queue.size() == 2);
-    // 60 bytes remain queued (< 100), so the next record is admitted again.
+    // 60 bytes remain queued (<= 110), so the next record is admitted again.
     REQUIRE(queue.pop() != nullptr);
     CHECK(queue.has_space());
     REQUIRE(queue.push(payload));
@@ -262,28 +266,31 @@ TEST_CASE("SPSC queue enforces hard byte limit via half-capacity threshold")
   allocation_failure = allocations + 1;
   CHECK_THROWS_AS(queue.push(payload), std::bad_alloc);
   allocation_failure = 0;
-  std::vector<uint8_t> oversized(101);
+  std::vector<uint8_t> oversized(91);
   const auto before_oversized = allocations;
   CHECK_FALSE(queue.push(oversized));
   CHECK(allocations == before_oversized);
-  // Worst-case fill: 99 bytes queued + 100-byte record = 199 <= 200.
-  std::vector<uint8_t> just_under(99);
-  std::vector<uint8_t> at_limit(100);
-  REQUIRE(queue.push(just_under));
+  // Worst-case fill: 60 + 50 = 110 queued (still has space), then + 90 = 200.
+  std::vector<uint8_t> fifty(50);
+  std::vector<uint8_t> at_limit(90);
+  REQUIRE(queue.push(payload));
+  REQUIRE(queue.push(fifty));
   CHECK(queue.has_space());
   REQUIRE(queue.push(at_limit));
   CHECK_FALSE(queue.has_space());
   CHECK_FALSE(queue.push({}));
-  REQUIRE(queue.pop() != nullptr);
-  REQUIRE(queue.pop() != nullptr);
-  // Odd hard limit 1: threshold is 1, so one 1-byte record fits (<= 1).
-  Queue tiny(4, 1);
+  for (size_t i = 0; i < 3; ++i)
+    REQUIRE(queue.pop() != nullptr);
+  // Smallest valid queue: max_bytes = 4, max_record_bytes = 1 -> threshold = 4.
+  Queue tiny(4, 4, 1);
   std::vector<uint8_t> one_byte(1);
   std::vector<uint8_t> two_bytes(2);
   CHECK_FALSE(tiny.push(two_bytes));
-  REQUIRE(tiny.push(one_byte));
+  for (size_t i = 0; i < 4; ++i)
+    REQUIRE(tiny.push(one_byte));
   CHECK_FALSE(tiny.push(one_byte));
-  REQUIRE(tiny.pop() != nullptr);
+  for (size_t i = 0; i < 4; ++i)
+    REQUIRE(tiny.pop() != nullptr);
   // The record count still bounds records too small to reach the byte limit.
   for (size_t i = 0; i < 8; ++i)
     REQUIRE(queue.push({}));
@@ -314,6 +321,13 @@ TEST_CASE("Trace configuration has no arbitrary producer or capacity ceiling")
   CHECK_NOTHROW(Sink::validate(endpoint));
   endpoint.max_queued_bytes = "0";
   CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
+  endpoint.max_queued_bytes = "10MB";
+  endpoint.max_record_bytes = "0";
+  CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
+  endpoint.max_record_bytes = "5MB";
+  CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
+  endpoint.max_record_bytes = "1MB";
+  CHECK_NOTHROW(Sink::validate(endpoint));
 }
 
 TEST_CASE("Fluentd settings round-trip through the operator configuration")
@@ -335,7 +349,10 @@ TEST_CASE("Fluentd settings round-trip through the operator configuration")
   CHECK(config.observability.fluentd[0].max_queued_records == 4096);
   CHECK(
     config.observability.fluentd[0].max_queued_bytes.count_bytes() ==
-    size_t{4} * 1024 * 1024);
+    size_t{10} * 1024 * 1024);
+  CHECK(
+    config.observability.fluentd[0].max_record_bytes.count_bytes() ==
+    size_t{1} * 1024 * 1024);
   CHECK(
     config.observability.fluentd[0].tag_prefix_allow_list ==
     std::vector<std::string>{"ccf.log"});
@@ -348,6 +365,7 @@ TEST_CASE("Fluentd settings round-trip through the operator configuration")
 
   config.observability.fluentd[0].max_queued_records = 17;
   config.observability.fluentd[0].max_queued_bytes = "4242B";
+  config.observability.fluentd[0].max_record_bytes = "1024B";
   config.observability.fluentd[0].tag_prefix_allow_list = {
     "ccf.cft", "ccf.sho"};
   config.observability.fluentd[1].tag_prefix_allow_list.clear();
@@ -358,6 +376,9 @@ TEST_CASE("Fluentd settings round-trip through the operator configuration")
   CHECK(
     roundtrip.at("observability").at("fluentd")[0].at("max_queued_bytes") ==
     "4242B");
+  CHECK(
+    roundtrip.at("observability").at("fluentd")[0].at("max_record_bytes") ==
+    "1024B");
   CHECK(
     roundtrip.at("observability")
       .at("fluentd")[0]
@@ -447,8 +468,9 @@ TEST_CASE("SPSC concurrent FIFO records outlive reused slots and the queue")
 TEST_CASE("SPSC concurrent byte limit blocks and resumes after draining")
 {
   // 64 slots leave plenty of slot headroom so backpressure comes solely from
-  // the 148-byte hard limit (74-byte threshold = 2 x 37-byte records).
-  ccf::tracing::SPSCQueue queue(64, 148);
+  // the 110-byte hard limit with 37-byte max record (threshold = 74 bytes =
+  // 2 x 37-byte records).
+  ccf::tracing::SPSCQueue queue(64, 110, 37);
   constexpr uint64_t count = 10000;
   const auto deadline =
     std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -543,6 +565,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   Sink::Endpoint endpoint{"127.0.0.1", std::to_string(ntohs(address.sin_port))};
   endpoint.max_queued_records = 3;
   endpoint.max_queued_bytes = "64KB";
+  endpoint.max_record_bytes = "24KB";
   endpoint.tag_prefix_allow_list = {
     "ccf.sho",
     "ccf.request",
@@ -1031,17 +1054,18 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     CHECK(partial_serialisations == 1);
     CHECK(Sink::dropped_count() == drops_before_partial + 1);
   }
-  // A queue with free slots rejects records larger than half of
-  // max_queued_bytes and is full once it reaches that threshold.
+  // A queue with free slots rejects records larger than max_record_bytes
+  // and is full once queued bytes reach the admission threshold.
   std::thread third([&] {
     Sink::bind_producer(2);
-    const auto threshold = ccf::tracing::SPSCQueue::byte_threshold_for(
-      endpoint.max_queued_bytes.count_bytes());
-    const std::vector<uint8_t> oversized(threshold + 1);
+    const auto max_record = endpoint.max_record_bytes.count_bytes();
+    const std::vector<uint8_t> oversized(max_record + 1);
     const auto before_oversized = allocations;
     CHECK_FALSE(Sink::enqueue("ccf.request", oversized));
     CHECK(allocations == before_oversized);
-    const std::vector<uint8_t> large(threshold);
+    const std::vector<uint8_t> large(max_record);
+    // 24 KiB + 24 KiB = 48 KiB >= threshold (64 KiB - 24 KiB + 1 = 40 KiB + 1).
+    CHECK(Sink::enqueue("ccf.request", large));
     CHECK(Sink::enqueue("ccf.request", large));
     CHECK_FALSE(Sink::enqueue("ccf.request", {}));
   });
@@ -1100,13 +1124,13 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   CHECK(logs->close_errors == 1);
   CHECK_FALSE(Sink::wait_for_connection(std::chrono::seconds(1)));
   CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
-  CHECK(Sink::dropped_count() == drops_before_shutdown + 9);
+  CHECK(Sink::dropped_count() == drops_before_shutdown + 10);
   CHECK(logs->shutdown_reports == 2);
   CHECK(
     logs->shutdown_messages[0] ==
     std::format(
       "Fluentd exporter shutdown: {} dropped events",
-      drops_before_shutdown + 8));
+      drops_before_shutdown + 9));
   CHECK(
     logs->shutdown_messages[1] ==
     "Fluentd exporter shutdown: 1 dropped events");
@@ -1120,7 +1144,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   CHECK_FALSE(shutdown_pushed);
   CHECK(
     allocations_after_shutdown_enqueue == allocations_before_shutdown_enqueue);
-  CHECK(Sink::dropped_count() == drops_before_shutdown + 10);
+  CHECK(Sink::dropped_count() == drops_before_shutdown + 11);
   CHECK(logs->reports == 2);
   CHECK_FALSE(wrong_thread);
   close(peer);

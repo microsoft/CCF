@@ -437,6 +437,8 @@ namespace ccf
     "max_queued_records",
     max_queued_bytes,
     "max_queued_bytes",
+    max_record_bytes,
+    "max_record_bytes",
     delivery,
     "delivery",
     tag_prefix_allow_list,

@@ -35,8 +35,13 @@
               },
               "max_queued_bytes": {
                 "type": "string",
-                "default": "4MB",
-                "description": "Hard limit (size string) on queued encoded record bytes per node thread for this sink. New records are admitted while queued bytes are below half this limit and each encoded record is capped at half this limit, so normal utilisation reaches at most 50% of this limit while total queued bytes never exceed it. Memory use grows with this limit, thread count and sink count"
+                "default": "10MB",
+                "description": "Hard limit (size string) on queued encoded record bytes per node thread for this sink. Memory use grows with this limit, thread count and sink count"
+              },
+              "max_record_bytes": {
+                "type": "string",
+                "default": "1MB",
+                "description": "Maximum size (size string) of a single encoded record for this sink. Must be greater than zero and less than half of ``max_queued_bytes``"
               },
               "delivery": {
                 "type": "string",
