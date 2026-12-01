@@ -10,15 +10,24 @@ import time
 
 import msgpack
 
+_DEFAULT_MAX_RECORD_BYTES = 1024 * 1024
+_RECV_CHUNK_SIZE = 65536
+
 
 class Collector:
     """Decode Forward messages without retaining events or writing them to disk."""
 
-    def __init__(self, node_count=2, record_callback=None):
+    def __init__(
+        self,
+        node_count=2,
+        record_callback=None,
+        max_record_bytes=_DEFAULT_MAX_RECORD_BYTES,
+    ):
         if node_count < 1:
             raise ValueError("The collector requires at least one node")
         self.node_count = node_count
         self.record_callback = record_callback
+        self.max_record_bytes = max_record_bytes
 
     def __enter__(self):
         self.records = 0
@@ -36,8 +45,10 @@ class Collector:
         self.endpoint = {
             "host": "127.0.0.1",
             "port": str(self.listener.getsockname()[1]),
-            "queue_capacity": 4096,
+            "max_queued_records": 4096,
         }
+        if self.max_record_bytes != _DEFAULT_MAX_RECORD_BYTES:
+            self.endpoint["max_record_bytes"] = f"{self.max_record_bytes}B"
         self.thread = threading.Thread(target=self.run)
         self.thread.start()
         return self
@@ -58,10 +69,14 @@ class Collector:
                         self.selector.register(
                             connection,
                             selectors.EVENT_READ,
-                            msgpack.Unpacker(raw=False, max_buffer_size=1024 * 1024),
+                            msgpack.Unpacker(
+                                raw=False,
+                                max_buffer_size=self.max_record_bytes
+                                + _RECV_CHUNK_SIZE,
+                            ),
                         )
                     else:
-                        data = key.fileobj.recv(65536)
+                        data = key.fileobj.recv(_RECV_CHUNK_SIZE)
                         if not data:
                             self.selector.unregister(key.fileobj)
                             key.fileobj.close()

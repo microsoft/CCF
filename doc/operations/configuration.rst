@@ -108,9 +108,13 @@ Choose a ``delivery`` policy per collector:
 - ``buffered-best-effort`` (default): retain queued records while the collector is unavailable or cannot accept data.
 - ``unbuffered-non-blocking``: drop queued records when the collector is unavailable or cannot accept data.
 
-Optional ``queue_capacity`` on each array entry defaults to 4096 records per producer thread, shared by that thread's logs and traces.
-Unbound producers share one additional queue of the same capacity.
-Full queues drop new records under either policy; larger queues use more memory.
+Each producer thread has one queue per array entry, shared by that thread's logs and traces.
+Optional ``max_queued_records`` limits the records in each queue and defaults to 4096.
+Optional ``max_queued_bytes`` limits the encoded record bytes in each queue (size string) and defaults to ``"10MB"``.
+Optional ``max_record_bytes`` limits the size of a single encoded record (size string) and defaults to ``"1MB"``.
+All three limits must be greater than zero, and ``max_record_bytes`` must be less than half of ``max_queued_bytes``; the node rejects invalid values at startup.
+Unbound producers share one additional queue with the same limits.
+A queue that has reached either queue limit drops new records under either policy, without formatting or encoding them; encoded records exceeding ``max_record_bytes`` are also dropped; larger limits use more memory.
 
 Both policies retain one in-flight record for retry, but delivery is not guaranteed and retries can produce duplicates.
 Shutdown attempts to drain all collectors for up to two seconds, then drops remaining records; blocked console output can delay shutdown.
