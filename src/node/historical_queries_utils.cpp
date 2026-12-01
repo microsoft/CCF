@@ -261,10 +261,7 @@ namespace ccf
       chains.emplace(
         IdentityType::CLASSICAL, std::move(cose_endorsements.value()));
 
-      // A receipt with a PQ signature has a PQ endorsement chain if the PQ
-      // service identities are endorsed from its epoch to the current one.
-      // Otherwise its PQ endorsements are unavailable, and its CLASSICAL
-      // ones are unaffected.
+      // The PQ chain may not reach back to the epoch of this receipt
       if (state->receipt->cose_signatures.contains(IdentityType::PQ))
       {
         auto pq_endorsements =
@@ -300,9 +297,10 @@ namespace ccf
           "Failed to convert txid {} to ccf::TxID", receipt.phdr.ccf.txid));
       }
 
-      // An ML-DSA receipt is signed by a PQ service identity
+      const bool is_pq_alg =
+        ccf::cose::parameter_set_for_algorithm(receipt.phdr.alg).has_value();
       ccf::crypto::COSEVerifierUniquePtr verifier = nullptr;
-      if (ccf::cose::parameter_set_for_algorithm(receipt.phdr.alg).has_value())
+      if (is_pq_alg)
       {
         const auto trusted_key =
           network_identity_subsystem->get_trusted_identity_for_pq(tx_id->seqno);

@@ -135,7 +135,6 @@ Transactions signed before the service first had an ML-DSA identity have no ``PQ
 :py:func:`ccf.receipt.verify_cose` verifies a ``PQ`` receipt against the public key of the ML-DSA service certificate, ``pq_service_certificate`` in ``GET /node/network``.
 
 A receipt of a transaction signed by a previous service identity, before a disaster recovery, is trusted through the COSE endorsements chain from the current service identity of the same type to that one, which applications can serve with ``ccf::describe_cose_endorsements_v2``, as the ``/log/public/cose_endorsements`` endpoint of the logging sample application does.
-Given the chain as ``endorsements``, :py:func:`ccf.receipt.verify_cose` verifies it from the trusted current service key, and requires the receipt to be signed by the identity it endorses, for a transaction of the epoch it endorses (see :py:func:`ccf.receipt.verify_cose_endorsements`).
 
 For SCITT statements, the application must compute the claims digest over the registered Signed Statement, not the Transparent Statement containing receipts.
 :cpp:func:`ccf::cose::edit::set_unprotected_header` preserves all input bytes outside the unprotected header, including non-preferred length encodings, and encodes an empty replacement header as ``0xa0``.

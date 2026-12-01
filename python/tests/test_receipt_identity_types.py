@@ -2,7 +2,7 @@
 # Licensed under the Apache 2.0 License.
 
 """Unit tests for COSE receipts of CLASSICAL (EC) and PQ (ML-DSA) service
-identities, and for the endorsements chains of previous service identities."""
+identities."""
 
 from hashlib import sha256
 from typing import Any
@@ -86,27 +86,6 @@ def _receipt(private_key, txid="2.150", alg=None) -> bytes:
         }
     }
     return _sign1(private_key, protected, unprotected, LEAF_ROOT)
-
-
-def _endorsement(endorser, endorsed, begin: str, end: str | None) -> bytes:
-    """Endorsement by the endorser private key of the endorsed one, which
-    signed the transactions from begin to end"""
-    claims = {"epoch.start.txid": begin}
-    if end is not None:
-        claims["epoch.end.txid"] = end
-    protected = {1: _alg(endorser), 15: {6: IAT}, "ccf.v1": claims}
-    return _sign1(endorser, protected, {}, _spki(endorsed.public_key()), detached=False)
-
-
-def _chain(make_key):
-    """Keys of three services, created at 2.1, 4.201 and 6.401, and the
-    endorsements chain of the oldest one, newest first"""
-    keys = [make_key() for _ in range(3)]
-    endorsements = [
-        _endorsement(keys[2], keys[1], "4.201", "4.400"),
-        _endorsement(keys[1], keys[0], "2.1", "2.200"),
-    ]
-    return keys, endorsements
 
 
 def test_receipt_verifies_with_the_key_of_its_identity_type(make_key):
@@ -193,7 +172,7 @@ def test_verify_cose_sign1_mldsa_rejects_malformed_cbor():
 def test_mldsa_verification_does_not_need_cbor2_frozendict(monkeypatch):
     # cbor2 exports frozendict only before Python 3.15, which has a built-in one
     monkeypatch.delattr(cbor2, "frozendict", raising=False)
-    keys = [_mldsa_key() for _ in range(2)]
+    keys = [_mldsa_key()]
     spki = _spki(keys[0].public_key())
     protected = {1: ccf.cose.COSE_ALG_ML_DSA_65}
     unprotected = {"note": {"nested": b"map"}}
@@ -203,86 +182,4 @@ def test_mldsa_verification_does_not_need_cbor2_frozendict(monkeypatch):
         unprotected,
         b"payload",
     )
-    ccf.receipt.verify_cose(
-        _receipt(keys[0]),
-        keys[1].public_key(),
-        CLAIM,
-        [_endorsement(keys[1], keys[0], "2.1", "2.200")],
-    )
-
-
-def test_endorsements_chain_endorses_previous_service_keys(make_key):
-    keys, endorsements = _chain(make_key)
-    current = keys[2].public_key()
-
-    key, begin, end = ccf.receipt.verify_cose_endorsements(endorsements, current)
-    assert _spki(key) == _spki(keys[0].public_key())
-    assert (str(begin), str(end)) == ("2.1", "2.200")
-
-    key, begin, end = ccf.receipt.verify_cose_endorsements(endorsements[:1], current)
-    assert _spki(key) == _spki(keys[1].public_key())
-    assert (str(begin), str(end)) == ("4.201", "4.400")
-
-
-def test_receipt_of_a_previous_service_verifies_with_its_endorsements(make_key):
-    keys, endorsements = _chain(make_key)
-    current = keys[2].public_key()
-
-    ccf.receipt.verify_cose(_receipt(keys[0], "2.150"), current, CLAIM, endorsements)
-    ccf.receipt.verify_cose(
-        _receipt(keys[1], "4.300"), current, CLAIM, endorsements[:1]
-    )
-
-    with pytest.raises(ValueError, match="not in the epoch"):
-        ccf.receipt.verify_cose(
-            _receipt(keys[0], "4.300"), current, CLAIM, endorsements
-        )
-    with pytest.raises(ValueError, match="expected key"):
-        ccf.receipt.verify_cose(
-            _receipt(keys[1], "2.150"), current, CLAIM, endorsements
-        )
-    with pytest.raises(ValueError, match="Endorsement 0"):
-        ccf.receipt.verify_cose(
-            _receipt(keys[0], "2.150"), keys[1].public_key(), CLAIM, endorsements
-        )
-
-
-def test_endorsements_chain_must_be_connected(make_key):
-    keys, endorsements = _chain(make_key)
-    current = keys[2].public_key()
-
-    with pytest.raises(ValueError, match="must not be empty"):
-        ccf.receipt.verify_cose_endorsements([], current)
-    with pytest.raises(ValueError, match="Endorsement 0"):
-        ccf.receipt.verify_cose_endorsements(endorsements[::-1], current)
-    with pytest.raises(ValueError, match="does not end just before"):
-        ccf.receipt.verify_cose_endorsements(
-            [endorsements[0], _endorsement(keys[1], keys[0], "2.1", "2.199")],
-            current,
-        )
-    # A recovery starts two views after the end of the previous epoch
-    with pytest.raises(ValueError, match="does not end just before"):
-        ccf.receipt.verify_cose_endorsements(
-            [endorsements[0], _endorsement(keys[1], keys[0], "2.1", "3.200")],
-            current,
-        )
-    with pytest.raises(ValueError, match="is empty"):
-        ccf.receipt.verify_cose_endorsements(
-            [_endorsement(keys[2], keys[1], "4.400", "4.201")], current
-        )
-    with pytest.raises(ValueError, match="epoch.end.txid"):
-        ccf.receipt.verify_cose_endorsements(
-            [_endorsement(keys[2], keys[2], "6.401", None)], current
-        )
-
-
-def test_endorsements_must_be_a_sequence_of_messages(make_key):
-    keys, endorsements = _chain(make_key)
-    current = keys[2].public_key()
-    for message in (endorsements[0], bytearray(endorsements[0]), b""):
-        # A single message, which the annotation of endorsements excludes
-        single: Any = message
-        with pytest.raises(TypeError, match="sequence of COSE Sign1 messages"):
-            ccf.receipt.verify_cose_endorsements(single, current)
-        with pytest.raises(TypeError, match="sequence of COSE Sign1 messages"):
-            ccf.receipt.verify_cose(_receipt(keys[1], "4.300"), current, CLAIM, single)
+    ccf.receipt.verify_cose(_receipt(keys[0]), keys[0].public_key(), CLAIM)

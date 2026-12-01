@@ -57,7 +57,6 @@ namespace ccf
   static constexpr auto tx_id_param_key = "transaction_id";
   static constexpr auto view_history_param_key = "view_history";
   static constexpr auto view_history_since_param_key = "view_history_since";
-  static constexpr auto identity_type_param_key = "identity_type";
 
   namespace
   {
@@ -95,38 +94,6 @@ namespace ccf
       }
 
       return tx_id_opt;
-    }
-
-    // Service identity type selected by the optional identity_type parameter,
-    // CLASSICAL by default
-    std::optional<ccf::IdentityType> identity_type_from_query_string(
-      ccf::endpoints::CommandEndpointContext& ctx)
-    {
-      const auto parsed_query =
-        http::parse_query(ctx.rpc_ctx->get_request_query());
-
-      const auto it = parsed_query.find(identity_type_param_key);
-      if (it == parsed_query.end())
-      {
-        return ccf::IdentityType::CLASSICAL;
-      }
-
-      try
-      {
-        return nlohmann::json(it->second).get<ccf::IdentityType>();
-      }
-      catch (const ccf::JsonParseError&)
-      {
-        ctx.rpc_ctx->set_error(
-          HTTP_STATUS_BAD_REQUEST,
-          ccf::errors::InvalidQueryParameterValue,
-          std::format(
-            "The value '{}' passed as '{}' could not be converted to a valid "
-            "identity type.",
-            it->second,
-            identity_type_param_key));
-        return std::nullopt;
-      }
     }
   }
 
@@ -365,9 +332,15 @@ namespace ccf
         auto& ctx,
         ccf::historical::StatePtr
           historical_state) { // NOLINT(performance-unnecessary-value-param)
-        const auto identity_type = identity_type_from_query_string(ctx);
+        std::string error_reason;
+        const auto identity_type = ccf::identity_type_from_query(
+          http::parse_query(ctx.rpc_ctx->get_request_query()), error_reason);
         if (!identity_type.has_value())
         {
+          ctx.rpc_ctx->set_error(
+            HTTP_STATUS_BAD_REQUEST,
+            ccf::errors::InvalidQueryParameterValue,
+            std::move(error_reason));
           return;
         }
 
@@ -403,7 +376,7 @@ namespace ccf
         "and the Retry-After header indicates when to retry.")
       .add_query_parameter<ccf::TxID>(tx_id_param_key)
       .add_query_parameter<ccf::IdentityType>(
-        identity_type_param_key, ccf::endpoints::OptionalParameter)
+        ccf::IDENTITY_TYPE_QUERY_PARAM, ccf::endpoints::OptionalParameter)
       .set_openapi_summary("COSE receipt for a transaction")
       .set_openapi_description(
         "A COSE Sign1 envelope containing a signed statement from the "

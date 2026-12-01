@@ -50,8 +50,6 @@ struct TestState
   std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> service_kp = nullptr;
 };
 
-// pq_service_kp is the ML-DSA service key, if any, which signs with the
-// service key
 TestState create_and_init_state(
   bool initialise_ledger_rekey = true,
   ccf::crypto::MLDSAKeyPairPtr pq_service_kp = nullptr)

@@ -27,7 +27,6 @@ namespace ccf
     ccf::ClaimsDigest claims_digest;
     std::optional<std::vector<ccf::crypto::Pem>> service_endorsements =
       std::nullopt;
-    // Endorsement chain of each identity type for which it is available
     std::map<IdentityType, CoseEndorsementsChain> cose_endorsements;
 
     TxReceiptImpl(

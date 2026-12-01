@@ -52,10 +52,6 @@ namespace loggingapp
   static constexpr int64_t COSE_HEADER_PARAM_INCLUSION_PROOFS = -1;
   static constexpr int64_t COSE_HEADER_PARAM_VDP = 396;
 
-  // Query parameter selecting the service identity type of a COSE receipt,
-  // signature or endorsements
-  static constexpr auto identity_type_param_key = "identity_type";
-
   // SNIPPET_START: indexing_strategy_definition
   using RecordsIndexingStrategy = ccf::indexing::LazyStrategy<
     ccf::indexing::strategies::SeqnosByKey_Bucketed<RecordsMap>>;
@@ -326,35 +322,21 @@ namespace loggingapp
         max_historical_range_seqnos_per_page);
     }
 
-    // Service identity type of the COSE receipt, signature or endorsements
-    // requested with the optional identity_type query parameter, CLASSICAL by
-    // default. Returns nullopt and sets an error on ctx if it is invalid.
+    // Returns nullopt and sets an error on ctx if the identity type is invalid
     static std::optional<ccf::IdentityType> get_identity_type_param(
       ccf::endpoints::ReadOnlyEndpointContext& ctx)
     {
-      const auto parsed_query =
-        ccf::http::parse_query(ctx.rpc_ctx->get_request_query());
-      const auto it = parsed_query.find(identity_type_param_key);
-      if (it == parsed_query.end())
-      {
-        return ccf::IdentityType::CLASSICAL;
-      }
-
-      try
-      {
-        return nlohmann::json(it->second).get<ccf::IdentityType>();
-      }
-      catch (const ccf::JsonParseError& e)
+      std::string error_reason;
+      const auto identity_type = ccf::identity_type_from_query(
+        ccf::http::parse_query(ctx.rpc_ctx->get_request_query()), error_reason);
+      if (!identity_type.has_value())
       {
         ctx.rpc_ctx->set_error(
           HTTP_STATUS_BAD_REQUEST,
           ccf::errors::InvalidQueryParameterValue,
-          std::format(
-            "Invalid '{}' query parameter: {}",
-            identity_type_param_key,
-            e.what()));
-        return std::nullopt;
+          std::move(error_reason));
       }
+      return identity_type;
     }
 
     // Build a COSE receipt (signature + Merkle inclusion proof) from a
@@ -2781,7 +2763,7 @@ namespace loggingapp
         auth_policies)
         .set_auto_schema<void, LoggingGetCoseEndorsements::Out>()
         .add_query_parameter<ccf::IdentityType>(
-          identity_type_param_key, ccf::endpoints::OptionalParameter)
+          ccf::IDENTITY_TYPE_QUERY_PARAM, ccf::endpoints::OptionalParameter)
         .set_redirection_strategy(ccf::endpoints::RedirectionStrategy::None)
         .install();
 
@@ -2811,7 +2793,7 @@ namespace loggingapp
         auth_policies)
         .set_auto_schema<void, LoggingGetCoseSignature::Out>()
         .add_query_parameter<ccf::IdentityType>(
-          identity_type_param_key, ccf::endpoints::OptionalParameter)
+          ccf::IDENTITY_TYPE_QUERY_PARAM, ccf::endpoints::OptionalParameter)
         .set_redirection_strategy(ccf::endpoints::RedirectionStrategy::None)
         .install();
 
@@ -2828,7 +2810,7 @@ namespace loggingapp
         ccf::no_auth_required)
         .set_auto_schema<void, void>()
         .add_query_parameter<ccf::IdentityType>(
-          identity_type_param_key, ccf::endpoints::OptionalParameter)
+          ccf::IDENTITY_TYPE_QUERY_PARAM, ccf::endpoints::OptionalParameter)
         .set_redirection_strategy(ccf::endpoints::RedirectionStrategy::None)
         .install();
 

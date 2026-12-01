@@ -89,19 +89,37 @@ def query_endorsements_chain(node, txid, identity_type=None, user="user0"):
     return response
 
 
+def endorsed_service_key(endorsements, service_key):
+    """Return the key a COSE endorsements chain, newest first, endorses last
+    from service_key, and the first and last transaction IDs of its epoch."""
+    key = service_key
+    begin = end = None
+    for endorsement in endorsements:
+        phdr, _, payload = verify_cose_sign1_with_key(
+            key.public_bytes(
+                serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            ),
+            endorsement,
+        )
+        claims = phdr["ccf.v1"]
+        begin = ccf.tx_id.TxID.from_str(claims["epoch.start.txid"])
+        end = ccf.tx_id.TxID.from_str(claims["epoch.end.txid"])
+        key = serialization.load_der_public_key(payload)
+    return key, begin, end
+
+
 def verify_cose_receipts_with_endorsements(node, txids, identity_type, service_key):
-    """Verify the COSE receipts of identity_type of txids from service_key, the
-    current service key of that type, through the endorsements chains served
-    with them. Return, by transaction, the length of its endorsements chain, or
-    None for a transaction of the current service, and whether it has a
-    receipt, which signature transactions do not."""
+    """Verify the COSE receipts of txids through their endorsements chains.
+    Return, by transaction, its chain length, if any, and whether it has a
+    receipt."""
     results = {}
     with node.client("user0") as client:
         for txid in txids:
             response = query_endorsements_chain(node, txid, identity_type)
             if response.status_code == http.HTTPStatus.NOT_FOUND:
                 # Signed by the current service identity
-                endorsements = []
+                signing_key = service_key
                 chain_length = None
             else:
                 assert response.status_code == http.HTTPStatus.OK, response
@@ -109,7 +127,7 @@ def verify_cose_receipts_with_endorsements(node, txids, identity_type, service_k
                     base64.b64decode(e) for e in response.body.json()["endorsements"]
                 ]
                 chain_length = len(endorsements)
-                _, begin, end = ccf.receipt.verify_cose_endorsements(
+                signing_key, begin, end = endorsed_service_key(
                     endorsements, service_key
                 )
                 assert begin.seqno <= txid.seqno <= end.seqno, (txid, begin, end)
@@ -125,7 +143,7 @@ def verify_cose_receipts_with_endorsements(node, txids, identity_type, service_k
             _, uhdr, _, _ = cbor2.loads(receipt).value
             leaf = cbor2.loads(uhdr[396][-1][0])[1]
             assert leaf[1].startswith(f"ce:{txid}:"), (txid, leaf[1])
-            ccf.receipt.verify_cose(receipt, service_key, leaf[2], endorsements)
+            ccf.receipt.verify_cose(receipt, signing_key, leaf[2])
             r = client.get(
                 "/log/public/verify_cose_receipt",
                 receipt,

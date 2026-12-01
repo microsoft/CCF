@@ -276,9 +276,7 @@ _COSE_SIGN1_TAG = cwt.const.COSE_TYPE_TO_TAG[cwt.COSETypes.SIGN1]
 
 
 def _decode_cose_sign1(value: Any, _immutable: bool) -> cbor2.CBORTag:
-    """Decode a COSE_Sign1 tag. Registering it keeps the contents of the
-    message a mutable array and map, which cbor2 decodes as immutable
-    containers for other tags."""
+    """Keep COSE_Sign1 contents mutable, unlike cbor2's default for tags."""
     return cbor2.CBORTag(_COSE_SIGN1_TAG, value)
 
 
@@ -292,16 +290,8 @@ def _is_mldsa_key(key: PublicKeyTypes) -> bool:
 def verify_cose_sign1_mldsa(
     spki_der: bytes, cose_sign1: bytes, payload: bytes | None = None
 ) -> tuple[dict[str | int, Any], dict[str | int, Any], bytes]:
-    """Verify a COSE Sign1 message signed with pure ML-DSA (RFC 9964), and
-    return its protected headers, unprotected headers and payload.
-
-    spki_der is the DER-encoded SubjectPublicKeyInfo of the ML-DSA public key.
-    The protected alg must be the algorithm of its parameter set, and a kid, if
-    present, the hexadecimal SHA-256 of the key's DER encoding.
-    payload is the detached payload, for a message with a nil payload.
-    Raises TypeError if the key is not an ML-DSA key, and ValueError if the
-    message is malformed or not signed by the key.
-    """
+    """Verify an ML-DSA (RFC 9964) COSE Sign1 message with a DER public key,
+    and return its headers and payload."""
     key = load_der_public_key(spki_der)
     if isinstance(key, mldsa.MLDSA44PublicKey):
         alg = COSE_ALG_ML_DSA_44
@@ -365,10 +355,7 @@ def verify_cose_sign1_mldsa(
 def verify_cose_sign1_with_key(
     key: bytes, cose_sign1: bytes, payload: bytes | None = None
 ) -> tuple[dict[str | int, Any], dict[str | int, Any], bytes]:
-    """Verify a COSE Sign1 message using a PEM public key.
-
-    ML-DSA keys are verified with :func:`verify_cose_sign1_mldsa`.
-    """
+    """Verify a COSE Sign1 message using a PEM public key."""
     public_key = load_pem_public_key(key)
     if _is_mldsa_key(public_key):
         return verify_cose_sign1_mldsa(
