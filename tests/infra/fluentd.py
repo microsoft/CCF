@@ -10,15 +10,20 @@ import time
 
 import msgpack
 
+_DEFAULT_MAX_RECORD_BYTES = 1024 * 1024
+_RECV_CHUNK_SIZE = 65536
+
 
 class _Connection:
     __slots__ = ("base", "buf", "consumed", "unpacker")
 
-    def __init__(self, capture_frames, max_record_bytes=1024 * 1024):
-        # Log messages need not be valid UTF-8.
+    def __init__(self, capture_frames, max_record_bytes=_DEFAULT_MAX_RECORD_BYTES):
+        # Log messages need not be valid UTF-8. Add one recv chunk of headroom
+        # because a single recv() can finish one near-limit frame and start the
+        # next before the unpacker drains it.
         self.unpacker = msgpack.Unpacker(
             raw=False,
-            max_buffer_size=max_record_bytes,
+            max_buffer_size=max_record_bytes + _RECV_CHUNK_SIZE,
             unicode_errors="replace",
         )
         self.buf = bytearray() if capture_frames else None
@@ -35,7 +40,7 @@ class Collector:
         record_callback=None,
         host="127.0.0.1",
         frame_callback=None,
-        max_record_bytes=1024 * 1024,
+        max_record_bytes=_DEFAULT_MAX_RECORD_BYTES,
     ):
         if node_count < 1:
             raise ValueError("The collector requires at least one node")
@@ -65,6 +70,8 @@ class Collector:
             "port": str(self.listener.getsockname()[1]),
             "max_queued_records": 4096,
         }
+        if self.max_record_bytes != _DEFAULT_MAX_RECORD_BYTES:
+            self.endpoint["max_record_bytes"] = f"{self.max_record_bytes}B"
         # A daemon, so that a collector that is never exited cannot keep the
         # test process alive.
         self.thread = threading.Thread(target=self.run, daemon=True)
@@ -93,7 +100,7 @@ class Collector:
                             ),
                         )
                     else:
-                        data = key.fileobj.recv(65536)
+                        data = key.fileobj.recv(_RECV_CHUNK_SIZE)
                         if not data:
                             self.selector.unregister(key.fileobj)
                             key.fileobj.close()
