@@ -38,17 +38,40 @@ namespace ccf
     using ForwardedCommandId = ForwardedHeader_v2::ForwardedCommandId;
     ForwardedCommandId next_command_id = 0;
 
-    std::unordered_map<ForwardedCommandId, ccf::tasks::Task> timeout_tasks;
-    ccf::ds::Mutex timeout_tasks_lock;
+    struct TimeoutState
+    {
+      ccf::ds::Mutex lock;
+      std::unordered_map<ForwardedCommandId, ccf::tasks::Task> tasks;
+      std::weak_ptr<ccf::AbstractRPCResponder> rpcresponder;
+
+      explicit TimeoutState(
+        std::weak_ptr<ccf::AbstractRPCResponder> responder) :
+        rpcresponder(std::move(responder))
+      {}
+    };
+
+    std::shared_ptr<TimeoutState> timeout_state;
 
     using IsCallerCertForwarded = bool;
 
-    void send_timeout_error_response(
+    static void send_timeout_error_response(
+      TimeoutState& state,
+      ForwardedCommandId command_id,
       NodeId to,
       size_t client_session_id,
       const std::chrono::milliseconds& timeout)
     {
-      auto rpc_responder_shared = rpcresponder.lock();
+      {
+        std::lock_guard<ccf::ds::Mutex> guard(state.lock);
+        auto it = state.tasks.find(command_id);
+        if (it == state.tasks.end())
+        {
+          return;
+        }
+        state.tasks.erase(it);
+      }
+
+      auto rpc_responder_shared = state.rpcresponder.lock();
       if (rpc_responder_shared)
       {
         rpc_responder_shared->reply_async(
@@ -65,15 +88,39 @@ namespace ccf
       }
     }
 
+    bool cancel_timeout_task(ForwardedCommandId command_id)
+    {
+      std::lock_guard<ccf::ds::Mutex> guard(timeout_state->lock);
+      auto it = timeout_state->tasks.find(command_id);
+      if (it == timeout_state->tasks.end())
+      {
+        return false;
+      }
+      it->second->cancel_task();
+      timeout_state->tasks.erase(it);
+      return true;
+    }
+
   public:
     Forwarder(
-      std::weak_ptr<ccf::AbstractRPCResponder> rpcresponder,
+      std::weak_ptr<ccf::AbstractRPCResponder> rpcresponder_,
       std::shared_ptr<ChannelProxy> n2n_channels,
       std::weak_ptr<ccf::RPCMap> rpc_map_) :
-      rpcresponder(std::move(rpcresponder)),
+      rpcresponder(std::move(rpcresponder_)),
       n2n_channels(std::move(n2n_channels)),
-      rpc_map(std::move(rpc_map_))
+      rpc_map(std::move(rpc_map_)),
+      timeout_state(std::make_shared<TimeoutState>(rpcresponder))
     {}
+
+    ~Forwarder() override
+    {
+      std::lock_guard<ccf::ds::Mutex> guard(timeout_state->lock);
+      for (auto& [_, task] : timeout_state->tasks)
+      {
+        task->cancel_task();
+      }
+      timeout_state->tasks.clear();
+    }
 
     bool forward_command(
       std::shared_ptr<ccf::RpcContextImpl> rpc_ctx,
@@ -82,6 +129,12 @@ namespace ccf
       const std::chrono::milliseconds& timeout) override
     {
       auto session_ctx = rpc_ctx->get_session_context();
+      const auto view_opt = session_ctx->active_view;
+      if (!view_opt.has_value())
+      {
+        throw std::logic_error(
+          "Expected active_view to be set before forwarding");
+      }
 
       IsCallerCertForwarded include_caller = false;
       const auto& raw_request = rpc_ctx->get_serialised_request();
@@ -108,26 +161,41 @@ namespace ccf
 
       ForwardedCommandId command_id = 0;
       {
-        std::lock_guard<ccf::ds::Mutex> guard(timeout_tasks_lock);
+        std::lock_guard<ccf::ds::Mutex> guard(timeout_state->lock);
         command_id = next_command_id++;
-        auto task =
-          ccf::tasks::make_basic_task([this, to, client_session_id, timeout]() {
-            this->send_timeout_error_response(to, client_session_id, timeout);
-          });
-        timeout_tasks[command_id] = task;
+        auto task = ccf::tasks::make_basic_task([state = timeout_state,
+                                                 command_id,
+                                                 to,
+                                                 client_session_id,
+                                                 timeout]() {
+          send_timeout_error_response(
+            *state, command_id, to, client_session_id, timeout);
+        });
+        timeout_state->tasks[command_id] = task;
         ccf::tasks::add_delayed_task(task, timeout);
       }
 
-      const auto view_opt = session_ctx->active_view;
-      if (!view_opt.has_value())
-      {
-        throw std::logic_error(
-          "Expected active_view to be set before forwarding");
-      }
       ForwardedCommandHeader_v3 header(command_id, view_opt.value());
 
-      return n2n_channels->send_encrypted(
-        to, NodeMsgType::forwarded_msg, plain, header);
+      bool sent = false;
+      try
+      {
+        sent = n2n_channels->send_encrypted(
+          to, NodeMsgType::forwarded_msg, plain, header);
+      }
+      catch (...)
+      {
+        cancel_timeout_task(command_id);
+        throw;
+      }
+
+      if (!sent)
+      {
+        cancel_timeout_task(command_id);
+        return false;
+      }
+
+      return true;
     }
 
     template <typename TFwdHdr>
@@ -214,6 +282,7 @@ namespace ccf
 
     struct ForwardedResponseResult
     {
+      ForwardedCommandId cmd_id{};
       size_t client_session_id{};
       std::vector<uint8_t> response_body;
       bool should_terminate_session = false;
@@ -223,13 +292,25 @@ namespace ccf
     std::optional<ForwardedResponseResult> recv_forwarded_response(
       const NodeId& from, const uint8_t* data, size_t size)
     {
-      std::pair<TFwdHdr, std::vector<uint8_t>> r;
+      ForwardedResponseResult ret = {};
       try
       {
         LOG_TRACE_FMT("Receiving response of {} bytes", size);
         LOG_TRACE_FMT(" => {:02x}", ccf::ds::join(data, data + size, ""));
 
-        r = n2n_channels->template recv_encrypted<TFwdHdr>(from, data, size);
+        auto r =
+          n2n_channels->template recv_encrypted<TFwdHdr>(from, data, size);
+        ret.cmd_id = r.first.id;
+        if constexpr (std::is_same_v<TFwdHdr, ForwardedResponseHeader_v3>)
+        {
+          ret.should_terminate_session = r.first.terminate_session;
+        }
+
+        const auto& plain_ = r.second;
+        auto data_ = plain_.data();
+        auto size_ = plain_.size();
+        ret.client_session_id = serialized::read<size_t>(data_, size_);
+        ret.response_body = serialized::read(data_, size_, size_);
       }
       catch (const std::logic_error& err)
       {
@@ -237,18 +318,6 @@ namespace ccf
         LOG_DEBUG_FMT("Invalid forwarded response: {}", err.what());
         return std::nullopt;
       }
-
-      ForwardedResponseResult ret = {};
-      if constexpr (std::is_same_v<TFwdHdr, ForwardedResponseHeader_v3>)
-      {
-        ret.should_terminate_session = r.first.terminate_session;
-      }
-
-      const auto& plain_ = r.second;
-      auto data_ = plain_.data();
-      auto size_ = plain_.size();
-      ret.client_session_id = serialized::read<size_t>(data_, size_);
-      ret.response_body = serialized::read(data_, size_, size_);
 
       return ret;
     }
@@ -331,33 +400,22 @@ namespace ccf
 
           case ForwardedMsg::forwarded_response_v3:
           {
-            const auto forwarded_hdr_v2 =
-              serialized::peek<ForwardedHeader_v2>(data, size);
-            const auto cmd_id = forwarded_hdr_v2.id;
-
-            // Cancel and delete the corresponding timeout task, so it will no
-            // longer trigger a timeout error
-            std::lock_guard<ccf::ds::Mutex> guard(timeout_tasks_lock);
-            auto it = timeout_tasks.find(cmd_id);
-            if (it != timeout_tasks.end())
-            {
-              it->second->cancel_task();
-              it = timeout_tasks.erase(it);
-            }
-            else
-            {
-              LOG_FAIL_FMT(
-                "Response for {} received too late - already sent timeout "
-                "error to client",
-                cmd_id);
-              return;
-            }
-
             auto rep = recv_forwarded_response<ForwardedResponseHeader_v3>(
               from, data, size);
 
             if (!rep.has_value())
             {
+              return;
+            }
+
+            // Cancel and delete the corresponding timeout task only after the
+            // forwarded response has been authenticated and parsed.
+            if (!cancel_timeout_task(rep->cmd_id))
+            {
+              LOG_FAIL_FMT(
+                "Response for {} received too late - already sent timeout "
+                "error to client",
+                rep->cmd_id);
               return;
             }
 
@@ -399,6 +457,14 @@ namespace ccf
             break;
           }
         }
+      }
+      catch (const NodeToNode::DroppedMessageException& e)
+      {
+        LOG_DEBUG_FMT(
+          "Dropping forwarded message from {}: channel could not authenticate "
+          "message",
+          e.from);
+        return;
       }
       catch (const std::exception& e)
       {
