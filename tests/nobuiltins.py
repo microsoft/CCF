@@ -8,6 +8,15 @@ from ccf.tx_id import TxID
 
 
 def test_nobuiltins_endpoints(network, args):
+    primary, _ = network.find_nodes()
+    with primary.client() as c:
+        for path in ("/app/tx", "/app/receipt", "/app/receipt/cose"):
+            r = c.get(path)
+            assert r.status_code == HTTPStatus.NOT_FOUND, (path, r)
+            assert r.body.json()["error"]["code"] == "ResourceNotFound", (path, r)
+
+
+def test_native_endpoints(network, args):
     primary, backups = network.find_nodes()
     with primary.client() as c:
         r = c.get("/commit")
@@ -51,3 +60,51 @@ def test_nobuiltins_endpoints(network, args):
             assert node_info["quote_format"] == expected_format, node_info[
                 "quote_format"
             ]
+
+
+def test_js_endpoints(network, args):
+    primary, _ = network.find_nodes()
+    bundle = {
+        "metadata": {
+            "endpoints": {
+                "/echo/{message}": {
+                    "get": {
+                        "js_module": "echo.js",
+                        "js_function": "echo",
+                        "authn_policies": ["no_auth"],
+                        "mode": "readonly",
+                    }
+                }
+            }
+        },
+        "modules": [
+            {
+                "name": "echo.js",
+                "module": """
+export function echo(request) {
+    const txId = ccf.consensus.getLastCommittedTxId();
+    return {
+        body: {
+            message: request.params.message,
+            transaction_id: `${txId.view}.${txId.seqno}`,
+        },
+    };
+}
+""",
+            }
+        ],
+    }
+    network.consortium.set_js_app_from_bundle(primary, bundle)
+
+    with primary.client() as c:
+        r = c.get("/app/echo/hello")
+        assert r.status_code == HTTPStatus.OK, r
+        body = r.body.json()
+        assert body["message"] == "hello", body
+        tx_id = TxID.from_str(body["transaction_id"])
+        assert tx_id.view > 0 and tx_id.seqno > 0, tx_id
+
+        for path in ("/app/commit", "/app/api"):
+            r = c.get(path)
+            assert r.status_code == HTTPStatus.NOT_FOUND, (path, r)
+            assert r.body.json()["error"]["code"] == "ResourceNotFound", (path, r)

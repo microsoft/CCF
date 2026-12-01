@@ -1812,6 +1812,13 @@ if(BUILD_TESTS)
     )
   endif()
 
+  add_ccf_app(
+    js_nobuiltins
+    SRCS
+      ${CCF_DIR}/src/js/test/registry_app.cpp
+      ${CCF_DIR}/samples/apps/main.cpp
+  )
+
   add_e2e_test(
     NAME schema_test
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/schema.py
@@ -1821,6 +1828,7 @@ if(BUILD_TESTS)
       logging_cose_only
       logging_cose_only_allow_join_dual
       nobuiltins
+      js_nobuiltins
     ADDITIONAL_ARGS
       --constitution
       ${CMAKE_SOURCE_DIR}/samples/constitutions/virtual/virtual_attestation_actions.js
