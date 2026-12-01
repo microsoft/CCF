@@ -4,7 +4,6 @@
 #include "ccf/kv/tx.h"
 
 #include "ds/ccf_assert.h"
-#include "ds/internal_logger.h"
 #include "kv/compacted_version_conflict.h"
 #include "kv/internal_table_names.h"
 #include "kv/kv_types.h"
@@ -69,13 +68,8 @@ namespace ccf::kv
 
     if (reason != nullptr)
     {
-      // Denials are reported to the caller through the exception. Logging at
-      // a quieter level avoids a FAIL line per request from a probing or
-      // misbehaving application.
-      const auto message =
-        std::format("Access to map '{}' denied: {}", map_name, reason);
-      LOG_DEBUG_FMT("{}", message);
-      throw MapAccessDenied(message);
+      throw MapAccessDenied(
+        std::format("Access to map '{}' denied: {}", map_name, reason));
     }
   }
 
