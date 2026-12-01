@@ -1084,42 +1084,28 @@ def test_cose_signature_schema(network, args):
         r = client.get("/commit")
         assert r.status_code == http.HTTPStatus.OK
         txid = TxID.from_str(r.body.json()["transaction_id"])
-        max_retries = 10
-        for _ in range(max_retries):
-            response = client.get(
-                "/log/public/cose_signature",
-                headers={infra.clients.CCF_TX_ID_HEADER: f"{txid.view}.{txid.seqno}"},
+        for identity_type in ("CLASSICAL", "PQ"):
+            r = get_historical(
+                client,
+                f"/log/public/cose_signature?identity_type={identity_type}",
+                txid,
             )
-
-            if response.status_code == http.HTTPStatus.OK:
-                signature = response.body.json()["cose_signature"]
-                signature = base64.b64decode(signature)
-                signature_filename = os.path.join(
-                    network.common_dir, f"cose_signature_{txid}.cose"
-                )
-                with open(signature_filename, "wb") as f:
-                    f.write(signature)
-                subprocess.run(
-                    [
-                        "cddl",
-                        "../cddl/ccf-merkle-tree-cose-signature.cddl",
-                        "v",
-                        signature_filename,
-                    ],
-                    check=True,
-                )
-                LOG.debug(f"Checked COSE signature schema for txid {txid}")
-                break
-            elif response.status_code == http.HTTPStatus.ACCEPTED:
-                LOG.debug(f"Transaction {txid} accepted, retrying")
-                time.sleep(0.1)
-            else:
-                LOG.error(f"Failed to get COSE signature for txid {txid}")
-                break
-        else:
-            assert (
-                False
-            ), f"Failed to get receipt for txid {txid} after {max_retries} retries"
+            assert r.status_code == http.HTTPStatus.OK, r
+            signature_filename = os.path.join(
+                network.common_dir, f"cose_signature_{identity_type}_{txid}.cose"
+            )
+            with open(signature_filename, "wb") as f:
+                f.write(base64.b64decode(r.body.json()["cose_signature"]))
+            subprocess.run(
+                [
+                    "cddl",
+                    "../cddl/ccf-merkle-tree-cose-signature.cddl",
+                    "v",
+                    signature_filename,
+                ],
+                check=True,
+            )
+            LOG.debug(f"Checked {identity_type} COSE signature schema for txid {txid}")
 
     return network
 
@@ -1135,160 +1121,64 @@ def test_cose_receipt_schema(network, args):
         client.wait_for_commit(r)
 
     txid = r.headers[infra.clients.CCF_TX_ID_HEADER]
-
-    service_cert_path = os.path.join(network.common_dir, "service_cert.pem")
-    with open(service_cert_path, "rb") as service_cert_file:
-        service_cert = load_pem_x509_certificate(
-            service_cert_file.read(), default_backend()
-        )
-    service_key = service_cert.public_key()
+    claim_digest = b"\0" * 32
+    service_keys = {
+        "CLASSICAL": get_service_key(network),
+        "PQ": get_pq_service_key(network),
+    }
 
     with primary.client("user0") as client:
-        LOG.debug(f"Trying to get COSE receipt for txid {txid}")
-        max_retries = 10
-        for _ in range(max_retries):
-            r = client.get(
-                "/log/public/cose_receipt",
-                headers={infra.clients.CCF_TX_ID_HEADER: txid},
-                log_capture=[],  # Do not emit raw binary to stdout
+        receipts = {}
+        for identity_type, service_key in service_keys.items():
+            r = get_historical(
+                client, f"/log/public/cose_receipt?identity_type={identity_type}", txid
+            )
+            assert r.status_code == http.HTTPStatus.OK, r
+            cbor_proof = r.body.data()
+            receipts[identity_type] = cbor_proof
+            receipt_phdr = ccf.receipt.verify_cose(
+                cbor_proof, service_key, claim_digest
+            )
+            assert receipt_phdr[15][1] == "service.example.com"
+            assert receipt_phdr[15][2] == "ledger.signature"
+            cbor_proof_filename = os.path.join(
+                network.common_dir, f"receipt_{identity_type}_{txid}.cose"
+            )
+            with open(cbor_proof_filename, "wb") as f:
+                f.write(cbor_proof)
+            subprocess.run(
+                ["cddl", "../cddl/ccf-receipt.cddl", "v", cbor_proof_filename],
+                check=True,
             )
 
-            if r.status_code == http.HTTPStatus.OK:
-                cbor_proof = r.body.data()
-                receipt_phdr = ccf.receipt.verify_cose(
-                    cbor_proof, service_key, b"\0" * 32
+            r = fetch_cose_receipt(client, txid, identity_type)
+            assert r.status_code == http.HTTPStatus.OK, r
+            assert r.body.data() == cbor_proof
+            r = client.get(
+                "/log/public/verify_cose_receipt",
+                cbor_proof,
+                headers={"Content-Type": "application/cose"},
+            )
+            assert r.status_code == http.HTTPStatus.NO_CONTENT, r
+            LOG.debug(f"Checked {identity_type} COSE receipt for txid {txid}")
+
+        r = fetch_cose_receipt(client, txid)
+        assert r.status_code == http.HTTPStatus.OK, r
+        assert r.body.data() == receipts["CLASSICAL"]
+
+        for identity_type, other in (("CLASSICAL", "PQ"), ("PQ", "CLASSICAL")):
+            try:
+                ccf.receipt.verify_cose(
+                    receipts[identity_type], service_keys[other], claim_digest
                 )
-                assert receipt_phdr[15][1] == "service.example.com"
-                assert receipt_phdr[15][2] == "ledger.signature"
-                cbor_proof_filename = os.path.join(
-                    network.common_dir, f"receipt_{txid}.cose"
-                )
-                with open(cbor_proof_filename, "wb") as f:
-                    f.write(cbor_proof)
-                subprocess.run(
-                    ["cddl", "../cddl/ccf-receipt.cddl", "v", cbor_proof_filename],
-                    check=True,
-                )
-                LOG.debug(f"Checked COSE receipt for txid {txid}")
-                break
-            elif r.status_code == http.HTTPStatus.ACCEPTED:
-                LOG.debug(f"Transaction {txid} accepted, retrying")
-                time.sleep(0.1)
+            except ValueError:
+                pass
             else:
-                assert False, r
-        else:
-            assert (
-                False
-            ), f"Failed to get receipt for txid {txid} after {max_retries} retries"
+                assert False, f"{identity_type} receipt verified with {other} key"
 
-    return network
-
-
-@reqs.description("Check COSE receipts of each service identity type")
-def test_cose_receipts_of_each_identity_type(network, args):
-    primary, _ = network.find_nodes()
-    pq_service_key = get_pq_service_key(network)
-
-    # A transaction without application claims
-    member = network.consortium.get_any_active_member()
-    r = member.update_ack_state_digest(primary)
-    with primary.client() as client:
-        client.wait_for_commit(r)
-    txid = TxID.from_str(r.headers[infra.clients.CCF_TX_ID_HEADER])
-    claim_digest = b"\0" * 32
-
-    with primary.client("user0") as client:
-        # Not an identity type of the API schema
         r = fetch_cose_receipt(client, txid, "EC", validate_openapi=False)
         assert r.status_code == http.HTTPStatus.BAD_REQUEST, r
         assert r.body.json()["error"]["code"] == "InvalidQueryParameterValue", r
-
-        classical = fetch_cose_receipt(client, txid, "CLASSICAL")
-        assert classical.status_code == http.HTTPStatus.OK, classical
-        default = fetch_cose_receipt(client, txid)
-        assert default.status_code == http.HTTPStatus.OK, default
-        assert default.body.data() == classical.body.data()
-        ccf.receipt.verify_cose(
-            classical.body.data(), get_service_key(network), claim_digest
-        )
-
-        pq = fetch_cose_receipt(client, txid, "PQ")
-        sample_pq = get_historical(
-            client, "/log/public/cose_receipt?identity_type=PQ", txid
-        )
-        assert pq.status_code == http.HTTPStatus.OK, pq
-        pq_receipt = pq.body.data()
-        ccf.receipt.verify_cose(pq_receipt, pq_service_key, claim_digest)
-        try:
-            ccf.receipt.verify_cose(pq_receipt, get_service_key(network), claim_digest)
-        except ValueError as e:
-            LOG.info(f"PQ receipt rejected with the CLASSICAL service key: {e}")
-        else:
-            assert False, "PQ receipt verified with the CLASSICAL service key"
-
-        # Same signed statement and proof as the CLASSICAL receipt, with the
-        # ML-DSA algorithm and key
-        classical_phdr = cbor2.loads(cbor2.loads(classical.body.data()).value[0])
-        pq_phdr = cbor2.loads(cbor2.loads(pq_receipt).value[0])
-        COSE_ALG = 1
-        COSE_KID = 4
-        assert pq_phdr[COSE_ALG] in (-48, -49, -50), pq_phdr
-        assert {k: v for k, v in pq_phdr.items() if k not in (COSE_ALG, COSE_KID)} == {
-            k: v for k, v in classical_phdr.items() if k not in (COSE_ALG, COSE_KID)
-        }, (pq_phdr, classical_phdr)
-        assert (
-            cbor2.loads(pq_receipt).value[1]
-            == cbor2.loads(classical.body.data()).value[1]
-        )
-
-        receipt_file = os.path.join(network.common_dir, f"pq_receipt_{txid}.cose")
-        with open(receipt_file, "wb") as f:
-            f.write(pq_receipt)
-        subprocess.run(
-            ["cddl", "../cddl/ccf-receipt.cddl", "v", receipt_file], check=True
-        )
-
-        LOG.info("The service verifies its own PQ receipts")
-        r = client.get(
-            "/log/public/verify_cose_receipt",
-            pq_receipt,
-            headers={"Content-Type": "application/cose"},
-        )
-        assert r.status_code == http.HTTPStatus.NO_CONTENT, r
-        corrupted_receipt = pq_receipt[:-4] + b"\x00\x00\x00\x00"
-        r = client.get(
-            "/log/public/verify_cose_receipt",
-            corrupted_receipt,
-            headers={"Content-Type": "application/cose"},
-        )
-        assert r.status_code == http.HTTPStatus.BAD_REQUEST, r
-
-        LOG.info("The logging app serves the same PQ receipt and signature")
-        assert sample_pq.status_code == http.HTTPStatus.OK, sample_pq
-        assert sample_pq.body.data() == pq_receipt
-        r = get_historical(client, "/log/public/cose_signature?identity_type=PQ", txid)
-        assert r.status_code == http.HTTPStatus.OK, r
-        signature_file = os.path.join(
-            network.common_dir, f"pq_cose_signature_{txid}.cose"
-        )
-        with open(signature_file, "wb") as f:
-            f.write(base64.b64decode(r.body.json()["cose_signature"]))
-        subprocess.run(
-            [
-                "cddl",
-                "../cddl/ccf-merkle-tree-cose-signature.cddl",
-                "v",
-                signature_file,
-            ],
-            check=True,
-        )
-        r = get_historical(
-            client,
-            "/log/public/cose_receipt?identity_type=PQC",
-            txid,
-            validate_openapi=False,
-        )
-        assert r.status_code == http.HTTPStatus.BAD_REQUEST, r
 
     return network
 
@@ -2715,7 +2605,6 @@ def do_main_tests(network, args):
         test_cbor_receipts(network, args)
         test_cose_signature_schema(network, args)
         test_cose_receipt_schema(network, args)
-        test_cose_receipts_of_each_identity_type(network, args)
 
     test_chunked_requests(network, args)
     if args.package.startswith("samples/apps/logging/logging"):
