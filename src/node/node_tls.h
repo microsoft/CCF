@@ -337,6 +337,11 @@ namespace ccf
     }
 
   public:
+    static void validate_tcp_timeout(std::chrono::milliseconds timeout)
+    {
+      tls::details::validate_user_timeout(timeout);
+    }
+
     NodeTLS(
       const std::string& host,
       uint16_t port,

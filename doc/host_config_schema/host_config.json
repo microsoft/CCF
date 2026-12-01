@@ -817,7 +817,7 @@
     "client_connection_timeout": {
       "type": "string",
       "default": "2000ms",
-      "description": "TCP user timeout for node-to-node connections: maximum duration transmitted data may remain unacknowledged or blocked by a zero receive window. Must be at least 1ms"
+      "description": "TCP user timeout for node-to-node connections: maximum duration transmitted data may remain unacknowledged or blocked by a zero receive window. Must be at least 1ms and, when TLS is enabled, fit an unsigned 32-bit millisecond value"
     },
     "idle_connection_timeout": {
       "type": ["string", "null"],

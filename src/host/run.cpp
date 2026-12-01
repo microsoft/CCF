@@ -391,13 +391,6 @@ namespace ccf
     {
       auto& interface = *config.network.node_to_node_tls_interface;
       const auto [host, port] = cli::validate_address(interface.bind_address);
-      if (!interface.published_address.empty())
-      {
-        const auto [published_host, published_port] =
-          cli::validate_address(interface.published_address);
-        interface.published_address =
-          ccf::make_net_address(published_host, published_port);
-      }
       node_tls = std::make_shared<ccf::NodeTLS>(
         host,
         static_cast<uint16_t>(std::stoul(port)),
@@ -412,6 +405,15 @@ namespace ccf
       if (interface.published_address.empty())
       {
         interface.published_address = interface.bind_address;
+      }
+      else
+      {
+        const auto [published_host, published_port] =
+          cli::validate_address(interface.published_address);
+        interface.published_address = ccf::make_net_address(
+          published_host,
+          std::stoul(published_port) == 0 ? std::to_string(node_tls->port()) :
+                                            published_port);
       }
     }
     auto node_transport = std::make_shared<asynchost::NodeTransportBridge>(
@@ -779,6 +781,8 @@ namespace ccf
       }
       if (config.network.node_to_node_tls_interface)
       {
+        ccf::NodeTLS::validate_tcp_timeout(
+          std::chrono::milliseconds(config.client_connection_timeout));
         ccf::tls::TrafficKeyPolicy{
           .record_budget = config.node_to_node_message_limit}
           .validate();

@@ -2593,6 +2593,8 @@ def run_limit_config_checks(args):
             ("0ms", False),
             ("999us", False),
             ("1ms", True),
+            ("4294967295ms", True),
+            ("4294967296ms", not tls_enabled),
         ):
             config = copy.deepcopy(base)
             if tls_enabled:
@@ -2612,10 +2614,12 @@ def run_limit_config_checks(args):
                         assert result.returncode == 0, result
                     else:
                         assert result.returncode != 0, result
-                        assert (
-                            b"client_connection_timeout must be at least 1ms"
-                            in result.stdout + result.stderr
-                        ), result
+                        expected_error = (
+                            b"TCP user timeout must fit a positive uint32"
+                            if timeout == "4294967296ms"
+                            else b"client_connection_timeout must be at least 1ms"
+                        )
+                        assert expected_error in result.stdout + result.stderr, result
 
 
 def run_preopen_readiness_check(args):
