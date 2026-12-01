@@ -52,11 +52,9 @@ def get_service_key(network):
 
 
 def get_pq_service_key(network):
-    """Public key of the ML-DSA service certificate, or None for a service
-    without a PQ identity"""
+    """Public key of the ML-DSA service certificate"""
     pq_service_cert = network.get_pq_service_certificate()
-    if pq_service_cert is None:
-        return None
+    assert pq_service_cert is not None, "The service has no PQ identity"
     return load_pem_x509_certificate(pq_service_cert.encode("ascii")).public_key()
 
 
@@ -1218,12 +1216,6 @@ def test_cose_receipts_of_each_identity_type(network, args):
         sample_pq = get_historical(
             client, "/log/public/cose_receipt?identity_type=PQ", txid
         )
-        if pq_service_key is None:
-            LOG.info("The service has no PQ identity, so no PQ receipts")
-            assert pq.status_code == http.HTTPStatus.NOT_FOUND, pq
-            assert sample_pq.status_code == http.HTTPStatus.NOT_FOUND, sample_pq
-            return network
-
         assert pq.status_code == http.HTTPStatus.OK, pq
         pq_receipt = pq.body.data()
         ccf.receipt.verify_cose(pq_receipt, pq_service_key, claim_digest)

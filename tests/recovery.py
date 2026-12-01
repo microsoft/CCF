@@ -1431,21 +1431,12 @@ def test_recover_service_with_wrong_identity(network, args):
             primary, txids, "CLASSICAL", cert.public_key()
         )
         assert any(has_receipt for _, has_receipt in classical.values()), classical
-        pq_service_key = get_pq_service_key(recovered_network)
-        if pq_service_key is None:
-            with primary.client() as client:
-                for tx in txids:
-                    r = fetch_cose_receipt(client, tx, "PQ")
-                    assert r.status_code == http.HTTPStatus.NOT_FOUND, r
-                    r = query_endorsements_chain(primary, tx, "PQ")
-                    assert r.status_code == http.HTTPStatus.NOT_FOUND, r
-        else:
-            # Every service of this ledger had a PQ identity, so every receipt
-            # has a PQ counterpart, endorsed through as many recoveries
-            pq = verify_cose_receipts_with_endorsements(
-                primary, txids, "PQ", pq_service_key
-            )
-            assert pq == classical, (pq, classical)
+        # Every service of this ledger had a PQ identity, so every receipt
+        # has a PQ counterpart, endorsed through as many recoveries
+        pq = verify_cose_receipts_with_endorsements(
+            primary, txids, "PQ", get_pq_service_key(recovered_network)
+        )
+        assert pq == classical, (pq, classical)
 
         return recovered_network
 
@@ -1646,10 +1637,7 @@ def run_recover_service_from_files(
                 # only transactions of the recovered service have PQ receipts
                 txid = ccf.tx_id.TxID(view, seqno)
                 r = fetch_cose_receipt(client, txid, "PQ")
-                if (
-                    pq_service_key is not None
-                    and seqno >= recovered_service_create_txid.seqno
-                ):
+                if seqno >= recovered_service_create_txid.seqno:
                     assert r.status_code == http.HTTPStatus.OK, r
                     _, uhdr, _, _ = cbor2.loads(r.body.data()).value
                     leaf = cbor2.loads(uhdr[396][-1][0])[1]
