@@ -100,6 +100,8 @@ theorem check_stretchSeams_iff {seams : List (Nat × Nat)}
       ↔ InitInvariant.check header.bootstrap s = .ok () := by
   rw [check_stretchSeams_eq valid]
 
+/-- Compressing indices preserves each instruction's actor and therefore the pending
+actor carried into the next group, including when a group has no send observation. -/
 private theorem validateInputs_map (header : Header) (groups : Array Group)
     (f : Nat → Nat)
     : Gen.validateInputs header (groups.map (compressGroup f))
@@ -110,7 +112,7 @@ private theorem validateInputs_map (header : Header) (groups : Array Group)
   funext _
   congr 1
   congr 1
-  funext g _
+  funext g pendingActor
   try simp only [Array.forIn_map]
   congr 1
   congr 1
@@ -730,7 +732,8 @@ theorem compressGroups_replayFromChecked {header : Header}
   · exact .inl hs
   · exact .inr (compressed_admissible valid roundtrip geometry safe)
 
-private theorem compressGroups_stretch {original compressed : Array Group} {margin : Nat}
+/-- Accepted seams are valid and recover the original groups exactly. -/
+theorem compressGroups_stretch {original compressed : Array Group} {margin : Nat}
     {seams : List (Nat × Nat)} (h : compressGroups original margin = (compressed, seams))
     : seamsValid seams = true ∧ stretchGroupsSeams seams compressed = original := by
   rcases compressGroups_spec h with ⟨rfl, rfl⟩ | ⟨_, valid, roundtrip, _⟩

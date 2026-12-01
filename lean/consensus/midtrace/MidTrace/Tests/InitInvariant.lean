@@ -4,11 +4,11 @@ module
 -- Licensed under the Apache 2.0 License.
 
 meta import Consensus.Replay.Interpreter
-meta import MidTrace.Encoder.GenLower
+meta import MidTrace.Encoder.Reify
 meta import MidTrace.Encoder.InitInvariant
 
 public import Consensus.Replay.Interpreter
-public import MidTrace.Encoder.GenLower
+public import MidTrace.Encoder.Reify
 public import MidTrace.Encoder.InitInvariant
 
 @[expose] public section
@@ -25,7 +25,7 @@ def node (c : Ctx) (s : NodeState) : GM SNode := do
     | .preVoteCandidate => ROLE_PREVOTE
     | .candidate => ROLE_CANDIDATE
     | .primary => ROLE_PRIMARY
-  let code (o : Option Nat) : Smt.Tm := .int ((o.map Int.ofNat).getD (-1))
+  let code (o : Option Nat) : Tm := .int ((o.map Int.ofNat).getD (-1))
   return {
     role := .int role,
     ct := .int s.currentTerm,
@@ -76,14 +76,17 @@ def checkBoth (h : Replay.Header) (s : Model.State) (reject : Option String := n
     (rejectSymbolic := reject)
     : Except String Unit := do
   let c := { n := h.declared.length : Ctx }
-  let build : GM Unit := do
+  let build : BuildM Unit := do
     let nodes ← s.nodes.toArray.mapM fun (_, a) => node c a
     let msgs ← s.network.toArray.mapM fun e => do return (e, ← message c e.payload)
-    MidTrace.InitInvariant.constrain c h.bootstrap nodes
+    for (t, why) in ← MidTrace.InitInvariant.constrain c h.bootstrap nodes do
+      require t why
     for (e, m) in msgs do
-      MidTrace.InitInvariant.constrainMessage e.source e.target (fun i => nodes[i]!)
-        (.bool true) m
-  let (_, enc) := lower (build.run {}).2 {}
+      for (t, why)
+          in ← MidTrace.InitInvariant.constrainMessage e.source e.target
+                (fun i => nodes[i]!) (.bool true) m do
+        require t why
+  let (_, enc) := Dag.lower (reify (build.run {} 0).2) {}
   if let some (_, why) := enc.unsupported then throw why
   let concrete :=
     match MidTrace.InitInvariant.check h.bootstrap s with

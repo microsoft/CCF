@@ -4,8 +4,9 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import Consensus.Replay.Interpreter
+public import MidTrace.Encoder.Bounds
 public import MidTrace.Encoder.Compress
-public import MidTrace.Encoder.GenLower
+public import MidTrace.Encoder.Reify
 public import MidTrace.Encoder.InitInvariant
 public import MidTrace.Encoder.Stretch
 public import MidTrace.Model.SmtAst
@@ -16,7 +17,8 @@ public import MidTrace.Model.SmtAst
 # Pure mid-trace SMT encoder
 
 Compresses untouched log gaps, validates reducer-shaped input invariants, builds
-the symbolic IR over `s0`, and lowers it to a flat QF_LIA `SmtAst.Cmd` script.
+pure symbolic expressions over `s0`, interns the roots, and lowers the indexed
+expressions to a flat QF_LIA `SmtAst.Cmd` script.
 Contains no solver IO and no runtime concrete replay.
 -/
 
@@ -24,66 +26,6 @@ namespace Consensus.MidTrace.Gen
 
 open Replay (Group Packet StateSnapshot)
 open Model.Node (Entry EntryContent Input Message NodeState)
-
-/-- Pure encoding configuration (bounds and initial-invariant toggle). -/
-structure Config where
-  Q : Nat := 4
-  slack : Nat := 4
-  invariant : Bool := true
-
-/-- Entry metadata node IDs stay within the declared universe `n`. -/
-def EntryWithin (n : Nat) (e : Entry) : Prop :=
-  ∀ id,
-    id
-      ∈ e.content.metadata.configuration.getD ∅
-        ∪ e.content.metadata.retirementConfirmations
-    → id < n
-
-/-- A compressed node state lies within universe `n` and log/index bound `L`. -/
-def NodeWithin (n L : Nat) (s : NodeState) : Prop :=
-  s.log.length ≤ L
-  ∧ s.commitIndex ≤ L
-  ∧ (∀ p, p < n → s.sentIndex p ≤ L + 1 ∧ s.matchIndex p ≤ L)
-  ∧ (∀ v, s.votedFor = some v → v < n)
-  ∧ (∀ v, v ∈ s.votesGranted → v < n)
-  ∧ (∀ v, v ∈ s.preVotesGranted → v < n)
-  ∧ (∀ i, s.retiredCommittedIndex = some i → i ≤ L)
-  ∧ (∀ e ∈ s.log, EntryWithin n e)
-
-/-- A compressed protocol message lies within universe `n` and log/index bound `L`. -/
-def MessageWithin (n L : Nat) : Message → Prop
-  | .appendEntriesRequest r =>
-      r.prevLogIndex ≤ L
-      ∧ r.entries.length ≤ L
-      ∧ r.primaryCommit ≤ L
-      ∧ ∀ e ∈ r.entries, EntryWithin n e
-  | .appendEntriesResponse r => r.lastLogIndex ≤ L
-  | .requestVoteRequest r => r.lastCommittableIndex ≤ L
-  | .requestPreVoteRequest r => r.lastCommittableIndex ≤ L
-  | .requestVoteResponse _ | .requestPreVoteResponse _ | .proposeRequestVoteRequest _ =>
-      True
-
-/-- A compressed cut state lies within `(n, Q, L)`. -/
-def StateWithin (n Q L : Nat) (s0 : Model.State) : Prop :=
-  s0.nodes.map Prod.fst = List.range n
-  ∧ (∀ p ∈ s0.nodes, NodeWithin n L p.2)
-  ∧ (∀ e ∈ s0.network, e.source < n ∧ e.target < n ∧ MessageWithin n L e.payload)
-  ∧ ∀ a b, (s0.network.filter fun e => e.source == a && e.target == b).length ≤ Q
-
-/--
-Bounds and compression seams produced by `encode`.
-Lives in `MidTrace.Encoder` so SAT soundness need not expose it on the reviewable spec.
--/
-structure Bounds where
-  n : Nat
-  Q : Nat
-  L : Nat
-  seams : List (Nat × Nat) := []
-  compressed : Array Group := #[]
-
-/-- Whether an original-coordinate starting state `s0` falls within these bounds. -/
-def Bounds.holds (b : Bounds) (s0 : Model.State) : Prop :=
-  ∃ s0c, s0 = Properties.stretchStateSeams b.seams s0c ∧ StateWithin b.n b.Q b.L s0c
 
 structure Env where
   header : Replay.Header
@@ -123,7 +65,8 @@ Check the three structural preconditions required for exact correspondence with
 `Replay.replayFrom` and `InitInvariant.check`:
 1. Every bootstrap node ID lies in the declared node universe `0..n-1`.
 2. Every action inside group `g` acts on `g.node`.
-3. No `receive` executes while earlier sends in the same group remain unobserved.
+3. No `receive` executes while earlier sends remain unobserved, and unobserved sends are
+   never mixed across actors or observed under a different group's actor.
 -/
 def validateInputs (header : Replay.Header) (groups : Array Group)
     : Except String Unit := do
@@ -131,8 +74,8 @@ def validateInputs (header : Replay.Header) (groups : Array Group)
   for id in header.bootstrap.sort do
     unless id < n do
       throw s!"undeclared bootstrap node id {id}"
+  let mut pendingActor : Option String := none
   for g in groups do
-    let mut hasPendingActions := false
     for inst in g.instructions do
       match inst with
       | .action step _ =>
@@ -143,10 +86,18 @@ def validateInputs (header : Replay.Header) (groups : Array Group)
             | .initAsBackup node _ _ => node
           unless actor == g.node do
             throw s!"action on '{actor}' inside group for '{g.node}'"
-          if step matches .receive .. && hasPendingActions then
+          if step matches .receive .. && pendingActor.isSome then
             throw s!"receive after unobserved action in group for '{g.node}'"
-          hasPendingActions := true
-      | .observeSends .. => hasPendingActions := false
+          if let some prev := pendingActor then
+            unless prev == actor do
+              throw s!"action on '{actor}' while sends from '{prev}' remain unobserved"
+          pendingActor := some actor
+      | .observeSends .. =>
+          if let some prev := pendingActor then
+            unless prev == g.node do
+              throw
+                s!"observeSends on '{g.node}' while sends from '{prev}' remain unobserved"
+          pendingActor := none
       | .observeNodeState .. => pure ()
 
 @[no_expose]
@@ -154,10 +105,14 @@ def makeEnv (header : Replay.Header) (suffix : Array Group) (cfg : Config) : Env
   let nums := suffix.flatMap fun g => g.instructions.flatMap fun i => (points i).toArray
   { header, c := ⟨header.declared.length⟩, cfg, L := nums.foldl max 0 + cfg.slack }
 
+private def declareLogWithBases (c : Ctx) (len : Tm) : BuildM (SList × Array Tm) := do
+  let fields ← c.entrySrts.mapM fun s => declareArr (.arr s) (some 0)
+  return (← maskLogFields c len fields, fields)
+
 /-- The backing arrays are retained separately from the masked arrays used by the model.
 When `canon` is supplied (`invariant = true` with `n > 1`), cells below `ci` read directly
 from the shared committed log so `committed_logs_comparable` holds by construction. -/
-private def freshNode (e : Env) (canon : Option SList) : GM (SNode × Array Tm) := do
+private def freshNode (e : Env) (canon : Option SList) : BuildM (SNode × Array Tm) := do
   let index (hi : Nat) := declare false (some 0) (some hi)
   let (privLog, bases) ← declareLogWithBases e.c (← index e.L)
   let ci ← index e.L
@@ -171,7 +126,7 @@ private def freshNode (e : Env) (canon : Option SList) : GM (SNode × Array Tm) 
               let elem := (← srtOf priv).elem
               lam elem fun k => do iteT (← lt k ci) (← select shared k) (← select priv k)
         pure { privLog with arrs }
-  let tab (m : GM Tm) := (Array.range e.c.n).mapM fun _ => m
+  let tab (m : BuildM Tm) := (Array.range e.c.n).mapM fun _ => m
   let st : SNode :=
     {
       role := ← declare false (some ROLE_NONE) (some ROLE_PRIMARY),
@@ -189,7 +144,7 @@ private def freshNode (e : Env) (canon : Option SList) : GM (SNode × Array Tm) 
     }
   return (st, bases)
 
-private def freshMsg (e : Env) : GM (SMsg × Array Tm) := do
+private def freshMsg (e : Env) : BuildM (SMsg × Array Tm) := do
   let index := declare false (some 0) (some e.L)
   let (log, bases) ← declareLogWithBases e.c (← index)
   let prev ← index
@@ -284,7 +239,7 @@ private def committableIs (st : SNode) (indices : List Nat) : GM Tm := do
 
 private def observeNodeState (c : Ctx) (self : Nat) (name : String) (st : SNode)
     (s : StateSnapshot)
-    : GM Unit := do
+    : BuildM Unit := do
   let ck t field := require t s!"state {name}.{field}"
   ck (.bool (s.node_id == name)) "node_id"
   if let some role := s.leadership_state then
@@ -364,7 +319,7 @@ structure Sys where
   pool : Std.HashMap Channel (Array Slot) := {}
   queued : Array (Tm × Nat × SMsg) := #[]
 
-private abbrev DM := ReaderT Env (StateT Sys GM)
+private abbrev DM := ReaderT Env (StateT Sys BuildM)
 
 private def nodeId (name : String) : DM Nat := do
   match (← read).header.nodeId name with
@@ -374,7 +329,7 @@ private def nodeId (name : String) : DM Nat := do
 private def setPool (ch : Channel) (slots : Array Slot) : DM Unit :=
   modifyThe Sys fun s => { s with pool := s.pool.insert ch slots }
 
-private def choose (n : Nat) : GM Tm :=
+private def choose (n : Nat) : BuildM Tm :=
   if n <= 1 then pure (.int 0) else declare false (some 0) (some (n - 1 : Nat))
 
 private def mux {α : Type} [Merge α] [Inhabited α] (values : Array α) (sel : Tm)
@@ -459,8 +414,10 @@ private def deliver (src dst : Nat) (p : Packet) : DM Unit := do
   -- packet window, but against its sender and target at the cut, not at delivery.
   if (← read).cfg.invariant && !fromInitial.isEmpty then
     let initial := (← getThe Sys).initial
-    InitInvariant.constrainMessage src dst (fun i => initial[i]!.1)
-      (← orL fromInitial.toList) delivered
+    for (t, why)
+        in ← InitInvariant.constrainMessage src dst (fun i => initial[i]!.1)
+              (← orL fromInitial.toList) delivered do
+      require t why
   setPool ch slots
   runStep dst (fun st => receive c dst src st delivered) "receive"
 
@@ -521,10 +478,18 @@ private def localStep (self : Nat) (input : Input) : DM Unit := do
   runStep self (act c self · input) (Replay.Step.local "" input).name
 
 @[no_expose]
-def build (e : Env) (suffix : Array Group) : Ir × Sys :=
+def build (e : Env) (suffix : Array Group) : Program × Sys :=
   Id.run do
     let run : DM Unit := do
-      if e.c.n == 0 && !suffix.isEmpty then falsify "no declared nodes"; return
+      if e.c.n == 0 then
+        -- Replay folds instructions, not group headers. Empty-send observations
+        -- also succeed on the empty network without resolving a node name.
+        for g in suffix do
+          for i in g.instructions do
+            unless i matches .observeSends [] _ do
+              falsify "no declared nodes"
+              return
+        return
       let (canon, canonBases) ←
         if e.cfg.invariant && 1 < e.c.n then
           let (cLog, cBases) ← declareLogWithBases e.c (.int 0)
@@ -554,7 +519,6 @@ def build (e : Env) (suffix : Array Group) : Ir × Sys :=
       modifyThe Sys fun s => { s with nodes, initial, canonBases, initialSlots }
       let mut idx := 0
       for g in suffix do
-        let actor ← nodeId g.node
         for i in g.instructions do
           setInstruction idx
           idx := idx + 1
@@ -565,50 +529,57 @@ def build (e : Env) (suffix : Array Group) : Ir × Sys :=
           | .observeNodeState n expected _ =>
               let self ← nodeId n
               observeNodeState e.c self n (← getThe Sys).nodes[self]! expected
-          | .observeSends sends _ => observeSends actor sends
-          if (← getThe Ir).falsified.isSome then return
+          | .observeSends sends _ =>
+              -- No envelope is pooled for an empty observation.
+              let actor ← if sends.isEmpty then pure 0 else nodeId g.node
+              observeSends actor sends
+          if (← getThe Program).falsified.isSome then return
       for (_, slots)
           in (← getThe Sys).pool.toArray.qsort (fun a b => Channel.lt a.1 b.1) do
         for s in slots do
           if s.packet.isNone then require (← notT s.alive) "unused initial packet"
       if e.cfg.invariant then
-        InitInvariant.constrain e.c e.header.bootstrap (initial.map Prod.fst)
-          (sharedCommitted := canon.isSome)
-    let ((_, sys), ir) := ((run.run e).run {}).run {}
+        for (t, why)
+            in ← InitInvariant.constrain e.c e.header.bootstrap (initial.map Prod.fst)
+                  (sharedCommitted := canon.isSome) do
+          require t why
+    let ((_, sys), ir) := ((run.run e).run {}).run {} 0
     return (ir, sys)
 
 /-- Complete pure encoding artifact (retaining IR/lowerer state for witness decoding). -/
 structure Encoded where
   bounds : Bounds
-  ir : Ir
+  ir : Dag.Ir
   sys : Sys
-  ls : LState
+  ls : Dag.LState
   enc : Smt.Enc
   script : Array SmtAst.Cmd
 
-/--
-Purely validate, compress, build IR, and lower `original` into a structured QF_LIA script.
-Fails only on invalid input shape (the three preconditions in `validateInputs`).
--/
+/-- Reify and lower a pure program, retaining the artifacts needed to decode its model. -/
+def finish (bounds : Bounds) (prog : Program) (sys : Sys) : Encoded :=
+  Id.run do
+    let ir := reify prog
+    if ir.falsified.isSome || ir.unsupported.isSome then
+      let enc : Smt.Enc := { falsified := ir.falsified, unsupported := ir.unsupported }
+      let script := if ir.falsified.isSome then #[.assert (.atom (.bool false))] else #[]
+      return { bounds, ir, sys, ls := {}, enc, script }
+    let (ls, enc) := Dag.lower ir {}
+    let script :=
+      if enc.falsified.isSome then
+        enc.cmds.push (.assert (.atom (.bool false)))
+      else
+        enc.cmds
+    return { bounds, ir, sys, ls, enc, script }
+
+/-- Validate the action and observation order, compress the trace, and lower the pure
+program into a structured QF_LIA script. -/
 def encodeFull (header : Replay.Header) (cfg : Config) (original : Array Group)
     : Except String Encoded := do
   validateInputs header original
   let (compressed, seams) := compressGroups original cfg.slack
   let e := makeEnv header compressed cfg
-  let (ir, sys) := build e compressed
-  let bounds : Bounds :=
-    { n := header.declared.length, Q := cfg.Q, L := e.L, seams, compressed }
-  if ir.falsified.isSome || ir.unsupported.isSome then
-    let enc : Smt.Enc := { falsified := ir.falsified, unsupported := ir.unsupported }
-    let script := if ir.falsified.isSome then #[.assert (.atom (.bool false))] else #[]
-    return { bounds, ir, sys, ls := {}, enc, script }
-  let (ls, enc) := lower ir {}
-  let script :=
-    if enc.falsified.isSome then
-      enc.cmds.push (.assert (.atom (.bool false)))
-    else
-      enc.cmds
-  return { bounds, ir, sys, ls, enc, script }
+  let (prog, sys) := build e compressed
+  return finish ⟨header.declared.length, cfg.Q, e.L, seams, compressed⟩ prog sys
 
 /--
 Spec-facing pure entry point: returns `.ok (bounds, script)` unless input preconditions fail

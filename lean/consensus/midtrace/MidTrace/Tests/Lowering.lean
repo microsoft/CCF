@@ -3,21 +3,23 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
-meta import MidTrace.Encoder.GenLower
+meta import MidTrace.Encoder.Reify
 
-public import MidTrace.Encoder.GenLower
+public import MidTrace.Encoder.Reify
 
 @[expose] public section
 
 namespace Consensus.MidTrace.Tests
 
 open Gen
-open Smt (Tm)
+open Gen.Dag (LState lowerS)
 
 /-- Compare lowered results, not just the satisfiability of the emitted assertions. -/
-private def check (build : GM (Array Tm)) (expected : Array Tm) (initial : LState := {})
+private def check (build : BuildM (Array Tm)) (expected : Array Smt.Tm)
+    (initial : LState := {})
     : IO LState := do
-  let (terms, ir) := build.run {}
+  let (terms, p) := build.run {} 0
+  let (terms, ir) := reifyTerms p terms
   let act := terms.mapM fun t => do Smt.norm (← lowerS {} t)
   let ((actual, ls), enc) := ((act.run ir).run initial).run {}
   if let some (_, reason) := enc.unsupported then throw (IO.userError reason)
@@ -52,7 +54,7 @@ private def overwrites : IO Unit := do
 #eval
   show IO Unit from do
     let big : Int := 2 ^ 64 - 1
-    let act : Smt.M (Tm × Tm) := do
+    let act : Smt.M (Smt.Tm × Smt.Tm) := do
       let x ← Smt.declare false (some 0)
       let eq ← Smt.eqK (← Smt.addK x 1) (big + 1)
       Smt.require eq "large"
@@ -66,13 +68,15 @@ private def overwrites : IO Unit := do
 #eval
   show IO Unit from do
     let big : Int := 4611686018427387905
-    let (term, ir) :=
+    let (term, p) :=
       (do
         let ones ← lam .int fun _ => pure (.int 1)
         let i ← declare false (some big) none
         select ones i
-        : GM Tm).run
-        {}
+        : BuildM Tm).run
+        {} 0
+    let (terms, ir) := reifyTerms p #[term]
+    let term := terms[0]!
     let ((val, _), enc) := (((lowerS {} term).run ir).run {}).run {}
     unless enc.unsupported.isSome do
       throw
@@ -83,14 +87,16 @@ private def overwrites : IO Unit := do
 #eval
   show IO Unit from do
     let big : Int := 4611686018427387905
-    let (term, ir) :=
+    let (term, p) :=
       (do
         let base ← zeroArr (.arr .int)
         let j ← declare false (some big) none
         let arr ← store base j (.int 7)
         select arr (.int (big + 1))
-        : GM Tm).run
-        {}
+        : BuildM Tm).run
+        {} 0
+    let (terms, ir) := reifyTerms p #[term]
+    let term := terms[0]!
     let ((val, _), enc) := (((lowerS {} term).run ir).run {}).run {}
     if val == .int 0 && enc.unsupported.isNone then
       throw (IO.userError "store above 2^62 was wrongly skipped")
@@ -99,13 +105,15 @@ private def overwrites : IO Unit := do
 #eval
   show IO Unit from do
     let big : Int := 4611686018427387905
-    let (term, ir) :=
+    let (term, p) :=
       (do
         let lo ← declare false (some big) none
         let hi ← declare false (some big) none
         foldAll lo hi fun _ => pure (.bool false)
-        : GM Tm).run
-        {}
+        : BuildM Tm).run
+        {} 0
+    let (terms, ir) := reifyTerms p #[term]
+    let term := terms[0]!
     let ((val, _), enc) := (((lowerS {} term).run ir).run {}).run {}
     unless enc.unsupported.isSome do
       throw

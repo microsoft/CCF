@@ -3,14 +3,14 @@ module
 -- Copyright (c) Microsoft Corporation. All rights reserved.
 -- Licensed under the Apache 2.0 License.
 
-public import MidTrace.Encoder.GenIr
+public import MidTrace.Encoder.PureAst
 
 @[expose] public section
 
 /-!
 # Symbolic lists, sets, options and effects
 
-Model-independent counterparts, over `GenIr`, of the `List`, `Finset`,
+Model-independent counterparts, over `PureAst`, of the `List`, `Finset`,
 `Option` and effect-monad operations a model uses. Each operation denotes its
 Lean counterpart exactly under the representation below, so a model is
 encoded by replacing each operation with its counterpart.
@@ -29,8 +29,6 @@ encoded by replacing each operation with its counterpart.
 -/
 
 namespace Consensus.MidTrace.Gen
-
-open Consensus.MidTrace.Smt (Tm)
 
 /-! ## Merging branches -/
 

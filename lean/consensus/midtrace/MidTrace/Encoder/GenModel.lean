@@ -34,8 +34,6 @@ namespace Consensus.MidTrace.Gen
 
 open Model.Node (Entry EntryContent AppendEntryInput Input)
 
-abbrev Tm := Smt.Tm
-
 def ROLE_NONE : Int := 0
 def ROLE_FOLLOWER : Int := 1
 def ROLE_PREVOTE : Int := 2
@@ -142,10 +140,9 @@ def entryRecord (c : Ctx) (term : Tm) (content : EntryContent) : Array Tm :=
   ++ c.bitsOf (m.configuration.getD ∅)
   ++ c.bitsOf m.retirementConfirmations
 
-/-- Keep the base arrays for witness decoding. Mask unused variant fields in the
-symbolic log so equality of records is precisely equality of entries. -/
-def declareLogWithBases (c : Ctx) (len : Tm) : GM (SList × Array Tm) := do
-  let fields ← c.entrySrts.mapM fun s => declareArr (.arr s) (some 0)
+/-- Mask unused variant fields in the symbolic log so equality of records is
+precisely equality of entries. The caller retains the unmasked inputs for decoding. -/
+def maskLogFields (c : Ctx) (len : Tm) (fields : Array Tm) : GM SList := do
   let sig := fields[E_SIG]!
   let has := fields[E_HAS_CFG]!
   let arrs ←
@@ -161,9 +158,7 @@ def declareLogWithBases (c : Ctx) (len : Tm) : GM (SList × Array Tm) := do
               else
                 pure tx
             iteT present (← select a k) (if i == E_REQ then .int 0 else .bool false)
-  return ({ off := .int 0, len, arrs }, fields)
-
-def declareLog (c : Ctx) (len : Tm) : GM SList := Prod.fst <$> declareLogWithBases c len
+  return { off := .int 0, len, arrs }
 
 def msgEntries (m : SMsg) : SList :=
   { arrs := m.extract M_ENTS m.size, off := m[M_ENT_OFF]!, len := m[M_ENT_LEN]! }
@@ -541,7 +536,12 @@ def handleAppendEntiresFromPrimary (c : Ctx) (self : Nat) (st : SNode) (request 
   let first ←
     foldFirst (← addK st.log.len 1) newLog.len
       (fun k => do
-        andL [← isSignatureAt newLog k, marker.isSome, ← le marker.val (← commitAt k)])
+        andL
+          [
+            ← isSignatureAt newLog k,
+            marker.isSome,
+            ← le marker.val (← minT k (← commitAt k))
+          ])
       pure newLog.len
   let mid := { st with log := ← newLog.take first }
   let mid ← mid.recordCommit c self (← commitAt first)

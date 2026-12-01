@@ -4,13 +4,17 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import MidTrace.Model.InitInvariant
+public import MidTrace.Model.SmtAst
 public import MidTrace.Properties.Certificate
+public import MidTrace.Encoder.Bounds
+public import MidTrace.Encoder.Encode
 public import MidTrace.Encoder.Stretch
 public import MidTrace.Encoder.OrderGroups
 public import Consensus.Replay.Interpreter
 public import CCF.Execution
 
 import MidTrace.Proofs.Certificate
+import MidTrace.Proofs.Encode
 import MidTrace.Proofs.Stretch
 import MidTrace.Proofs.OrderGroups
 import MidTrace.Proofs.Witnesses
@@ -27,6 +31,52 @@ namespace Consensus.MidTrace.Properties
 open CCF (Finset)
 open Model.Node (NodeID)
 open Replay (Group Header ReplayState)
+
+/-- A satisfying assignment proves the existence of a starting state for concrete replay
+of the original suffix. No search bound is needed in this conclusion. -/
+theorem encode_sound (header : Header) (cfg : Gen.Config) (original : Array Group)
+    (bounds : Gen.Bounds) (script : Array SmtAst.Cmd)
+    (ok : Gen.encode header cfg original = .ok (bounds, script)) (sat : SmtAst.Sat script)
+    : ∃ s0,
+        (cfg.invariant = true → InitInvariant.check header.bootstrap s0 = .ok ())
+        ∧ (Replay.replayFrom header {state := s0} original).isOk :=
+  Proofs.Encode.encode_sound header cfg original bounds script ok sat
+
+/-- Witness: an invariant-enabled nonempty snapshot from a declared node encodes to a
+satisfiable script with a nonempty bootstrap configuration. -/
+theorem encode_sound_witness
+    : ∃ (header : Header) (original : Array Group) (bounds : Gen.Bounds)
+        (script : Array SmtAst.Cmd),
+        header.bootstrap.Nonempty
+        ∧ header.declared ≠ []
+        ∧ original ≠ #[]
+        ∧ Gen.encode header {invariant := true} original = .ok (bounds, script)
+        ∧ SmtAst.Sat script :=
+  Proofs.Witnesses.encode_sound_witness
+
+/-- A successfully encoded script is satisfiable exactly when a cut within the returned
+bounds satisfies the selected invariant and replays the original suffix. -/
+theorem encode_exact (header : Header) (cfg : Gen.Config) (original : Array Group)
+    (bounds : Gen.Bounds) (script : Array SmtAst.Cmd)
+    (ok : Gen.encode header cfg original = .ok (bounds, script))
+    : SmtAst.Sat script
+      ↔ ∃ s0,
+          bounds.holds s0
+          ∧ (cfg.invariant = true → InitInvariant.check header.bootstrap s0 = .ok ())
+          ∧ (Replay.replayFrom header {state := s0} original).isOk :=
+  Proofs.Encode.encode_exact header cfg original bounds script ok
+
+/-- Witness: the observed empty log of an inactive node replays from a bounded cut
+and the corresponding invariant-enabled script is satisfiable. -/
+theorem encode_exact_witness
+    : ∃ (header : Header) (original : Array Group) (bounds : Gen.Bounds)
+        (script : Array SmtAst.Cmd),
+        header.bootstrap.Nonempty
+        ∧ header.declared ≠ []
+        ∧ original ≠ #[]
+        ∧ Gen.encode header {invariant := true} original = .ok (bounds, script)
+        ∧ SmtAst.Sat script :=
+  Proofs.Witnesses.encode_exact_witness
 
 /-- Passing the certification gate checks `InitInvariant` when enabled and yields a
 concrete replay of the suffix. -/

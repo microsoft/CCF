@@ -391,6 +391,7 @@ private def ruleInitAsBackup : Reduction Unit := do
   -- emit
   emitObserve init "init-as-backup"
   emitAction init "init-as-backup" (.initAsBackup head.node seqno view)
+  emitObserveSends init []
 
 def ruleStep : Reduction Unit := do
   -- Recv rules

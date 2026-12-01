@@ -22,6 +22,27 @@ namespace Consensus.MidTrace.Tests.Validation
 open Model.Node
 open Consensus.MidTrace.Tests.InitInvariant (checkBoth header)
 
+-- Group metadata alone is not an action on a node.
+#eval
+  show IO Unit from do
+    let g : Replay.Group := ⟨"unresolved", 0, 0, none, #[.observeSends [] default]⟩
+    let h : Replay.Header := { bootstrap := ∅, declared := [] }
+    let s : Model.State := { nodes := [] }
+    let (_, script) ← IO.ofExcept (Gen.encode h {} #[g])
+    unless script.isEmpty
+            && (Replay.replayFrom h { state := s } #[g]).isOk
+            && (MidTrace.InitInvariant.check ∅ s).isOk do
+      throw (IO.userError "empty network rejects an empty send observation")
+    let bad :=
+      {
+        g with
+          instructions := #[.action (.local "unresolved" (.timeout .election)) default]
+      }
+    let (_, script) ← IO.ofExcept (Gen.encode h {} #[g, bad])
+    unless script == #[SmtAst.Cmd.assert (.atom (.bool false))]
+            && !(Replay.replayFrom h { state := s } #[g, bad]).isOk do
+      throw (IO.userError "empty network permits an action")
+
 private def roundTrip : Except String Unit := do
   let h := header
   let e : Entry :=
@@ -141,6 +162,12 @@ private def inputGuards : Except String Unit := do
     ⟩
   if (Gen.encode okHeader {} #[recvAfterSend]).isOk then
     throw "accepted receive after unobserved action"
+  let recv : Replay.Group :=
+    ⟨"A", 0, 0, none, #[.action (.receive "B" "A" recvPkt) default]⟩
+  let observe : Replay.Group := ⟨"A", 0, 0, none, #[.observeSends [] default]⟩
+  if (Gen.validateInputs okHeader #[gNom, recv]).isOk then
+    throw "group boundary cleared an unobserved action before a receive"
+  Gen.validateInputs okHeader #[gNom, observe, recv]
   match Gen.encode okHeader {} #[gNom] with
   | .error why => throw s!"rejected valid input: {why}"
   | .ok _ => pure ()

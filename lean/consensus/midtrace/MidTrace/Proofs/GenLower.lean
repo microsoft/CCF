@@ -23,7 +23,7 @@ end Consensus.MidTrace.Gen
 
 namespace Consensus.MidTrace.Proofs.GenLower
 
-open Gen IrSem
+open Gen Gen.Dag IrSem
 open Smt (Tm)
 
 deriving instance ReflBEq, LawfulBEq for Srt, FoldKind, Op
@@ -40,7 +40,7 @@ private theorem evalTm_ref_node {ir : Ir} (wf : IrWF ir) (assign benv : Nat → 
       tmAge (ir.nodes[id].args[i]?.getD d) ≤ id := by
     rw [Array.getD_getElem?]
     split
-    · exact (tmAge_le_iff _ _).2 (wf.1 _ h _ (Array.getElem_mem_toList _))
+    · exact (tmAge_le_iff _ _).2 (wf _ h _ (Array.getElem_mem_toList _))
     · exact hd
   have argBool (i : Nat) (d : Bool) := arg i (.bool d) (Nat.zero_le id)
   have argInt (i : Nat) (d : Int) := arg i (.int d) (Nat.zero_le id)
@@ -561,7 +561,7 @@ theorem evalTm_congr_benv {ir : Ir} (wf : IrWF ir) (wt : IrTyped ir)
             evalTm ir assign l (n.args[i]?.getD d) = evalTm ir assign r (n.args[i]?.getD d) := by
           by_cases hi : i < n.args.size
           · simp only [getElem?_pos n.args i hi, Option.getD_some]
-            have hbelow := wf.1 id h n.args[i] (Array.getElem_mem_toList hi)
+            have hbelow := wf id h n.args[i] (Array.getElem_mem_toList hi)
             have hage : tmAge n.args[i] < tmAge (.ref id) :=
               Nat.lt_succ_of_le ((tmAge_le_iff id n.args[i]).2 hbelow)
             apply evalTm_congr_benv wf wt assign l r n.args[i]
@@ -2101,7 +2101,7 @@ theorem OrderedAVs.empty : OrderedAVs {} := by
 private theorem OrderedAVs.intern {ir : Ir} {ls : LState} {enc : Smt.Enc}
     (old : OrderedAVs ls) (av : AV)
     (new : ∀ c a b, av = .ite c a b → a < ls.avs.size ∧ b < ls.avs.size)
-    : OrderedAVs (runLower (Gen.intern av) ir ls enc).1.2 := by
+    : OrderedAVs (runLower (Dag.intern av) ir ls enc).1.2 := by
   rw [runLower_intern]
   cases ls.avCons[av]? with
   | some _ => exact old
@@ -2116,7 +2116,7 @@ private theorem OrderedAVs.intern {ir : Ir} {ls : LState} {enc : Smt.Enc}
 
 private theorem LoweringExtension.intern {ir : Ir} {ls : LState} {enc : Smt.Enc}
     (h : Interned ls) (av : AV)
-    : let r := runLower (Gen.intern av) ir ls enc
+    : let r := runLower (Dag.intern av) ir ls enc
       LoweringExtension ir (ls, enc) (r.1.2, r.2) := by
   have hl := intern_refines (ir := ir) (enc := enc) h av
   rw [runLower_intern] at hl ⊢
@@ -2538,7 +2538,7 @@ private theorem inputs_eq {ir : Ir} {a b : LState}
 private theorem LoweringInvariant.intern {ir : Ir} {ls : LState} {enc : Smt.Enc}
     (st : LoweringInvariant ir (ls, enc)) (av : AV)
     (args : ∀ c a b, av = .ite c a b → a < ls.avs.size ∧ b < ls.avs.size)
-    : let r := runLower (Gen.intern av) ir ls enc
+    : let r := runLower (Dag.intern av) ir ls enc
       LoweringInvariant ir (r.1.2, r.2) := by
   have hr := intern_refines (ir := ir) (enc := enc) st.interned av
   have ho := st.ordered.intern (ir := ir) (enc := enc) av args
@@ -3667,7 +3667,7 @@ private theorem cellRaw_lam_of_lookup {ir : Ir} {ls : LState} {enc : Smt.Enc}
   dsimp only
   rw [he]
   cases node with
-  | mk op args srt bvs instr =>
+  | mk op args srt bvs =>
       change op = .lam at hop
       subst op
       rfl
@@ -3701,7 +3701,7 @@ private theorem cellRaw_scan_init_of_lookup {ir : Ir} {ls : LState} {enc : Smt.E
   dsimp only
   rw [he]
   cases node with
-  | mk op args srt bvs instr =>
+  | mk op args srt bvs =>
       change op = .scan at hop
       subst op
       apply congrArg (fun m => runLower m ir ls enc) (ite_eq_left hk)
@@ -4338,11 +4338,11 @@ local macro "lower_flag_step" : tactic =>
     | dsimp only)
 
 private theorem FlagMonotone.defaultVal (s : Srt) : FlagMonotone (defaultVal s) := by
-  cases s <;> unfold Gen.defaultVal <;> repeat' lower_flag_step
+  cases s <;> unfold Dag.defaultVal <;> repeat' lower_flag_step
 
 private theorem FlagMonotone.iteVal (c : Tm) (a b : Val)
     : FlagMonotone (iteVal c a b) := by
-  unfold Gen.iteVal
+  unfold Dag.iteVal
   repeat' lower_flag_step
 
 private theorem scalar_iteVal_refines {ir : Ir} {inv : LState × Smt.Enc → Prop}
@@ -4372,7 +4372,7 @@ private theorem scalar_iteVal_refines {ir : Ir} {inv : LState × Smt.Enc → Pro
       | .ref i =>
         let out := (Smt.iteT (.ref i) a b).run mid.2
         ((.s out.1, ls), out.2) := by
-    simp only [Gen.iteVal, runLower_bind, runLower_lift, mid]
+    simp only [Dag.iteVal, runLower_bind, runLower_lift, mid]
     generalize (Smt.norm c).run enc = r
     cases r.1 <;> try rfl
     rename_i bc
@@ -4523,7 +4523,7 @@ private theorem array_iteVal_refines {ir : Ir} {ls : LState} {enc : Smt.Enc} {c 
         if a == b then ((.a a, ls), mid.2) else
           let out := runLower (intern (.ite (.ref i) a b)) ir ls mid.2
           ((.a out.1.1, out.1.2), out.2) := by
-    simp only [Gen.iteVal, runLower_bind, runLower_lift, mid]
+    simp only [Dag.iteVal, runLower_bind, runLower_lift, mid]
     generalize (Smt.norm c).run enc = r
     cases r.1 with
     | bool bc => cases bc <;> rfl
@@ -4650,7 +4650,7 @@ private theorem cellRaw_ite {ir : Ir} {ls : LState} {enc : Smt.Enc}
 
 private theorem FlagMonotone.baseCell (id : Nat) (path : Array Int) (k : Int)
     : FlagMonotone (baseCell id path k) := by
-  unfold Gen.baseCell
+  unfold Dag.baseCell
   repeat' lower_flag_step
   intro _ _ _ h
   exact h
@@ -4722,7 +4722,7 @@ private theorem shadowed_store {base value : IrVal} {j k : Int} (h : j ≠ k)
 private theorem FlagMonotone.avSrt (id : Nat) : FlagMonotone (avSrt id) := by
   induction id using Nat.strongRecOn with
   | ind id ih =>
-      rw [Gen.avSrt.eq_def]
+      rw [Dag.avSrt.eq_def]
       repeat' first | (apply ih; assumption) | lower_flag_step
 
 private structure FuelFlags (fuel : Nat) : Prop where
@@ -4927,7 +4927,7 @@ private theorem array_ite_shape {ir : Ir} {ls : LState} {enc : Smt.Enc} {a b : N
   have ty := types.extendSmt hn.stable.extension
   have hmid := inv.extendSmt hn.stable.wf hn.stable.extension
   dsimp only
-  simp only [Gen.iteVal, runLower_bind, runLower_lift]
+  simp only [Dag.iteVal, runLower_bind, runLower_lift]
   generalize he : (Smt.norm c).run enc = result at hn ty hmid ⊢
   rcases result with ⟨t, dest⟩
   cases t with
@@ -8698,12 +8698,12 @@ private theorem cellRaw_scan_positive {ir : Ir} {ls : LState} {enc : Smt.Enc}
   dsimp only
   rw [lookup]
   cases node with
-  | mk op args srt bvs instr =>
+  | mk op args srt bvs =>
       change op = .scan at hop
       subst op
       simp only [hn, ↓reduceIte, runLower_bind, runLower_get, scanFinish]
       generalize h : (runLower (Fuel.advanceScan (f + 1) av (bindEnv bvs key)
-        ⟨.scan, args, srt, bvs, instr⟩ k) ir ls enc).1.2.cells[(av, k)]? = r
+        ⟨.scan, args, srt, bvs⟩ k) ir ls enc).1.2.cells[(av, k)]? = r
       cases r <;> rfl
 
 private theorem cell_scan_positive_refines {ir : Ir} {ls : LState} {enc : Smt.Enc}
@@ -9233,7 +9233,7 @@ private theorem avSrt_run {ir : Ir} {ls : LState} {enc : Smt.Enc} {av : Nat} {s 
       have h := descriptorSort_defined sort
       let d := ls.avs[av]
       have hd : ls.avs[av]? = some d := getElem?_pos ls.avs av h
-      have run := Gen.avSrt.eq_def av
+      have run := Dag.avSrt.eq_def av
       rw [run, runLower_bind, runLower_avOf hd]
       rw [descriptorSort, hd] at sort
       generalize d = desc at sort ⊢
@@ -10770,7 +10770,7 @@ private theorem cellRaw_store_run {ir : Ir} {ls : LState} {enc : Smt.Enc}
   dsimp only
   rw [lookup]
   cases node with
-  | mk op args srt bvs instr =>
+  | mk op args srt bvs =>
       change op = .store at hop
       subst op
       unfold storeBody storeBodyTail normScalar shadowStep
@@ -11025,7 +11025,7 @@ end
 end
 
 def runTerm (ir : Ir) (state : LState × Smt.Enc) (t : Tm) : (Tm × LState) × Smt.Enc :=
-  (((Gen.lowerS {} t).run ir).run state.1).run state.2
+  (((Gen.Dag.lowerS {} t).run ir).run state.1).run state.2
 
 /-- Setting the instruction marker changes neither the declarations nor the constraints. -/
 theorem instruction_wf {enc : Smt.Enc} (h : enc.WF) (i : Nat)
@@ -11120,7 +11120,7 @@ private theorem FuelSemantics.closedBool {ir : Ir} {ls : LState} {enc : Smt.Enc}
 
 private theorem runTerm_bool (ir : Ir) (state : LState × Smt.Enc) (b : Bool)
     : runTerm ir state (.bool b) = ((.bool b, state.1), state.2) := by
-  unfold runTerm Gen.lowerS
+  unfold runTerm Gen.Dag.lowerS
   rw [show LOWER_FUEL = (LOWER_FUEL - 2).succ.succ from rfl, Fuel.lowerS.eq_1,
     Fuel.lowerV.eq_2]
   · rfl
@@ -13253,9 +13253,9 @@ private theorem lowerCmds_eq (ir : Ir) (state : LState × Smt.Enc) (cmds : List 
       · simpa [lowerCmds, h] using ih (runLM ir (lowerCmd cmd) state.1 state.2)
 
 private theorem lower_eq_lowerCmds (ir : Ir) (supported : ir.unsupported = none)
-    : Gen.lower ir {} = lowerCmds ir ({}, {}) ir.cmds.toList := by
+    : Gen.Dag.lower ir {} = lowerCmds ir ({}, {}) ir.cmds.toList := by
   rw [lowerCmds_eq]
-  simp only [Gen.lower, ← Array.forIn_toList, supported]
+  simp only [Gen.Dag.lower, ← Array.forIn_toList, supported]
   rfl
 
 private theorem lowerCmds_unsup (ir : Ir) (state : LState × Smt.Enc) (cmds : List Cmd)
@@ -13346,11 +13346,13 @@ theorem lower_exact_of_steps (ir : Ir) (inv : LState × Smt.Enc → Prop)
                   AssignOK ir assign
                   → (FitsModel ir out.1 out.2 assign
                       ↔ FitsModel ir state.1 state.2 assign ∧ CmdHolds ir assign cmd))
-    (hir : ir.unsupported = none) (henc : (Gen.lower ir {}).2.unsupported = none)
-    : SmtAst.Sat (Gen.lower ir {}).2.cmds ↔ ∃ assign, IrModels ir assign := by
+    (hir : ir.unsupported = none) (henc : (Gen.Dag.lower ir {}).2.unsupported = none)
+    : (Gen.Dag.lower ir {}).2.WF
+      ∧ (SmtAst.Sat (Gen.Dag.lower ir {}).2.cmds ↔ ∃ assign, IrModels ir assign) := by
   rw [lower_eq_lowerCmds ir hir] at henc ⊢
   let out := lowerCmds ir ({}, {}) ir.cmds.toList
   have ⟨hout, hm⟩ := lowerCmds_refines ir inv wf step ({}, {}) ir.cmds.toList init (fun _ h => h) henc
+  refine ⟨wf out hout, ?_⟩
   constructor
   · intro ⟨σ, hσ⟩
     obtain ⟨assign, hok, hfit⟩ := completion out hout σ hσ
@@ -13375,8 +13377,9 @@ private theorem ArrayTyping.clearBound {ir : Ir} {ls : LState} {enc : Smt.Enc}
 private theorem lower_exact_of_fuel (ir : Ir) (dag : IrWF ir)
     (typed : IrTyped ir) (nonempty : IrBoundsNonempty ir)
     (sem : FuelSemantics ir (LOWER_FUEL - 1))
-    (hir : ir.unsupported = none) (henc : (Gen.lower ir {}).2.unsupported = none)
-    : SmtAst.Sat (Gen.lower ir {}).2.cmds ↔ ∃ assign, IrModels ir assign := by
+    (hir : ir.unsupported = none) (henc : (Gen.Dag.lower ir {}).2.unsupported = none)
+    : (Gen.Dag.lower ir {}).2.WF
+      ∧ (SmtAst.Sat (Gen.Dag.lower ir {}).2.cmds ↔ ∃ assign, IrModels ir assign) := by
   apply lower_exact_of_steps ir (fun st => LoweringInvariant ir st ∧ ArrayTyping ir st)
   · exact ⟨LoweringInvariant.empty ir, ArrayTyping.empty ir _⟩
   · exact fun _ h => h.1.wf
@@ -13414,22 +13417,29 @@ private theorem lower_exact_of_fuel (ir : Ir) (dag : IrWF ir)
 /-- Successful lowering of a well-typed DAG with inhabited input domains is equisatisfiable. -/
 theorem lower_exact (ir : Ir) (dag : IrWF ir) (typed : IrTyped ir)
     (nonempty : IrBoundsNonempty ir) (hir : ir.unsupported = none)
-    (henc : (Gen.lower ir {}).2.unsupported = none)
-    : SmtAst.Sat (Gen.lower ir {}).2.cmds ↔ ∃ assign, IrModels ir assign :=
-  lower_exact_of_fuel ir dag typed nonempty (allFuel dag typed _).1 hir henc
+    (henc : (Gen.Dag.lower ir {}).2.unsupported = none)
+    : SmtAst.Sat (Gen.Dag.lower ir {}).2.cmds ↔ ∃ assign, IrModels ir assign :=
+  (lower_exact_of_fuel ir dag typed nonempty (allFuel dag typed _).1 hir henc).2
+
+/-- Lowering records a contradiction only if its commands already exclude every model. -/
+theorem lower_falsified (ir : Ir) (dag : IrWF ir) (typed : IrTyped ir)
+    (nonempty : IrBoundsNonempty ir) (hir : ir.unsupported = none)
+    (henc : (Dag.lower ir {}).2.unsupported = none)
+    : (Dag.lower ir {}).2.falsified.isSome → ¬ SmtAst.Sat (Dag.lower ir {}).2.cmds :=
+  (lower_exact_of_fuel ir dag typed nonempty (allFuel dag typed _).1 hir henc).1.notSat
 
 /-- Every satisfiable lowered script has a satisfying IR assignment. -/
 theorem lower_sound (ir : Ir) (dag : IrWF ir) (typed : IrTyped ir)
     (nonempty : IrBoundsNonempty ir) (hir : ir.unsupported = none)
-    (henc : (Gen.lower ir {}).2.unsupported = none)
-    : SmtAst.Sat (Gen.lower ir {}).2.cmds → ∃ assign, IrModels ir assign :=
+    (henc : (Gen.Dag.lower ir {}).2.unsupported = none)
+    : SmtAst.Sat (Gen.Dag.lower ir {}).2.cmds → ∃ assign, IrModels ir assign :=
   (lower_exact ir dag typed nonempty hir henc).mp
 
 /-- Every satisfiable IR admits a model of its successfully lowered script. -/
 theorem lower_complete (ir : Ir) (dag : IrWF ir) (typed : IrTyped ir)
     (nonempty : IrBoundsNonempty ir) (hir : ir.unsupported = none)
-    (henc : (Gen.lower ir {}).2.unsupported = none)
-    : (∃ assign, IrModels ir assign) → SmtAst.Sat (Gen.lower ir {}).2.cmds :=
+    (henc : (Gen.Dag.lower ir {}).2.unsupported = none)
+    : (∃ assign, IrModels ir assign) → SmtAst.Sat (Gen.Dag.lower ir {}).2.cmds :=
   (lower_exact ir dag typed nonempty hir henc).mpr
 
 /-- A Boolean literal or an input, as opposed to a computed term. -/
@@ -13444,8 +13454,9 @@ def DirectBoolean (ir : Ir) : Tm → Prop
 theorem lower_exact_direct (ir : Ir) (dag : IrWF ir) (typed : IrTyped ir)
     (nonempty : IrBoundsNonempty ir)
     (direct : ∀ t d, .require t d ∈ ir.cmds.toList → DirectBoolean ir t)
-    (hir : ir.unsupported = none) (henc : (Gen.lower ir {}).2.unsupported = none)
-    : SmtAst.Sat (Gen.lower ir {}).2.cmds ↔ ∃ assign, IrModels ir assign := by
+    (hir : ir.unsupported = none) (henc : (Gen.Dag.lower ir {}).2.unsupported = none)
+    : SmtAst.Sat (Gen.Dag.lower ir {}).2.cmds ↔ ∃ assign, IrModels ir assign := by
+  apply And.right (a := (Dag.lower ir {}).2.WF)
   apply lower_exact_of_steps ir
     (fun (ls, enc) => enc.WF ∧ InputState ir ls enc ∧ ScalarMemo ls)
   · exact ⟨Smt.Enc.WF_empty, InputState.empty ir {}, by simp [ScalarMemo]⟩

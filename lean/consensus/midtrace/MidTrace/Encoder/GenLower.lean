@@ -24,7 +24,7 @@ requirements (`SmtCore`):
 * `ite` lowers only the live branch when the condition is known.
 -/
 
-namespace Consensus.MidTrace.Gen
+namespace Consensus.MidTrace.Gen.Dag
 
 open Consensus.MidTrace.Smt (Tm M)
 
@@ -502,4 +502,4 @@ def lower (ir : Ir) (enc : Smt.Enc) : LState × Smt.Enc :=
       (ls, enc) := runLM ir (lowerCmd cmd) ls enc
     return (ls, enc)
 
-end Consensus.MidTrace.Gen
+end Consensus.MidTrace.Gen.Dag

@@ -24,6 +24,43 @@ private def sameLog (a b : SList) : GM Tm := do
 private def fields (s : SNode) : Array Tm :=
   #[s.role, s.ct, s.ci, s.nf, s.vf, s.pk, s.rci] ++ s.sent ++ s.mi ++ s.votes ++ s.pv
 
+/-- Invariant-off semantics of the append helper on a cut whose commit is beyond
+the end of its log. The first signature precedes the confirmation, and the next
+signature latches it before the later configuration removes the follower. -/
+private def pastEndCommit : Except String Unit := do
+  let members : CCF.Finset Nat := {0, 1}
+  let cfg (nodes confirmations : CCF.Finset Nat) : Entry :=
+    ⟨
+      2,
+      .transaction 0
+        { configuration := some nodes, retirementConfirmations := confirmations }
+    ⟩
+  let sig : Entry := ⟨2, .signature⟩
+  let before :=
+    {
+      (Model.initialNodeState members 1) with
+        log := [cfg members ∅], role := .follower, primaryKnown := true, commitIndex := 10
+    }
+  let request : AppendEntriesRequest :=
+    ⟨2, 1, 2, [sig, cfg members {1}, sig, cfg {0} ∅, sig], 6⟩
+  let (expected, _) := Model.Node.handleAppendEntiresFromPrimary 1 before request
+  let build : BuildM Unit := do
+    let c : Ctx := ⟨2⟩
+    let (after, _) ←
+      Gen.handleAppendEntiresFromPrimary c 1 (← node c before)
+        (← message c (.appendEntriesRequest request))
+    require (← SSet.eqS (fields after) (fields (← node c expected)))
+      "wrong intermediate prefix"
+  let (_, enc) := Dag.lower (reify (build.run {} 0).2) {}
+  unless expected.primaryKnown
+          && expected.retiredCommittedIndex == some 3
+          && enc.falsified.isNone
+          && enc.unsupported.isNone
+          && !enc.cmds.any (· matches .assert ..) do
+    throw "append/commit beyond log length did not match the model"
+
+#eval IO.ofExcept pastEndCommit
+
 /-- Compare enabledness, the entire resulting node, and the ordered sends with `Node.step`.
 Inactive symbolic branches may leave sends in the IR, but must not emit a packet. -/
 private def compareStep (name : String) (c : Ctx) (self : Nat) (before : NodeState)
@@ -31,7 +68,7 @@ private def compareStep (name : String) (c : Ctx) (self : Nat) (before : NodeSta
     : Except String Unit := do
   let expected :=
     ((Model.Node.step (CCF.Capabilities.record self) self before event).run {})
-  let build : GM Unit := do
+  let build : BuildM Unit := do
     let s ← node c before
     let action ←
       match event with
@@ -60,7 +97,7 @@ private def compareStep (name : String) (c : Ctx) (self : Nat) (before : NodeSta
       require (← impliesT pc (← orL matchesPacket.toList)) "packet"
       count ← addT count (← boolInt pc)
     require (← eqK count outputs.outgoing.length) "packet count"
-  let (_, enc) := lower (build.run {}).2 {}
+  let (_, enc) := Dag.lower (reify (build.run {} 0).2) {}
   if let some (_, reason) := enc.unsupported then throw s!"{name}: {reason}"
   if let some (_, reason) := enc.falsified then throw s!"{name}: {reason}"
   if enc.cmds.any (· matches .assert ..) then

@@ -18,7 +18,7 @@ Pure functional semantics for `GenIr` nodes and commands under a valuation `assi
 
 namespace Consensus.MidTrace.Proofs.IrSem
 
-open Consensus.MidTrace.Gen
+open Consensus.MidTrace.Gen Consensus.MidTrace.Gen.Dag
 open Consensus.MidTrace.Smt (Tm)
 
 /-- Denotational values for `GenIr` sorts. -/
@@ -94,7 +94,8 @@ def evalFold (kind : FoldKind) (lo hi : Int) (cond : Int → Bool) (val : Int �
     | .all => .bool true
     | _ => dflt
   else
-    let ks : List Int := (List.range (hi - lo + 1).toNat).map fun off => lo + Int.ofNat off
+    let ks : List Int :=
+      (List.range (hi - lo + 1).toNat).map fun off => lo + Int.ofNat off
     match kind with
     | .any => .bool (ks.any cond)
     | .all => .bool (ks.all cond)
@@ -111,7 +112,8 @@ def evalFold (kind : FoldKind) (lo hi : Int) (cond : Int → Bool) (val : Int �
           (ks.foldl (fun acc k => if cond k then acc + (val k).asInt else acc) dflt.asInt)
     | .max =>
         .int
-          (ks.foldl (fun acc k => if cond k then max acc (val k).asInt else acc) dflt.asInt)
+          (ks.foldl (fun acc k => if cond k then max acc (val k).asInt else acc)
+            dflt.asInt)
 
 /-- Evaluate one IR node given a recursive evaluator `evWith` for strictly older children. -/
 def evalOp (assign : Nat → IrVal) (benv : Nat → IrVal) (id : Nat) (node : Node)
@@ -125,12 +127,14 @@ def evalOp (assign : Nat → IrVal) (benv : Nat → IrVal) (id : Nat) (node : No
   | .not => .bool (!(ev (node.args.getD 0 (.bool false))).asBool)
   | .and =>
       .bool
-        ((List.range node.args.size).all fun i =>
-          (ev (node.args.getD i (.bool true))).asBool)
+        ((List.range node.args.size).all
+          fun i =>
+            (ev (node.args.getD i (.bool true))).asBool)
   | .or =>
       .bool
-        ((List.range node.args.size).any fun i =>
-          (ev (node.args.getD i (.bool false))).asBool)
+        ((List.range node.args.size).any
+          fun i =>
+            (ev (node.args.getD i (.bool false))).asBool)
   | .ite =>
       if (ev (node.args.getD 0 (.bool false))).asBool then
         ev (node.args.getD 1 (.int 0))
@@ -138,8 +142,7 @@ def evalOp (assign : Nat → IrVal) (benv : Nat → IrVal) (id : Nat) (node : No
         ev (node.args.getD 2 (.int 0))
   | .eq =>
       .bool
-        (IrVal.eqScalar (ev (node.args.getD 0 (.int 0)))
-          (ev (node.args.getD 1 (.int 0))))
+        (IrVal.eqScalar (ev (node.args.getD 0 (.int 0))) (ev (node.args.getD 1 (.int 0))))
   | .le =>
       .bool
         (decide
@@ -147,12 +150,10 @@ def evalOp (assign : Nat → IrVal) (benv : Nat → IrVal) (id : Nat) (node : No
             ≤ (ev (node.args.getD 1 (.int 0))).asInt))
   | .add =>
       .int
-        ((ev (node.args.getD 0 (.int 0))).asInt
-          + (ev (node.args.getD 1 (.int 0))).asInt)
+        ((ev (node.args.getD 0 (.int 0))).asInt + (ev (node.args.getD 1 (.int 0))).asInt)
   | .sub =>
       .int
-        ((ev (node.args.getD 0 (.int 0))).asInt
-          - (ev (node.args.getD 1 (.int 0))).asInt)
+        ((ev (node.args.getD 0 (.int 0))).asInt - (ev (node.args.getD 1 (.int 0))).asInt)
   | .mul2 => .int (2 * (ev (node.args.getD 0 (.int 0))).asInt)
   | .min =>
       .int
@@ -178,21 +179,23 @@ def evalOp (assign : Nat → IrVal) (benv : Nat → IrVal) (id : Nat) (node : No
   | .lam =>
       let kb := bvarId (node.args.getD 0 (.int 0))
       let body := node.args.getD 1 (.int 0)
-      .arr fun k =>
-        evWith (fun b => if b == kb then .int k else benv b) body
+      .arr
+        fun k =>
+          evWith (fun b => if b == kb then .int k else benv b) body
   | .scan =>
       let kb := bvarId (node.args.getD 0 (.int 0))
       let accb := bvarId (node.args.getD 1 (.int 0))
       let init := ev (node.args.getD 2 (.int 0))
       let stepArg := node.args.getD 3 (.int 0)
-      .arr fun k =>
-        evalScan init
-          (fun i prev =>
-            evWith
-              (fun b =>
-                if b == accb then prev else if b == kb then .int i else benv b)
-              stepArg)
-          k
+      .arr
+        fun k =>
+          evalScan init
+            (fun i prev =>
+              evWith
+                (fun b =>
+                  if b == accb then prev else if b == kb then .int i else benv b)
+                stepArg)
+            k
   | .fold kind =>
       let kb := bvarId (node.args.getD 0 (.int 0))
       let lo := (ev (node.args.getD 1 (.int 0))).asInt
@@ -219,8 +222,9 @@ def evalTm (ir : Ir) (assign : Nat → IrVal) (benv : Nat → IrVal) (t : Tm) : 
       match ir.nodes[id]? with
       | none => .int 0
       | some node =>
-          evalOp assign benv id node fun benv' arg =>
-            if _ : tmAge arg ≤ id then evalTm ir assign benv' arg else .int 0
+          evalOp assign benv id node
+            fun benv' arg =>
+              if _ : tmAge arg ≤ id then evalTm ir assign benv' arg else .int 0
 termination_by tmAge t
 decreasing_by exact Nat.lt_succ_of_le ‹_›
 
@@ -233,13 +237,9 @@ def TmBelow (bound : Nat) : Tm → Prop
   | .ref id => id < bound
   | _ => True
 
-/-- Every node in `ir` is DAG-ordered (children strictly older) and `cons` matches `nodes`. -/
+/-- Every node in `ir` is DAG-ordered (children strictly older). -/
 def IrWF (ir : Ir) : Prop :=
-  (∀ (id : Nat) (h : id < ir.nodes.size),
-      ∀ arg ∈ ir.nodes[id].args.toList, TmBelow id arg)
-  ∧ (∀ (k : Op × Array Tm) (id : Nat),
-      ir.cons[k]? = some id →
-        ∃ h : id < ir.nodes.size, ir.nodes[id].op = k.1 ∧ ir.nodes[id].args = k.2)
+  ∀ (id : Nat) (h : id < ir.nodes.size), ∀ arg ∈ ir.nodes[id].args.toList, TmBelow id arg
 
 /-- `ir2` extends `ir1` by appending nodes (and possibly commands). -/
 def IrExtends (ir1 ir2 : Ir) : Prop :=
