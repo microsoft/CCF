@@ -63,7 +63,7 @@
               "drop_report_interval": {
                 "type": "string",
                 "default": "1min",
-                "description": "Minimum time between node log reports of records this sink dropped. Each report gives the drops since the previous report and the total. Nothing is reported while no records are dropped. Must be greater than zero",
+                "description": "Minimum time between node log reports of records this sink dropped. Each report logs the endpoint, tag prefixes, connection state, queued record and byte usage, drops in the elapsed window, and window length. Nothing is reported while no records are dropped. Must be greater than zero",
                 "examples": ["1min", "1h"]
               }
             },

@@ -103,6 +103,20 @@ def run(args):
                 [{"host": "127.0.0.1", "port": "24224", "max_queued_records": 1048577}],
                 True,
             ),
+            (
+                [{"host": "127.0.0.1", "port": "24224", "drop_report_interval": "0s"}],
+                False,
+            ),
+            (
+                [
+                    {
+                        "host": "127.0.0.1",
+                        "port": "24224",
+                        "drop_report_interval": "1min",
+                    }
+                ],
+                True,
+            ),
         ):
             baseline["observability"] = {"fluentd": endpoints}
             invalid_path.write_text(json.dumps(baseline), encoding="utf-8")

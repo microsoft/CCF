@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <barrier>
 #include <doctest/doctest.h>
+#include <mutex>
 
 namespace request_trace
 {
@@ -90,12 +91,19 @@ namespace
     std::atomic<size_t> close_errors = 0;
     size_t shutdown_reports = 0;
     std::vector<std::string> shutdown_messages;
+    std::mutex mutex;
+    std::vector<std::string> report_messages;
 
     void write(const ccf::logger::LogLine& line) override
     {
-      if (
-        line.msg.find("records since its previous report") != std::string::npos)
+      if (line.msg.starts_with("Fluentd exporter dropped records: "))
+      {
+        {
+          std::lock_guard<std::mutex> lock(mutex);
+          report_messages.push_back(line.msg);
+        }
         ++reports;
+      }
       if (line.msg.find("Failed to close Fluentd socket") != std::string::npos)
         ++close_errors;
       if (line.msg.starts_with("Fluentd exporter shutdown:"))
@@ -103,6 +111,12 @@ namespace
         ++shutdown_reports;
         shutdown_messages.push_back(line.msg);
       }
+    }
+
+    std::vector<std::string> snapshot_reports()
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      return report_messages;
     }
   };
 }
@@ -243,10 +257,13 @@ TEST_CASE("SPSC queue enforces hard byte and record size limits")
   for (size_t round = 0; round < 16; ++round)
   {
     // Admitted while queued bytes <= 110 (0, then 60); total 120 <= 200.
+    CHECK(queue.queued_bytes() == 0);
     CHECK(queue.has_space());
     REQUIRE(queue.push(payload));
+    CHECK(queue.queued_bytes() == 60);
     CHECK(queue.has_space());
     REQUIRE(queue.push(payload));
+    CHECK(queue.queued_bytes() == 120);
     CHECK_FALSE(queue.has_space());
     const auto before = allocations;
     const auto full = queue.push({});
@@ -254,23 +271,29 @@ TEST_CASE("SPSC queue enforces hard byte and record size limits")
     CHECK_FALSE(full);
     CHECK(after == before);
     CHECK(queue.size() == 2);
+    CHECK(queue.queued_bytes() == 120);
     // 60 bytes remain queued (<= 110), so the next record is admitted again.
     REQUIRE(queue.pop() != nullptr);
+    CHECK(queue.queued_bytes() == 60);
     CHECK(queue.has_space());
     REQUIRE(queue.push(payload));
+    CHECK(queue.queued_bytes() == 120);
     CHECK_FALSE(queue.push(payload));
     for (size_t i = 0; i < 2; ++i)
       REQUIRE(queue.pop() != nullptr);
+    CHECK(queue.queued_bytes() == 0);
     CHECK(queue.pop() == nullptr);
   }
   // Rejected and failed pushes are not charged.
   allocation_failure = allocations + 1;
   CHECK_THROWS_AS(queue.push(payload), std::bad_alloc);
   allocation_failure = 0;
+  CHECK(queue.queued_bytes() == 0);
   std::vector<uint8_t> oversized(91);
   const auto before_oversized = allocations;
   CHECK_FALSE(queue.push(oversized));
   CHECK(allocations == before_oversized);
+  CHECK(queue.queued_bytes() == 0);
   // Worst-case fill: 60 + 50 = 110 queued (still has space), then + 90 = 200.
   std::vector<uint8_t> fifty(50);
   std::vector<uint8_t> at_limit(90);
@@ -346,19 +369,36 @@ TEST_CASE("Trace configuration has no arbitrary producer or capacity ceiling")
 TEST_CASE("Fluentd drop reports are rate-limited by time")
 {
   using namespace std::chrono_literals;
-  using Reporter = ccf::tracing::FluentdSink::DropReporter;
+  using Sink = ccf::tracing::FluentdSink;
+  using Reporter = Sink::DropReporter;
   const auto start = std::chrono::steady_clock::time_point{} + 1h;
   Reporter reporter(1min, start);
   CHECK_FALSE(reporter.due(5, start + 1min - 1ns).has_value());
-  CHECK(reporter.due(5, start + 1min) == 5);
+  const auto first = reporter.due(5, start + 1min);
+  REQUIRE(first.has_value());
+  CHECK(first->dropped == 5);
+  CHECK(first->window == 1min);
   CHECK_FALSE(reporter.due(7, start + 1min + 30s).has_value());
-  CHECK(reporter.due(7, start + 2min) == 2);
+  const auto second = reporter.due(7, start + 2min);
+  REQUIRE(second.has_value());
+  CHECK(second->dropped == 2);
+  CHECK(second->window == 1min);
   CHECK_FALSE(reporter.due(7, start + 10min).has_value());
-  CHECK(reporter.due(8, start + 10min) == 1);
+  const auto third = reporter.due(8, start + 10min);
+  REQUIRE(third.has_value());
+  CHECK(third->dropped == 1);
+  CHECK(third->window == 8min);
   CHECK_FALSE(reporter.has_unreported(8));
 
   Reporter forever(std::chrono::microseconds::max(), start);
   CHECK_FALSE(forever.due(1, start + 1000h).has_value());
+
+  CHECK(Reporter::format_duration(500us) == "500us");
+  CHECK(Reporter::format_duration(50ms) == "50ms");
+  CHECK(Reporter::format_duration(60s) == "60s");
+  CHECK(Sink::format_tags({}) == "[]");
+  CHECK(Sink::format_tags({""}) == "[\"\"]");
+  CHECK(Sink::format_tags({"ccf.log", "ccf.cft"}) == "[ccf.log,ccf.cft]");
 }
 
 TEST_CASE("Fluentd settings round-trip through the operator configuration")
@@ -627,24 +667,98 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     "127.0.0.1", std::to_string(ntohs(address.sin_port))};
   excluded_endpoint.tag_prefix_allow_list = {
     "ccf.kv", "ccf.unused", "ccf.shared"};
+  const int drop_listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  REQUIRE(drop_listener >= 0);
+  address.sin_port = 0;
+  REQUIRE(bind(drop_listener, (sockaddr*)&address, sizeof(address)) == 0);
+  REQUIRE(getsockname(drop_listener, (sockaddr*)&address, &size) == 0);
+  const auto drop_port = std::to_string(ntohs(address.sin_port));
+  Sink::Endpoint drop_endpoint{"127.0.0.1", drop_port};
+  drop_endpoint.max_queued_records = 3;
+  drop_endpoint.max_queued_bytes = "200B";
+  drop_endpoint.max_record_bytes = "90B";
+  drop_endpoint.tag_prefix_allow_list = {"ccf.drop_test", "ccf.drop_alt"};
+  drop_endpoint.drop_report_interval = ccf::ds::TimeString("50ms");
   auto logger = std::make_unique<DropLogger>();
   auto* logs = logger.get();
-  ccf::logger::config::loggers().emplace_back(
-    std::make_unique<ccf::tracing::FluentdLogger>());
   ccf::logger::config::loggers().push_back(std::move(logger));
-  Sink::configure(std::vector{endpoint, excluded_endpoint}, 3);
+  Sink::configure(std::vector{endpoint, excluded_endpoint, drop_endpoint}, 3);
   Sink::bind_producer(0);
   CHECK_THROWS_AS(Sink::bind_producer(3), std::out_of_range);
   const auto waiting = std::chrono::steady_clock::now();
   CHECK_FALSE(Sink::wait_for_connection(std::chrono::milliseconds(150)));
   CHECK(std::chrono::steady_clock::now() - waiting < std::chrono::seconds(1));
   CHECK(calls == 0);
+
+  auto wait_drop_reports = [&](size_t count) {
+    const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (logs->reports.load() < count &&
+           std::chrono::steady_clock::now() < deadline)
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(logs->reports.load() >= count);
+    return logs->snapshot_reports();
+  };
+  const auto drop_report_prefix = std::format(
+    "Fluentd exporter dropped records: endpoint=127.0.0.1:{} "
+    "tags=[ccf.drop_test,ccf.drop_alt] ",
+    drop_port);
+  // Disconnected and full on record limit: 3 x 25B queued across 4 queues
+  // (3 bound + 1 unbound -> max 12 records / 800 bytes), 2 dropped in window.
+  {
+    const std::vector<uint8_t> small(25, 'a');
+    for (size_t i = 0; i < 3; ++i)
+      REQUIRE(Sink::enqueue("ccf.drop_test", small));
+    CHECK_FALSE(Sink::enqueue("ccf.drop_test", small));
+    CHECK_FALSE(Sink::enqueue("ccf.drop_test", small));
+    const auto reports = wait_drop_reports(1);
+    CHECK(reports[0].starts_with(
+      drop_report_prefix +
+      "state=disconnected queued_records=3/12 queued_bytes=75/800 dropped=2 "
+      "window="));
+    // Quiet interval without new drops emits no second report.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(logs->reports.load() == 1);
+    // Drop 3 more records -> next report counts only the new window's drops.
+    for (size_t i = 0; i < 3; ++i)
+      CHECK_FALSE(Sink::enqueue("ccf.drop_alt", small));
+    const auto next_reports = wait_drop_reports(2);
+    CHECK(next_reports[1].starts_with(
+      drop_report_prefix +
+      "state=disconnected queued_records=3/12 queued_bytes=75/800 dropped=3 "
+      "window="));
+  }
+  size_t drop_endpoint_drops = 5;
+  CHECK(Sink::dropped_count() == drop_endpoint_drops);
+
+  ccf::logger::config::loggers().emplace_back(
+    std::make_unique<ccf::tracing::FluentdLogger>());
   REQUIRE(listen(listener, 1) == 0);
+  REQUIRE(listen(drop_listener, 1) == 0);
   REQUIRE(Sink::wait_for_connection(std::chrono::seconds(2)));
-  CHECK(calls == 0);
-  CHECK(Sink::dropped_count() == 0);
   int peer = accept(listener, nullptr, nullptr);
   REQUIRE(peer >= 0);
+  int drop_peer = accept(drop_listener, nullptr, nullptr);
+  REQUIRE(drop_peer >= 0);
+  auto drain_bytes = [](int fd, size_t expected) {
+    size_t drained = 0;
+    std::array<uint8_t, 256> buf = {};
+    const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (drained < expected && std::chrono::steady_clock::now() < deadline)
+    {
+      const auto n = recv(fd, buf.data(), buf.size(), MSG_DONTWAIT);
+      if (n > 0)
+        drained += static_cast<size_t>(n);
+      else
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(drained == expected);
+  };
+  drain_bytes(drop_peer, 75);
+  CHECK(Sink::dropped_count() == drop_endpoint_drops);
   const auto before_matching = allocations;
   const auto accepts_request = Sink::accepts("ccf.request");
   const auto accepts_sho = Sink::accepts("ccf.sho");
@@ -659,6 +773,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   CHECK_FALSE(Sink::accepts("prefix.ccf.request"));
   CHECK_FALSE(Sink::accepts(""));
   const auto drops_before_filtering = Sink::dropped_count();
+  const auto calls_before_filtering = calls.load();
   const auto before_filtering = allocations;
   for (const auto tag : {"ccf.cft", "ccf.recovery", "ccf.reques", "ccf.*"})
   {
@@ -668,7 +783,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   CHECK(after_filtering == before_filtering);
   REQUIRE_FALSE(encoded);
   CHECK(Sink::dropped_count() == drops_before_filtering);
-  CHECK(calls == 0);
+  CHECK(calls == calls_before_filtering);
   // Each thread reports its first allocation failure straight to stderr.
   std::array<int, 2> stderr_pipe = {};
   REQUIRE(pipe(stderr_pipe.data()) == 0);
@@ -1104,6 +1219,46 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   CHECK(Sink::dropped_count() == drops_before_emission_failures + 2);
   check_event([] { request_trace::empty(); }, {{"function", "empty"}});
 
+  // Connected and full on byte threshold (111B for max_queued_bytes=200B,
+  // max_record_bytes=90B): 10B record stays in-flight on stalled send, 2 x 60B
+  // queued (120B >= 111B), 1 dropped.
+  {
+    stalled = true;
+    const auto send_calls_before = calls.load();
+    const std::vector<uint8_t> inflight(10, 'p');
+    REQUIRE(Sink::enqueue("ccf.drop_test", inflight));
+    while (calls.load() == send_calls_before)
+      std::this_thread::yield();
+    const std::vector<uint8_t> medium(60, 'm');
+    REQUIRE(Sink::enqueue("ccf.drop_test", medium));
+    REQUIRE(Sink::enqueue("ccf.drop_test", medium));
+    CHECK_FALSE(Sink::enqueue("ccf.drop_test", medium));
+    ++drop_endpoint_drops;
+    const auto reports = wait_drop_reports(3);
+    CHECK(reports[2].starts_with(
+      drop_report_prefix +
+      "state=connected queued_records=2/12 queued_bytes=120/800 dropped=1 "
+      "window="));
+    stalled = false;
+    drain_bytes(drop_peer, 130);
+    // Drain the drop report itself, which FluentdLogger forwarded to endpoint.
+    std::vector<uint8_t> report_bytes;
+    std::array<uint8_t, 256> report_chunk = {};
+    nlohmann::json exported_report;
+    while (exported_report.is_null())
+    {
+      const auto n = recv(peer, report_chunk.data(), report_chunk.size(), 0);
+      REQUIRE(n > 0);
+      report_bytes.insert(
+        report_bytes.end(), report_chunk.begin(), report_chunk.begin() + n);
+      auto decoded = nlohmann::json::from_msgpack(report_bytes, true, false);
+      if (!decoded.is_discarded())
+        exported_report = std::move(decoded);
+    }
+    CHECK(exported_report[0] == "ccf.log");
+    CHECK(exported_report[2]["msg"]["msg"] == reports[2]);
+  }
+
   stalled = true;
   std::array<uint8_t, 128> payload = {};
   const auto previous = calls.load();
@@ -1183,9 +1338,9 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   forbid_allocation = false;
   CHECK_FALSE(allocation_failed);
   CHECK(Sink::dropped_count() >= 2 * 65536);
-  // Reporting is time-based, so even many drops are not reported yet.
+  // Reporting is time-based, so even many drops on endpoint are not reported.
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  CHECK(logs->reports == 0);
+  CHECK(logs->reports == 3);
   const auto drops_before_unbound = Sink::dropped_count();
   bool unbound_pushed = false;
   bool unbound_full_pushed = true;
@@ -1219,22 +1374,26 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   const auto start = std::chrono::steady_clock::now();
   Sink::shutdown();
   CHECK_FALSE(fail_next_close);
-  CHECK(close_calls == closes_before_shutdown + 2);
+  CHECK(close_calls == closes_before_shutdown + 3);
   CHECK(logs->close_errors == 1);
   CHECK_FALSE(Sink::wait_for_connection(std::chrono::seconds(1)));
   CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
   CHECK(Sink::dropped_count() == drops_before_shutdown + 10);
-  CHECK(logs->shutdown_reports == 2);
+  CHECK(logs->shutdown_reports == 3);
   CHECK(
     logs->shutdown_messages[0] ==
     std::format(
       "Fluentd exporter shutdown: {} dropped events",
-      drops_before_shutdown + 9));
+      drops_before_shutdown - drop_endpoint_drops + 9));
   CHECK(
     logs->shutdown_messages[1] ==
     "Fluentd exporter shutdown: 1 dropped events");
+  CHECK(
+    logs->shutdown_messages[2] ==
+    std::format(
+      "Fluentd exporter shutdown: {} dropped events", drop_endpoint_drops));
   Sink::shutdown();
-  CHECK(logs->shutdown_reports == 2);
+  CHECK(logs->shutdown_reports == 3);
   // Use the empty queue so a full queue cannot mask shutdown rejection.
   Sink::bind_producer(1);
   const auto allocations_before_shutdown_enqueue = allocations;
@@ -1244,8 +1403,10 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   CHECK(
     allocations_after_shutdown_enqueue == allocations_before_shutdown_enqueue);
   CHECK(Sink::dropped_count() == drops_before_shutdown + 11);
-  CHECK(logs->reports == 0);
+  CHECK(logs->reports == 3);
   CHECK_FALSE(wrong_thread);
+  close(drop_peer);
+  close(drop_listener);
   close(peer);
   close(listener);
   close(excluded_listener);
