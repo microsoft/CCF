@@ -76,15 +76,19 @@ namespace ccf::tracing
   CCF_TRACE_ARGUMENT_FOR_JSON_NEXT(TYPE, MEMBER)
 
 // DECLARE_TRACE_EVENT(event, tag, field) declares event(const auto& field).
-// Declare in the caller's namespace. The wrapper adds the function field.
-#define DECLARE_TRACE_EVENT(NAME, TAG, ...) \
+// Declare in the caller's namespace. The wrapper adds FN_KEY (default
+// "function").
+#define DECLARE_TRACE_EVENT_WITH_KEY(NAME, TAG, FN_KEY, ...) \
   inline void NAME(__VA_OPT__(_FOR_JSON_COUNT_NN(__VA_ARGS__)(POP1)( \
     CCF_TRACE_PARAMETER, _, __VA_ARGS__))) \
   { \
     ccf::tracing::emit( \
       TAG, \
-      "function", \
+      FN_KEY, \
       #NAME __VA_OPT__(_FOR_JSON_COUNT_NN(__VA_ARGS__)(POP1)( \
         CCF_TRACE_ARGUMENT, _, __VA_ARGS__))); \
   } \
   REQUIRES_SEMICOLON_TERMINATION
+
+#define DECLARE_TRACE_EVENT(NAME, TAG, ...) \
+  DECLARE_TRACE_EVENT_WITH_KEY(NAME, TAG, "function" __VA_OPT__(, ) __VA_ARGS__)

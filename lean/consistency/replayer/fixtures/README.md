@@ -15,7 +15,7 @@ Every [valid](valid) fixture must be accepted, and every [invalid](invalid) fixt
 | ----------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | [Empty](invalid/empty.ndjson)                                           | Trace has no records                                             |
 | [Malformed JSON](invalid/malformed-json.ndjson)                         | Record is not valid JSON                                         |
-| [Missing field](invalid/missing-field.ndjson)                           | Entry has no `seqno`                                             |
+| [Missing field](invalid/missing-field.ndjson)                           | Entry has no `sn` (seqno)                                        |
 | [Missing election](invalid/missing-election.ndjson)                     | Entry in a view with no leader                                   |
 | [Write in a skipped view](invalid/write-in-skipped-view.ndjson)         | A later election does not open skipped views                     |
 | [Missing entry](invalid/missing-entry.ndjson)                           | Gap in a view's ledger entries                                   |
