@@ -148,7 +148,7 @@ namespace ccf
 
     bool handshake(::tcp::ConnID id, SSL* ssl, bool is_outgoing)
     {
-      std::unique_lock guard(mutex);
+      std::lock_guard guard(mutex);
       if (!is_outgoing)
       {
         connections.try_emplace(id);
@@ -220,17 +220,16 @@ namespace ccf
       }
       streams[stream] = id;
       connection.authenticated = true;
-      auto sends = std::move(connection.pending_sends);
       LOG_INFO_FMT(
         "N2N TLS {} authenticated {} ({})",
         id,
         connection.peer.value(),
         protocol);
-      guard.unlock();
-      for (auto& send : sends)
+      for (auto& submit : connection.pending_sends)
       {
-        send(id);
+        submit(id);
       }
+      connection.pending_sends.clear();
       return true;
     }
 
@@ -459,15 +458,17 @@ namespace ccf
         });
     }
 
-    // on_ready schedules ledger-ordered frame assembly for this stream only.
-    // A failed stream discards callbacks which have not run, without replay.
+    // submit_frame runs under mutex, in send order, and must only enqueue
+    // ledger-ordered frame assembly. It must not block or re-enter NodeTLS.
+    // Delivery happens asynchronously through send_frame with the captured ID.
+    // A failed stream discards unsubmitted work without replay.
     bool send(
       const NodeId& peer,
       NodeMsgType purpose,
       const std::optional<std::string>& address,
-      std::function<void(::tcp::ConnID)> on_ready)
+      std::function<void(::tcp::ConnID)> submit_frame)
     {
-      std::unique_lock guard(mutex);
+      std::lock_guard guard(mutex);
       if (!node_cert)
       {
         LOG_DEBUG_FMT("N2N TLS: dropping send to {} before setup", peer);
@@ -537,9 +538,7 @@ namespace ccf
       }
       if (connection.authenticated)
       {
-        const auto id = current->second;
-        guard.unlock();
-        on_ready(id);
+        submit_frame(current->second);
         return true;
       }
 
@@ -560,7 +559,7 @@ namespace ccf
           "N2N TLS: forwarding establishment queue full for {}", peer);
         return false;
       }
-      connection.pending_sends.push_back(std::move(on_ready));
+      connection.pending_sends.push_back(std::move(submit_frame));
       return true;
     }
 

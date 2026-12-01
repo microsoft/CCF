@@ -8,6 +8,7 @@
 #include "crypto/certs.h"
 #include "host/node_transport_bridge.h"
 #include "node/node_channel_bridge.h"
+#include "tasks/ordered_tasks.h"
 #include "tasks/task_system.h"
 
 #define DOCTEST_CONFIG_IMPLEMENT
@@ -127,8 +128,37 @@ namespace
     return result;
   }
 
+  class TestNodeTLS : public ccf::NodeTLS
+  {
+    std::shared_ptr<ccf::tasks::OrderedTasks> frames =
+      ccf::tasks::OrderedTasks::create(
+        ccf::tasks::get_main_job_board(), "Test node frames");
+
+  public:
+    using NodeTLS::NodeTLS;
+
+    ~TestNodeTLS()
+    {
+      stop();
+      std::promise<void> drained;
+      auto done = drained.get_future();
+      frames->add_action(
+        ccf::tasks::make_basic_action([&]() { drained.set_value(); }));
+      done.wait();
+    }
+
+    // Match production: submission enqueues delivery without re-entering TLS.
+    void submit_frame(::tcp::ConnID id, std::vector<uint8_t>&& framed)
+    {
+      frames->add_action(ccf::tasks::make_basic_action(
+        [this, id, framed = std::move(framed)]() mutable {
+          send_frame(id, std::move(framed));
+        }));
+    }
+  };
+
   bool send_frame(
-    ccf::NodeTLS& sender,
+    TestNodeTLS& sender,
     const std::string& address,
     const ccf::NodeId& peer,
     ccf::NodeMsgType purpose,
@@ -139,7 +169,7 @@ namespace
       purpose,
       address,
       [&sender, framed = std::move(framed)](::tcp::ConnID id) mutable {
-        sender.send_frame(id, std::move(framed));
+        sender.submit_frame(id, std::move(framed));
       });
   }
 
@@ -193,7 +223,7 @@ namespace
     Identity alice;
     Identity bob;
     std::shared_ptr<Receiver> received = std::make_shared<Receiver>();
-    ccf::NodeTLS node{"127.0.0.1", 0, MAX_FRAME_SIZE, 10s};
+    TestNodeTLS node{"127.0.0.1", 0, MAX_FRAME_SIZE, 10s};
 
     Fixture()
     {
@@ -399,7 +429,7 @@ TEST_CASE("NodeTLS accepts endorsed identities on separate purpose streams")
   Fixture f;
   const auto alice_id = f.alice.id(alice_format);
   const auto bob_id = f.bob.id(bob_format);
-  ccf::NodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
+  TestNodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
   sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
   auto replies = std::make_shared<Receiver>();
   sender.set_handler(replies);
@@ -439,7 +469,7 @@ TEST_CASE("NodeTLS accepts endorsed identities on separate purpose streams")
       purpose,
       std::nullopt,
       [&, reply = frame(bob_id, purpose, payload)](::tcp::ConnID id) mutable {
-        f.node.send_frame(id, std::move(reply));
+        f.node.submit_frame(id, std::move(reply));
       }));
   }
   REQUIRE(replies->wait(2));
@@ -462,7 +492,7 @@ TEST_CASE("NodeTLS bounds callbacks only while establishing a purpose stream")
   }
 
   Fixture f;
-  ccf::NodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
+  TestNodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
   sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
   const auto address = std::format("127.0.0.1:{}", f.node.port());
   std::atomic<size_t> callbacks = 0;
@@ -486,7 +516,7 @@ TEST_CASE("NodeTLS bounds callbacks only while establishing a purpose stream")
           CHECK(id == previous);
         }
         ++callbacks;
-        sender.send_frame(id, std::move(framed));
+        sender.submit_frame(id, std::move(framed));
       });
   };
 
@@ -529,6 +559,73 @@ TEST_CASE("NodeTLS bounds callbacks only while establishing a purpose stream")
   }
 }
 
+TEST_CASE("NodeTLS serializes submission before accepting a newer send")
+{
+  bool established = false;
+  SUBCASE("Establishment backlog") {}
+  SUBCASE("Established stream")
+  {
+    established = true;
+  }
+
+  Fixture f;
+  ccf::NodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
+  sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
+  const auto address = std::format("127.0.0.1:{}", f.node.port());
+  std::promise<void> entered;
+  auto first_entered = entered.get_future();
+  std::promise<void> release;
+  auto released = release.get_future();
+  std::vector<int> submitted;
+  std::mutex submitted_mutex;
+  const auto record = [&](int sequence) {
+    std::lock_guard guard(submitted_mutex);
+    submitted.push_back(sequence);
+  };
+  const auto first = [&](::tcp::ConnID) {
+    entered.set_value();
+    // Hold submission open to test exclusion, without timing the handshake.
+    CHECK(released.wait_for(3s) == std::future_status::ready);
+    record(1);
+  };
+  if (!established)
+  {
+    REQUIRE(sender.send(f.bob.id(), ccf::forwarded_msg, address, first));
+  }
+  LoopRunner loop;
+  if (established)
+  {
+    std::promise<void> ready;
+    auto authenticated = ready.get_future();
+    REQUIRE(
+      sender.send(f.bob.id(), ccf::forwarded_msg, address, [&](::tcp::ConnID) {
+        ready.set_value();
+      }));
+    REQUIRE(authenticated.wait_for(3s) == std::future_status::ready);
+  }
+  auto earlier = std::async(std::launch::async, [&]() {
+    return !established ||
+      sender.send(f.bob.id(), ccf::forwarded_msg, address, first);
+  });
+  REQUIRE(first_entered.wait_for(3s) == std::future_status::ready);
+  std::promise<void> attempted;
+  auto newer_attempted = attempted.get_future();
+  auto newer = std::async(std::launch::async, [&]() {
+    attempted.set_value();
+    return sender.send(
+      f.bob.id(), ccf::forwarded_msg, address, [&](::tcp::ConnID) {
+        record(2);
+      });
+  });
+  REQUIRE(newer_attempted.wait_for(3s) == std::future_status::ready);
+  CHECK(newer.wait_for(50ms) == std::future_status::timeout);
+  release.set_value();
+  CHECK(earlier.get());
+  CHECK(newer.get());
+  std::lock_guard guard(submitted_mutex);
+  CHECK(submitted == std::vector<int>{1, 2});
+}
+
 TEST_CASE("NodeTLS discards pending callbacks on failed establishment or close")
 {
   const auto check_discarded = [](ccf::NodeMsgType purpose, bool local_close) {
@@ -539,7 +636,7 @@ TEST_CASE("NodeTLS discards pending callbacks on failed establishment or close")
     {
       f.node.set_identity(f.service.cert, unexpected.key, unexpected.cert);
     }
-    ccf::NodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
+    TestNodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
     sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
     const auto address = std::format("127.0.0.1:{}", f.node.port());
     std::atomic<size_t> callbacks = 0;
@@ -557,7 +654,7 @@ TEST_CASE("NodeTLS discards pending callbacks on failed establishment or close")
           ::tcp::ConnID id) mutable {
           ++callbacks;
           pending->set_value();
-          sender.send_frame(id, std::move(framed));
+          sender.submit_frame(id, std::move(framed));
         }));
     }
     CHECK(callbacks == 0);
@@ -751,7 +848,7 @@ TEST_CASE("NodeTLS buffers fragmented frames and splits coalesced frames")
 TEST_CASE("NodeTLS authenticates the expected outgoing peer identity")
 {
   Fixture f;
-  ccf::NodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
+  TestNodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
   sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
   ccf::NodeId wrong_peer{std::string(64, '0')};
   SUBCASE("wrong SHA256 peer") {}
@@ -931,7 +1028,7 @@ TEST_CASE("NodeTLS closes outgoing streams without replaying queued frames")
       cv.notify_all();
     });
   observer.start();
-  ccf::NodeTLS sender{
+  TestNodeTLS sender{
     "127.0.0.1",
     0,
     Fixture::MAX_FRAME_SIZE,

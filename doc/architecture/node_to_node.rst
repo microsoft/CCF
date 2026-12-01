@@ -49,6 +49,7 @@ Its resource policy aims for parity with legacy channels, not general-purpose li
 While establishing each outgoing TLS stream, the owner retains only the latest consensus message or up to ten forwarded messages in arrival order.
 Additional forwarding sends report failure to the caller.
 Ledger frame assembly is deferred until the stream is authenticated, so replaced consensus messages do not trigger ledger reads.
+The transport serializes submission of frame assembly under its mutex, including pending sends at authentication, so newer sends cannot overtake previously accepted work.
 Failed establishment discards queued messages rather than replaying them on another connection.
 Once established, streams use the shared engine's existing buffering and backpressure without an aggregate memory budget.
 The configured ``node_to_node.max_message_size`` still limits individual incoming frames; vector capacity reuse and memory use with slow established peers are not given stronger guarantees than the legacy transport.
