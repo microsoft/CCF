@@ -121,10 +121,3 @@ Nodes that join a service never create one.
 - When a service with an ML-DSA identity opens, it endorses the ML-DSA identity of the previous service with its own, as it does for the classical identity (see :ref:`audit/builtin_maps:``previous_service_identity_endorsement```).
   A service whose previous service had no ML-DSA identity, such as the one that introduces it, endorses its own ML-DSA identity, which starts the chain.
 - Nodes fetch and validate the ML-DSA endorsement chain with the classical one, and applications read it and the trusted ML-DSA keys through the ``_pq`` getters of :cpp:class:`ccf::NetworkIdentitySubsystemInterface`.
-
-Observability Configuration
----------------------------
-
-The experimental Fluentd sink setting ``observability.fluentd[].queue_capacity`` has been renamed to ``observability.fluentd[].max_queued_records`` (and ``ccf::FluentdConfig::queue_capacity`` to ``max_queued_records``).
-Configurations using ``queue_capacity`` are rejected at startup and by ``--check``.
-Replace ``queue_capacity`` with ``max_queued_records`` before upgrading to 8.x.
