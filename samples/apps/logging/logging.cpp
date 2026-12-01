@@ -52,8 +52,8 @@ namespace loggingapp
   static constexpr int64_t COSE_HEADER_PARAM_INCLUSION_PROOFS = -1;
   static constexpr int64_t COSE_HEADER_PARAM_VDP = 396;
 
-  // Query parameter selecting the service identity type (CLASSICAL or PQ) of
-  // a COSE receipt, signature or endorsements
+  // Query parameter selecting the service identity type of a COSE receipt,
+  // signature or endorsements
   static constexpr auto identity_type_param_key = "identity_type";
 
   // SNIPPET_START: indexing_strategy_definition

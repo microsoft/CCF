@@ -122,7 +122,7 @@ namespace ccf
           ccf::errors::InvalidQueryParameterValue,
           std::format(
             "The value '{}' passed as '{}' could not be converted to a valid "
-            "identity type (CLASSICAL or PQ).",
+            "identity type.",
             it->second,
             identity_type_param_key));
         return std::nullopt;
