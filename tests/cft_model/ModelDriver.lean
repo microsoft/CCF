@@ -246,33 +246,33 @@ private def Snapshot.value (shown : Snapshot) : Value :=
     value.toList.map fun value => (key, .number value)
   .object
     ([
-        ("node_id", named shown.node),
-        ("current_view", .number shown.view),
-        ("last_idx", .number shown.last),
-        ("commit_idx", .number shown.commit),
-        ("leadership_state", .text shown.leadership),
-        ("membership_state", .text (if shown.phase.isSome then "Retired" else "Active"))
+        ("id", named shown.node),
+        ("vw", .number shown.view),
+        ("li", .number shown.last),
+        ("ci", .number shown.commit),
+        ("ls", .text shown.leadership),
+        ("ms", .text (if shown.phase.isSome then "Retired" else "Active"))
       ]
-      ++ shown.phase.toList.map (fun phase => ("retirement_phase", .text phase))
-      ++ index "retirement_idx" shown.retirementIdx
-      ++ index "retirement_committable_idx" shown.retirementCommittableIdx
-      ++ index "retired_committed_idx" shown.retiredCommittedIdx
-      ++ [("committable_indices", .list (shown.committable.map .number))])
+      ++ shown.phase.toList.map (fun phase => ("rp", .text phase))
+      ++ index "ri" shown.retirementIdx
+      ++ index "rci" shown.retirementCommittableIdx
+      ++ index "rcd" shown.retiredCommittedIdx
+      ++ [("cis", .list (shown.committable.map .number))])
 
 private def nodesValue (nodes : Finset NodeID) : Value :=
-  .object (nodes.sort.map fun node => (nodeName node, .object [("address", .text ":")]))
+  .object (nodes.sort.map fun node => (nodeName node, .object [("adr", .text ":")]))
 
 /-- The configurations which a node has not yet replaced by a committed one. -/
 private def configurations (state : NodeState) : String × Value :=
   (
-    "configurations",
+    "cfg",
     .list
       (state.activeConfigurations.map
         fun configuration =>
           .object
             [
               ("idx", .number configuration.index),
-              ("nodes", nodesValue configuration.nodes),
+              ("nds", nodesValue configuration.nodes),
               ("rid", .number configuration.index)
             ])
   )
@@ -283,7 +283,7 @@ private def added (state : NodeState) (index : Nat) (members : Finset NodeID)
   [
     configurations state,
     ("idx", .number index),
-    ("nodes", nodesValue members),
+    ("nds", nodesValue members),
     ("rid", .number index)
   ]
 
@@ -294,45 +294,45 @@ private def packet : Message → Value
         [
           ("msg", .text "append_entries"),
           ("idx", .number (request.prevLogIndex + request.entries.length)),
-          ("prev_idx", .number request.prevLogIndex),
-          ("term", .number request.term),
-          ("prev_term", .number request.prevLogTerm),
-          ("leader_commit_idx", .number request.primaryCommit),
+          ("pi", .number request.prevLogIndex),
+          ("tm", .number request.term),
+          ("pt", .number request.prevLogTerm),
+          ("lci", .number request.primaryCommit),
           (
-            "term_of_idx",
+            "toi",
             .number (request.entries.getLast?.map Entry.term |>.getD request.prevLogTerm)
           ),
-          ("contains_new_view", .flag false)
+          ("cnv", .flag false)
         ]
   | .appendEntriesResponse response =>
       .object
         [
           ("msg", .text "append_entries_response"),
-          ("term", .number response.term),
-          ("last_log_idx", .number response.lastLogIndex),
-          ("success", .text (if response.success then "OK" else "FAIL"))
+          ("tm", .number response.term),
+          ("lli", .number response.lastLogIndex),
+          ("ok", .text (if response.success then "OK" else "FAIL"))
         ]
   | .requestVoteRequest request => vote "request_vote" request
   | .requestPreVoteRequest request => vote "request_pre_vote" request
   | .requestVoteResponse response => voted "request_vote_response" response
   | .requestPreVoteResponse response => voted "request_pre_vote_response" response
   | .proposeRequestVoteRequest term =>
-      .object [("msg", .text "propose_request_vote"), ("term", .number term)]
+      .object [("msg", .text "propose_request_vote"), ("tm", .number term)]
 where
   vote (msg : String) (request : RequestVoteRequest) : Value :=
     .object
       [
         ("msg", .text msg),
-        ("term", .number request.term),
-        ("last_committable_idx", .number request.lastCommittableIndex),
-        ("term_of_last_committable_idx", .number request.lastCommittableTerm)
+        ("tm", .number request.term),
+        ("cmi", .number request.lastCommittableIndex),
+        ("cmt", .number request.lastCommittableTerm)
       ]
   voted (msg : String) (response : RequestVoteResponse) : Value :=
     .object
       [
         ("msg", .text msg),
-        ("term", .number response.term),
-        ("vote_granted", .flag response.voteGranted)
+        ("tm", .number response.term),
+        ("vg", .flag response.voteGranted)
       ]
 
 private def write (msg : Value) : IO Unit :=
@@ -340,13 +340,13 @@ private def write (msg : Value) : IO Unit :=
 
 /-- Write an event: what `function` of the implementation traces. -/
 private def event (function : String) (fields : List (String × Value)) : IO Unit :=
-  write (.object (("function", .text function) :: fields))
+  write (.object (("fn", .text function) :: fields))
 
 /-- Write an event with the state of `node`. -/
 private def stateEvent (function : String) (node : NodeID) (state : NodeState)
     (fields : List (String × Value) := [])
     : IO Unit :=
-  event function (("state", (snapshot node state).value) :: fields)
+  event function (("st", (snapshot node state).value) :: fields)
 
 /-- The next message sent by the step which is being traced, if `kind` holds of it. -/
 private def nextSent (kind : Message → Bool := fun _ => true) : IO (Option Envelope) :=
@@ -361,9 +361,9 @@ private def sentEvent (function : String) (shown : Snapshot)
   driver.modify fun d => { d with outbox := rest }
   event function
     ([
-        ("state", shown.value),
-        ("packet", packet envelope.payload),
-        ("to_node_id", named envelope.target)
+        ("st", shown.value),
+        ("pkt", packet envelope.payload),
+        ("to", named envelope.target)
       ]
       ++ fields)
 
@@ -397,8 +397,8 @@ private def entriesSent (node : NodeID) (state : NodeState)
   let peer := envelope.target
   sentEvent "send_append_entries" (shown.getD (snapshot node state))
     [
-      ("match_idx", .number (state.matchIndex peer)),
-      ("sent_idx", .number (shownSent.getD (state.sentIndex peer)))
+      ("mi", .number (state.matchIndex peer)),
+      ("si", .number (shownSent.getD (state.sentIndex peer)))
     ]
   return {
     state with
@@ -423,11 +423,7 @@ private def committed (node : NodeID) (state : NodeState) (index : Nat)
       let shown :=
         { snapshot node after with leadership := "Leader", phase := some "Completed" }
       event "step_down_and_nominate_successor"
-        [
-          ("state", shown.value),
-          configurations state,
-          ("to_node_id", named envelope.target)
-        ]
+        [("st", shown.value), configurations state, ("to", named envelope.target)]
       sentEvent "send_propose_request_vote" shown
   return after
 
@@ -496,17 +492,13 @@ private def replicated (node : NodeID) (pre : NodeState)
     let metadata := entry.content.metadata
     stateEvent "replicate_entry" node state
       [
-        ("view", .number state.currentTerm),
-        ("seqno", .number index),
-        ("globally_committable", .flag entry.content.isSignature)
+        ("vw", .number state.currentTerm),
+        ("sn", .number index),
+        ("gc", .flag entry.content.isSignature)
       ]
     for retired in metadata.retirementConfirmations.sort do
       event "retired_committed_tx"
-        [
-          ("node_id", named node),
-          ("seqno", .number index),
-          ("retired_node_id", named retired)
-        ]
+        [("id", named node), ("sn", .number index), ("ret", named retired)]
     let appended : NodeState :=
       {
         state with
@@ -537,7 +529,7 @@ private def received (node source : NodeID) (message : Message) (pre : NodeState
     : IO NodeState := do
   let receive (function : String) (fields : List (String × Value) := []) : IO Unit :=
     stateEvent function node pre
-      ([("packet", packet message), ("from_node_id", named source)] ++ fields)
+      ([("pkt", packet message), ("frm", named source)] ++ fields)
   -- become_aware_of_new_term
   let follow (term : Nat) : IO NodeState := do
     let state := becomeAwareOfNewTerm pre term
@@ -568,22 +560,17 @@ private def received (node source : NodeID) (message : Message) (pre : NodeState
           committed node state
             (max state.commitIndex (maxCommittableIndexUpTo state.log limit))
         for entry in request.entries.drop (state.log.length - request.prevLogIndex) do
-          stateEvent "execute_append_entries_sync" node state
-            [("from_node_id", named source)]
+          stateEvent "execute_append_entries_sync" node state [("frm", named source)]
           let before := state
           let index := state.log.length + 1
           state := { state with log := state.log ++ [entry] }
           for retired in entry.content.metadata.retirementConfirmations.sort do
             event "retired_committed_tx"
-              [
-                ("node_id", named node),
-                ("seqno", .number index),
-                ("retired_node_id", named retired)
-              ]
+              [("id", named node), ("sn", .number index), ("ret", named retired)]
           if let some members := entry.content.metadata.configuration then
             -- cft.h holds the entry before it sees the configuration in it
             event "add_configuration"
-              (("state", ({ snapshot node before with last := index }).value)
+              (("st", ({ snapshot node before with last := index }).value)
                 :: added before index members)
           if entry.content.isSignature then
             state ← commit state
@@ -595,10 +582,7 @@ private def received (node source : NodeID) (message : Message) (pre : NodeState
       unless known do
         return pre
       receive "recv_append_entries_response"
-        [
-          ("match_idx", .number (pre.matchIndex source)),
-          ("sent_idx", .number (pre.sentIndex source))
-        ]
+        [("mi", .number (pre.matchIndex source)), ("si", .number (pre.sentIndex source))]
       if pre.role != .primary then
         return pre
       if pre.currentTerm < response.term then
@@ -762,9 +746,9 @@ private def queue (source : NodeID) : IO (List Envelope) :=
 private def lose (envelope : Envelope) : IO Unit := do
   stateEvent "drop_pending_to" envelope.source (← get envelope.source)
     [
-      ("from_node_id", named envelope.source),
-      ("to_node_id", named envelope.target),
-      ("packet", packet envelope.payload)
+      ("frm", named envelope.source),
+      ("to", named envelope.target),
+      ("pkt", packet envelope.payload)
     ]
   driver.modify
     fun d =>
@@ -1060,7 +1044,7 @@ private def addNode (node : NodeID) : IO Unit := do
   let (before, after) := d.state.nodes.partition (·.1 < node)
   driver.set { d with state := { d.state with nodes := before ++ fresh :: after } }
   let events (pre post : NodeState) : IO NodeState := do
-    stateEvent "init_as_backup" node pre [("seqno", .number 0), ("view", .number 0)]
+    stateEvent "init_as_backup" node pre [("sn", .number 0), ("vw", .number 0)]
     stateEvent "become_follower" node post [configurations post]
     return post
   unless ← perform (.local node (.initAsBackup [])) events do
@@ -1198,11 +1182,7 @@ def startNode (node : Text) : IO Unit :=
     stateEvent "become_leader" id empty [configurations empty]
     stateEvent "replicate" id empty
     stateEvent "replicate_entry" id empty
-      [
-        ("view", .number state.currentTerm),
-        ("seqno", .number 1),
-        ("globally_committable", .flag false)
-      ]
+      [("vw", .number state.currentTerm), ("sn", .number 1), ("gc", .flag false)]
     stateEvent "add_configuration" id empty (added empty 1 {id})
 
 @[export model_cft_trust_node]
@@ -1244,7 +1224,7 @@ def nominateSuccessor (node : Text) : IO Unit :=
     let events (pre _post : NodeState) : IO NodeState := do
       if let some envelope ← nextSent isNomination then
         stateEvent "step_down_and_nominate_successor" id pre
-          [configurations pre, ("to_node_id", named envelope.target)]
+          [configurations pre, ("to", named envelope.target)]
         sentEvent "send_propose_request_vote" (snapshot id pre)
       return pre
     discard <| perform (.local id .nominateSuccessor) events

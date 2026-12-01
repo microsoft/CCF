@@ -1,0 +1,2 @@
+Consensus protocol trace records exported under `ccf.cft` now use compact 2-3 character MessagePack map keys (such as `fn`, `st`, `pkt`, `id`, `vw`, `li`, `ci`, `ls`, `ms`, and `cis`) instead of verbose field names, as defined in [cft_trace_msgpack.h](src/consensus/aft/cft_trace_msgpack.h).
+Collectors and replayers consuming `ccf.cft` records described in [observability export](doc/operations/configuration.rst#observability-export) must read the compact keys; the outer trace envelope (`pid`, `m_ts`, `msg`) and `ccf.log` schema are unchanged.

@@ -56,13 +56,13 @@ structure Event where
   different processes may disagree, and one may step backwards.
   -/
   ts : Option Nat
-  /-- `msg.function`: the name of the event. -/
+  /-- `msg.fn`: the name of the event. -/
   function : String
-  /-- `msg.state.node_id`: the node the event is about. -/
+  /-- `msg.st.id`: the node the event is about. -/
   node : String
   /-- `msg`: the event's own fields. -/
   body : Body
-  /-- `msg.state`: the node's consensus state when the event was emitted. -/
+  /-- `msg.st`: the node's consensus state when the event was emitted. -/
   state : StateSnapshot
 deriving Inhabited
 

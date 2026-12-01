@@ -287,8 +287,8 @@ def run(args):
             records.append(json.loads(line))
     assert records, output.read_text()
     assert all({"m_ts", "pid", "msg"} == set(record) for record in records)
-    assert any(record["msg"]["function"] == "replicate" for record in records)
-    assert all(record["msg"]["state"]["node_id"] for record in records)
+    assert any(record["msg"]["fn"] == "replicate" for record in records)
+    assert all(record["msg"]["st"]["id"] for record in records)
 
 
 if __name__ == "__main__":
