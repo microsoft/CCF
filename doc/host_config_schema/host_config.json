@@ -35,13 +35,15 @@
               },
               "max_queued_bytes": {
                 "type": "string",
+                "pattern": "^[0-9]+([KkMmGgTtPp]?[Bb])?$",
                 "default": "10MB",
                 "description": "Hard limit (size string) on queued encoded record bytes per node thread for this sink. Memory use grows with this limit, thread count and sink count"
               },
               "max_record_bytes": {
                 "type": "string",
+                "pattern": "^[0-9]+([KkMmGgTtPp]?[Bb])?$",
                 "default": "1MB",
-                "description": "Maximum size (size string) of a single encoded record for this sink. Must be greater than zero and less than half of ``max_queued_bytes``"
+                "description": "Maximum size (size string) of a single encoded record for this sink. Must be greater than zero and less than half of ``max_queued_bytes``. Larger records are dropped under either policy"
               },
               "delivery": {
                 "type": "string",
@@ -59,7 +61,8 @@
                 "examples": [["ccf.log"], ["ccf"], ["ccf.cft"]]
               }
             },
-            "required": ["host", "port"]
+            "required": ["host", "port"],
+            "additionalProperties": false
           }
         }
       }

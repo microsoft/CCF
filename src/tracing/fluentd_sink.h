@@ -66,10 +66,20 @@ namespace ccf::tracing
       const auto size = endpoint.max_queued_records;
       const auto max_bytes = endpoint.max_queued_bytes.count_bytes();
       const auto max_record = endpoint.max_record_bytes.count_bytes();
-      if (producers == 0 || size == 0 || max_bytes == 0 || max_record == 0)
+      if (producers == 0 || size == 0)
       {
         throw std::invalid_argument(
           "Trace queue capacity and producer count must be greater than zero");
+      }
+      if (max_bytes == 0)
+      {
+        throw std::invalid_argument(
+          "Trace max_queued_bytes must be greater than zero");
+      }
+      if (max_record == 0)
+      {
+        throw std::invalid_argument(
+          "Trace max_record_bytes must be greater than zero");
       }
       if (max_record >= max_bytes / 2)
       {
@@ -559,7 +569,7 @@ namespace ccf::tracing
               }
             }
             t->needs_wakeup.store(true, std::memory_order_relaxed);
-            // Pairs with the fence in enqueue_at_slot(): either the producer
+            // Pairs with the fence in push_at_slot(): either the producer
             // observes needs_wakeup, or this observes the producer's record.
             std::atomic_thread_fence(std::memory_order_seq_cst);
             if (t->has_queued_records())
@@ -813,7 +823,6 @@ namespace ccf::tracing
       const auto slot = bound_slot();
       if (slot == std::numeric_limits<size_t>::max())
       {
-        // Held while serialising, so the space found is still there to use.
         ccf::ds::MutexGuard lock(worker()->unbound_producer_mutex);
         return std::forward<F>(fn)(
           worker()->transports.front()->queues.size() - 1);
@@ -823,10 +832,12 @@ namespace ccf::tracing
 
   public:
     // Calls serialise(buffer) only if a sink that selects tag has space for
-    // the record; otherwise the record is counted as dropped without being
-    // built. Space is judged before the record's size is known, so the byte
-    // capacity is a soft limit.
-    // False may mean partial acceptance: other sinks still receive the record.
+    // a record; otherwise the record is counted as dropped without being
+    // built. max_queued_bytes is a hard limit enforced by stopping admission
+    // once queued bytes reach the queue's headroom threshold and dropping
+    // encoded records larger than max_record_bytes without allocating a queue
+    // entry. False may mean partial acceptance: other sinks still receive the
+    // record.
     template <typename F>
       requires std::invocable<F, std::vector<uint8_t>&>
     static bool submit(std::string_view tag, F&& serialise)
@@ -864,32 +875,32 @@ namespace ccf::tracing
       active = true;
       Scope scope{active};
 
-      return with_slot([&](size_t slot) {
-        if (!has_any_space(tag, slot))
+      if (!with_slot([&](size_t slot) { return has_any_space(tag, slot); }))
+      {
+        record_drop(tag);
+        return false;
+      }
+
+      std::vector<uint8_t>* buffer = nullptr;
+      try
+      {
+        buffer = &event_buffer();
+        scope.buffer = buffer;
+        buffer->clear();
+        if (buffer->capacity() < INITIAL_EVENT_BUFFER_CAPACITY)
         {
-          record_drop(tag);
-          return false;
+          buffer->reserve(INITIAL_EVENT_BUFFER_CAPACITY);
         }
-        std::vector<uint8_t>* buffer = nullptr;
-        try
-        {
-          buffer = &event_buffer();
-          scope.buffer = buffer;
-          buffer->clear();
-          if (buffer->capacity() < INITIAL_EVENT_BUFFER_CAPACITY)
-          {
-            buffer->reserve(INITIAL_EVENT_BUFFER_CAPACITY);
-          }
-          std::forward<F>(serialise)(*buffer);
-        }
-        catch (const std::bad_alloc&)
-        {
-          report_allocation_failure();
-          record_drop(tag);
-          return false;
-        }
-        return push_at_slot(tag, *buffer, slot);
-      });
+        std::forward<F>(serialise)(*buffer);
+      }
+      catch (const std::bad_alloc&)
+      {
+        report_allocation_failure();
+        record_drop(tag);
+        return false;
+      }
+      return with_slot(
+        [&](size_t slot) { return push_at_slot(tag, *buffer, slot); });
     }
 
     static bool enqueue(std::string_view tag, std::span<const uint8_t> bytes)

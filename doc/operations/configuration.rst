@@ -127,7 +127,7 @@ Optional ``max_queued_bytes`` limits the encoded record bytes in each queue (siz
 Optional ``max_record_bytes`` limits the size of a single encoded record (size string) and defaults to ``"1MB"``.
 All three limits must be greater than zero, and ``max_record_bytes`` must be less than half of ``max_queued_bytes``; the node rejects invalid values at startup.
 Unbound producers share one additional queue with the same limits.
-A queue that has reached either limit drops new records under either policy, without formatting or encoding them; larger limits use more memory.
+A queue that has reached either queue limit drops new records under either policy, without formatting or encoding them; encoded records exceeding ``max_record_bytes`` are also dropped; larger limits use more memory.
 
 Both policies retain one in-flight record for bounded send retries after disconnect, dropping it if repeated sends after reconnecting fail so subsequent records are not blocked; delivery is not guaranteed and retries can produce duplicates.
 Shutdown attempts to drain all collectors for up to two seconds, then drops remaining records; blocked console output can delay shutdown.

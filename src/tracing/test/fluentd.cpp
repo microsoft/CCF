@@ -320,10 +320,16 @@ TEST_CASE("Trace configuration has no arbitrary producer or capacity ceiling")
   endpoint.max_queued_records = 1;
   CHECK_NOTHROW(Sink::validate(endpoint));
   endpoint.max_queued_bytes = "0";
-  CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
+  CHECK_THROWS_WITH_AS(
+    Sink::validate(endpoint),
+    "Trace max_queued_bytes must be greater than zero",
+    std::invalid_argument);
   endpoint.max_queued_bytes = "10MB";
   endpoint.max_record_bytes = "0";
-  CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
+  CHECK_THROWS_WITH_AS(
+    Sink::validate(endpoint),
+    "Trace max_record_bytes must be greater than zero",
+    std::invalid_argument);
   endpoint.max_record_bytes = "5MB";
   CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
   endpoint.max_record_bytes = "1MB";
@@ -866,6 +872,16 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   }
   check_event([] { request_trace::empty(); }, {{"function", "empty"}});
 
+  // Oversized encoded records submitted via emit()/submit() are dropped and
+  // their oversized event_buffer() is released.
+  const std::string oversized_value(
+    endpoint.max_record_bytes.count_bytes(), 'o');
+  const auto before_oversized_emit = Sink::dropped_count();
+  request_trace::single(oversized_value);
+  CHECK(Sink::dropped_count() == before_oversized_emit + 1);
+  CHECK(ccf::tracing::event_buffer().capacity() == 0);
+  check_event([] { request_trace::empty(); }, {{"function", "empty"}});
+
   const std::string large_value(
     ccf::tracing::event_buffer().capacity() + 1, 'x');
   const auto before_encoding_failure = Sink::dropped_count();
@@ -891,6 +907,48 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     recv(peer, received.data(), received.size(), MSG_WAITALL) ==
     static_cast<ssize_t>(received.size()));
   CHECK(received == bytes);
+
+  // Unbound submit() must not hold unbound_producer_mutex while serialising,
+  // so a serializer acquiring an application lock cannot deadlock with another
+  // unbound thread emitting while holding that lock.
+  {
+    std::mutex app_mutex;
+    std::atomic<bool> b_locked = false;
+    std::atomic<bool> in_serialise = false;
+    bool a_pushed = false;
+    bool b_pushed = false;
+    std::thread unbound_b([&] {
+      std::lock_guard<std::mutex> lock(app_mutex);
+      b_locked.store(true, std::memory_order_release);
+      while (!in_serialise.load(std::memory_order_acquire))
+      {
+        std::this_thread::yield();
+      }
+      b_pushed = Sink::enqueue("ccf.request", bytes);
+    });
+    std::thread unbound_a([&] {
+      a_pushed = Sink::submit("ccf.request", [&](std::vector<uint8_t>& out) {
+        in_serialise.store(true, std::memory_order_release);
+        while (!b_locked.load(std::memory_order_acquire))
+        {
+          std::this_thread::yield();
+        }
+        std::lock_guard<std::mutex> lock(app_mutex);
+        out.assign(bytes.begin(), bytes.end());
+      });
+    });
+    unbound_a.join();
+    unbound_b.join();
+    CHECK(a_pushed);
+    CHECK(b_pushed);
+    for (int i = 0; i < 2; ++i)
+    {
+      REQUIRE(
+        recv(peer, received.data(), received.size(), MSG_WAITALL) ==
+        static_cast<ssize_t>(received.size()));
+      CHECK(received == bytes);
+    }
+  }
 
   for (size_t failure = 1; failure <= 2; ++failure)
   {
