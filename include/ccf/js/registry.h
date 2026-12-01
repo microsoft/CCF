@@ -271,14 +271,4 @@ namespace ccf::js
 
   using DynamicJSEndpointRegistry =
     DynamicJSEndpointRegistryT<ccf::UserEndpointRegistry>;
-
-  extern template class BaseDynamicJSEndpointRegistryT<
-    ccf::BaseEndpointRegistry>;
-  extern template class BaseDynamicJSEndpointRegistryT<
-    ccf::CommonEndpointRegistry>;
-  extern template class BaseDynamicJSEndpointRegistryT<
-    ccf::UserEndpointRegistry>;
-  extern template class DynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry>;
-  extern template class DynamicJSEndpointRegistryT<ccf::CommonEndpointRegistry>;
-  extern template class DynamicJSEndpointRegistryT<ccf::UserEndpointRegistry>;
 }
