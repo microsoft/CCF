@@ -702,7 +702,7 @@ namespace ccf::js
             current_consensus, view, seqno, error_reason);
         };
 
-      ccf::historical::read_write_adapter_v4(
+      ccf::historical::read_write_adapter_v5(
         [this, endpoint](
           ccf::endpoints::EndpointContext& endpoint_ctx,
           ccf::historical::StatePtr state) {
@@ -726,8 +726,6 @@ namespace ccf::js
         },
         this->context,
         is_tx_committed,
-        ccf::historical::txid_from_header,
-        ccf::historical::default_error_handler,
         // ccf.historicalState.receipt only exposes X.509 endorsements
         ccf::historical::ReceiptEndorsements::X509)(endpoint_ctx);
     }

@@ -138,8 +138,11 @@ This metadata and temporary reply snapshots add memory overhead beyond the cache
 .. doxygenfunction:: ccf::historical::read_write_adapter_v4
    :project: CCF
 
-The adapters attach endorsements of previous service identities to the receipt of the historical state before calling the handler.
-Each kind of endorsement can delay or fail the request, so handlers which do not serve them should pass the matching :cpp:enum:`ccf::historical::ReceiptEndorsements` value.
+.. doxygenfunction:: ccf::historical::read_only_adapter_v5
+   :project: CCF
+
+.. doxygenfunction:: ccf::historical::read_write_adapter_v5
+   :project: CCF
 
 .. doxygenenum:: ccf::historical::ReceiptEndorsements
    :project: CCF

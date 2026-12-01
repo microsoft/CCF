@@ -2618,12 +2618,10 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/private/historical",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
+        ccf::historical::read_only_adapter_v5(
           get_historical,
           context,
           is_tx_committed,
-          ccf::historical::txid_from_header,
-          ccf::historical::default_error_handler,
           ccf::historical::ReceiptEndorsements::None),
         auth_policies)
         .set_auto_schema<void, LoggingGetHistorical::Out>()
@@ -2655,12 +2653,10 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/private/historical_receipt",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
+        ccf::historical::read_only_adapter_v5(
           get_historical_with_receipt,
           context,
           is_tx_committed,
-          ccf::historical::txid_from_header,
-          ccf::historical::default_error_handler,
           ccf::historical::ReceiptEndorsements::X509),
         auth_policies)
         .set_auto_schema<void, LoggingGetReceipt::Out>()
@@ -2678,12 +2674,10 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/public/historical_receipt",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
+        ccf::historical::read_only_adapter_v5(
           get_historical_with_receipt_and_claims,
           context,
           is_tx_committed,
-          ccf::historical::txid_from_header,
-          ccf::historical::default_error_handler,
           ccf::historical::ReceiptEndorsements::X509),
         auth_policies)
         .set_auto_schema<void, LoggingGetReceipt::Out>()
@@ -2772,12 +2766,10 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/public/cose_endorsements",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
+        ccf::historical::read_only_adapter_v5(
           get_cose_endorsements,
           context,
           is_tx_committed,
-          ccf::historical::txid_from_header,
-          ccf::historical::default_error_handler,
           ccf::historical::ReceiptEndorsements::COSE),
         auth_policies)
         .set_auto_schema<void, LoggingGetCoseEndorsements::Out>()
@@ -2807,12 +2799,10 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/public/cose_signature",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
+        ccf::historical::read_only_adapter_v5(
           get_cose_signature,
           context,
           is_tx_committed,
-          ccf::historical::txid_from_header,
-          ccf::historical::default_error_handler,
           ccf::historical::ReceiptEndorsements::None),
         auth_policies)
         .set_auto_schema<void, LoggingGetCoseSignature::Out>()
@@ -2829,12 +2819,10 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/public/cose_receipt",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
+        ccf::historical::read_only_adapter_v5(
           get_cose_receipt,
           context,
           is_tx_committed,
-          ccf::historical::txid_from_header,
-          ccf::historical::default_error_handler,
           ccf::historical::ReceiptEndorsements::None),
         ccf::no_auth_required)
         .set_auto_schema<void, void>()
@@ -2889,12 +2877,10 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/transparent_statement",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
+        ccf::historical::read_only_adapter_v5(
           get_transparent_statement,
           context,
           is_tx_committed,
-          ccf::historical::txid_from_header,
-          ccf::historical::default_error_handler,
           ccf::historical::ReceiptEndorsements::None),
         ccf::no_auth_required)
         .set_auto_schema<void, void>()

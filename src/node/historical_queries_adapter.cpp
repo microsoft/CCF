@@ -485,7 +485,7 @@ namespace ccf::historical
     class TEndpointContext,
     class TTxIDExtractor,
     class TErrorHandler>
-  TEndpointFunction _adapter_v4(
+  TEndpointFunction _adapter_v5(
     const TQueryHandler& f,
     ccf::AbstractNodeContext& node_context,
     const CheckHistoricalTxStatus& available,
@@ -646,14 +646,15 @@ namespace ccf::historical
     ccf::AbstractNodeContext& node_context,
     const CheckHistoricalTxStatus& available,
     const ReadOnlyTxIDExtractor& extractor,
-    const ReadOnlyErrorHandler& ehandler,
-    ReceiptEndorsements endorsements)
+    const ReadOnlyErrorHandler& ehandler)
   {
-    return _adapter_v4<
-      HandleReadOnlyHistoricalQuery,
-      ccf::endpoints::ReadOnlyEndpointFunction,
-      ccf::endpoints::ReadOnlyEndpointContext>(
-      f, node_context, available, extractor, ehandler, endorsements);
+    return read_only_adapter_v5(
+      f,
+      node_context,
+      available,
+      ReceiptEndorsements::All,
+      extractor,
+      ehandler);
   }
 
   ccf::endpoints::EndpointFunction read_write_adapter_v4(
@@ -661,10 +662,41 @@ namespace ccf::historical
     ccf::AbstractNodeContext& node_context,
     const CheckHistoricalTxStatus& available,
     const TxIDExtractor& extractor,
-    const ErrorHandler& ehandler,
-    ReceiptEndorsements endorsements)
+    const ErrorHandler& ehandler)
   {
-    return _adapter_v4<
+    return read_write_adapter_v5(
+      f,
+      node_context,
+      available,
+      ReceiptEndorsements::All,
+      extractor,
+      ehandler);
+  }
+
+  ccf::endpoints::ReadOnlyEndpointFunction read_only_adapter_v5(
+    const HandleReadOnlyHistoricalQuery& f,
+    ccf::AbstractNodeContext& node_context,
+    const CheckHistoricalTxStatus& available,
+    ReceiptEndorsements endorsements,
+    const ReadOnlyTxIDExtractor& extractor,
+    const ReadOnlyErrorHandler& ehandler)
+  {
+    return _adapter_v5<
+      HandleReadOnlyHistoricalQuery,
+      ccf::endpoints::ReadOnlyEndpointFunction,
+      ccf::endpoints::ReadOnlyEndpointContext>(
+      f, node_context, available, extractor, ehandler, endorsements);
+  }
+
+  ccf::endpoints::EndpointFunction read_write_adapter_v5(
+    const HandleReadWriteHistoricalQuery& f,
+    ccf::AbstractNodeContext& node_context,
+    const CheckHistoricalTxStatus& available,
+    ReceiptEndorsements endorsements,
+    const TxIDExtractor& extractor,
+    const ErrorHandler& ehandler)
+  {
+    return _adapter_v5<
       HandleReadWriteHistoricalQuery,
       ccf::endpoints::EndpointFunction,
       ccf::endpoints::EndpointContext>(
