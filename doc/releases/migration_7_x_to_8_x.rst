@@ -153,3 +153,5 @@ Nodes that join a service never create one.
   A service whose previous service had no ML-DSA identity, such as the one that introduces it, endorses its own ML-DSA identity, which starts the chain.
 - Nodes fetch and validate the ML-DSA endorsement chain with the classical one, and applications read the endorsement chain and trusted keys of either identity type through :cpp:class:`ccf::NetworkIdentitySubsystemInterface`.
 - Each transaction signed by a service with an ML-DSA identity also has an ML-DSA COSE receipt, returned by ``GET /node/receipt/cose`` with ``identity_type=PQ``, which is trusted across recoveries through the chain of ML-DSA endorsements (see :ref:`use_apps/verify_tx:COSE Receipt Verification`).
+  Without ``identity_type`` the endpoint returns the classical receipt, but this default may change in a future release.
+  Clients should set ``identity_type=CLASSICAL`` or ``identity_type=PQ`` explicitly.
