@@ -21,7 +21,8 @@ Malformed records, records that no commit order explains, disabled actions and o
 Each instruction names the log line and the rule it comes from, so a failure points back to both.
 
 The recovery decision protocol scenarios only run in the SNP Genoa CI job, which sets `CCF_RECOVERY_TRACE=1` for its tests, and `tests/infra/remote.py` passes it on to the nodes.
-After the quorum, failover and multiple-timeout scenarios in `tests/e2e_operations.py`, `tests/infra/recovery_trace.py` runs the replayer on the nodes' logs.
+After the quorum, failover and multiple-timeout scenarios in `tests/e2e_operations.py`, `tests/infra/recovery_trace.py` writes a `*_recovery_trace.json` manifest (and replays inline when `CCF_LEAN_TRACE_REPLAYER` is set locally).
+The follow-up `Replay e2e traces` job in `.github/workflows/ci.yml` runs `tests/recovery_trace_validation.py` on the uploaded SNP logs to replay each manifest through `disaster-recovery-replay`.
 `.github/workflows/lean.yml` checks the records of committed fixtures of those three scenarios against the schema, then builds and lints the replayer and runs `check-fixtures.sh` on them.
 The replayer and model share the same [built-in linter checks](../README.md#validation).
 The kernel-check job verifies both together with Lean's kernel without build sandboxing.

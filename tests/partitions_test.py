@@ -680,11 +680,15 @@ def test_join_rollback_on_primary_isolation(network, args):
     )
     network.wait_for_all_nodes_to_commit(primary=primary)
 
+    cluster_nodes = [primary, *backups]
+    isolated_primary = network.wait_for_primary_unanimity(nodes=cluster_nodes)
+    backups = [n for n in cluster_nodes if n.node_id != isolated_primary.node_id]
+
     with network.partitioner.partition(
-        [primary, trusted_node], name="isolate primary and joiner during trust"
+        [isolated_primary, trusted_node], name="isolate primary and joiner during trust"
     ):
         network.consortium.trust_node(
-            primary,
+            isolated_primary,
             trusted_node.node_id,
             valid_from=datetime.now(UTC),
             wait_for_commit=False,
@@ -697,14 +701,38 @@ def test_join_rollback_on_primary_isolation(network, args):
         # trusted transition has been observed by the joiner, but cannot be
         # committed and must be rolled back once the backups elect a new primary.
         network.wait_for_node_in_store(
-            primary, trusted_node.node_id, ccf.ledger.NodeStatus.TRUSTED
+            isolated_primary, trusted_node.node_id, ccf.ledger.NodeStatus.TRUSTED
         )
+        with isolated_primary.client() as c:
+            r = c.get("/node/consensus")
+            assert r.status_code == http.HTTPStatus.OK, r
+            assert trusted_node.node_id in r.body.json()["details"]["acks"], r
 
-        network.wait_for_new_primary(primary, nodes=backups)
+        _, new_term = network.wait_for_new_primary(isolated_primary, nodes=backups)
+        new_primary = network.wait_for_primary_unanimity(
+            nodes=backups, min_view=new_term
+        )
+        rollback_tx = check_can_progress(
+            new_primary, timeout=args.ledger_recovery_timeout
+        )
 
     LOG.info("Check the trusted transition is rolled back and can be retried")
     # The rolled-back joiner is not yet a member of the stable configuration.
-    primary = network.wait_for_stability(nodes=[primary, *backups])
+    primary = network.wait_for_stability(nodes=[isolated_primary, *backups])
+    with isolated_primary.client() as c:
+        c.wait_for_commit(rollback_tx, timeout=args.ledger_recovery_timeout)
+    network.wait_for_node_in_store(
+        isolated_primary,
+        trusted_node.node_id,
+        ccf.ledger.NodeStatus.PENDING,
+        timeout=args.ledger_recovery_timeout,
+    )
+    with isolated_primary.client() as c:
+        r = c.get("/node/consensus")
+        assert r.status_code == http.HTTPStatus.OK, r
+        details = r.body.json()["details"]
+        assert trusted_node.node_id not in details["acks"], details
+        assert {b.node_id for b in backups}.issubset(details["acks"].keys()), details
     network.wait_for_node_in_store(
         primary,
         trusted_node.node_id,
@@ -1374,7 +1402,14 @@ def run_ledger_chunk_bytes_check(const_args):
             #   - Some variation from cert sizes
             #   - Increasing over time as the mini-tree grows
             #   - Adding 2400 bytes here to be safe
-            return 24 + (202 * num_transactions) + (2400 * num_signatures)
+            # - ~4600 further bytes per signature transaction of a service
+            #   with an ML-DSA-65 identity, for its second COSE signature
+            #   - Adding 4800 bytes here to be safe
+            ml_dsa_65_signature_overhead = 4800
+            signature_size = 2400 + (
+                ml_dsa_65_signature_overhead if has_pq_identity else 0
+            )
+            return 24 + (202 * num_transactions) + (signature_size * num_signatures)
 
         network.per_node_args_override[0] = {"ledger_chunk_bytes": f"{size_0}B"}
         network.per_node_args_override[1] = {"ledger_chunk_bytes": f"{size_1}B"}
@@ -1383,6 +1418,8 @@ def run_ledger_chunk_bytes_check(const_args):
         network.start_and_open(args)
 
         primary, backups = network.find_nodes()
+
+        has_pq_identity = network.get_pq_service_certificate(primary) is not None
 
         nodes_and_sizes = [
             (primary, size_0),
@@ -1617,14 +1654,23 @@ def run_recovery_elections(args):
 
 
 if __name__ == "__main__":
-    cr = ConcurrentRunner()
+
+    def add_options(parser):
+        parser.add_argument(
+            "--group-subset",
+            choices=("all", "consistency-traced", "untraced"),
+            default="all",
+            help="Select all groups, only consistency-traced groups, or only untraced groups",
+        )
+
+    cr = ConcurrentRunner(add_options=add_options)
     cr.args.snapshot_tx_interval = (
         20  # Increase snapshot frequency for faster reconfigurations
     )
 
-    # Each group below runs on its own network, concurrently, and preserves the
-    # relative order of the tests it contains.
-    for name, target in (
+    # Groups that wrap their network in partitioned_network() (which records
+    # traces for lean/consistency) vs groups that construct raw networks.
+    consistency_traced_groups = (
         ("basic", run_basic_partitions),
         ("unknown-primary", run_unknown_primary_catch_up),
         ("certs", run_certificate_partitions),
@@ -1632,9 +1678,22 @@ if __name__ == "__main__":
         ("reconfiguration", run_reconfiguration_partitions),
         ("sessions", run_sessions),
         ("recovery-elections", run_recovery_elections),
+    )
+    untraced_groups = (
         ("ledger-chunks", run_ledger_chunk_bytes_check),
         ("in-place-restart", run_in_place_restart_uncommittable_ledger_check),
-    ):
+    )
+
+    if cr.args.group_subset == "consistency-traced":
+        selected_groups = consistency_traced_groups
+    elif cr.args.group_subset == "untraced":
+        selected_groups = untraced_groups
+    else:
+        selected_groups = consistency_traced_groups + untraced_groups
+
+    # Each group below runs on its own network, concurrently, and preserves the
+    # relative order of the tests it contains.
+    for name, target in selected_groups:
         cr.add(
             name,
             target,

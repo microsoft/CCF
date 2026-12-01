@@ -39,12 +39,12 @@ Each command below is under `scripts/`. This table is a routing guide; the scrip
 | `release-notes-checks.sh` | `CHANGELOG.md`, `.changes/*.md` (also run prettier) | extract-release-notes.py | `-f` (changelog links only) |
 | `shellcheck-checks.sh` | Shell scripts outside `3rdparty/` | shellcheck | No |
 | `includes-checks.sh` | C++ includes in `include/` and `src/` | Public/private include, exported-header, and component dependency checks | No |
-| `copyright-checks.sh` | Source files | Copyright notices | No |
+| `copyright-checks.sh` | Source files | Copyright notices and Python shebang/executable-bit consistency | No |
 | `openapi-checks.sh` | JSON under `doc/schemas/` | openapi-spec-validator | No |
 | `todo-checks.sh` | Tracked files | Disallowed comments | No |
 | `ascii-checks.sh` | Source/config files and agent-instruction Markdown | ASCII policy and grandfathered Unicode lines | No |
 | `ascii-policy-tests.sh` | ASCII policy/checker changes | ASCII policy regression tests | No |
-| `test-buckets-checks.sh` | CMake test registration, defaults, or `tests/ci-buckets.txt` | Fresh configure and CI bucket inventory comparison | No |
+| `test-buckets-checks.sh` | CMake test registration, defaults, `tests/trace_replay.py`, or `tests/ci-buckets.txt` | Fresh configure and CI bucket inventory comparison | No |
 
 Some report-only scripts accept `-f` for interface compatibility without changing files. For Rust or other file types not covered by a formatter above, consult their existing build/CI configuration rather than introducing a new tool.
 

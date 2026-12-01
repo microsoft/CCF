@@ -13,11 +13,11 @@
     "@microsoft/ccf-app": "file:../../js/ccf-app"
   },
   "devDependencies": {
-    "@rollup/plugin-commonjs": "^26.0.1",
-    "@rollup/plugin-node-resolve": "^15.2.3",
-    "@rollup/plugin-typescript": "^11.1.6",
-    "rollup": "^4.18.0",
-    "tslib": "^2.6.3",
-    "typescript": "^5.9.2"
+    "@rollup/plugin-commonjs": "^29.0.3",
+    "@rollup/plugin-node-resolve": "^16.0.3",
+    "@rollup/plugin-typescript": "^12.3.1",
+    "rollup": "^4.69.1",
+    "tslib": "^2.9.1",
+    "typescript": "^6.0.3"
   }
 }

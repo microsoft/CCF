@@ -1,7 +1,5 @@
 module
 
-public import Std
-
 @[expose] public section
 
 namespace CCF

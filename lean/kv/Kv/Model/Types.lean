@@ -3,8 +3,6 @@
 
 module
 
-public import Std
-
 @[expose] public section
 
 /-! KV data, computed observations, dependencies, and live references. -/
@@ -110,7 +108,7 @@ def Dependency.holds {M K V : Type} [DecidableEq M] [DecidableEq K] [DecidableEq
     (db : DB M K V)
     : Dependency M K V → Bool
   | .key a expected => decide (find db a = expected)
-  | .map m expected => decide (image db m = expected)
+  | .map m expected => decide ((image db m).Perm expected)
 
 /-- Every dependency holds in `db`. -/
 def validates {M K V : Type} [DecidableEq M] [DecidableEq K] [DecidableEq V]

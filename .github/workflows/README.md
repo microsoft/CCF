@@ -29,6 +29,8 @@ Results are stored as artifacts and summarized in the workflow run against an EW
 Triggered on every commit on `main`, twice daily on week days, and manually, but not on PR builds because the setup required to build from forks is complex and fragile in terms of security, and the increase in pool usage would be substantial.
 
 Tests are run on two different testbeds for comparison: gha-vmss-d16av7-ci (Standard_D16ads_v7 VMs with 16 vCPUs and 64 GiB RAM) and gha-aci-genoa (Azure Container Instances with SEV-SNP).
+The Virtual job runs in an Azure Linux 4 container, while the SNP job runs directly on the `gha-aci-genoa` pool image, which is built from `tests/ci/ccf_caci_ci`.
+Azure Linux 4 does not package the GitHub CLI used to restore previous perf artifacts, so the Virtual job installs a pinned, checksum-verified release with `scripts/install_gh.sh`.
 
 The Basic JS workload disables JavaScript execution metrics logging in its deployed benchmark bundle; other applications retain the enabled default.
 
@@ -37,7 +39,7 @@ Its throughput, latency, and node memory are charted alongside the other benchma
 Received-event counts, exporter drops, and drop rate are logged and saved as `*_fluentd.json` in the network's common directory under `workspace`, then uploaded for validation, not charted.
 
 File: `bencher.yml`
-3rd party dependencies: None
+3rd party dependencies: GitHub CLI
 
 ## Bencher A/B
 
@@ -45,11 +47,12 @@ Builds and runs CCF performance tests on the PR branch, then renders radar chart
 Two nested shaded blue bands show the EWMA baseline +/- 1 and +/- 2 standard deviations of the latest `main` runs, using the same seven-run half-life as [Bencher](#bencher) for all benchmarks and metrics.
 Both branch and `main` histories are restored from cumulative perf artifacts, and the orange branch lines progress from the faintest oldest run to the strongest latest run.
 Triggered on PRs that have the label `bench-ab`.
+Runs in the same Azure Linux 4 container as the [Bencher](#bencher) Virtual job, so that branch and `main` results are comparable.
 
 Includes the same `FluentD` workload as [Bencher](#bencher), with validation counts uploaded as `fluentd-counts`.
 
 File: `bencher-ab.yml`
-3rd party dependencies: None
+3rd party dependencies: GitHub CLI
 
 ## Copilot Setup Steps
 
@@ -69,8 +72,16 @@ Each Azure Linux 4 job sets `PATH` on its container, because the image does not 
 The `lts_compatibility` test only upgrades from releases built for the distribution it runs on, so on Azure Linux 4 it starts from the latest 8.x release.
 On development branches, where no final release of the version under development exists yet, that is its latest published pre-release.
 Upgrades from 7.x, which is only built for Azure Linux 3, are covered by [Cross-platform LTS](#cross-platform-lts).
+So is recovery from the ledger and snapshots of 7.x, in the `long` runs of the same workflow.
 
 The Virtual A, B, and C jobs target `gha-vmss-d16av7-ci`, `gha-vmss-d16av7-ci-b`, and `gha-vmss-d16av7-ci-c`, respectively, to distribute demand across the regional pools.
+
+End to end tests record each network's trace events, of every tag, and upload the capture with their logs.
+The SNP Genoa job also runs with `CCF_RECOVERY_TRACE=1`, records a recovery trace manifest for each recovery decision protocol scenario, and uploads the manifests with its node logs.
+The `Replay e2e traces` job runs after the Virtual and SNP Genoa jobs complete (unless the workflow is cancelled), builds or restores the cached Lean replayers, and invokes `tests/trace_replay.py` to validate both sets of logs.
+It replays the `ccf.cft` events of every capture from the Virtual logs against the consensus model with `tests/cft_trace_validation.py`.
+A capture may be incomplete, for example if a test killed a node, so consensus replay runs with `--lenient` and fails if the model disagrees with a capture, if replay consumes less than 90% of the events of one of a capture's nodes, or if there is no capture.
+It replays the recovery decision protocol node logs referenced by each manifest in the SNP Genoa logs against the disaster recovery model with `tests/recovery_trace_validation.py`, failing if any manifest is invalid, if replay rejects a scenario, or if no manifest is found.
 
 File: `ci.yml`
 3rd party dependencies: elan
@@ -78,7 +89,7 @@ File: `ci.yml`
 ## Test failure annotations
 
 On GitHub Actions, `tests/tests.sh` automatically enables `tests/infra/test_reporting.py` to publish test failures as error annotations and a job-summary table.
-The Python SDK job invokes the reporter with `python ../tests/infra/test_reporting.py pytest`.
+The Python SDK job invokes the reporter with `../tests/infra/test_reporting.py pytest`.
 Each invocation publishes up to ten annotations and 100 summary rows.
 Full test output is available in the job logs, with node logs in the log artifacts.
 
@@ -107,6 +118,10 @@ Separate runtime images install only the required shared-library packages and co
 Each CCF node runs in the container matching the distribution on which its binary was built, while the existing Python test infrastructure orchestrates the rolling upgrade over host networking.
 Runs on PRs, merge queue runs, weekly and manually.
 
+With the `long` input, it also tests recovery with the same two builds: the 7.x release recovers the end-of-life service files, then the commit under test recovers that service, once from its ledger and once from its snapshots.
+[Long Tests](#long-tests) calls this workflow with `long` set, and it can also be set on a manual run.
+The concurrency group is named explicitly rather than after `github.workflow`, which is the name of the caller when the workflow is called and would make the run cancel its caller.
+
 Because the upgrade job runs directly on the runner rather than in a container, it first restores ownership of the workspace with `sudo chown`. VMSS runners are reused across jobs, and `--user root` container jobs, including the Azure Linux 3 build in the same run, can leave root-owned files in the shared workspace that would otherwise make `actions/checkout` fail with permission errors.
 
 Shared workflow environment values define the Python version, base images, runner pool labels, install archive filename, and test workspace.
@@ -128,10 +143,12 @@ File: `coverage.yml`
 # Long Tests
 
 Secondary continuous integration job. Runs more expensive, longer tests, such as tests against ASAN and TSAN builds, extended fuzzing etc.
+The jobs run in Azure Linux 4 containers, except for the Azure Linux 3 build in `Long LTS`.
 
 - Runs daily on week days.
 - Can be manually run on a PR by setting `run-long-test` label, or via workflow dispatch.
 - VMSS jobs target `gha-vmss-d16av7-ci-c` to use pool C's larger runner capacity.
+- The `Long LTS` job calls [Cross-platform LTS](#cross-platform-lts) with `long` set, to test recovery from the previous LTS as well as the live upgrade.
 
 File: `long-test.yml`
 3rd party dependencies: elan
@@ -139,6 +156,7 @@ File: `long-test.yml`
 # CodeQL analysis
 
 Builds CCF with CodeQL, and runs the security-extended checks. Triggered on PRs that affect ".github/workflows/codeql-analysis.yml", on pushes to main, once a week on schedule, and manually.
+The build runs in an Azure Linux 4 container.
 
 File: `codeql-analysis.yml`
 3rd party dependencies:
@@ -151,7 +169,7 @@ File: `codeql-analysis.yml`
 Runs Lean verification for the repository, with each package checked in an isolated reusable-workflow job.
 All five packages (consensus, common, consistency, disaster-recovery, and kv) run in one matrix.
 Package checks and trace replays run directly on GitHub-hosted Ubuntu 26.04 runners, as does the lightweight final gate.
-Native trace captures build CCF, so they remain on `gha-vmss-d16av7-ci-c` with Azure Linux containers.
+Native trace captures build CCF, so they remain on `gha-vmss-d16av7-ci-c` with Azure Linux 4 containers.
 Each matrix job caches its third-party dependency checkouts and build outputs, leanfmt and (for disaster-recovery and kv) Batteries, using GitHub Actions caching.
 Caches are isolated by package and runner architecture and invalidated by changes to the Ubuntu version, Lean toolchain, package and common dependency manifests/configuration, or reusable workflow.
 CCF package and common build outputs are not cached, and all verification steps still run.
@@ -179,9 +197,10 @@ The disaster recovery job also checks the records of the recovery trace fixtures
 It runs `replayer/check-fixtures.sh` using the package's built `disaster-recovery-replay` executable.
 That replays the fixtures' quorum, failover and multiple-timeout traces, which must pass, and invalid and valid traces stored as diffs against them, which must fail and pass.
 
-The Genoa SNP job in `ci.yml`, whose tests run with `CCF_RECOVERY_TRACE=1`, builds just the `disaster-recovery-replay` target and replays the protocol's e2e scenarios against the model.
+The Genoa SNP job in `ci.yml` runs with `CCF_RECOVERY_TRACE=1`, writes a manifest for each recovery decision protocol scenario, and uploads the manifests with its node logs.
+The follow-up `Replay e2e traces` job builds or restores the cached `disaster-recovery-replay` target and replays those scenarios against the model.
 
-The `KV trace captures` job builds the `CCF_KV_TRACING` unit tests on Azure Linux 3 and captures their traces with `tests/kv_trace_validation.py --capture-only`.
+The `KV trace captures` job builds the `CCF_KV_TRACING` unit tests on Azure Linux 4 and captures their traces with `tests/kv_trace_validation.py --capture-only`.
 The KV package job checks `lean/kv/replayer/check-fixtures.sh` against the KV fixtures.
 The dedicated replay job builds `kv-replay` separately to validate the captured traces; no replay executables are transferred between jobs.
 
@@ -249,6 +268,7 @@ File: `npm.yml`
 # Documentation
 
 Builds a single documentation site from the checked-out source on every workflow run.
+The build runs in an Azure Linux 4 container.
 Pushes to `main` and manual runs on `main` publish to GitHub Pages at `/main/`, with a redirect from the site root.
 The `github-pages` deployment environment should allow deployments only from `main`.
 

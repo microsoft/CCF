@@ -15,5 +15,13 @@ if __name__ == "__main__":
         initial_user_count=1,
         ledger_chunk_bytes="1B",  # Chunk ledger at every signature transaction
     )
+    cr.add(
+        "recovery_decision_protocol",
+        e2e_operations.run_snp_recovery_decision_protocol_tests,
+        package="samples/apps/logging/logging",
+        nodes=infra.e2e_args.min_nodes(cr.args, f=0),
+        initial_user_count=1,
+        ledger_chunk_bytes="1B",  # Chunk ledger at every signature transaction
+    )
 
-    cr.run()
+    cr.run(max_concurrent=1)

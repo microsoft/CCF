@@ -15,11 +15,16 @@
 #include "snapshots/filenames.h"
 #include "snapshots/snapshot_writer.h"
 
+#include <format>
+
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <condition_variable>
 #include <cstring>
+#include <dirent.h>
+#include <dlfcn.h>
 #include <doctest/doctest.h>
 #include <fcntl.h>
+#include <future>
 #include <limits>
 #include <random>
 #include <string>
@@ -252,7 +257,7 @@ size_t read_entries_range_from_ledger(
   if (!entries.has_value())
   {
     throw std::logic_error(
-      fmt::format("Failed to read ledger entries from {} to {}", from, to));
+      std::format("Failed to read ledger entries from {} to {}", from, to));
   }
 
   verify_framed_entries_range(entries.value(), from, to);
@@ -282,7 +287,7 @@ std::string to_string(const LedgerDirCapture& capture)
   std::string s = "{\n";
   for (const auto& [filename, size, hash] : capture)
   {
-    s += fmt::format("    ({}, {}, {})\n", filename, size, hash.hex_str());
+    s += std::format("    ({}, {}, {})\n", filename, size, hash.hex_str());
   }
   s += "    }";
   return s;
@@ -1194,7 +1199,7 @@ TEST_CASE("Committed ledger prefix readers serve arbitrary byte ranges")
     {1, 5}, {2, 5}, {3, 3}};
   for (const auto& [from, to] : prefixes)
   {
-    INFO(fmt::format("Committed prefix {} to {}", from, to));
+    INFO(std::format("Committed prefix {} to {}", from, to));
     const auto reader = ledger.open_committed_ledger_prefix(from, to);
     REQUIRE(reader.has_value());
 
@@ -1425,8 +1430,8 @@ TEST_CASE("Committed ledger prefix files are not recovered")
     REQUIRE(ledger.get_last_idx() == 0);
   }
   REQUIRE_FALSE(fs::exists(prefix_path));
-  REQUIRE(
-    fs::exists(fmt::format("{}{}", prefix_path, ledger_ignored_file_suffix)));
+  REQUIRE(fs::exists(
+    std::format("{}{}", prefix_path.string(), ledger_ignored_file_suffix)));
 
   const auto read_only_prefix_path =
     fs::path(ledger_dir_read_only) / prefix_path.filename();
@@ -1678,9 +1683,9 @@ int get_open_fd_for_file(const fs::path& file)
 
   if (matching_fds.size() != 1)
   {
-    throw std::logic_error(fmt::format(
+    throw std::logic_error(std::format(
       "Expected exactly one open file descriptor for {}, found {}",
-      file,
+      file.string(),
       matching_fds.size()));
   }
 
@@ -1700,9 +1705,9 @@ void lock_open_file_description(const fs::path& file)
   if (flock(fd, LOCK_EX | LOCK_NB) != 0)
   {
     const auto lock_errno = errno;
-    throw std::logic_error(fmt::format(
+    throw std::logic_error(std::format(
       "Failed to lock open file {}: {}",
-      file,
+      file.string(),
       ccf::nonstd::strerror(lock_errno != 0 ? lock_errno : EIO)));
   }
 }
@@ -1712,9 +1717,9 @@ void require_file_lock_released(const fs::path& file)
   const auto fd = files::open_fd(file, O_RDWR);
   if (fd == -1)
   {
-    throw std::logic_error(fmt::format(
+    throw std::logic_error(std::format(
       "Failed to open file {} to check its lock: {}",
-      file,
+      file.string(),
       ccf::nonstd::strerror(errno)));
   }
 
@@ -1727,17 +1732,17 @@ void require_file_lock_released(const fs::path& file)
 
   if (lock_rc != 0)
   {
-    throw std::logic_error(fmt::format(
+    throw std::logic_error(std::format(
       "Original open file description for {} was not closed: {}",
-      file,
+      file.string(),
       ccf::nonstd::strerror(lock_errno != 0 ? lock_errno : EIO)));
   }
 
   if (close_rc != 0)
   {
-    throw std::logic_error(fmt::format(
+    throw std::logic_error(std::format(
       "Failed to close file descriptor for {}: {}",
-      file,
+      file.string(),
       ccf::nonstd::strerror(close_errno != 0 ? close_errno : EIO)));
   }
 }
@@ -2162,8 +2167,8 @@ TEST_CASE("Snapshot file name" * doctest::test_suite("snapshot"))
     size_t snapshot_idx = dist(rgen);
     size_t evidence_idx = snapshot_idx + 1;
 
-    auto snap = fmt::format("snapshot_{}_{}", snapshot_idx, evidence_idx);
-    auto snap_committed = fmt::format("{}.committed", snap);
+    auto snap = std::format("snapshot_{}_{}", snapshot_idx, evidence_idx);
+    auto snap_committed = std::format("{}.committed", snap);
 
     INFO("Identify snapshot files");
     {
@@ -2281,7 +2286,7 @@ TEST_CASE(
     snapshot_idx, evidence_idx, dummy_snapshot, dummy_receipt);
 
   const auto expected_path = fs::path(snapshot_dir) /
-    fmt::format("snapshot_{}_{}.committed", snapshot_idx, evidence_idx);
+    std::format("snapshot_{}_{}.committed", snapshot_idx, evidence_idx);
   REQUIRE(fs::exists(expected_path));
   CHECK(
     ccf::snapshots::find_latest_committed_snapshot_in_directory(snapshot_dir) ==
@@ -2487,7 +2492,7 @@ TEST_CASE("Recovery")
     REQUIRE(number_of_recovery_files_in_ledger_dir() == 1);
 
     const auto recovery_file = fs::path(ledger_dir) /
-      fmt::format("ledger_{}{}",
+      std::format("ledger_{}{}",
                   entry_submitter.get_last_idx(),
                   ledger_recovery_file_suffix);
     lock_open_file_description(recovery_file);
@@ -2526,7 +2531,7 @@ TEST_CASE("Recovery")
     REQUIRE(number_of_recovery_files_in_ledger_dir() == 1);
 
     const auto recovery_file = fs::path(ledger_dir) /
-      fmt::format("ledger_{}{}",
+      std::format("ledger_{}{}",
                   first_recovery_idx,
                   ledger_recovery_file_suffix);
     lock_open_file_description(recovery_file);
@@ -3341,6 +3346,238 @@ TEST_CASE("Ledger init reclassifies later committed files as mutable")
   REQUIRE_FALSE(ledger.is_in_committed_file(2));
 }
 
+TEST_CASE("Range classification stays ordered across commit and init")
+{
+  auto dir = AutoDeleteFolder(ledger_dir);
+  Ledger ledger(ledger_dir);
+  ccf::tasks::JobBoard job_board;
+  LedgerSubsystem subsystem(ledger, 1024, job_board);
+  for (size_t idx = 1; idx <= 2; ++idx)
+  {
+    REQUIRE(subsystem.append(
+      make_ledger_entry(idx, ccf::kv::FORCE_LEDGER_CHUNK_AFTER), true));
+  }
+  std::optional<consensus::LedgerRangeStatus> before_init;
+  std::optional<consensus::LedgerRangeStatus> after_init;
+  REQUIRE(subsystem.commit(2));
+  REQUIRE(subsystem.get_range(
+    2, 2, [&](consensus::LedgerRangeResult&& r) { before_init = r.status; }));
+  REQUIRE(subsystem.init(1, 0));
+  REQUIRE(subsystem.get_range(
+    2, 2, [&](consensus::LedgerRangeResult&& r) { after_init = r.status; }));
+
+  // Run only the ordered lane. The first read was dispatched to a worker;
+  // the second must already have run inline against the lowered boundary.
+  auto lane = job_board.get_task();
+  REQUIRE(lane != nullptr);
+  lane->do_task();
+  REQUIRE_FALSE(before_init.has_value());
+  REQUIRE(after_init == consensus::LedgerRangeStatus::NotFound);
+  run_all_tasks(job_board);
+  REQUIRE(before_init == consensus::LedgerRangeStatus::NotFound);
+}
+
+namespace
+{
+  struct PausedChunkListing
+  {
+    std::promise<void> listed;
+    std::promise<void> resume;
+    bool resumed_in_time = false;
+  };
+
+  thread_local PausedChunkListing* pause_listing = nullptr;
+}
+
+// Interpose only in ledger_test. Hold the old entry in the lookup's directory
+// stream while the writer replays into a chunk with a different name.
+extern "C" dirent* readdir(DIR* __dirp)
+{
+  static const auto real_readdir =
+    reinterpret_cast<decltype(&readdir)>(dlsym(RTLD_NEXT, "readdir"));
+  if (real_readdir == nullptr)
+  {
+    ccf::logger::write_fatal_diagnostic(
+      "Failed to resolve readdir in ledger_test");
+    std::abort();
+  }
+  auto* entry = real_readdir(__dirp);
+  if (
+    pause_listing != nullptr && entry != nullptr &&
+    std::string_view(entry->d_name) == "ledger_2-2.committed")
+  {
+    const int saved_errno = errno;
+    auto* pause = std::exchange(pause_listing, nullptr);
+    pause->listed.set_value();
+    pause->resumed_in_time =
+      pause->resume.get_future().wait_for(std::chrono::seconds(5)) ==
+      std::future_status::ready;
+    errno = saved_errno;
+  }
+  return entry;
+}
+
+// Pause a real mutation under state_lock, at a point where its on-disk name
+// and its published boundary alone would give different answers.
+struct ScopedLedgerPause
+{
+  struct Logger : public ccf::logger::AbstractLogger
+  {
+    ScopedLedgerPause& pause;
+
+    explicit Logger(ScopedLedgerPause& pause) : pause(pause) {}
+
+    void write(const ccf::logger::LogLine& line) override
+    {
+      if (line.msg.starts_with(pause.message))
+      {
+        pause.reached.set_value();
+        pause.released_in_time =
+          pause.resume.get_future().wait_for(std::chrono::seconds(5)) ==
+          std::future_status::ready;
+      }
+    }
+  };
+
+  std::string message;
+  std::promise<void> reached;
+  std::promise<void> resume;
+  bool released_in_time = false;
+
+  explicit ScopedLedgerPause(std::string message) : message(std::move(message))
+  {
+    ccf::logger::config::loggers().emplace_back(
+      std::make_unique<Logger>(*this));
+  }
+
+  ~ScopedLedgerPause()
+  {
+    ccf::logger::config::loggers().pop_back();
+  }
+};
+
+TEST_CASE("Canonical chunk discovery does not wait for a ledger mutation")
+{
+  auto dir = AutoDeleteFolder(ledger_dir);
+  Ledger ledger(ledger_dir);
+  TestEntrySubmitter submitter(ledger, 1024);
+  submitter.write(true, ccf::kv::FORCE_LEDGER_CHUNK_AFTER);
+  ledger.commit(1);
+  submitter.write(true, ccf::kv::FORCE_LEDGER_CHUNK_AFTER);
+  const auto first = fs::path(ledger_dir) / "ledger_1-1.committed";
+  const auto second = fs::path(ledger_dir) / "ledger_2-2.committed";
+
+  const auto check_during = [&](std::string message, size_t init, auto mutate) {
+    ScopedLedgerPause pause(std::move(message));
+    auto writer = std::async(std::launch::async, mutate);
+    REQUIRE(
+      pause.reached.get_future().wait_for(std::chrono::seconds(5)) ==
+      std::future_status::ready);
+    CHECK(fs::is_regular_file(second));
+    CHECK(ledger.is_in_committed_file(1));
+    CHECK_FALSE(ledger.is_in_committed_file(2));
+    CHECK(ledger.committed_ledger_path_with_idx(1) == first);
+    CHECK_FALSE(ledger.committed_ledger_path_with_idx(2).has_value());
+    CHECK(ledger.get_init_idx() == init);
+    pause.resume.set_value();
+    writer.get();
+    CHECK(pause.released_in_time);
+  };
+
+  SUBCASE("New name exists but the commit has not yet published its boundary")
+  {
+    check_during("Committed ledger file ledger_2-2.committed", 0, [&]() {
+      ledger.commit(2);
+    });
+    CHECK(ledger.committed_ledger_path_with_idx(2) == second);
+  }
+  SUBCASE("Replay boundary is lowered before removing the old name")
+  {
+    ledger.commit(2);
+    check_during(
+      "Remove committed suffix from ledger file ledger_2-2.", 1, [&]() {
+        ledger.init(1);
+      });
+    CHECK_FALSE(fs::exists(second));
+    CHECK_FALSE(ledger.committed_ledger_path_with_idx(2).has_value());
+  }
+  SUBCASE("Lookup retries after replay restores the same boundary")
+  {
+    ledger.commit(2);
+    PausedChunkListing pause;
+    auto lookup = std::async(std::launch::async, [&]() {
+      pause_listing = &pause;
+      return ledger.committed_ledger_path_with_idx(2);
+    });
+    REQUIRE(
+      pause.listed.get_future().wait_for(std::chrono::seconds(5)) ==
+      std::future_status::ready);
+
+    ledger.init(0);
+    TestEntrySubmitter replay(ledger, 1024);
+    replay.write(true);
+    replay.write(true, ccf::kv::FORCE_LEDGER_CHUNK_AFTER);
+    ledger.commit(2);
+    pause.resume.set_value();
+    REQUIRE(lookup.get() == fs::path(ledger_dir) / "ledger_1-2.committed");
+    CHECK(pause.resumed_in_time);
+  }
+}
+
+TEST_CASE("Canonical chunk discovery observes restores in the main directory")
+{
+  auto dir = AutoDeleteFolder(ledger_dir);
+  auto ro = AutoDeleteFolder(ledger_dir_read_only);
+  fs::create_directory(ledger_dir_read_only);
+  write_test_ledger_file(ledger_dir_read_only, 1, 3, true);
+
+  Ledger ledger(ledger_dir, 0, {ledger_dir_read_only});
+  const auto path = fs::path(ledger_dir) / "ledger_1-3.committed";
+  const auto archived = fs::path(ledger_dir_read_only) / path.filename();
+  for (const auto* name :
+       {"ledger_1-3",
+        "ledger_1-3.committed.recovery",
+        "ledger_1-3.committed.ignored",
+        "ledger_1-3.committed_prefix",
+        "junk_1-3.committed",
+        "ledger_1-3a.committed",
+        "ledger_01-3.committed",
+        "ledger_1--1.committed",
+        "ledger_0-3.committed"})
+  {
+    fs::copy_file(archived, fs::path(ledger_dir) / name);
+  }
+  fs::create_directory(path);
+  CHECK_FALSE(ledger.committed_ledger_path_with_idx(2).has_value());
+  fs::remove(path);
+  // A symlink loop makes the file type lookup fail rather than report a type.
+  fs::create_symlink(path.filename(), path);
+  CHECK_FALSE(ledger.committed_ledger_path_with_idx(2).has_value());
+  fs::remove(path);
+  fs::copy_file(archived, path);
+  CHECK_FALSE(ledger.committed_ledger_path_with_idx(0).has_value());
+  for (size_t idx = 1; idx <= 3; ++idx)
+  {
+    CHECK(ledger.committed_ledger_path_with_idx(idx) == path);
+  }
+  fs::remove(path);
+  CHECK_FALSE(ledger.committed_ledger_path_with_idx(2).has_value());
+}
+
+TEST_CASE("Failed chunk rename does not publish a committed boundary")
+{
+  auto dir = AutoDeleteFolder(ledger_dir);
+  Ledger ledger(ledger_dir);
+  TestEntrySubmitter submitter(ledger, 1024);
+  const auto initial_fds = number_open_fd();
+  submitter.write(true, ccf::kv::FORCE_LEDGER_CHUNK_AFTER);
+  fs::remove(fs::path(ledger_dir) / "ledger_1");
+  ledger.commit(1);
+  CHECK(number_open_fd() == initial_fds);
+  CHECK_FALSE(ledger.is_in_committed_file(1));
+  CHECK_FALSE(ledger.committed_ledger_path_with_idx(1).has_value());
+}
+
 TEST_CASE("Reads of committed recovery chunks are ordered with open")
 {
   // complete_recovery() renames X.committed.recovery to X.committed. A read
@@ -3348,8 +3585,8 @@ TEST_CASE("Reads of committed recovery chunks are ordered with open")
   // the rename would report a spurious NotFound. No such window exists:
   // committed recovery files stay in Ledger::files until open, so commit()
   // never advances end_of_committed_files_idx past them and they are never
-  // classified as immutable. Their reads therefore run inside the lane, in
-  // strict order with open, on both sides of the rename.
+  // classified as immutable during recovery. Their reads therefore run inside
+  // the lane, in strict order with open, on both sides of the rename.
   auto dir = AutoDeleteFolder(ledger_dir);
   Ledger ledger(ledger_dir);
   ccf::tasks::JobBoard job_board;
@@ -3366,6 +3603,7 @@ TEST_CASE("Reads of committed recovery chunks are ordered with open")
   const auto open_name = fs::path(ledger_dir) / "ledger_1-1.committed";
   REQUIRE(fs::exists(recovery_name));
   REQUIRE_FALSE(ledger.is_in_committed_file(1));
+  REQUIRE_FALSE(subsystem.committed_ledger_path_with_idx(1).has_value());
 
   // Pre-open read: runs inline in the lane, before the rename, and leaves no
   // separate read task on the board.
@@ -3383,6 +3621,7 @@ TEST_CASE("Reads of committed recovery chunks are ordered with open")
   run_all_tasks(job_board);
   REQUIRE_FALSE(fs::exists(recovery_name));
   REQUIRE(fs::exists(open_name));
+  REQUIRE_FALSE(subsystem.committed_ledger_path_with_idx(1).has_value());
 
   // Post-open read: still not classified as committed, still inline, and
   // finds the file under its new name.
@@ -3395,6 +3634,13 @@ TEST_CASE("Reads of committed recovery chunks are ordered with open")
   REQUIRE(after_open.has_value());
   REQUIRE(after_open->status == consensus::LedgerRangeStatus::Found);
   REQUIRE(after_open->entries == entry);
+
+  // The next normal chunk commit advances the boundary past the renamed file.
+  REQUIRE(subsystem.append(
+    make_ledger_entry(2, ccf::kv::FORCE_LEDGER_CHUNK_AFTER), true));
+  REQUIRE(subsystem.commit(2));
+  run_all_tasks(job_board);
+  REQUIRE(subsystem.committed_ledger_path_with_idx(1) == open_name);
 }
 
 TEST_CASE("Typed ledger shutdown completes accepted mutations only")

@@ -62,7 +62,7 @@ Each replayer consumes traces produced by existing C++ tests:
 
 * **Consensus**: the ``cft_scenario_test`` test runs :ccf_repo:`tests/cft_scenarios_runner.py`, which executes each scenario in :ccf_repo:`tests/cft_scenarios/Scenarios/` with the ``cft_driver`` binary.
   The scenarios are Lean programs, which drive the implementation through the bindings in :ccf_repo:`tests/cft_scenarios/CftDriver.lean` and :ccf_repo:`src/consensus/aft/test/driver.cpp`; see :ccf_repo:`tests/cft_scenarios/README.md`.
-  The driver exports consensus events as Fluentd records with the ``ccf.cft`` tag, which the runner collects and writes as NDJSON traces to ``consensus/raw/`` in the build directory.
+  The driver exports consensus events as Fluentd records with the ``ccf.cft`` tag, which the runner collects and writes as MessagePack traces to ``consensus/raw/`` in the build directory; :ccf_repo:`scripts/dump-trace.py` dumps one as NDJSON.
   The ``cft_model_test`` test, built with ``-DCFT_MODEL_DRIVER=ON``, runs the same scenarios with ``cft_model_driver``, which binds their commands to the model and not to the implementation, and writes what the model did to ``consensus/model/``, as the traces which the implementation would write; see :ccf_repo:`tests/cft_model/README.md`.
 * **KV**: building with ``-DCCF_KV_TRACING=ON`` enables test-only trace capture in ``kv_test``.
   :ccf_repo:`tests/kv_trace_validation.py` captures the purpose-built ``KV trace *`` test cases and a seeded concurrent fuzzer, then checks every trace with ``kv-replay`` unless ``--capture-only`` is passed.
@@ -71,7 +71,7 @@ Each replayer consumes traces produced by existing C++ tests:
   The ``consistency_trace_validation`` e2e test (:ccf_repo:`tests/consistency_trace_validation.py`) starts a three-node network running the :ccf_repo:`basic_tv <samples/apps/basic_tv/>` JavaScript application, runs :ccf_repo:`tests/tvc.py` against it, and suspends the primary to cause an election.
   The partitions e2e test (:ccf_repo:`tests/partitions_test.py`) records and replays a trace for each of its networks.
 * **Disaster recovery**: nodes started with the ``CCF_RECOVERY_TRACE`` environment variable set log each step of the recovery decision protocol as an ``RDP_TRACE`` record.
-  These scenarios only run in the SNP Genoa CI job, where :ccf_repo:`tests/infra/recovery_trace.py` replays the node logs of the quorum, failover and multiple-timeout scenarios in :ccf_repo:`tests/e2e_operations.py` through ``disaster-recovery-replay``.
+  These scenarios only run in the SNP Genoa CI job, where :ccf_repo:`tests/infra/recovery_trace.py` records a manifest for the quorum, failover and multiple-timeout scenarios in :ccf_repo:`tests/e2e_operations.py` and the follow-up ``Replay e2e traces`` job replays those node logs through ``disaster-recovery-replay`` via :ccf_repo:`tests/recovery_trace_validation.py`.
 
 Every replayer is also checked against committed fixtures: valid traces that it must accept and invalid traces that it must reject.
 
@@ -86,7 +86,7 @@ The :ccf_repo:`Lean workflow <.github/workflows/lean.yml>` runs on pull requests
 * Replay jobs build the consensus and KV replayers and validate every captured trace; the consistency capture job replays its own trace.
 * A final ``Lean models and proofs`` job succeeds only if all of the above succeed.
 
-The disaster recovery traces are replayed by the SNP Genoa job in the main CI workflow instead, since that is where the recovery scenarios run.
+The disaster recovery traces are captured by the SNP Genoa job in the main CI workflow and replayed by its follow-up ``Replay e2e traces`` job, since that is where the recovery scenarios run.
 The partitions tests replay their consistency traces in the main CI workflow for the same reason.
 
 A separate ``Lean Mathlib equivalence`` workflow proves that the replacements for Mathlib definitions in ``lean/common`` are equivalent to the Mathlib originals, and runs only when those definitions change; see :ccf_repo:`lean/mathlib-equivalence/README.md`.

@@ -16,10 +16,12 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <format>
 #include <source_location>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
+#include <utility>
 
 namespace ccf
 {
@@ -85,7 +87,6 @@ namespace ccf
 
   void RecoveryDecisionProtocolSubsystem::emit_trace(nlohmann::json&& record)
   {
-    static std::atomic<uint64_t> next_trace_sequence = 0;
     record["node"] = get_location().name;
     record["sequence"] = next_trace_sequence.fetch_add(1);
     LOG_INFO_FMT("{} {}", recovery_trace_marker, record.dump());
@@ -202,13 +203,21 @@ namespace ccf
         Tables::RECOVERY_DECISION_PROTOCOL_TIMEOUT_SM_STATE)
       ->put(recovery_decision_protocol::StateMachine::GOSSIPING);
 
-    // Delay start of message retry and failover timers until after commit
+    // Delay the start of the message retry and failover timers, and the
+    // restart to join, until after commit. Ignore any older SMState writes
+    // already in the store before this start (for example, replayed from a
+    // recovered ledger before the hook was installed).
+    const auto start_version = node_state->network.tables->current_version();
     node_state->network.tables->set_global_hook(
       Tables::RECOVERY_DECISION_PROTOCOL_SM_STATE,
       recovery_decision_protocol::SMState::wrap_commit_hook(
-        [this](
+        [this, start_version](
           ccf::kv::Version hook_version,
           const recovery_decision_protocol::SMState::Write& w) {
+          if (hook_version <= start_version)
+          {
+            return;
+          }
           if (
             w.has_value() &&
             w.value() == recovery_decision_protocol::StateMachine::GOSSIPING)
@@ -226,6 +235,15 @@ namespace ccf
             });
             start_message_retry_timers();
             start_failover_timers();
+          }
+          else if (
+            w.has_value() &&
+            w.value() == recovery_decision_protocol::StateMachine::JOINING)
+          {
+            LOG_INFO_FMT(
+              "Recovery-decision-protocol joining committed, requesting "
+              "restart");
+            node_state->request_restart();
           }
         }));
   }
@@ -391,24 +409,26 @@ namespace ccf
                              ->get(chosen_replica.value());
         if (!node_config.has_value())
         {
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Recovery-decision-protocol chosen node {} not found",
             chosen_replica.value()));
         }
 
+        auto service_cert =
+          ccf::crypto::cert_der_to_pem(node_config->service_cert_der);
         LOG_INFO_FMT(
-          "Recovery-decision-protocol joining {} at {} with fingerprint {}",
+          "Recovery-decision-protocol preparing to join {} at {} with "
+          "fingerprint {}",
           node_config->location.name,
           node_config->location.address,
           recovery_decision_protocol::service_fingerprint_from_pem(
-            ccf::crypto::cert_der_to_pem(node_config->service_cert_der)));
-        auto service_cert =
-          ccf::crypto::cert_der_to_pem(node_config->service_cert_der);
+            service_cert));
         LOG_INFO_FMT("{}", service_cert.str());
 
+        // The global hook requests the restart once JOINING is committed
         trace.restart = true;
         trace.chosen = chosen_replica;
-        node_state->request_restart();
+        break;
       }
       case recovery_decision_protocol::StateMachine::OPENING:
       {
@@ -425,7 +445,7 @@ namespace ccf
       }
       default:
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Unknown recovery-decision-protocol state: {}",
           static_cast<int>(sm_state)));
       }
@@ -492,7 +512,6 @@ namespace ccf
         }
         auto& sm_state = sm_state_opt.value();
         trace_safely([&]() {
-          static std::atomic<uint64_t> next_trace_batch = 0;
           current_trace_batch = next_trace_batch.fetch_add(1);
           current_trace_pre_version =
             sm_state_handle->get_version_of_previous_write().value();
@@ -531,7 +550,7 @@ namespace ccf
               node_info_handle->get(chosen_replica_handle->get().value());
             if (!chosen_node_info.has_value())
             {
-              throw std::logic_error(fmt::format(
+              throw std::logic_error(std::format(
                 "Recovery-decision-protocol chosen node {} not found",
                 chosen_replica_handle->get().value()));
             }
@@ -546,6 +565,17 @@ namespace ccf
             break;
           }
           case recovery_decision_protocol::StateMachine::JOINING:
+          {
+            // Keep timers armed until JOINING is globally committed so a
+            // rolled-back join can resume sending messages.
+            if (
+              sm_state_handle->get_globally_committed() ==
+              recovery_decision_protocol::StateMachine::JOINING)
+            {
+              stop_timers();
+            }
+            return;
+          }
           case recovery_decision_protocol::StateMachine::OPEN:
           {
             stop_timers();
@@ -553,7 +583,7 @@ namespace ccf
           }
           default:
           {
-            throw std::logic_error(fmt::format(
+            throw std::logic_error(std::format(
               "Unknown recovery-decision-protocol state: {}",
               static_cast<int>(sm_state)));
           }
@@ -626,7 +656,7 @@ namespace ccf
           CURLOPT_SSLKEY_BLOB, privkey_pem.data(), privkey_pem.size());
         curl_handle.set_opt(CURLOPT_SSLKEYTYPE, "PEM");
 
-        auto url = fmt::format(
+        auto url = std::format(
           "https://{}/{}/recovery_decision_protocol/timeout",
           location.address,
           get_actor_prefix(ActorsType::nodes));
@@ -693,7 +723,7 @@ namespace ccf
       CURLOPT_SSLKEY_BLOB, privkey_pem.data(), privkey_pem.size());
     curl_handle.set_opt(CURLOPT_SSLKEYTYPE, "PEM");
 
-    auto url = fmt::format(
+    auto url = std::format(
       "https://{}/{}/recovery_decision_protocol/{}",
       target.address,
       get_actor_prefix(ActorsType::nodes),
@@ -714,7 +744,7 @@ namespace ccf
           request->get_method().c_str(),
           request->get_url(),
           curl_easy_strerror(curl_code),
-          curl_code,
+          std::to_underlying(curl_code),
           status_code);
       };
 
@@ -736,7 +766,7 @@ namespace ccf
       std::move(curl_request));
   }
 
-  recovery_decision_protocol::RequestNodeInfo&
+  const recovery_decision_protocol::RequestNodeInfo&
   RecoveryDecisionProtocolSubsystem::get_node_info(kv::ReadOnlyTx& tx)
   {
     std::lock_guard<ds::Mutex> guard(recovery_decision_protocol_lock);
@@ -750,7 +780,7 @@ namespace ccf
     auto node_info_opt = nodes_handle->get(node_state->get_node_id());
     if (!node_info_opt.has_value())
     {
-      throw std::logic_error(fmt::format(
+      throw std::logic_error(std::format(
         "Node {} not found in nodes table", node_state->get_node_id()));
     }
     {
@@ -812,7 +842,7 @@ namespace ccf
       node_state->node_sign_kp->private_key_pem());
   }
 
-  recovery_decision_protocol::IAmOpenRequest&
+  const recovery_decision_protocol::IAmOpenRequest&
   RecoveryDecisionProtocolSubsystem::get_iamopen_request(kv::ReadOnlyTx& tx)
   {
     {
@@ -831,18 +861,20 @@ namespace ccf
         "Previous service identity not found in table but expected as "
         "recovering");
     }
-    auto previous_service_identity_fingerprint =
+
+    recovery_decision_protocol::IAmOpenRequest request;
+    request.info = get_node_info(tx);
+    request.prev_service_fingerprint =
       recovery_decision_protocol::service_fingerprint_from_pem(
         previous_service_cert.value());
-
-    auto& node_info = get_node_info(tx);
+    request.txid = get_last_recovered_signed_txid();
 
     std::lock_guard<ds::Mutex> guard(recovery_decision_protocol_lock);
-    auto& request = iamopen_request_cache.emplace();
-    request.info = node_info;
-    request.prev_service_fingerprint = previous_service_identity_fingerprint;
-    request.txid = get_last_recovered_signed_txid();
-    return request;
+    if (!iamopen_request_cache.has_value())
+    {
+      iamopen_request_cache.emplace(std::move(request));
+    }
+    return iamopen_request_cache.value();
   }
 
   void RecoveryDecisionProtocolSubsystem::send_iamopen_unsafe(
@@ -907,7 +939,7 @@ namespace ccf
     // history (too old or too new)
     if (recovery_view == ccf::VIEW_UNKNOWN)
     {
-      throw std::logic_error(fmt::format(
+      throw std::logic_error(std::format(
         "Could not find view for last recovered signed seqno {}",
         recovery_seqno));
     }

@@ -3,7 +3,6 @@
 #pragma once
 #include "ccf/app_interface.h"
 #include "ccf/js/core/context.h"
-#include "ccf/node/configuration.h"
 #include "ccf/node/start_type.h"
 #include "ccf/node_context.h"
 #include "ccf/node_subsystem_interface.h"
@@ -18,6 +17,7 @@
 #include "kv/ledger_chunker.h"
 #include "node/commit_callback_subsystem.h"
 #include "node/commit_point_subsystem.h"
+#include "node/configuration.h"
 #include "node/historical_queries.h"
 #include "node/network_state.h"
 #include "node/node_inbound_message.h"
@@ -39,6 +39,8 @@
 #include "node/runtime_control.h"
 #include "node/signature_cache_subsystem.h"
 #include "tasks/worker.h"
+
+#include <utility>
 
 namespace ccf
 {
@@ -105,6 +107,12 @@ namespace ccf
           "A ledger subsystem and node transport must be provided");
       }
 
+      // The host has already validated these patterns. Built before the node
+      // and its subsystems are created.
+      auto interface_regexes =
+        ccf::NodeConfigurationSubsystem::build_interface_regexes(
+          config.network.rpc_interfaces);
+
       LOG_TRACE_FMT("Creating ledger secrets");
       network.ledger_secrets = std::make_shared<ccf::LedgerSecrets>();
 
@@ -156,7 +164,8 @@ namespace ccf
           std::make_shared<ccf::TaskSchedulerImpl>()));
 
       context->install_subsystem(
-        std::make_shared<ccf::NodeConfigurationSubsystem>(*node));
+        std::make_shared<ccf::NodeConfigurationSubsystem>(
+          *node, std::move(interface_regexes)));
 
       auto cpss = std::make_shared<ccf::CustomProtocolSubsystem>(*node);
       context->install_subsystem(cpss);

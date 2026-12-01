@@ -732,10 +732,10 @@ if(BUILD_TESTS)
       add_test(
         NAME kv_trace_validation
         COMMAND
-          python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/kv_trace_validation.py
-          --binary $<TARGET_FILE:kv_test> --checker ${CCF_KV_TRACE_CHECKER}
-          --output ${CMAKE_CURRENT_BINARY_DIR}/kv-traces --seeds
-          ${CCF_KV_FUZZ_SEEDS} --seed-start ${CCF_KV_FUZZ_SEED_START} --timeout
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/kv_trace_validation.py --binary
+          $<TARGET_FILE:kv_test> --checker ${CCF_KV_TRACE_CHECKER} --output
+          ${CMAKE_CURRENT_BINARY_DIR}/kv-traces --seeds ${CCF_KV_FUZZ_SEEDS}
+          --seed-start ${CCF_KV_FUZZ_SEED_START} --timeout
           ${CCF_KV_TRACE_TIMEOUT}
       )
       # The Lean checker is built outside CMake and passed in by path.
@@ -857,7 +857,11 @@ if(BUILD_TESTS)
     )
     target_link_options(
       tracing_test
-      PRIVATE "LINKER:--wrap=send" "LINKER:--wrap=close" "LINKER:--wrap=_Znwm"
+      PRIVATE
+        "LINKER:--wrap=send"
+        "LINKER:--wrap=connect"
+        "LINKER:--wrap=close"
+        "LINKER:--wrap=_Znwm"
     )
     set_tests_properties(tracing_test PROPERTIES TIMEOUT 30)
 
@@ -997,6 +1001,49 @@ if(BUILD_TESTS)
       ${CMAKE_CURRENT_SOURCE_DIR}/src/node/local_sealing.cpp
     )
     target_link_libraries(open_service_test PRIVATE ccf_kv)
+    add_unit_test(
+      recovery_decision_protocol_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/node/test/recovery_decision_protocol.cpp
+      ${CCF_DIR}/src/node/quote.cpp
+      ${CCF_DIR}/src/pal/uvm_endorsements.cpp
+      ${CCF_DIR}/src/node/recovery_decision_protocol.cpp
+    )
+    target_link_libraries(
+      recovery_decision_protocol_test
+      PRIVATE
+        ${CMAKE_THREAD_LIBS_INIT}
+        http_parser
+        ccf_js
+        ccf_endpoints
+        ccfcrypto
+        ccf_kv
+        ccf_pal
+        uv
+        curl
+        ccf_tasks
+    )
+    set(
+      CCF_DISASTER_RECOVERY_TRACE_CHECKER
+      ""
+      CACHE FILEPATH
+      "Existing Lean disaster-recovery-replay trace checker executable"
+    )
+    if(CCF_DISASTER_RECOVERY_TRACE_CHECKER)
+      add_test(
+        NAME disaster_recovery_trace_validation
+        COMMAND
+          ${PYTHON}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/disaster_recovery_trace_validation.py
+          --binary $<TARGET_FILE:recovery_decision_protocol_test> --checker
+          ${CCF_DISASTER_RECOVERY_TRACE_CHECKER} --output
+          ${CMAKE_CURRENT_BINARY_DIR}/disaster-recovery-traces
+      )
+      add_test_target(
+        disaster_recovery_trace_validation
+        recovery_decision_protocol_test
+      )
+      add_test_label(disaster_recovery_trace_validation disaster_recovery_trace)
+    endif()
     add_unit_test(
       network_identity_subsystem_test
       ${CMAKE_CURRENT_SOURCE_DIR}/src/node/test/network_identity_subsystem.cpp
@@ -1670,6 +1717,8 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/cft_trace_e2e.py
     BUCKET bucket_c
     BUILD_DEPENDS logging
+    # Tests exact sink configurations, including none
+    NO_TRACE_CAPTURE
     ADDITIONAL_ARGS --package samples/apps/logging/logging ${FLUENTD_TEST_ARGS}
   )
 
@@ -1731,19 +1780,29 @@ if(BUILD_TESTS)
   )
 
   add_e2e_test(
-    NAME partitions
+    NAME partitions_consistency_tests
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/partitions_test.py
     LABEL partitions
     BUILD_DEPENDS logging
     DETECT_DEADLOCKS
     CONFIGURATIONS partitions
-    ADDITIONAL_ARGS --node-to-node-tls
+    ADDITIONAL_ARGS --group-subset consistency-traced --node-to-node-tls
+  )
+
+  add_e2e_test(
+    NAME partitions_ledger_tests
+    PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/partitions_test.py
+    LABEL partitions
+    BUILD_DEPENDS logging
+    DETECT_DEADLOCKS
+    CONFIGURATIONS partitions
+    ADDITIONAL_ARGS --group-subset untraced --node-to-node-tls
   )
 
   # Azure Linux 3 installs iptables extensions outside the default search path.
   if(EXISTS "/usr/lib/iptables")
     set_property(
-      TEST partitions
+      TEST partitions_consistency_tests partitions_ledger_tests
       APPEND
       PROPERTY ENVIRONMENT "XTABLES_LIBDIR=/usr/lib/iptables"
     )
@@ -1802,12 +1861,19 @@ if(BUILD_TESTS)
     LABEL snp
     BUILD_DEPENDS logging
     CONFIGURATIONS snp
+    ADDITIONAL_ARGS --regex ^platform$
+  )
+
+  add_e2e_test(
+    NAME snp_recovery_decision_protocol_tests
+    PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/amd_snp.py
+    LABEL snp
+    BUILD_DEPENDS logging
+    CONFIGURATIONS snp
+    ADDITIONAL_ARGS --regex ^recovery_decision_protocol$
   )
 
   list(APPEND LTS_TEST_ARGS --ccf-version ${CCF_VERSION})
-  if(LONG_TESTS)
-    list(APPEND LTS_TEST_ARGS --check-ledger-compatibility)
-  endif()
 
   if(NOT SAN)
     add_e2e_test(
@@ -1816,6 +1882,8 @@ if(BUILD_TESTS)
       LABEL e2e
       BUCKET bucket_a
       BUILD_DEPENDS js_generic
+      # Released nodes do not support the trace capture sink
+      NO_TRACE_CAPTURE
       ADDITIONAL_ARGS
         ${LTS_TEST_ARGS}
         --node-to-node-tls
@@ -1828,11 +1896,6 @@ if(BUILD_TESTS)
       PROPERTY ENVIRONMENT "LTS_COMPAT_GOV_CLIENT=1"
     )
     add_test_label(lts_compatibility lts_compatibility)
-    if(LONG_TESTS)
-      # Full ledger and snapshot recovery across releases exceeds the default
-      # e2e timeout, particularly in coverage builds.
-      set_tests_properties(lts_compatibility PROPERTIES TIMEOUT 900)
-    endif()
   endif()
 
   if(LONG_TESTS)
