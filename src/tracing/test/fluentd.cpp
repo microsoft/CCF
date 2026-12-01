@@ -332,6 +332,10 @@ TEST_CASE("Trace configuration has no arbitrary producer or capacity ceiling")
     std::invalid_argument);
   endpoint.max_record_bytes = "5MB";
   CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
+  endpoint.max_queued_bytes = "2097153B";
+  endpoint.max_record_bytes = "1048576B";
+  CHECK_NOTHROW(Sink::validate(endpoint));
+  endpoint.max_queued_bytes = "10MB";
   endpoint.max_record_bytes = "1MB";
   CHECK_NOTHROW(Sink::validate(endpoint));
 }
@@ -473,6 +477,11 @@ TEST_CASE("SPSC concurrent FIFO records outlive reused slots and the queue")
 
 TEST_CASE("SPSC concurrent byte limit blocks and resumes after draining")
 {
+  CHECK(ccf::tracing::SPSCQueue::byte_threshold_for(5, 2) == 4);
+  CHECK(ccf::tracing::SPSCQueue::byte_threshold_for(4, 2) == 0);
+  CHECK_NOTHROW(ccf::tracing::SPSCQueue(4, 5, 2));
+  CHECK_THROWS_AS(ccf::tracing::SPSCQueue(4, 4, 2), std::invalid_argument);
+
   // 64 slots leave plenty of slot headroom so backpressure comes solely from
   // the 110-byte hard limit with 37-byte max record (threshold = 74 bytes =
   // 2 x 37-byte records).

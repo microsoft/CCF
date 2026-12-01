@@ -81,7 +81,7 @@ namespace ccf::tracing
         throw std::invalid_argument(
           "Trace max_record_bytes must be greater than zero");
       }
-      if (max_record >= max_bytes / 2)
+      if (max_record > (max_bytes - 1) / 2)
       {
         throw std::invalid_argument(
           "Trace max_record_bytes must be less than half of max_queued_bytes");
@@ -779,7 +779,10 @@ namespace ccf::tracing
     }
 
     static bool push_at_slot(
-      std::string_view tag, std::span<const uint8_t> bytes, size_t slot)
+      std::string_view tag,
+      std::span<const uint8_t> bytes,
+      size_t slot,
+      bool& allocation_failed)
     {
       bool enqueued = true;
       for (const auto& t : worker()->transports)
@@ -795,7 +798,7 @@ namespace ccf::tracing
         }
         catch (const std::bad_alloc&)
         {
-          report_allocation_failure();
+          allocation_failed = true;
         }
         if (!pushed)
         {
@@ -899,8 +902,15 @@ namespace ccf::tracing
         record_drop(tag);
         return false;
       }
-      return with_slot(
-        [&](size_t slot) { return push_at_slot(tag, *buffer, slot); });
+      bool allocation_failed = false;
+      const bool enqueued = with_slot([&](size_t slot) {
+        return push_at_slot(tag, *buffer, slot, allocation_failed);
+      });
+      if (allocation_failed)
+      {
+        report_allocation_failure();
+      }
+      return enqueued;
     }
 
     static bool enqueue(std::string_view tag, std::span<const uint8_t> bytes)
@@ -918,8 +928,15 @@ namespace ccf::tracing
         record_drop(tag);
         return false;
       }
-      return with_slot(
-        [&](size_t slot) { return push_at_slot(tag, bytes, slot); });
+      bool allocation_failed = false;
+      const bool enqueued = with_slot([&](size_t slot) {
+        return push_at_slot(tag, bytes, slot, allocation_failed);
+      });
+      if (allocation_failed)
+      {
+        report_allocation_failure();
+      }
+      return enqueued;
     }
 
     static uint64_t dropped_count()

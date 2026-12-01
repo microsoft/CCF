@@ -14,11 +14,11 @@ import msgpack
 class _Connection:
     __slots__ = ("base", "buf", "consumed", "unpacker")
 
-    def __init__(self, capture_frames):
+    def __init__(self, capture_frames, max_record_bytes=1024 * 1024):
         # Log messages need not be valid UTF-8.
         self.unpacker = msgpack.Unpacker(
             raw=False,
-            max_buffer_size=1024 * 1024,
+            max_buffer_size=max_record_bytes,
             unicode_errors="replace",
         )
         self.buf = bytearray() if capture_frames else None
@@ -35,6 +35,7 @@ class Collector:
         record_callback=None,
         host="127.0.0.1",
         frame_callback=None,
+        max_record_bytes=1024 * 1024,
     ):
         if node_count < 1:
             raise ValueError("The collector requires at least one node")
@@ -42,6 +43,7 @@ class Collector:
         self.record_callback = record_callback
         self.frame_callback = frame_callback
         self.host = host
+        self.max_record_bytes = max_record_bytes
 
     def __enter__(self):
         self.records = 0
@@ -85,7 +87,10 @@ class Collector:
                         self.selector.register(
                             connection,
                             selectors.EVENT_READ,
-                            _Connection(self.frame_callback is not None),
+                            _Connection(
+                                self.frame_callback is not None,
+                                self.max_record_bytes,
+                            ),
                         )
                     else:
                         data = key.fileobj.recv(65536)

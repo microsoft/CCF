@@ -66,7 +66,7 @@ namespace ccf::tracing
       {
         return UNLIMITED_BYTES;
       }
-      if (max_record_bytes >= max_bytes / 2)
+      if (max_bytes == 0 || max_record_bytes > (max_bytes - 1) / 2)
       {
         return 0;
       }
@@ -91,7 +91,8 @@ namespace ccf::tracing
         throw std::invalid_argument(
           "Trace queue capacity must be greater than zero");
       }
-      if (max_bytes != UNLIMITED_BYTES && max_record_bytes >= max_bytes / 2)
+      if (
+        max_bytes != UNLIMITED_BYTES && max_record_bytes > (max_bytes - 1) / 2)
       {
         throw std::invalid_argument(
           "Trace max_record_bytes must be less than half of max_queued_bytes");
