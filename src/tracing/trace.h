@@ -105,14 +105,7 @@ namespace ccf::tracing
       msgpack::write_str(buffer, "m_ts");
       msgpack::write_uint(buffer, sequence);
       msgpack::write_str(buffer, "msg");
-      msgpack::write_map_header(buffer, sizeof...(Args) / 2);
-      using msgpack::write_msgpack;
-      const auto refs = std::tie(args...);
-      [&]<size_t... I>(std::index_sequence<I...>) {
-        ((msgpack::write_str(buffer, std::get<2 * I>(refs)),
-          write_msgpack(buffer, std::get<2 * I + 1>(refs))),
-         ...);
-      }(std::make_index_sequence<sizeof...(Args) / 2>{});
+      msgpack::write_map(buffer, args...);
       FluentdSink::enqueue(tag, buffer);
     }
     catch (const std::bad_alloc&)

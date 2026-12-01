@@ -8,7 +8,9 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace ccf::msgpack
@@ -67,6 +69,21 @@ namespace ccf::msgpack
   inline constexpr bool map_arguments<Key, Value, Rest...> =
     std::is_convertible_v<const Key&, std::string_view> &&
     map_arguments<Rest...>;
+
+  // Alternating string keys and values serialized as a MessagePack map.
+  // Nested values resolve write_msgpack via ADL.
+  template <typename... Args>
+    requires map_arguments<Args...>
+  inline void write_map(std::vector<uint8_t>& out, const Args&... args)
+  {
+    write_map_header(out, sizeof...(Args) / 2);
+    const auto refs = std::tie(args...);
+    [&]<size_t... I>(std::index_sequence<I...>) {
+      ((write_str(out, std::get<2 * I>(refs)),
+        write_msgpack(out, std::get<2 * I + 1>(refs))),
+       ...);
+    }(std::make_index_sequence<sizeof...(Args) / 2>{});
+  }
 }
 
 // Declare these in the type's namespace so nested fields use ADL.
