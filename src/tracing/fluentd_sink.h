@@ -63,8 +63,10 @@ namespace ccf::tracing
 
     static size_t validate(const Endpoint& endpoint, size_t producers = 1)
     {
-      const auto size = endpoint.queue_capacity;
-      if (producers == 0 || size == 0 || endpoint.queue_capacity_bytes == 0)
+      const auto size = endpoint.max_queued_records;
+      if (
+        producers == 0 || size == 0 ||
+        endpoint.max_queued_bytes.count_bytes() == 0)
       {
         throw std::invalid_argument(
           "Trace queue capacity and producer count must be greater than zero");
@@ -168,14 +170,13 @@ namespace ccf::tracing
         std::memcpy(&address, addresses->ai_addr, addresses->ai_addrlen);
         address_size = addresses->ai_addrlen;
         freeaddrinfo(addresses);
+        const auto max_bytes = endpoint.max_queued_bytes.count_bytes();
         for (size_t i = 0; i < producers; ++i)
         {
-          queues.push_back(
-            std::make_unique<SPSCQueue>(size, endpoint.queue_capacity_bytes));
+          queues.push_back(std::make_unique<SPSCQueue>(size, max_bytes));
         }
         // Unbound producers share one queue, under unbound_producer_mutex.
-        queues.push_back(
-          std::make_unique<SPSCQueue>(size, endpoint.queue_capacity_bytes));
+        queues.push_back(std::make_unique<SPSCQueue>(size, max_bytes));
       }
 
       [[nodiscard]] bool accepts(std::string_view tag) const

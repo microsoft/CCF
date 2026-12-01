@@ -228,15 +228,16 @@ TEST_CASE("SPSC queue owns records, rejects before allocating and wraps")
   CHECK(empty->empty());
 }
 
-TEST_CASE("SPSC queue bounds queued bytes with one record of overshoot")
+TEST_CASE("SPSC queue enforces hard byte limit via half-capacity threshold")
 {
   using Queue = ccf::tracing::SPSCQueue;
   CHECK_THROWS_AS(Queue(8, 0), std::invalid_argument);
-  Queue queue(8, 100);
+  // Hard limit 200 -> admission threshold and max record size are 100.
+  Queue queue(8, 200);
   std::vector<uint8_t> payload(60);
   for (size_t round = 0; round < 16; ++round)
   {
-    // Any free byte admits a record, whatever its size.
+    // Admitted while queued bytes < 100 (0, then 60); total 120 <= 200.
     CHECK(queue.has_space());
     REQUIRE(queue.push(payload));
     CHECK(queue.has_space());
@@ -248,7 +249,7 @@ TEST_CASE("SPSC queue bounds queued bytes with one record of overshoot")
     CHECK_FALSE(full);
     CHECK(after == before);
     CHECK(queue.size() == 2);
-    // 60 bytes remain queued, so the next record is admitted again.
+    // 60 bytes remain queued (< 100), so the next record is admitted again.
     REQUIRE(queue.pop() != nullptr);
     CHECK(queue.has_space());
     REQUIRE(queue.push(payload));
@@ -265,10 +266,24 @@ TEST_CASE("SPSC queue bounds queued bytes with one record of overshoot")
   const auto before_oversized = allocations;
   CHECK_FALSE(queue.push(oversized));
   CHECK(allocations == before_oversized);
+  // Worst-case fill: 99 bytes queued + 100-byte record = 199 <= 200.
+  std::vector<uint8_t> just_under(99);
   std::vector<uint8_t> at_limit(100);
+  REQUIRE(queue.push(just_under));
+  CHECK(queue.has_space());
   REQUIRE(queue.push(at_limit));
+  CHECK_FALSE(queue.has_space());
   CHECK_FALSE(queue.push({}));
   REQUIRE(queue.pop() != nullptr);
+  REQUIRE(queue.pop() != nullptr);
+  // Odd hard limit 1: threshold is 1, so one 1-byte record fits (<= 1).
+  Queue tiny(4, 1);
+  std::vector<uint8_t> one_byte(1);
+  std::vector<uint8_t> two_bytes(2);
+  CHECK_FALSE(tiny.push(two_bytes));
+  REQUIRE(tiny.push(one_byte));
+  CHECK_FALSE(tiny.push(one_byte));
+  REQUIRE(tiny.pop() != nullptr);
   // The record count still bounds records too small to reach the byte limit.
   for (size_t i = 0; i < 8; ++i)
     REQUIRE(queue.push({}));
@@ -290,14 +305,14 @@ TEST_CASE("Trace configuration has no arbitrary producer or capacity ceiling")
 {
   using Sink = ccf::tracing::FluentdSink;
   Sink::Endpoint endpoint{"127.0.0.1", "24224"};
-  endpoint.queue_capacity = size_t{1024} * 1024 + 1;
-  CHECK(Sink::validate(endpoint, 65536) == endpoint.queue_capacity);
+  endpoint.max_queued_records = size_t{1024} * 1024 + 1;
+  CHECK(Sink::validate(endpoint, 65536) == endpoint.max_queued_records);
   CHECK_THROWS_AS(Sink::validate(endpoint, 0), std::invalid_argument);
-  endpoint.queue_capacity = 0;
+  endpoint.max_queued_records = 0;
   CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
-  endpoint.queue_capacity = 1;
+  endpoint.max_queued_records = 1;
   CHECK_NOTHROW(Sink::validate(endpoint));
-  endpoint.queue_capacity_bytes = 0;
+  endpoint.max_queued_bytes = "0";
   CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
 }
 
@@ -317,9 +332,9 @@ TEST_CASE("Fluentd settings round-trip through the operator configuration")
   REQUIRE(config.observability.fluentd.size() == 2);
   CHECK(config.observability.fluentd[0].host == "127.0.0.1");
   CHECK(config.observability.fluentd[0].port == "24224");
-  CHECK(config.observability.fluentd[0].queue_capacity == 4096);
+  CHECK(config.observability.fluentd[0].max_queued_records == 4096);
   CHECK(
-    config.observability.fluentd[0].queue_capacity_bytes ==
+    config.observability.fluentd[0].max_queued_bytes.count_bytes() ==
     size_t{4} * 1024 * 1024);
   CHECK(
     config.observability.fluentd[0].tag_prefix_allow_list ==
@@ -331,17 +346,18 @@ TEST_CASE("Fluentd settings round-trip through the operator configuration")
     config.observability.fluentd[1].delivery ==
     ccf::FluentdConfig::Delivery::UNBUFFERED_NON_BLOCKING);
 
-  config.observability.fluentd[0].queue_capacity = 17;
-  config.observability.fluentd[0].queue_capacity_bytes = 4242;
+  config.observability.fluentd[0].max_queued_records = 17;
+  config.observability.fluentd[0].max_queued_bytes = "4242B";
   config.observability.fluentd[0].tag_prefix_allow_list = {
     "ccf.cft", "ccf.sho"};
   config.observability.fluentd[1].tag_prefix_allow_list.clear();
   const nlohmann::json roundtrip = config;
   CHECK(
-    roundtrip.at("observability").at("fluentd")[0].at("queue_capacity") == 17);
+    roundtrip.at("observability").at("fluentd")[0].at("max_queued_records") ==
+    17);
   CHECK(
-    roundtrip.at("observability").at("fluentd")[0].at("queue_capacity_bytes") ==
-    4242);
+    roundtrip.at("observability").at("fluentd")[0].at("max_queued_bytes") ==
+    "4242B");
   CHECK(
     roundtrip.at("observability")
       .at("fluentd")[0]
@@ -431,8 +447,8 @@ TEST_CASE("SPSC concurrent FIFO records outlive reused slots and the queue")
 TEST_CASE("SPSC concurrent byte limit blocks and resumes after draining")
 {
   // 64 slots leave plenty of slot headroom so backpressure comes solely from
-  // the 74-byte limit (2 x 37-byte records).
-  ccf::tracing::SPSCQueue queue(64, 74);
+  // the 148-byte hard limit (74-byte threshold = 2 x 37-byte records).
+  ccf::tracing::SPSCQueue queue(64, 148);
   constexpr uint64_t count = 10000;
   const auto deadline =
     std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -514,7 +530,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     Sink::configure(Sink::Endpoint{"127.0.0.1", "42extra"}),
     std::invalid_argument);
   auto invalid = Sink::Endpoint{"127.0.0.1", "24224"};
-  invalid.queue_capacity = 0;
+  invalid.max_queued_records = 0;
   CHECK_THROWS_AS(Sink::configure(invalid), std::invalid_argument);
   const int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
   REQUIRE(listener >= 0);
@@ -525,8 +541,8 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   socklen_t size = sizeof(address);
   REQUIRE(getsockname(listener, (sockaddr*)&address, &size) == 0);
   Sink::Endpoint endpoint{"127.0.0.1", std::to_string(ntohs(address.sin_port))};
-  endpoint.queue_capacity = 3;
-  endpoint.queue_capacity_bytes = size_t{32} * 1024;
+  endpoint.max_queued_records = 3;
+  endpoint.max_queued_bytes = "64KB";
   endpoint.tag_prefix_allow_list = {
     "ccf.sho",
     "ccf.request",
@@ -1015,15 +1031,17 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     CHECK(partial_serialisations == 1);
     CHECK(Sink::dropped_count() == drops_before_partial + 1);
   }
-  // A queue with free slots rejects records larger than queue_capacity_bytes
-  // and is full once it holds its byte capacity.
+  // A queue with free slots rejects records larger than half of
+  // max_queued_bytes and is full once it reaches that threshold.
   std::thread third([&] {
     Sink::bind_producer(2);
-    const std::vector<uint8_t> oversized(endpoint.queue_capacity_bytes + 1);
+    const auto threshold = ccf::tracing::SPSCQueue::byte_threshold_for(
+      endpoint.max_queued_bytes.count_bytes());
+    const std::vector<uint8_t> oversized(threshold + 1);
     const auto before_oversized = allocations;
     CHECK_FALSE(Sink::enqueue("ccf.request", oversized));
     CHECK(allocations == before_oversized);
-    const std::vector<uint8_t> large(endpoint.queue_capacity_bytes);
+    const std::vector<uint8_t> large(threshold);
     CHECK(Sink::enqueue("ccf.request", large));
     CHECK_FALSE(Sink::enqueue("ccf.request", {}));
   });

@@ -27,17 +27,16 @@
                 "description": "Collector TCP port, as a decimal string between 1 and 65535",
                 "examples": ["24224"]
               },
-              "queue_capacity": {
+              "max_queued_records": {
                 "type": "integer",
                 "minimum": 1,
                 "default": 4096,
-                "description": "Maximum queued records per node thread for this sink. Both policies drop new records when the queue is full or when record allocation fails. See also ``queue_capacity_bytes``"
+                "description": "Maximum queued records per node thread for this sink. Both policies drop new records when the queue is full or when record allocation fails. See also ``max_queued_bytes``"
               },
-              "queue_capacity_bytes": {
-                "type": "integer",
-                "minimum": 1,
-                "default": 4194304,
-                "description": "Soft limit on queued record bytes per node thread for this sink, and maximum size of a single encoded record. A record up to this size is accepted while fewer bytes than this are queued, so a queue stays under twice this limit. Memory use grows with this limit, thread count and sink count"
+              "max_queued_bytes": {
+                "type": "string",
+                "default": "4MB",
+                "description": "Hard limit (size string) on queued encoded record bytes per node thread for this sink. New records are admitted while queued bytes are below half this limit and each encoded record is capped at half this limit, so normal utilisation reaches at most 50% of this limit while total queued bytes never exceed it. Memory use grows with this limit, thread count and sink count"
               },
               "delivery": {
                 "type": "string",

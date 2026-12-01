@@ -21,7 +21,10 @@ namespace ccf::tracing
     static constexpr size_t CACHE_LINE_SIZE = 64;
 
     std::vector<std::unique_ptr<Record>> slots;
-    const uint64_t max_bytes;
+    // Derived from the hard byte limit as ceil(max_bytes / 2): a record up to
+    // byte_threshold is admitted only while fewer than byte_threshold bytes are
+    // queued, so total queued bytes never exceed max_bytes.
+    const uint64_t byte_threshold;
 
     // Written by the consumer only. popped_bytes is a monotonic total, so a
     // stale read by the producer only overestimates the queued bytes.
@@ -47,21 +50,26 @@ namespace ccf::tracing
     {
       // Unsigned differences stay correct when the totals wrap around.
       return end - cached_head >= slots.size() ||
-        pushed_bytes - cached_popped_bytes >= max_bytes;
+        pushed_bytes - cached_popped_bytes >= byte_threshold;
     }
 
   public:
     static constexpr uint64_t UNLIMITED_BYTES =
       std::numeric_limits<uint64_t>::max();
 
-    // The record count is a hard limit. The byte limit is soft across records
-    // and caps each record: a record up to max_bytes is admitted while fewer
-    // than max_bytes are queued, and charged once enqueued, so a queue stays
-    // under 2 * max_bytes while letting a producer test for space before sizing
-    // a record.
+    static constexpr uint64_t byte_threshold_for(uint64_t max_bytes)
+    {
+      return max_bytes == UNLIMITED_BYTES ? UNLIMITED_BYTES :
+                                            (max_bytes / 2) + (max_bytes % 2);
+    }
+
+    // Both record count and byte capacity are hard limits. To let a producer
+    // test for space before sizing a record without exceeding max_bytes,
+    // admission and single-record size are both capped at ceil(max_bytes / 2),
+    // so (byte_threshold - 1) + byte_threshold <= max_bytes.
     explicit SPSCQueue(
       size_t capacity = 4096, uint64_t max_bytes = UNLIMITED_BYTES) :
-      max_bytes(max_bytes)
+      byte_threshold(byte_threshold_for(max_bytes))
     {
       if (capacity == 0 || max_bytes == 0)
       {
@@ -90,7 +98,7 @@ namespace ccf::tracing
     // cannot be allocated.
     bool push(std::span<const uint8_t> bytes)
     {
-      if (bytes.size() > max_bytes || !has_space())
+      if (bytes.size() > byte_threshold || !has_space())
       {
         return false;
       }

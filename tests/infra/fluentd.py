@@ -61,7 +61,7 @@ class Collector:
         self.endpoint = {
             "host": self.host,
             "port": str(self.listener.getsockname()[1]),
-            "queue_capacity": 4096,
+            "max_queued_records": 4096,
         }
         # A daemon, so that a collector that is never exited cannot keep the
         # test process alive.
