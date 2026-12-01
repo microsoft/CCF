@@ -1,0 +1,2 @@
+Renamed the experimental Fluentd sink configuration option `observability.fluentd[].queue_capacity` to `max_queued_records` (and `ccf::FluentdConfig::queue_capacity` to `max_queued_records`).
+Configurations using the old `queue_capacity` key are rejected at startup and by `--check`; replace `queue_capacity` with `max_queued_records` when upgrading (see [node configuration](doc/operations/configuration.rst#observability-export)).
