@@ -3699,6 +3699,21 @@ TEST_CASE("Opening recovery publishes committed chunks and trailing prefixes")
     REQUIRE(prefix_range.has_value());
     REQUIRE(prefix_range->start_idx == 5);
     REQUIRE(prefix_range->end_idx == 5);
+
+    // Completing and committing the formerly-recovery chunk hands it over from
+    // the prefix fallback to a canonical committed chunk without regressing the
+    // boundary raised by complete_recovery().
+    const auto e6 = make_ledger_entry(6, ccf::kv::FORCE_LEDGER_CHUNK_AFTER);
+    REQUIRE(ledger.write_entry(e6.data(), e6.size(), true) == 6);
+    ledger.commit(6);
+
+    const auto chunk_5_6 = fs::path(ledger_dir) / "ledger_5-6.committed";
+    REQUIRE(ledger.is_in_committed_file(6));
+    REQUIRE(ledger.committed_ledger_path_with_idx(5) == chunk_5_6);
+    REQUIRE(ledger.committed_ledger_path_with_idx(6) == chunk_5_6);
+    REQUIRE(ledger.committed_ledger_path_with_idx(2) == chunk_2);
+    REQUIRE(ledger.committed_ledger_path_with_idx(3) == chunk_3_4);
+    REQUIRE_FALSE(ledger.committed_ledger_prefix_range_with_idx(5).has_value());
   }
 
   SUBCASE(
