@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -248,6 +249,32 @@ namespace ccf::tracing
       {
         throw std::invalid_argument(
           "Fluentd drop_report_interval must be greater than zero");
+      }
+      {
+        const std::string_view raw = endpoint.drop_report_interval.str;
+        const auto* unit_begin = raw.data() + raw.size();
+        while (unit_begin > raw.data() &&
+               std::isalpha(static_cast<unsigned char>(*(unit_begin - 1))) != 0)
+        {
+          --unit_begin;
+        }
+        std::string_view digits(
+          raw.data(), static_cast<size_t>(unit_begin - raw.data()));
+        while (!digits.empty() && digits.back() == ' ')
+        {
+          digits.remove_suffix(1);
+        }
+        size_t parsed = 0;
+        const auto* digits_end = digits.data() + digits.size();
+        const auto digits_res =
+          std::from_chars(digits.data(), digits_end, parsed);
+        if (
+          digits.empty() || digits_res.ec != std::errc{} ||
+          digits_res.ptr != digits_end)
+        {
+          throw std::invalid_argument(
+            "Fluentd drop_report_interval must be a positive duration");
+        }
       }
       unsigned port = 0;
       const auto* end = endpoint.port.data() + endpoint.port.size();

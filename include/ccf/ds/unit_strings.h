@@ -38,19 +38,17 @@ namespace ccf::ds
 
       auto unit = std::string(unit_begin, input.end());
       ccf::nonstd::to_lower(unit);
-      auto value = std::string_view(input.begin(), unit_begin);
-      while (!value.empty() && value.back() == ' ')
-      {
-        value.remove_suffix(1);
-      }
+      auto value = std::string(input.begin(), unit_begin);
 
       size_t ret = 0;
       auto res =
         std::from_chars(value.data(), value.data() + value.size(), ret);
-      if (res.ec != std::errc() || res.ptr != value.data() + value.size())
+      if (res.ec != std::errc())
       {
         throw std::logic_error(std::format(
-          "Could not convert value from unit string \"{}\"", input));
+          "Could not convert value from size string \"{}\": {}",
+          value,
+          std::to_underlying(res.ec)));
       }
 
       if (unit.empty())
