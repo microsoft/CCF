@@ -6,7 +6,6 @@ module
 public import Consensus.Replay.Groups
 public import MidTrace.Cut
 public import MidTrace.GenDriver
-public import MidTrace.Properties.Certificate
 public import MidTrace.StateJson
 
 @[expose] public section
@@ -249,7 +248,9 @@ def main (args : List String) : IO UInt32 := do
         let snapshot : StateJson.Snapshot ← IO.ofExcept (fromJson? json)
         let (header, groups) ← loadGroups path o snapshot.declared
         let s ← IO.ofExcept (decodeState header json)
-        discard <| IO.ofExcept (Properties.certify header o.settings.invariant s groups)
+        if o.settings.invariant then
+          discard <| IO.ofExcept (InitInvariant.check header.bootstrap s)
+        discard <| IO.ofExcept (Replay.replayFrom header {state := s} groups)
         IO.println s!"ok: {groups.size} groups"
         return 0
     | "check" :: rest =>

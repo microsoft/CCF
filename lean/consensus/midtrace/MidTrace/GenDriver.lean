@@ -6,7 +6,6 @@ module
 public import MidTrace.Encoder.Denotation
 public import Consensus.Replay.Interpreter
 public import MidTrace.Encoder.Encode
-public import MidTrace.Properties.Certificate
 public import MidTrace.SmtSession
 
 @[expose] public section

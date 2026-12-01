@@ -4,9 +4,7 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import MidTrace.Encoder.Stretch
-public import MidTrace.Properties.Certificate
 
-import all MidTrace.Proofs.Certificate
 import all Init.Control.State
 import all Consensus.Replay.Interpreter
 import all MidTrace.Model.InitInvariant
@@ -1914,7 +1912,8 @@ private theorem appendPrimaryStep_len (self : NodeID) (limit : Nat) (s : NodeSta
     : (appendPrimaryStep self limit s entry).log.length = s.log.length + 1 := by
   unfold appendPrimaryStep
   dsimp only
-  split <;> simp [commitFromPrimary, appendFromPrimary]
+  split <;> simp [commitFromPrimary, appendFromPrimary, NodeState.recordCommit]
+  split <;> simp
 
 private theorem appendPrimaryStep_stretch (self : NodeID) (limit : Nat) (s : NodeState)
     (entry : Entry) (avoids : s.log.length + 1 <= p \/ p < s.log.length)
@@ -2874,6 +2873,25 @@ private theorem checkPacket_isOk (packet : Packet) (message : Message)
     rw [incorrect]
     rfl
 
+private theorem checkPacket_ok {packet : Packet} {payload : Message}
+    (success : Replay.checkPacket packet payload = .ok ())
+    : (packet == Packet.ofMessage payload) = true := by
+  unfold Replay.checkPacket at success
+  dsimp only at success
+  split at success
+  · assumption
+  · cases success
+
+private theorem closest_mem {packet : Packet} {envelopes : List Envelope} {e : Envelope}
+    (found : Replay.closest packet envelopes = some e)
+    : e ∈ envelopes := by
+  unfold Replay.closest at found
+  cases first : envelopes.find? (fun e => (Replay.checkPacket packet e.payload).isOk) with
+  | none => exact List.mem_of_find?_eq_some (by simpa [first] using found)
+  | some firstEnvelope =>
+      have eq : firstEnvelope = e := by simpa [first] using found
+      exact eq ▸ List.mem_of_find?_eq_some first
+
 private theorem checkPacket_stretch (packet : Packet) (message : Message)
     (ok : Replay.checkPacket packet message = .ok ())
     : Replay.checkPacket (stretchPacket p D packet) (stretchMessage p D message)
@@ -2881,7 +2899,7 @@ private theorem checkPacket_stretch (packet : Packet) (message : Message)
   have equivalent : (stretchPacket p D packet == Packet.ofMessage (stretchMessage p D message))
       = true := by
     rw [packet_stretch, beq_image stretchPacket_injective]
-    exact Certificate.checkPacket_ok ok
+    exact checkPacket_ok ok
   unfold Replay.checkPacket
   dsimp only
   rw [ite_eq_left equivalent]
@@ -2911,7 +2929,7 @@ private theorem firstSelected (packet : Packet) (network : List Envelope) (e : E
         | none => exact List.mem_of_head? (by simpa [closest] using choice)
         | some first =>
             have same : first = e := by simpa [closest] using choice
-            exact same ▸ Certificate.closest_mem closest
+            exact same ▸ closest_mem closest
       exact ((List.find?_eq_none.mp eq) e mem (by rw [ok]; rfl)).elim
 
 private theorem firstClosest (packet : Packet) (network : List Envelope) (e : Envelope)
@@ -3571,84 +3589,6 @@ private theorem stretch_start (seams : List (Nat × Nat)) (s : Model.State)
   | cons seam rest ih =>
       obtain ⟨p, D⟩ := seam
       exact ih (stretchState p D s)
-
-public theorem certifyStretched_sound (header : Header) (checkInvariant : Bool)
-    (s0 : Model.State) (compressed original : Array Group)
-    (seams : List (Nat × Nat)) (final : ReplayState)
-    (success
-      : certifyStretched header checkInvariant s0 compressed seams original = .ok final)
-    : (checkInvariant = true
-        -> InitInvariant.check header.bootstrap (stretchStateSeams seams s0) = .ok ())
-      /\ exists actions,
-          ValidInstructions header { state := stretchStateSeams seams s0 }
-            (original.toList.flatMap fun group => group.instructions.toList)
-            actions (stretchReplayStateSeams seams final)
-          /\ CCF.Execution.Run (Model.transitionSystem header.bootstrap [])
-              (stretchStateSeams seams s0) actions
-              (stretchReplayStateSeams seams final).state := by
-  unfold certifyStretched at success
-  dsimp only at success
-  split at success
-  · rename_i valid
-    split at success
-    · rename_i same
-      obtain ⟨positive, ordered⟩ := seamsValid_spec valid
-      obtain ⟨invariant, checked⟩ :
-          (checkInvariant = true -> InitInvariant.check header.bootstrap s0 = .ok ())
-          /\ replayFromChecked header seams { state := s0 } compressed = .ok final := by
-        cases checkInvariant with
-        | false =>
-            refine ⟨?_, success⟩
-            intro impossible
-            cases impossible
-        | true =>
-            obtain ⟨⟨⟩, inv, ran⟩ := bind_eq_ok success
-            exact ⟨fun _ => inv, ran⟩
-      refine ⟨fun enabled => check_stretchSeams positive (invariant enabled), ?_⟩
-      have replayed := replayFrom_stretch positive ordered checked
-      rw [stretch_start, beq_iff_eq.mp same] at replayed
-      exact Certificate.replayFrom_sound header _ original _ replayed
-    · cases success
-  · cases success
-
-/-- Existential form of `certifyStretched_sound` exposing only `InitInvariant.check` and
-`Replay.replayFrom`. -/
-public theorem certifyStretched_exists (header : Header) (checkInvariant : Bool)
-    (s0 : Model.State) (compressed original : Array Group)
-    (seams : List (Nat × Nat)) (final : ReplayState)
-    (success
-      : certifyStretched header checkInvariant s0 compressed seams original = .ok final)
-    : exists s0',
-        (checkInvariant = true -> InitInvariant.check header.bootstrap s0' = .ok ())
-        /\ (Replay.replayFrom header { state := s0' } original).isOk := by
-  unfold certifyStretched at success
-  dsimp only at success
-  split at success
-  · rename_i valid
-    split at success
-    · rename_i same
-      obtain ⟨positive, ordered⟩ := seamsValid_spec valid
-      obtain ⟨invariant, checked⟩ :
-          (checkInvariant = true -> InitInvariant.check header.bootstrap s0 = .ok ())
-          /\ replayFromChecked header seams { state := s0 } compressed = .ok final := by
-        cases checkInvariant with
-        | false =>
-            refine ⟨?_, success⟩
-            intro impossible
-            cases impossible
-        | true =>
-            obtain ⟨⟨⟩, inv, ran⟩ := bind_eq_ok success
-            exact ⟨fun _ => inv, ran⟩
-      have replayed := replayFrom_stretch positive ordered checked
-      rw [stretch_start, beq_iff_eq.mp same] at replayed
-      refine ⟨
-        stretchStateSeams seams s0,
-        fun enabled => check_stretchSeams positive (invariant enabled),
-        ?_
-      ⟩
-      simp [replayed, Except.isOk, Except.toBool]
-    · cases success
-  · cases success
 
 end Replay
 
