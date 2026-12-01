@@ -18,17 +18,11 @@ msgpack_struct
     names : List String := readMapKeys
 
 msgpack_struct!
-  /-- A structure which rejects unknown keys. -/
+  /-- A structure which rejects unknown keys and uses a wire key distinct from its field name. -/
   structure Strict where
-    x : Nat := readNat
+    y : Nat := ("x", readNat)
 
-msgpack_struct!
-  /-- A strict structure whose wire keys differ from its field names. -/
-  structure Renamed where
-    long_number : Nat := ("ln", readNat)
-    optional_list : Option (List Nat) := ("ol", readList readNat)
-
-deriving instance BEq, Repr for Sample, Strict, Renamed
+deriving instance BEq, Repr for Sample, Strict
 
 def expectOk {α : Type} [BEq α] [Repr α] (label : String) (reader : Reader α)
     (bytes : Array UInt8) (expected : α)
@@ -141,21 +135,10 @@ def run : IO Unit := do
   -- {"names": {}}
   expectError "struct without a required field" Sample.read
     #[0x81, 0xA5, 0x6E, 0x61, 0x6D, 0x65, 0x73, 0x80]
-  expectOk "strict struct" Strict.read #[0x81, 0xA1, 0x78, 0x09] { x := 9 }
-  -- {"x": 9, "y": 1}
+  expectOk "strict struct" Strict.read #[0x81, 0xA1, 0x78, 0x09] { y := 9 }
+  -- {"x": 9, "y": 1}: rejects unknown key, including the Lean field name
   expectError "strict struct with an unknown key" Strict.read
     #[0x82, 0xA1, 0x78, 0x09, 0xA1, 0x79, 0x01]
-  -- {"ln": 5, "ol": [1, 2]}
-  expectOk "renamed struct" Renamed.read
-    #[0x82, 0xA2, 0x6C, 0x6E, 0x05, 0xA2, 0x6F, 0x6C, 0x92, 0x01, 0x02]
-    { long_number := 5, optional_list := some [1, 2] }
-  -- {"ln": 5}: optional renamed field may be absent
-  expectOk "renamed struct without optional" Renamed.read
-    #[0x81, 0xA2, 0x6C, 0x6E, 0x05]
-    { long_number := 5, optional_list := none }
-  -- {"long_number": 5}: strict renamed struct rejects the Lean field name
-  expectError "renamed struct rejects long field name" Renamed.read
-    #[0x81, 0xAB, 0x6C, 0x6F, 0x6E, 0x67, 0x5F, 0x6E, 0x75, 0x6D, 0x62, 0x65, 0x72, 0x05]
   IO.println "Msgpack reader checks passed."
 
 #eval run

@@ -953,7 +953,6 @@ namespace aft
           timeout_elapsed >= election_timeout)
         {
           // Start an election with pre-vote.
-          emit_tick();
           become_pre_vote_candidate();
         }
       }
@@ -2082,6 +2081,8 @@ namespace aft
           state->node_id);
         return;
       }
+
+      trace::tick(*state);
 
       state->leadership_state.store(ccf::kv::LeadershipState::PreVoteCandidate);
       leader_id.reset();

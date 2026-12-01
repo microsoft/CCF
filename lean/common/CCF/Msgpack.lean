@@ -282,16 +282,13 @@ private meta def structWithReaders
     (doc : Option (Lean.TSyntax `Lean.Parser.Command.docComment)) (name : Lean.Ident)
     (names : Array Lean.Ident) (types readers : Array Lean.Term) (unknown : Lean.Term)
     : Lean.MacroM Lean.Command := do
-  let mut keys : Array Lean.Term := #[]
-  let mut fieldReaders : Array Lean.Term := #[]
-  for index in List.range names.size do
-    match readers[index]! with
-    | `(($k:str, $r)) =>
-        keys := keys.push k
-        fieldReaders := fieldReaders.push r
-    | r =>
-        keys := keys.push (Lean.quote (toString names[index]!.getId))
-        fieldReaders := fieldReaders.push r
+  let (keys, fieldReaders) :=
+    (names.zip readers
+      |>.map
+          fun (field, reader) =>
+            match reader with
+            | `(($k:str, $r)) => (k, r)
+            | r => (Lean.quote (toString field.getId), r)).unzip
   let vars : Array Lean.Term := names.map fun field => ⟨field⟩
   -- Each field is read into an `Option`, which is checked once the map is read.
   let mut loopType : Lean.Term ← `(Reader $name)

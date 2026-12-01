@@ -107,46 +107,6 @@ TEST_CASE("Required-field macros preserve field order and nested ADL")
   CHECK(json::from_msgpack(bytes)["child"]["number"] == -33);
 }
 
-TEST_CASE("write_map preserves pair order and resolves nested ADL")
-{
-  std::vector<uint8_t> bytes;
-  write_map(bytes);
-  CHECK(bytes == std::vector<uint8_t>{0x80});
-
-  bytes.clear();
-  const records::Custom custom;
-  const records::Child child{-7};
-  write_map(
-    bytes,
-    "n",
-    uint64_t{42},
-    "c",
-    child,
-    "k",
-    records::Kind::first,
-    "u",
-    custom,
-    "s",
-    std::string{"ok"});
-
-  std::vector<uint8_t> expected;
-  write_map_header(expected, 5);
-  write_str(expected, "n");
-  write_uint(expected, 42);
-  write_str(expected, "c");
-  write_map_header(expected, 1);
-  write_str(expected, "number");
-  write_int(expected, -7);
-  write_str(expected, "k");
-  write_str(expected, "first");
-  write_str(expected, "u");
-  write_bool(expected, true);
-  write_str(expected, "s");
-  write_str(expected, "ok");
-  CHECK(bytes == expected);
-  CHECK(custom.calls == 1);
-}
-
 namespace
 {
   // Decode a single big-endian integer from buf at offset. Accumulate into

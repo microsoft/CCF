@@ -9,21 +9,8 @@ public section
 
 /-!
 The records of a `ccf.cft` trace, as `src/consensus/aft/cft_trace_msgpack.h` writes them.
-Each is declared with the reader of its MessagePack map, using the compact 2-3 character wire
-keys defined in `src/consensus/aft/cft_trace_msgpack.h`:
-
-- Event (`msg`): `fn` (function), `st` (state), `pkt` (packet), `frm` (from_node_id),
-  `to` (to_node_id), `mi` (match_idx), `si` (sent_idx), `cfg` (configurations), `vw` (view),
-  `sn` (seqno), `gc` (globally_committable), `id` (node_id), `ret` (retired_node_id),
-  `idx`, `nds` (nodes), `rid`.
-- State (`st`): `id` (node_id), `vw` (current_view), `li` (last_idx), `ci` (commit_idx),
-  `ls` (leadership_state), `ms` (membership_state), `cis` (committable_indices),
-  `rp` (retirement_phase), `ri` (retirement_idx), `rci` (retirement_committable_idx),
-  `rcd` (retired_committed_idx).
-- Packet (`pkt`): `msg`, `idx`, `pi` (prev_idx), `tm` (term), `pt` (prev_term),
-  `lci` (leader_commit_idx), `toi` (term_of_idx), `cnv` (contains_new_view),
-  `lli` (last_log_idx), `ok` (success), `cmi` (last_committable_idx),
-  `cmt` (term_of_last_committable_idx), `vg` (vote_granted).
+Each is declared with the reader of its MessagePack map, mapping descriptive Lean field names
+to the compact 2-3 character wire keys defined in `src/consensus/aft/cft_trace_msgpack.h`.
 -/
 
 namespace Consensus.Replay
