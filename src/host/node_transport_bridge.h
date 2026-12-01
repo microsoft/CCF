@@ -6,6 +6,7 @@
 #include "host/node_frame.h"
 #include "node/node_tls.h"
 
+#include <format>
 #include <map>
 #include <mutex>
 
@@ -61,7 +62,7 @@ namespace asynchost
       const auto [it, inserted] = peers.try_emplace(peer, selected_address);
       if (!inserted && it->second != selected_address)
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Cannot change registered node transport for peer {}", peer));
       }
     }

@@ -21,6 +21,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <latch>
 #include <limits>
@@ -780,7 +781,7 @@ TEST_CASE("Add a node to an opening service")
       info.encryption_pub_key = node_public_encryption_key;
       info.status = status;
       info.node_to_node_interface.published_address =
-        fmt::format("{}.example:8081", id.value());
+        std::format("{}.example:8081", id.value());
       if (tls_address.has_value())
       {
         info.node_to_node_tls_interface = NodeInfoNetwork::NodeToNodeInterface{

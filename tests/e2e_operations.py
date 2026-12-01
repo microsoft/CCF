@@ -2560,6 +2560,35 @@ def run_limit_config_checks(args):
                             in result.stdout + result.stderr
                         ), result
 
+        for timeout, valid in (
+            (None, True),
+            ("0ms", False),
+            ("999us", False),
+            ("1ms", True),
+        ):
+            config = copy.deepcopy(base)
+            if tls_enabled:
+                config["network"]["node_to_node_tls_interface"] = {
+                    "bind_address": "127.0.0.1:0"
+                }
+            if timeout is not None:
+                config["client_connection_timeout"] = timeout
+            with tempfile.NamedTemporaryFile(mode="w+") as temp_config:
+                json.dump(config, temp_config)
+                temp_config.flush()
+                for flags in (["--check"],) if valid else (["--check"], []):
+                    result = infra.proc.ccall(
+                        args.package, f"--config={temp_config.name}", *flags
+                    )
+                    if valid:
+                        assert result.returncode == 0, result
+                    else:
+                        assert result.returncode != 0, result
+                        assert (
+                            b"client_connection_timeout must be at least 1ms"
+                            in result.stdout + result.stderr
+                        ), result
+
 
 def run_preopen_readiness_check(args):
     with infra.network.network(

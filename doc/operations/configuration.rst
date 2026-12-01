@@ -74,6 +74,8 @@ When port zero is requested, ``output_files.node_to_node_address_file`` includes
 The existing ``node_to_node.max_message_size`` bounds both transports' frames.
 ``node_to_node_message_limit`` limits key usage for both transports, counting messages for legacy channels and outgoing encrypted records for TLS.
 The default is 23,726,566; with TLS enabled, values must be between 2 and 23,726,566.
+``client_connection_timeout`` controls the TCP user timeout for both transports and must be at least 1ms.
+Omitting it retains the two-second default.
 See :doc:`/architecture/node_to_node` for authentication, connection lifetime, and resource limits.
 
 Identity ID Format

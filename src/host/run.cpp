@@ -772,6 +772,11 @@ namespace ccf
     try
     {
       validate_ledger_transaction_size(config);
+      if (std::chrono::milliseconds(config.client_connection_timeout) < 1ms)
+      {
+        throw std::logic_error(
+          "client_connection_timeout must be at least 1ms");
+      }
       if (config.network.node_to_node_tls_interface)
       {
         ccf::tls::TrafficKeyPolicy{
