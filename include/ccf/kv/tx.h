@@ -20,7 +20,6 @@ namespace ccf::kv
   class AbstractHandle;
   class AbstractMap;
   class AbstractStore;
-  class Store;
 
   namespace untyped
   {
@@ -129,6 +128,10 @@ namespace ccf::kv
 
   public:
     BaseTx(AbstractStore* store_);
+    BaseTx(
+      AbstractStore* store_,
+      ccf::SeqNo read_version,
+      Version read_rollback_count);
 
     // To avoid accidental copies and promote use of pass-by-reference, this is
     // non-copyable
@@ -147,13 +150,6 @@ namespace ccf::kv
 
   class TxDiff : public BaseTx
   {
-  private:
-    friend class Store;
-    TxDiff(
-      AbstractStore* store_,
-      ccf::SeqNo read_version,
-      Version read_rollback_count);
-
   public:
     using BaseTx::BaseTx;
 
@@ -185,13 +181,6 @@ namespace ccf::kv
    */
   class ReadOnlyTx : public BaseTx
   {
-  private:
-    friend class Store;
-    ReadOnlyTx(
-      AbstractStore* store_,
-      ccf::SeqNo read_version,
-      Version read_rollback_count);
-
   public:
     using BaseTx::BaseTx;
 
@@ -236,7 +225,7 @@ namespace ccf::kv
   class Tx : public ReadOnlyTx
   {
   public:
-    using ReadOnlyTx::ReadOnlyTx;
+    Tx(AbstractStore* store_) : ReadOnlyTx(store_) {}
 
     /** Get a read-write handle from a map instance.
      *

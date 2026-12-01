@@ -1619,9 +1619,8 @@ namespace ccf::kv
       {
         const auto [read_version, read_rollback_count] =
           materialised_read_state();
-        // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-        return std::unique_ptr<ReadOnlyTx>(
-          new ReadOnlyTx(this, read_version, read_rollback_count));
+        return std::make_unique<ReadOnlyTx>(
+          this, read_version, read_rollback_count);
       }
       return std::make_unique<ReadOnlyTx>(this);
     }
