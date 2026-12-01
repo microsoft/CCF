@@ -161,7 +161,7 @@ A queue that has reached either queue limit drops new records under either polic
 
 Optional ``drop_report_interval`` on each array entry, a duration such as ``1min`` or ``1h``, defaults to ``1min``.
 Each collector logs at most one structured failure-level report per interval, with ``endpoint``, ``tags``, connection ``state``, ``queued_records`` and ``queued_bytes`` usage across the sink's queues, ``dropped`` in the elapsed window, and ``window``.
-No report is logged while no records are dropped, and drops since the last report are not logged at shutdown, which reports the total instead.
+No report is logged while no records are dropped; shutdown does not force a final interval report (though a report that falls due during the drain can still be logged) and instead reports the total.
 
 Both policies retain one in-flight record for bounded send retries after disconnect, dropping it if repeated sends after reconnecting fail so subsequent records are not blocked; delivery is not guaranteed and retries can produce duplicates.
 Shutdown attempts to drain all collectors for up to two seconds, then drops remaining records; blocked console output can delay shutdown.

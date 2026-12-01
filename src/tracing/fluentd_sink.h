@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ccf/ds/locking.h"
+#include "ccf/ds/net_address.h"
 #include "ccf/ds/nonstd.h"
 #include "ccf/fluentd_config.h"
 #include "ds/internal_logger.h"
@@ -80,11 +81,13 @@ namespace ccf::tracing
       DropReporter(
         std::chrono::microseconds interval,
         std::chrono::steady_clock::time_point now) :
-        // Clamp so that very long intervals cannot overflow the clock.
+        // Clamp both ends so negative or very long intervals cannot overflow
+        // the clock.
         interval(
           std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            std::min<std::chrono::microseconds>(
+            std::clamp<std::chrono::microseconds>(
               interval,
+              std::chrono::microseconds{0},
               std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::duration::max())))),
         last_report(now)
@@ -116,23 +119,34 @@ namespace ccf::tracing
       static std::string format_duration(
         std::chrono::steady_clock::duration duration)
       {
-        if (duration >= std::chrono::seconds(1))
-        {
-          return std::format(
-            "{}s",
-            std::chrono::duration_cast<std::chrono::seconds>(duration).count());
-        }
-        if (duration >= std::chrono::milliseconds(1))
-        {
-          return std::format(
-            "{}ms",
-            std::chrono::duration_cast<std::chrono::milliseconds>(duration)
-              .count());
-        }
-        return std::format(
-          "{}us",
+        const auto us = std::max<int64_t>(
+          0,
           std::chrono::duration_cast<std::chrono::microseconds>(duration)
             .count());
+        auto format_scaled =
+          [](int64_t value, int64_t scale, int width, const char* unit) {
+            const auto whole = value / scale;
+            const auto frac = value % scale;
+            if (frac == 0)
+            {
+              return std::format("{}{}", whole, unit);
+            }
+            auto frac_str = std::format("{:0{}}", frac, width);
+            while (!frac_str.empty() && frac_str.back() == '0')
+            {
+              frac_str.pop_back();
+            }
+            return std::format("{}.{}{}", whole, frac_str, unit);
+          };
+        if (us >= 1'000'000)
+        {
+          return format_scaled(us, 1'000'000, 6, "s");
+        }
+        if (us >= 1'000)
+        {
+          return format_scaled(us, 1'000, 3, "ms");
+        }
+        return std::format("{}us", us);
       }
     };
 
@@ -145,14 +159,61 @@ namespace ccf::tracing
         {
           formatted += ',';
         }
-        if (tags[i].empty())
+        formatted += '"';
+        for (const unsigned char ch : tags[i])
         {
-          formatted += "\"\"";
+          switch (ch)
+          {
+            case '"':
+            {
+              formatted += "\\\"";
+              break;
+            }
+            case '\\':
+            {
+              formatted += "\\\\";
+              break;
+            }
+            case '\b':
+            {
+              formatted += "\\b";
+              break;
+            }
+            case '\f':
+            {
+              formatted += "\\f";
+              break;
+            }
+            case '\n':
+            {
+              formatted += "\\n";
+              break;
+            }
+            case '\r':
+            {
+              formatted += "\\r";
+              break;
+            }
+            case '\t':
+            {
+              formatted += "\\t";
+              break;
+            }
+            default:
+            {
+              if (ch < 0x20 || ch == 0x7f)
+              {
+                formatted += std::format("\\u{:04x}", ch);
+              }
+              else
+              {
+                formatted += static_cast<char>(ch);
+              }
+              break;
+            }
+          }
         }
-        else
-        {
-          formatted += tags[i];
-        }
+        formatted += '"';
       }
       formatted += ']';
       return formatted;
@@ -281,8 +342,12 @@ namespace ccf::tracing
       }
 
       Transport(const Endpoint& endpoint, size_t producers) :
+        Transport(endpoint, producers, validate(endpoint, producers))
+      {}
+
+      Transport(const Endpoint& endpoint, size_t producers, size_t size) :
         tag_prefix_allow_list(endpoint.tag_prefix_allow_list),
-        name(std::format("{}:{}", endpoint.host, endpoint.port)),
+        name(ccf::make_net_address(endpoint.host, endpoint.port)),
         tags(format_tags(endpoint.tag_prefix_allow_list)),
         delivery(endpoint.delivery),
         drop_reporter(
@@ -290,7 +355,6 @@ namespace ccf::tracing
           std::chrono::steady_clock::now()),
         reader(queues)
       {
-        const auto size = validate(endpoint, producers);
         addrinfo hints = {};
         hints.ai_family = AF_UNSPEC;
         hints.ai_socktype = SOCK_STREAM;
@@ -385,8 +449,9 @@ namespace ccf::tracing
         uint64_t queued_bytes = 0;
         for (const auto& queue : queues)
         {
-          queued_records += queue->size();
-          queued_bytes += queue->queued_bytes();
+          const auto queue_usage = queue->usage();
+          queued_records += queue_usage.records;
+          queued_bytes += queue_usage.bytes;
         }
         LOG_FAIL_FMT(
           "Fluentd exporter dropped records: endpoint={} tags={} state={} "
@@ -668,14 +733,19 @@ namespace ccf::tracing
           for (const auto& t : transports)
           {
             bool is_connected = false;
+            bool transport_finished = false;
             {
               ccf::ds::MutexGuard lock(t->mutex);
               progress |= t->step();
-              finished &= t->finished;
+              transport_finished = t->finished;
+              finished &= transport_finished;
               poll |= t->needs_polling();
               is_connected = t->connected;
             }
-            t->report_drops(is_connected);
+            if (!transport_finished)
+            {
+              t->report_drops(is_connected);
+            }
           }
           if (finished)
           {

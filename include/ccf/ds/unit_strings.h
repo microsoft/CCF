@@ -38,17 +38,19 @@ namespace ccf::ds
 
       auto unit = std::string(unit_begin, input.end());
       ccf::nonstd::to_lower(unit);
-      auto value = std::string(input.begin(), unit_begin);
+      auto value = std::string_view(input.begin(), unit_begin);
+      while (!value.empty() && value.back() == ' ')
+      {
+        value.remove_suffix(1);
+      }
 
       size_t ret = 0;
       auto res =
         std::from_chars(value.data(), value.data() + value.size(), ret);
-      if (res.ec != std::errc())
+      if (res.ec != std::errc() || res.ptr != value.data() + value.size())
       {
         throw std::logic_error(std::format(
-          "Could not convert value from size string \"{}\": {}",
-          value,
-          std::to_underlying(res.ec)));
+          "Could not convert value from unit string \"{}\"", input));
       }
 
       if (unit.empty())
@@ -110,19 +112,26 @@ namespace ccf::ds
 
   static size_t convert_time_string(const std::string_view& input)
   {
-    std::map<std::string_view, std::pair<size_t, size_t>> size_suffix_to_power =
-      {{"", {1, 0}},
-       {"us", {1, 0}},
-       {"ms", {1, 3}},
-       {"s", {1, 6}},
-       {"min", {60, 6}},
-       {"h", {36, 8}}};
+    std::map<std::string_view, size_t> unit_to_us = {
+      {"", 1},
+      {"us", 1},
+      {"ms", 1'000},
+      {"s", 1'000'000},
+      {"min", 60'000'000},
+      {"h", 3'600'000'000}};
 
     return UnitStringConverter::convert(
-      input,
-      size_suffix_to_power,
-      [](size_t value, const std::pair<size_t, size_t>& factors) {
-        return value * factors.first * std::pow(10, factors.second);
+      input, unit_to_us, [](size_t value, size_t factor) {
+        if (value > std::numeric_limits<size_t>::max() / factor)
+        {
+          throw std::logic_error(std::format(
+            "Time string value {} with multiplier {} exceeds the largest "
+            "representable duration",
+            value,
+            factor));
+        }
+
+        return value * factor;
       });
   }
 
@@ -195,8 +204,23 @@ namespace ccf::ds
 
     TimeString(const std::string_view& str_) :
       UnitString(str_),
-      value(convert_time_string(str_))
+      value(to_microseconds(str_))
     {}
+
+    static std::chrono::microseconds to_microseconds(
+      const std::string_view& str_)
+    {
+      const auto us = convert_time_string(str_);
+      constexpr auto max_us =
+        static_cast<size_t>(std::chrono::microseconds::max().count());
+      if (us > max_us)
+      {
+        throw std::logic_error(std::format(
+          "Time string \"{}\" exceeds maximum representable microseconds",
+          str_));
+      }
+      return std::chrono::microseconds(us);
+    }
 
     operator std::chrono::microseconds() const
     {

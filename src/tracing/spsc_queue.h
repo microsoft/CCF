@@ -41,7 +41,7 @@ namespace ccf::tracing
     // when that view says the queue is full.
     alignas(CACHE_LINE_SIZE) std::atomic<size_t> tail = 0;
     size_t write_index = 0;
-    std::atomic<uint64_t> pushed_bytes = 0;
+    uint64_t pushed_bytes = 0;
     size_t cached_head = 0;
     uint64_t cached_popped_bytes = 0;
 
@@ -52,11 +52,16 @@ namespace ccf::tracing
     {
       // Unsigned differences stay correct when the totals wrap around.
       return end - cached_head >= slots.size() ||
-        pushed_bytes.load(std::memory_order_relaxed) - cached_popped_bytes >=
-        byte_threshold;
+        pushed_bytes - cached_popped_bytes >= byte_threshold;
     }
 
   public:
+    struct Usage
+    {
+      size_t records = 0;
+      uint64_t bytes = 0;
+    };
+
     static constexpr uint64_t UNLIMITED_BYTES =
       std::numeric_limits<uint64_t>::max();
 
@@ -126,13 +131,9 @@ namespace ccf::tracing
       }
       slots[write_index] = std::make_unique<Record>(bytes.begin(), bytes.end());
       write_index = (write_index + 1) % slots.size();
-      // Publish pushed_bytes before tail so the consumer's acquire on tail
-      // observes every byte accounted for by tail or popped_bytes.
-      pushed_bytes.store(
-        pushed_bytes.load(std::memory_order_relaxed) + bytes.size(),
-        std::memory_order_relaxed);
       tail.store(
         tail.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+      pushed_bytes += bytes.size();
       return true;
     }
 
@@ -144,14 +145,21 @@ namespace ccf::tracing
         head.load(std::memory_order_relaxed);
     }
 
-    // Consumer-only observation; exact once the producer has stopped.
-    // Counts queued record bytes only, not records already popped by the
-    // consumer.
-    [[nodiscard]] uint64_t queued_bytes() const
+    // Consumer-only snapshot of queued records and their total encoded bytes
+    // taken from a single published tail. Counts queued records only, not
+    // records already popped by the consumer.
+    [[nodiscard]] Usage usage() const
     {
-      std::ignore = tail.load(std::memory_order_acquire);
-      return pushed_bytes.load(std::memory_order_relaxed) -
-        popped_bytes.load(std::memory_order_relaxed);
+      const auto begin = head.load(std::memory_order_relaxed);
+      const auto end = tail.load(std::memory_order_acquire);
+      const auto count = end - begin;
+      uint64_t bytes = 0;
+      const auto capacity = slots.size();
+      for (size_t i = 0; i < count; ++i)
+      {
+        bytes += slots[(read_index + i) % capacity]->size();
+      }
+      return Usage{.records = count, .bytes = bytes};
     }
 
     [[nodiscard]] std::unique_ptr<Record> pop()
