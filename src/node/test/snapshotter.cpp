@@ -1274,6 +1274,62 @@ TEST_CASE("Rollback before snapshot is committed")
   }
 }
 
+TEST_CASE("Rollback discards a snapshot receipt from a rolled back signature")
+{
+  ccf::NetworkState network;
+  auto consensus = std::make_shared<ccf::kv::test::StubConsensus>();
+  auto history = std::make_shared<ccf::MerkleTxHistory>(
+    *network.tables.get(), ccf::kv::test::PrimaryNodeId, *node_kp);
+  network.tables->set_history(history);
+  network.tables->initialise_term(2);
+  network.tables->set_consensus(consensus);
+  auto encryptor = std::make_shared<ccf::kv::NullTxEncryptor>();
+  network.tables->set_encryptor(encryptor);
+
+  ScopedSnapshotDir snapshot_dir;
+
+  size_t snapshot_tx_interval = 10;
+  issue_transactions(network, snapshot_tx_interval);
+
+  auto snapshotter = std::make_shared<ccf::Snapshotter>(
+    snapshot_dir.path.string(), network.tables, snapshot_tx_interval);
+
+  const size_t snapshot_idx = snapshot_tx_interval;
+  const size_t evidence_idx = snapshot_idx + 1;
+  const size_t receipt_sig_idx = snapshot_idx + 2;
+
+  INFO("Generate snapshot, its evidence, and a signature after it");
+  {
+    REQUIRE(record_signature(history, snapshotter, snapshot_idx));
+    snapshotter->commit(snapshot_idx, true);
+    run_one_task();
+    REQUIRE(read_latest_snapshot_evidence(network.tables) == snapshot_idx);
+
+    issue_transactions(network, 1);
+    record_snapshot_evidence(snapshotter, snapshot_idx, evidence_idx);
+    REQUIRE_FALSE(record_signature(history, snapshotter, receipt_sig_idx));
+  }
+
+  INFO("Roll back the signature, but not the evidence");
+  snapshotter->rollback(evidence_idx);
+
+  INFO("The snapshot is not released without a receipt from a new signature");
+  {
+    issue_transactions(network, 1);
+    snapshotter->commit(receipt_sig_idx + 1, true);
+    run_one_task();
+    REQUIRE_FALSE(latest_committed_snapshot_idx(snapshot_dir.path).has_value());
+  }
+
+  INFO("The snapshot is released with a receipt from the new signature");
+  {
+    REQUIRE_FALSE(record_signature(history, snapshotter, receipt_sig_idx + 1));
+    snapshotter->commit(receipt_sig_idx + 1, true);
+    run_one_task();
+    REQUIRE(latest_committed_snapshot_idx(snapshot_dir.path) == snapshot_idx);
+  }
+}
+
 TEST_CASE("Failed snapshot evidence commits do not block later snapshots")
 {
   ccf::NetworkState network;
