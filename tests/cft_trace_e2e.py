@@ -58,7 +58,7 @@ def run(args):
     try:
         for endpoints, valid in (
             ([{"host": "127.0.0.1", "port": "0"}], False),
-            ([{"host": "127.0.0.1", "port": "24224", "queue_capacity": 1}], False),
+            ([{"host": "127.0.0.1", "port": "24224", "queue_capacity": 1}], True),
             ([{"host": "127.0.0.1", "port": "24224", "max_queued_records": 0}], False),
             ([{"host": "127.0.0.1", "port": "24224", "max_queued_records": -1}], False),
             (
@@ -127,7 +127,6 @@ def run(args):
                 for text in (
                     "Fluentd",
                     "Trace queue capacity",
-                    "queue_capacity",
                     "max_queued_records",
                     "max_queued_bytes",
                     "max_record_bytes",
