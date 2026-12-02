@@ -370,18 +370,6 @@ namespace aft
 
     virtual void initialise_term(Term t) {}
 
-    bool local_writes_enabled = true;
-
-    virtual bool disable_local_writes()
-    {
-      return std::exchange(local_writes_enabled, false);
-    }
-
-    virtual void enable_local_writes()
-    {
-      local_writes_enabled = true;
-    }
-
     ccf::kv::Version current_version()
     {
       return ccf::kv::NoVersion;

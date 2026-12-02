@@ -463,6 +463,47 @@ namespace ccf::kv
     virtual const ccf::COSESignaturesConfig& get_cose_signatures_config() = 0;
   };
 
+  // A shared hold on consensus's role lock. While it is held, consensus cannot
+  // switch between accepting and refusing local writes, so a local writer can
+  // apply and publish its writes without a concurrent demotion discarding them
+  // underneath it. A permit from consensus which does not fence local writes
+  // allows them without holding any lock.
+  class LocalWritePermit
+  {
+  private:
+    std::shared_lock<ccf::ds::SharedMutex> guard;
+    bool writable = false;
+
+  public:
+    LocalWritePermit() = default;
+
+    LocalWritePermit(
+      std::shared_lock<ccf::ds::SharedMutex>&& guard_, bool writable_) :
+      guard(std::move(guard_)),
+      writable(writable_)
+    {}
+
+    LocalWritePermit(LocalWritePermit&&) = default;
+    LocalWritePermit& operator=(LocalWritePermit&&) = default;
+    LocalWritePermit(const LocalWritePermit&) = delete;
+    LocalWritePermit& operator=(const LocalWritePermit&) = delete;
+    ~LocalWritePermit() = default;
+
+    [[nodiscard]] bool allows_writes() const
+    {
+      return writable;
+    }
+
+    void release()
+    {
+      writable = false;
+      if (guard.owns_lock())
+      {
+        guard.unlock();
+      }
+    }
+  };
+
   class Consensus : public ConfigurableConsensus
   {
   public:
@@ -529,6 +570,21 @@ namespace ccf::kv
     {}
 
     virtual void nominate_successor() {}
+
+    // Acquires the role lock shared, if this fences local writes against
+    // changes of role. A local writer holds the returned permit from before it
+    // applies its writes until it has published them to the history, and must
+    // neither acquire another permit nor call into consensus while holding it.
+    virtual LocalWritePermit acquire_local_write_permit()
+    {
+      return {std::shared_lock<ccf::ds::SharedMutex>{}, true};
+    }
+
+    // Only stable while the caller holds a permit.
+    virtual bool local_writes_enabled()
+    {
+      return true;
+    }
 
     ccf::TxStatus evaluate_tx_status(
       ccf::View target_view, ccf::SeqNo target_seqno)
@@ -832,46 +888,6 @@ namespace ccf::kv
     consume_commit_evidence_digest() = 0;
   };
 
-  // A shared hold on a Store's role lock. While it is held, the Store cannot
-  // switch between accepting and refusing local writes, so a local writer can
-  // apply and publish its writes without a concurrent demotion discarding them
-  // underneath it.
-  class LocalWritePermit
-  {
-  private:
-    std::shared_lock<ccf::ds::SharedMutex> guard;
-    bool writable = false;
-
-  public:
-    LocalWritePermit() = default;
-
-    LocalWritePermit(
-      std::shared_lock<ccf::ds::SharedMutex>&& guard_, bool writable_) :
-      guard(std::move(guard_)),
-      writable(writable_)
-    {}
-
-    LocalWritePermit(LocalWritePermit&&) = default;
-    LocalWritePermit& operator=(LocalWritePermit&&) = default;
-    LocalWritePermit(const LocalWritePermit&) = delete;
-    LocalWritePermit& operator=(const LocalWritePermit&) = delete;
-    ~LocalWritePermit() = default;
-
-    [[nodiscard]] bool allows_writes() const
-    {
-      return guard.owns_lock() && writable;
-    }
-
-    void release()
-    {
-      writable = false;
-      if (guard.owns_lock())
-      {
-        guard.unlock();
-      }
-    }
-  };
-
   class AbstractStore
   {
   public:
@@ -889,9 +905,8 @@ namespace ccf::kv
     virtual void lock_map_set() = 0;
     virtual void unlock_map_set() = 0;
 
-    // Acquires the role lock shared. A local writer holds the returned permit
-    // from before it applies its writes until it has applied any Store flags,
-    // and must not acquire another permit while holding it.
+    // Acquires a permit from consensus, see Consensus. A Store without
+    // consensus accepts local writes.
     virtual LocalWritePermit acquire_local_write_permit() = 0;
     // Returns nullopt if the permit does not allow local writes, or if the
     // commit term has moved on from expected_commit_term.
@@ -901,7 +916,7 @@ namespace ccf::kv
     // currently accept local writes.
     virtual std::optional<ccf::TxID> next_txid() = 0;
     // Only stable while the caller holds a permit.
-    [[nodiscard]] virtual bool local_writes_enabled() const = 0;
+    [[nodiscard]] virtual bool local_writes_enabled() = 0;
 
     virtual Version current_version() = 0;
     virtual ccf::TxID current_txid() = 0;

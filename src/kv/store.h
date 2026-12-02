@@ -121,28 +121,6 @@ namespace ccf::kv
 
     std::atomic<StoreReadiness> readiness = StoreReadiness::Ready;
 
-    // Fences local writers (CommittableTx::commit(), next_txid() and
-    // Store::commit()) against consensus changing this node's role. Local
-    // writers hold it shared while they apply and publish writes, to the KV
-    // and the ledger history. Consensus takes it exclusively, under its own
-    // lock, to stop accepting local writes when this node stops being primary,
-    // and to start accepting them again when it becomes primary. Lock order:
-    // commit_lock -> consensus lock -> role_rwlock -> maps_lock ->
-    // version_lock -> history lock. It must never be held across a call into
-    // consensus, nor acquired recursively.
-    ccf::ds::SharedMutex role_rwlock;
-    // std::shared_mutex may prefer readers, so a steady stream of local
-    // writers could starve consensus, which waits for role_rwlock exclusively
-    // while holding its own lock. Consensus sets this before it waits, and
-    // local writers which see it are refused without taking role_rwlock, so
-    // consensus only waits for writers already in flight. Only set by
-    // consensus, under its own lock.
-    std::atomic<bool> role_change_pending = false;
-    // Only modified under role_rwlock held exclusively. A Store without
-    // consensus accepts local writes; consensus disables them when it binds to
-    // the Store, until it becomes primary.
-    std::atomic<bool> can_write_locally = true;
-
     // Holds the lock of every map in a collection for its lifetime, releasing
     // them on every exit path. The collection must not change while held.
     class ScopedMapLocks
@@ -1039,38 +1017,18 @@ namespace ccf::kv
 
     LocalWritePermit acquire_local_write_permit() override
     {
-      if (role_change_pending.load())
+      auto c = get_consensus();
+      if (c == nullptr)
       {
-        return {};
+        return {std::shared_lock<ccf::ds::SharedMutex>{}, true};
       }
-      std::shared_lock<ccf::ds::SharedMutex> guard(role_rwlock);
-      const auto writable = can_write_locally.load();
-      return {std::move(guard), writable};
+      return c->acquire_local_write_permit();
     }
 
-    // Stops accepting local writes, waiting for any local writer currently
-    // holding a permit to finish publishing. Returns true if local writes were
-    // accepted until now, in which case the caller must discard any
-    // speculative local state, which no further local writer can add to.
-    bool disable_local_writes()
+    [[nodiscard]] bool local_writes_enabled() override
     {
-      role_change_pending.store(true);
-      std::unique_lock<ccf::ds::SharedMutex> guard(role_rwlock);
-      role_change_pending.store(false);
-      return can_write_locally.exchange(false);
-    }
-
-    void enable_local_writes()
-    {
-      role_change_pending.store(true);
-      std::unique_lock<ccf::ds::SharedMutex> guard(role_rwlock);
-      role_change_pending.store(false);
-      can_write_locally.store(true);
-    }
-
-    [[nodiscard]] bool local_writes_enabled() const override
-    {
-      return can_write_locally.load();
+      auto c = get_consensus();
+      return c == nullptr || c->local_writes_enabled();
     }
 
     void initialise_term(Term t) override
@@ -1245,7 +1203,7 @@ namespace ccf::kv
       // Held from admission until the batch is published to the history and
       // chunker, so that consensus cannot discard local state between this
       // check and publication. It is released before calling consensus.
-      auto permit = acquire_local_write_permit();
+      auto permit = c->acquire_local_write_permit();
       if (!permit.allows_writes())
       {
         LOG_DEBUG_FMT(
