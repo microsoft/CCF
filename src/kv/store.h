@@ -131,6 +131,12 @@ namespace ccf::kv
     // version_lock -> history lock. It must never be held across a call into
     // consensus, nor acquired recursively.
     ccf::ds::SharedMutex role_rwlock;
+    // std::shared_mutex may prefer readers, so a steady stream of local
+    // writers could starve consensus, which waits for role_rwlock while
+    // holding its own lock. Consensus holds this turnstile while it waits, and
+    // local writers pass through it, without holding it, before taking
+    // role_rwlock shared, so they queue behind consensus.
+    ccf::ds::Mutex role_turnstile;
     // Only modified under role_rwlock held exclusively. A Store without
     // consensus accepts local writes; consensus disables them when it binds to
     // the Store, until it becomes primary.
@@ -1032,6 +1038,9 @@ namespace ccf::kv
 
     LocalWritePermit acquire_local_write_permit() override
     {
+      {
+        std::lock_guard<ccf::ds::Mutex> turnstile(role_turnstile);
+      }
       std::shared_lock<ccf::ds::SharedMutex> guard(role_rwlock);
       const auto writable = can_write_locally.load();
       return {std::move(guard), writable};
@@ -1043,17 +1052,19 @@ namespace ccf::kv
     // speculative local state, which no further local writer can add to.
     bool disable_local_writes()
     {
+      std::lock_guard<ccf::ds::Mutex> turnstile(role_turnstile);
       std::unique_lock<ccf::ds::SharedMutex> guard(role_rwlock);
       return can_write_locally.exchange(false);
     }
 
     void enable_local_writes()
     {
+      std::lock_guard<ccf::ds::Mutex> turnstile(role_turnstile);
       std::unique_lock<ccf::ds::SharedMutex> guard(role_rwlock);
       can_write_locally.store(true);
     }
 
-    [[nodiscard]] bool local_writes_enabled() const
+    [[nodiscard]] bool local_writes_enabled() const override
     {
       return can_write_locally.load();
     }

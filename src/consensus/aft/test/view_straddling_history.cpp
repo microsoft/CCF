@@ -134,12 +134,22 @@ TEST_CASE(
   });
   REQUIRE(publish_pause.wait_until_paused());
 
-  INFO("Stepping down cannot complete while A is publishing");
+  INFO(
+    "Consensus starts stepping down, under its lock, but cannot complete "
+    "while A is publishing");
+  const auto view = fixture.cft->get_view();
+  std::atomic<bool> holds_consensus_lock = false;
   std::atomic<bool> stepped_down = false;
   std::thread demoter([&]() {
-    fixture.step_down();
+    std::lock_guard<ccf::ds::Mutex> guard(fixture.state->lock);
+    holds_consensus_lock.store(true);
+    fixture.cft->become_aware_of_new_term(view + 1);
     stepped_down.store(true);
   });
+  while (!holds_consensus_lock.load())
+  {
+    std::this_thread::yield();
+  }
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   CHECK_FALSE(stepped_down.load());
 
@@ -169,9 +179,11 @@ TEST_CASE(
     ccf::ds::to_x509_time_string(
       std::chrono::system_clock::now() + std::chrono::hours(24))));
 
-  INFO("A transaction starts while the node is primary");
+  INFO("A transaction starts, and a TxID is reserved, while primary");
   auto stale_tx = fixture.store->create_tx();
   stale_tx.rw(fixture.table)->put(1, 1);
+  const auto reserved_txid = fixture.store->next_txid();
+  REQUIRE(reserved_txid.has_value());
 
   fixture.step_down();
   const auto baseline_root = fixture.root();
@@ -182,6 +194,14 @@ TEST_CASE(
   fixture.history->emit_signature();
   CHECK(fixture.store->current_txid() == baseline_txid);
   CHECK(fixture.root() == baseline_root);
+
+  INFO("A transaction reserved before stepping down cannot write");
+  auto reserved_tx = fixture.store->create_reserved_tx(reserved_txid.value());
+  reserved_tx.rw(fixture.table)->put(4, 4);
+  CHECK(
+    reserved_tx.commit_reserved().success ==
+    ccf::kv::CommitResult::FAIL_NO_REPLICATE);
+  CHECK_FALSE(read_value(*fixture.store, fixture.table, 4).has_value());
 
   INFO("Writes are refused, whether started before or after stepping down");
   CHECK(stale_tx.commit() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
@@ -204,6 +224,10 @@ TEST_CASE(
   CHECK(snapshot_tx.commit() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
   CHECK_FALSE(fixture.store->flag_enabled(
     ccf::kv::AbstractStore::StoreFlag::SNAPSHOT_AT_NEXT_SIGNATURE));
+  auto empty_snapshot_tx = fixture.store->create_tx();
+  empty_snapshot_tx.set_tx_flag(
+    ccf::kv::CommittableTx::TxFlag::SNAPSHOT_AT_NEXT_SIGNATURE);
+  CHECK(empty_snapshot_tx.commit() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
 
   INFO("Writes are accepted again once the node is re-elected");
   fixture.cft->force_become_primary();

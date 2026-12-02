@@ -205,7 +205,11 @@ namespace ccf::kv
 #ifdef CCF_KV_TRACING
       trace::Commit trace_commit(pimpl->trace_attempt.id);
 #endif
-      if (all_changes.empty())
+      // A snapshot request without any handle still needs a permit, so it is
+      // refused rather than silently dropped on a node that will not sign.
+      if (
+        all_changes.empty() &&
+        !tx_flag_enabled(TxFlag::SNAPSHOT_AT_NEXT_SIGNATURE))
       {
         committed = true;
         success = true;
@@ -576,6 +580,16 @@ namespace ccf::kv
       if (!has_writes())
       {
         throw std::logic_error("Reserved transaction cannot be empty");
+      }
+
+      // A reserved transaction is committed from inside Store::commit, whose
+      // permit keeps this stable. Its TxID may have been reserved before a
+      // step-down, so it must not write the follower's maps.
+      if (!pimpl->store->local_writes_enabled())
+      {
+        committed = true;
+        return {
+          CommitResult::FAIL_NO_REPLICATE, {}, ccf::empty_claims(), {}, {}};
       }
 
       std::vector<ConsensusHookPtr> hooks;

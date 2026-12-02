@@ -900,6 +900,8 @@ namespace ccf::kv
     // Reserves the next TxID, or returns nullopt if this Store does not
     // currently accept local writes.
     virtual std::optional<ccf::TxID> next_txid() = 0;
+    // Only stable while the caller holds a permit.
+    [[nodiscard]] virtual bool local_writes_enabled() const = 0;
 
     virtual Version current_version() = 0;
     virtual ccf::TxID current_txid() = 0;
