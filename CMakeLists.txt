@@ -865,7 +865,11 @@ if(BUILD_TESTS)
     )
     target_link_options(
       tracing_test
-      PRIVATE "LINKER:--wrap=send" "LINKER:--wrap=close" "LINKER:--wrap=_Znwm"
+      PRIVATE
+        "LINKER:--wrap=send"
+        "LINKER:--wrap=connect"
+        "LINKER:--wrap=close"
+        "LINKER:--wrap=_Znwm"
     )
     set_tests_properties(tracing_test PROPERTIES TIMEOUT 30)
 
@@ -1602,6 +1606,8 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/cft_trace_e2e.py
     BUCKET bucket_c
     BUILD_DEPENDS logging
+    # Tests exact sink configurations, including none
+    NO_TRACE_CAPTURE
     ADDITIONAL_ARGS --package samples/apps/logging/logging ${FLUENTD_TEST_ARGS}
   )
 
@@ -1755,6 +1761,8 @@ if(BUILD_TESTS)
       LABEL e2e
       BUCKET bucket_a
       BUILD_DEPENDS js_generic
+      # Released nodes do not support the trace capture sink
+      NO_TRACE_CAPTURE
       ADDITIONAL_ARGS
         ${LTS_TEST_ARGS}
         --constitution

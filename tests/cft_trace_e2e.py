@@ -58,10 +58,49 @@ def run(args):
     try:
         for endpoints, valid in (
             ([{"host": "127.0.0.1", "port": "0"}], False),
-            ([{"host": "127.0.0.1", "port": "24224", "queue_capacity": 0}], False),
-            ([{"host": "127.0.0.1", "port": "24224", "queue_capacity": -1}], False),
+            ([{"host": "127.0.0.1", "port": "24224", "queue_capacity": 1}], True),
+            ([{"host": "127.0.0.1", "port": "24224", "max_queued_records": 0}], False),
+            ([{"host": "127.0.0.1", "port": "24224", "max_queued_records": -1}], False),
             (
-                [{"host": "127.0.0.1", "port": "24224", "queue_capacity": 1048577}],
+                [{"host": "127.0.0.1", "port": "24224", "max_queued_bytes": "0"}],
+                False,
+            ),
+            (
+                [{"host": "127.0.0.1", "port": "24224", "max_queued_bytes": "10MB "}],
+                False,
+            ),
+            (
+                [{"host": "127.0.0.1", "port": "24224", "max_record_bytes": "0"}],
+                False,
+            ),
+            (
+                [{"host": "127.0.0.1", "port": "24224", "max_record_bytes": "1MB "}],
+                False,
+            ),
+            (
+                [
+                    {
+                        "host": "127.0.0.1",
+                        "port": "24224",
+                        "max_queued_bytes": "2MB",
+                        "max_record_bytes": "1MB",
+                    }
+                ],
+                False,
+            ),
+            (
+                [
+                    {
+                        "host": "127.0.0.1",
+                        "port": "24224",
+                        "max_queued_bytes": "4B",
+                        "max_record_bytes": "1B",
+                    }
+                ],
+                True,
+            ),
+            (
+                [{"host": "127.0.0.1", "port": "24224", "max_queued_records": 1048577}],
                 True,
             ),
         ):
@@ -85,7 +124,13 @@ def run(args):
             output = result.stdout + result.stderr
             assert any(
                 text in output
-                for text in ("Fluentd", "Trace queue capacity", "queue_capacity")
+                for text in (
+                    "Fluentd",
+                    "Trace queue capacity",
+                    "max_queued_records",
+                    "max_queued_bytes",
+                    "max_record_bytes",
+                )
             ), output
         for endpoint, diagnostic in (
             ({"host": "127.0.0.1", "port": "0"}, "Invalid Fluentd host or TCP port"),
@@ -286,7 +331,7 @@ def run(args):
         if line.startswith("{"):
             records.append(json.loads(line))
     assert records, output.read_text()
-    assert all({"h_ts", "process_id", "msg"} == set(record) for record in records)
+    assert all({"m_ts", "pid", "msg"} == set(record) for record in records)
     assert any(record["msg"]["function"] == "replicate" for record in records)
     assert all(record["msg"]["state"]["node_id"] for record in records)
 
