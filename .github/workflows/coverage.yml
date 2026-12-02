@@ -23,7 +23,10 @@ jobs:
     name: "Coverage Virtual"
     runs-on: [gha-vmss-d16av7-ci]
     container:
-      image: mcr.microsoft.com/azurelinux/base/core:3.0
+      image: mcr.microsoft.com/azurelinux/core:4
+      # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       options: --user root --publish-all --cap-add NET_ADMIN --cap-add NET_RAW --cap-add SYS_PTRACE --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.default.disable_ipv6=0 --sysctl net.ipv6.conf.lo.disable_ipv6=0
 
     steps:
@@ -31,9 +34,8 @@ jobs:
         shell: bash
         run: |
           set -ex
-          gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-          tdnf -y update
-          tdnf -y install ca-certificates git gh
+          dnf -y update
+          dnf -y install ca-certificates git tar zstd
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +43,11 @@ jobs:
 
       - name: "Install dependencies"
         uses: ./.github/actions/install-ci-dependencies
+
+      # Azure Linux 4 does not package the GitHub CLI.
+      - name: "Install GitHub CLI"
+        shell: bash
+        run: bash scripts/install_gh.sh
 
       # cft_driver links the consensus scenarios, which lake builds.
       - name: "Install Lean"
@@ -338,7 +345,7 @@ jobs:
   coverage_snp_genoa:
     # Coverage Virtual waits for this job by name, and merges its profile.
     name: "Coverage SNP Genoa"
-    runs-on: [gha-aci-genoa]
+    runs-on: [gha-aci-genoa-al4]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

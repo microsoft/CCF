@@ -263,6 +263,9 @@ def verify_cose(
     claims digest against the supplied service key.
     Any accompanying consistency proofs must reconstruct the same signed root;
     this does not establish trust in their older roots.
+
+    The service key is an EC key for a CLASSICAL receipt, or an ML-DSA key for
+    a PQ receipt.
     """
     _require_digest(claim_digest)
     key_pem = key.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode(
