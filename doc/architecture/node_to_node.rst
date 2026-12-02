@@ -16,6 +16,7 @@ Recorded node metadata selects the transport for new connections: a pair uses TL
 The bridge retains that registration for the lifetime of the node pair, including across connection expiry and reconnects.
 Repeated registration must agree with the original endpoint and transport.
 A TLS connection failure never triggers a downgrade to legacy.
+Each send takes one snapshot of transport selection; only an unselected TLS transport permits legacy dispatch.
 The existing ``network.node_to_node_interface`` remains required in this bridge release.
 See :doc:`/operations/configuration` for configuration and :doc:`/releases/migration_7_x_to_8_x` for upgrade preparation.
 
@@ -53,6 +54,7 @@ The transport serializes submission of frame assembly under its mutex, including
 Failed establishment discards queued messages rather than replaying them on another connection.
 Once established, streams use the shared engine's existing buffering and backpressure without an aggregate memory budget.
 The configured ``node_to_node.max_message_size`` still limits individual incoming frames; vector capacity reuse and memory use with slow established peers are not given stronger guarantees than the legacy transport.
+Invalid frames force the stream closed without flushing pending output.
 
 Legacy Channels
 ~~~~~~~~~~~~~~~

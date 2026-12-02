@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -64,11 +65,6 @@ namespace ccf
     virtual void set_inbound_handler(
       std::shared_ptr<NodeInboundHandler> handler) = 0;
 
-    virtual bool uses_tls(const NodeId& /*peer_id*/)
-    {
-      return false;
-    }
-
     virtual void stop_tls() {}
 
     virtual void close_tls(const NodeId& /*peer_id*/) {}
@@ -83,13 +79,23 @@ namespace ccf
       const crypto::Pem& /*node_cert*/)
     {}
 
-    virtual bool send_tls(
+    enum class TlsSendResult : uint8_t
+    {
+      NotSelected,
+      Sent,
+      Failed
+    };
+
+    // Select the backend once per send. Only NotSelected permits legacy
+    // dispatch; a failed TLS send must never trigger a downgrade.
+    virtual TlsSendResult send_tls(
       const NodeId& /*to*/,
       NodeMsgType /*type*/,
       const NodeId& /*from*/,
-      std::vector<uint8_t>&& /*payload*/)
+      std::span<const uint8_t> /*header*/,
+      std::span<const uint8_t> /*data*/)
     {
-      throw std::logic_error("TLS node transport is not installed");
+      return TlsSendResult::NotSelected;
     }
   };
 }

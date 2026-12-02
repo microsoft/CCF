@@ -377,11 +377,6 @@ namespace
     void set_inbound_handler(std::shared_ptr<ccf::NodeInboundHandler>) override
     {}
 
-    bool uses_tls(const ccf::NodeId& peer) override
-    {
-      return enabled == peer;
-    }
-
     void associate_tls_address(
       const ccf::NodeId& peer,
       const std::optional<std::string>& address) override
@@ -397,14 +392,23 @@ namespace
       ++identities;
     }
 
-    bool send_tls(
-      const ccf::NodeId&,
+    TlsSendResult send_tls(
+      const ccf::NodeId& to,
       ccf::NodeMsgType purpose,
       const ccf::NodeId& from,
-      std::vector<uint8_t>&& payload) override
+      std::span<const uint8_t> header,
+      std::span<const uint8_t> data) override
     {
+      if (enabled != to)
+      {
+        return TlsSendResult::NotSelected;
+      }
+      std::vector<uint8_t> payload;
+      payload.reserve(header.size() + data.size());
+      payload.insert(payload.end(), header.begin(), header.end());
+      payload.insert(payload.end(), data.begin(), data.end());
       tls_messages.push_back({purpose, from, std::move(payload)});
-      return tls_send_result;
+      return tls_send_result ? TlsSendResult::Sent : TlsSendResult::Failed;
     }
   };
 }
@@ -1137,41 +1141,50 @@ TEST_CASE("NodeTransportBridge retains peer registration across reconnects")
   asynchost::LedgerSubsystem subsystem(ledger, 1024, job_board);
   const ccf::NodeId tls_peer{std::string(64, '1')};
   const ccf::NodeId legacy_peer{std::string(64, '2')};
+  using TlsSendResult = ccf::AbstractNodeTransport::TlsSendResult;
+  const auto selected =
+    [&](asynchost::NodeTransportBridge& bridge, const ccf::NodeId& peer) {
+      return bridge.send_tls(peer, ccf::consensus_msg, legacy_peer, {}, {}) !=
+        TlsSendResult::NotSelected;
+    };
   SUBCASE("local TLS is disabled")
   {
     asynchost::NodeTransportBridge bridge(ledger, subsystem, nullptr, nullptr);
     bridge.associate_tls_address(tls_peer, "127.0.0.1:8082");
-    CHECK_FALSE(bridge.uses_tls(tls_peer));
+    CHECK_FALSE(selected(bridge, tls_peer));
   }
   SUBCASE("registered choices cannot change")
   {
     asynchost::NodeTransportBridge bridge(ledger, subsystem, nullptr, tls);
     bridge.associate_tls_address(tls_peer, "127.0.0.1:8082");
     bridge.associate_tls_address(tls_peer, "127.0.0.1:8082");
-    CHECK(bridge.uses_tls(tls_peer));
+    CHECK(
+      bridge.send_tls(tls_peer, ccf::consensus_msg, legacy_peer, {}, {}) ==
+      TlsSendResult::Failed);
+    CHECK(selected(bridge, tls_peer));
     bridge.close_tls(tls_peer);
-    CHECK(bridge.uses_tls(tls_peer));
+    CHECK(selected(bridge, tls_peer));
     CHECK_THROWS_AS(
       bridge.associate_tls_address(tls_peer, std::nullopt), std::logic_error);
     CHECK_THROWS_AS(
       bridge.associate_tls_address(tls_peer, "127.0.0.1:9999"),
       std::logic_error);
-    CHECK(bridge.uses_tls(tls_peer));
+    CHECK(selected(bridge, tls_peer));
     bridge.associate_tls_address(legacy_peer, std::nullopt);
     bridge.associate_tls_address(legacy_peer, std::nullopt);
-    CHECK_FALSE(bridge.uses_tls(legacy_peer));
+    CHECK_FALSE(selected(bridge, legacy_peer));
     CHECK_THROWS_AS(
       bridge.associate_tls_address(legacy_peer, "127.0.0.1:8082"),
       std::logic_error);
-    CHECK_FALSE(bridge.uses_tls(legacy_peer));
+    CHECK_FALSE(selected(bridge, legacy_peer));
   }
   SUBCASE("lookup misses do not register a peer")
   {
     asynchost::NodeTransportBridge bridge(ledger, subsystem, nullptr, tls);
-    CHECK_FALSE(bridge.uses_tls(tls_peer));
+    CHECK_FALSE(selected(bridge, tls_peer));
     bridge.associate_tls_address(tls_peer, "127.0.0.1:8082");
-    CHECK(bridge.uses_tls(tls_peer));
-    CHECK_FALSE(bridge.uses_tls(legacy_peer));
+    CHECK(selected(bridge, tls_peer));
+    CHECK_FALSE(selected(bridge, legacy_peer));
     bridge.associate_tls_address(legacy_peer, std::nullopt);
     CHECK_THROWS_AS(
       bridge.associate_tls_address(legacy_peer, "127.0.0.1:8082"),
@@ -1189,7 +1202,7 @@ TEST_CASE("NodeTransportBridge retains peer registration across reconnects")
     tls->set_handler(received);
     asynchost::NodeTransportBridge bridge(ledger, subsystem, nullptr, tls);
     const auto peer_id = peer_identity.id(ccf::IdentityIdFormat::DIDKey);
-    CHECK_FALSE(bridge.uses_tls(peer_id));
+    CHECK_FALSE(selected(bridge, peer_id));
     uv_run(uv_default_loop(), UV_RUN_NOWAIT);
     {
       LoopRunner loop;
@@ -1197,13 +1210,23 @@ TEST_CASE("NodeTransportBridge retains peer registration across reconnects")
       REQUIRE(peer.connect());
       peer.send(frame(peer_id, ccf::consensus_msg, consensus_payload()));
       REQUIRE(received->wait(1));
-      CHECK(bridge.uses_tls(peer_id));
+      const auto payload = consensus_payload();
+      CHECK(
+        bridge.send_tls(peer_id, ccf::consensus_msg, local.id(), {}, payload) ==
+        TlsSendResult::Sent);
+      // Metadata from an older primary can select legacy after an
+      // authenticated stream has already allowed an unknown-peer reply.
+      bridge.associate_tls_address(peer_id, std::nullopt);
+      CHECK(
+        bridge.send_tls(peer_id, ccf::consensus_msg, local.id(), {}, payload) ==
+        TlsSendResult::NotSelected);
       bridge.close_tls(peer_id);
       CHECK(peer.closed());
     }
-    CHECK_FALSE(bridge.uses_tls(peer_id));
-    bridge.associate_tls_address(peer_id, "127.0.0.1:8082");
-    CHECK(bridge.uses_tls(peer_id));
+    CHECK_FALSE(selected(bridge, peer_id));
+    CHECK_THROWS_AS(
+      bridge.associate_tls_address(peer_id, "127.0.0.1:8082"),
+      std::logic_error);
   }
   tls->stop();
   uv_run(uv_default_loop(), UV_RUN_NOWAIT);

@@ -260,7 +260,7 @@ namespace ccf
       if (!connection.authenticated)
       {
         LOG_FAIL_FMT("N2N TLS {}: application bytes before authentication", id);
-        close_connection(id, connection);
+        close_connection(id, connection, true);
         return;
       }
       connection.pending.insert(
@@ -307,7 +307,7 @@ namespace ccf
       catch (const std::exception& e)
       {
         LOG_FAIL_FMT("N2N TLS {}: rejecting frame: {}", id, e.what());
-        close_connection(id, connection);
+        close_connection(id, connection, true);
       }
       connection.pending.erase(
         connection.pending.begin(), connection.pending.begin() + consumed);

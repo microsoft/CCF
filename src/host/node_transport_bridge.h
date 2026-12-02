@@ -34,17 +34,6 @@ namespace asynchost
       tls(std::move(tls_))
     {}
 
-    bool uses_tls(const ccf::NodeId& peer) override
-    {
-      std::lock_guard guard(peers_mutex);
-      const auto it = peers.find(peer);
-      if (it != peers.end())
-      {
-        return it->second.has_value();
-      }
-      return tls != nullptr && tls->has_authenticated_stream(peer);
-    }
-
     void stop_tls() override
     {
       if (tls != nullptr)
@@ -95,11 +84,12 @@ namespace asynchost
       legacy->send(to, type, from, std::move(payload));
     }
 
-    bool send_tls(
+    TlsSendResult send_tls(
       const ccf::NodeId& to,
       ccf::NodeMsgType type,
       const ccf::NodeId& from,
-      std::vector<uint8_t>&& payload) override
+      std::span<const uint8_t> header,
+      std::span<const uint8_t> data) override
     {
       std::optional<std::string> address;
       {
@@ -109,29 +99,38 @@ namespace asynchost
         {
           if (!it->second.has_value())
           {
-            throw std::logic_error(
-              "Cannot send TLS traffic on a registered legacy transport");
+            return TlsSendResult::NotSelected;
           }
           address = it->second;
         }
+        else if (tls == nullptr || !tls->has_authenticated_stream(to))
+        {
+          return TlsSendResult::NotSelected;
+        }
       }
+      std::vector<uint8_t> payload;
+      payload.reserve(header.size() + data.size());
+      payload.insert(payload.end(), header.begin(), header.end());
+      payload.insert(payload.end(), data.begin(), data.end());
       return tls->send(
-        to,
-        type,
-        address,
-        [this, to, type, from, payload = std::move(payload)](
-          ::tcp::ConnID id) mutable {
-          send_node_frame(
-            ledger,
-            ledger_subsystem,
-            to,
-            type,
-            from,
-            std::move(payload),
-            [tls = tls, id](std::vector<uint8_t>&& frame) {
-              tls->send_frame(id, std::move(frame));
-            });
-        });
+               to,
+               type,
+               address,
+               [this, to, type, from, payload = std::move(payload)](
+                 ::tcp::ConnID id) mutable {
+                 send_node_frame(
+                   ledger,
+                   ledger_subsystem,
+                   to,
+                   type,
+                   from,
+                   std::move(payload),
+                   [tls = tls, id](std::vector<uint8_t>&& frame) {
+                     tls->send_frame(id, std::move(frame));
+                   });
+               }) ?
+        TlsSendResult::Sent :
+        TlsSendResult::Failed;
     }
 
     void close(const ccf::NodeId& peer) override

@@ -62,13 +62,12 @@ namespace ccf
       const uint8_t* data,
       size_t size) override
     {
-      if (!transport->uses_tls(to))
+      const auto result = transport->send_tls(to, type, self, {}, {data, size});
+      if (result != AbstractNodeTransport::TlsSendResult::NotSelected)
       {
-        return NodeToNodeChannelManager::send_authenticated(
-          to, type, data, size);
+        return result == AbstractNodeTransport::TlsSendResult::Sent;
       }
-      return transport->send_tls(
-        to, type, self, std::vector<uint8_t>(data, data + size));
+      return NodeToNodeChannelManager::send_authenticated(to, type, data, size);
     }
 
     bool send_encrypted(
@@ -77,13 +76,12 @@ namespace ccf
       std::span<const uint8_t> header,
       const std::vector<uint8_t>& data) override
     {
-      if (!transport->uses_tls(to))
+      const auto result = transport->send_tls(to, type, self, header, data);
+      if (result != AbstractNodeTransport::TlsSendResult::NotSelected)
       {
-        return NodeToNodeChannelManager::send_encrypted(to, type, header, data);
+        return result == AbstractNodeTransport::TlsSendResult::Sent;
       }
-      std::vector<uint8_t> payload(header.begin(), header.end());
-      payload.insert(payload.end(), data.begin(), data.end());
-      return transport->send_tls(to, type, self, std::move(payload));
+      return NodeToNodeChannelManager::send_encrypted(to, type, header, data);
     }
   };
 }
