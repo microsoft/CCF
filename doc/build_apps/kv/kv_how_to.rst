@@ -132,7 +132,8 @@ Signature Metadata
 ------------------
 
 ``public:ccf.internal.signatures``, ``public:ccf.internal.cose_signatures`` and ``public:ccf.internal.tree`` are inaccessible in live transactions.
-``Tx``, ``ReadOnlyTx`` and ``TxDiff`` reject all handles to these tables (``ro``, ``rw``, ``wo`` and ``diff``) with ``ccf::kv::MapAccessDenied`` in C++ and ``BridgeError::AccessDenied`` in Rust; see :ref:`audit/read_write_restrictions:Signature-Transaction Tables` for JavaScript.
+In C++, ``Tx``, ``ReadOnlyTx`` and ``TxDiff`` throw ``ccf::kv::MapAccessDenied`` when acquiring any handle to these tables (``ro``, ``rw``, ``wo`` and ``diff``).
+In Rust, map operations on these tables return ``BridgeError::AccessDenied``; see :ref:`audit/read_write_restrictions:Signature-Transaction Tables` for JavaScript.
 
 For signature data and proofs, use :ref:`historical state <build_apps/example_cpp:Historical Queries>` or :doc:`receipt APIs </use_apps/rpc_api>` instead.
 Historical KV views and offline ledger parsing remain supported.
