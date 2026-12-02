@@ -133,6 +133,7 @@ A service with an ML-DSA identity signs each signature transaction with its clas
 ``GET /node/receipt/cose`` returns the receipt signed with the classical key, and with ``identity_type=PQ`` the one signed with the ML-DSA key, for example ``/node/receipt/cose?transaction_id=2.643&identity_type=PQ``.
 Transactions signed before the service first had an ML-DSA identity have no ``PQ`` receipt, for which the endpoint returns ``404 Not Found``.
 :py:func:`ccf.receipt.verify_cose` verifies a ``PQ`` receipt against the public key of the ML-DSA service certificate, ``pq_service_certificate`` in ``GET /node/network``.
+Standalone :py:func:`ccf.cose.verify_cose_sign1_mldsa` also strictly decodes the COSE envelope and protected header, rejecting duplicate map keys and trailing CBOR data.
 
 A receipt of a transaction signed by a previous service identity, before a disaster recovery, is trusted through the COSE endorsements chain from the current service identity of the same type to that one, which applications can serve with ``ccf::describe_cose_endorsements_v2``, as the ``/log/public/cose_endorsements`` endpoint of the logging sample application does.
 
