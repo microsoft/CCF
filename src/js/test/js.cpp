@@ -2540,6 +2540,57 @@ const outcome = (iterate) => {
   JS_FreeValue(ctx, result);
 }
 
+TEST_CASE("QuickJS frees the value converted by TypedArray.prototype.with()")
+{
+  // with() converts its value before it checks the index, and must free that
+  // value when it rejects the index. Converting a string this large for a
+  // BigInt64Array allocates a new BigInt every time (a small value such as "1"
+  // is stored inline), so a leak would grow the heap.
+  ccf::js::core::Context ctx(TxAccess::APP_RW);
+  auto* rt = static_cast<JSRuntime*>(ctx.runtime());
+  const std::string define = R"(
+globalThis.reject = (count) => {
+  let rejected = 0;
+  for (let i = 0; i < count; i++) {
+    try {
+      new BigInt64Array(0).with(0, "18446744073709551616");
+    } catch (e) {
+      if (e instanceof RangeError) {
+        rejected++;
+      }
+    }
+  }
+  return rejected;
+};
+)";
+  JSValue result =
+    JS_Eval(ctx, define.c_str(), define.size(), "with.js", JS_EVAL_TYPE_GLOBAL);
+  REQUIRE_FALSE(JS_IsException(result));
+  JS_FreeValue(ctx, result);
+
+  const auto reject = [&](const std::string& count) {
+    const auto call = "reject(" + count + ")";
+    JSValue rejected =
+      JS_Eval(ctx, call.c_str(), call.size(), "call.js", JS_EVAL_TYPE_GLOBAL);
+    REQUIRE_FALSE(JS_IsException(rejected));
+    int32_t value = 0;
+    REQUIRE(JS_ToInt32(ctx, &value, rejected) == 0);
+    JS_FreeValue(ctx, rejected);
+    JS_RunGC(rt);
+    return value;
+  };
+
+  // A first call settles the allocations which don't depend on the count
+  REQUIRE(reject("10") == 10);
+  JSMemoryUsage before;
+  JS_ComputeMemoryUsage(rt, &before);
+  REQUIRE(reject("10000") == 10000);
+  JSMemoryUsage after;
+  JS_ComputeMemoryUsage(rt, &after);
+  INFO("Heap before: ", before.malloc_size, ", after: ", after.malloc_size);
+  CHECK(after.malloc_size < before.malloc_size + 64 * 1024);
+}
+
 TEST_CASE("Context::to_str preserves embedded NUL bytes")
 {
   ccf::js::core::Context ctx(TxAccess::APP_RW);

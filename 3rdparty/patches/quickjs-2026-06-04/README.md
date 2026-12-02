@@ -66,3 +66,11 @@ This patch applies the object check to such a raw result whenever the caller ask
 This covers the wrapper's `next()` and `return()` methods, while a direct call to either still returns the result as is.
 The `QuickJS rejects primitive results from an Iterator.from() wrapper` test in `src/js/test/js.cpp` covers this behavior for `next()`, called directly and through iteration.
 Remove this patch when upstream checks them.
+
+## 0008-free-converted-value-in-typed-array-with.patch
+
+`TypedArray.prototype.with()` converts its value before checking the index, and throws a `RangeError` for an invalid index without freeing the converted value.
+Upstream commit `b5fe2d4890626a04b6b4fbb23ab6bda209129d6c` converts the value for a `BigInt64Array` or `BigUint64Array` to a BigInt, which allocates a new BigInt every time it parses a string of a large integer, even a constant one such as `"18446744073709551616"`, so each such call leaked memory in the interpreter; before it, the same path leaked other converted values, such as a string built at run time.
+This patch frees the converted value before throwing the `RangeError`.
+The `QuickJS frees the value converted by TypedArray.prototype.with()` test in `src/js/test/js.cpp` covers this behavior.
+Remove this patch when upstream frees it.
