@@ -125,10 +125,10 @@ namespace ccf::js
       ccf::kv::Tx& tx, const ccf::js::Bundle& bundle);
 
     /**
-     * Retrieve all endpoint definitions currently in-use. This returns the
-     * same bundle written by a recent call to install_custom_endpoints. Note
-     * that some values (module paths, casing of HTTP methods) may differ
-     * slightly due to internal normalisation.
+     * Retrieve all endpoint definitions currently in-use. This returns the same
+     * bundle written by a recent call to install_custom_endpoints. Note that
+     * some values (module paths, casing of HTTP methods) may differ slightly
+     * due to internal normalisation.
      */
     ccf::ApiResult get_custom_endpoints_v1(
       ccf::js::Bundle& bundle, ccf::kv::ReadOnlyTx& tx);
@@ -259,8 +259,8 @@ namespace ccf::js
 
     /**
      * Check an action is not being replayed, by looking it up
-     * in the history of recent actions. To place an upper bound on the
-     * history size, an authenticated timestamp (@p created_at) is required.
+     * in the history of recent actions. To place an upper bound on the history
+     * size, an authenticated timestamp (@p created_at) is required.
      */
     ccf::ApiResult check_action_not_replayed_v1(
       ccf::kv::Tx& tx,
