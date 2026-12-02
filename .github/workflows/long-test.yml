@@ -21,7 +21,7 @@ jobs:
   long-asan:
     if: &check_trigger_conditions ${{ (github.event.action == 'labeled' && github.event.label.name == 'run-long-test') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'run-long-test')) || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     name: "ASAN"
-    runs-on: [gha-vmss-d16av7-ci-c]
+    runs-on: [gha-vmss-d16av7-ci-c-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       env:
@@ -81,7 +81,7 @@ jobs:
   long-tsan:
     if: *check_trigger_conditions
     name: "TSAN"
-    runs-on: [gha-vmss-d16av7-ci-c]
+    runs-on: [gha-vmss-d16av7-ci-c-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       env:
@@ -144,7 +144,7 @@ jobs:
   long-e2e-debug:
     if: *check_trigger_conditions
     name: Long e2e - Debug
-    runs-on: [gha-vmss-d16av7-ci-c]
+    runs-on: [gha-vmss-d16av7-ci-c-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       env:
@@ -225,7 +225,7 @@ jobs:
   long-e2e-release:
     if: *check_trigger_conditions
     name: Long e2e - Release
-    runs-on: [gha-vmss-d16av7-ci-c]
+    runs-on: [gha-vmss-d16av7-ci-c-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       env:
@@ -298,7 +298,7 @@ jobs:
   e2e-long-combined:
     if: *check_trigger_conditions
     name: Long Shuffled/Snmalloc
-    runs-on: [gha-vmss-d16av7-ci-c]
+    runs-on: [gha-vmss-d16av7-ci-c-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       env:

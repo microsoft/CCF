@@ -17,7 +17,7 @@ concurrency:
 jobs:
   benchmark_virtual:
     name: Benchmark Virtual
-    runs-on: [gha-vmss-d16av7-ci]
+    runs-on: [gha-vmss-d16av7-ci-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.

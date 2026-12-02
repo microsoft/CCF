@@ -24,7 +24,7 @@ env:
 jobs:
   vmss-virtual-a:
     name: "VMSS Virtual A" # CI Checks, Clang Tidy, Python package tests, Unit tests, e2e (bucket_a)
-    runs-on: [gha-vmss-d16av7-ci]
+    runs-on: [gha-vmss-d16av7-ci-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
@@ -116,7 +116,7 @@ jobs:
 
   vmss-virtual-b:
     name: "VMSS Virtual B" # End-to-end tests (bucket_b)
-    runs-on: [gha-vmss-d16av7-ci-b]
+    runs-on: [gha-vmss-d16av7-ci-b-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
@@ -188,7 +188,7 @@ jobs:
 
   vmss-virtual-c:
     name: "VMSS Virtual C" # End-to-end tests (bucket_c)
-    runs-on: [gha-vmss-d16av7-ci-c]
+    runs-on: [gha-vmss-d16av7-ci-c-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
