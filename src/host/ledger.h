@@ -1766,10 +1766,13 @@ namespace asynchost
           // Recovery files are kept in the list of active files when committed
           // so that they can be renamed in a stable order when the service is
           // open. Once this is done, they can be removed from the list of
-          // active files.
+          // active files and published as committed files.
           if (f->is_committed())
           {
+            const auto last_idx_in_file = f->get_last_idx();
             it = files.erase(it);
+            end_of_committed_files_idx =
+              std::max(end_of_committed_files_idx.load(), last_idx_in_file);
             continue;
           }
         }
