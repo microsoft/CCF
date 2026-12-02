@@ -726,8 +726,8 @@ namespace ccf::js
         },
         this->context,
         is_tx_committed,
-        // ccf.historicalState.receipt only exposes X.509 endorsements
-        ccf::historical::ReceiptEndorsements::X509)(endpoint_ctx);
+        // ccf.historicalState.receipt does not expose service identity endorsements
+        ccf::historical::ReceiptEndorsements::None)(endpoint_ctx);
     }
     else
     {
