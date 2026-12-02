@@ -807,8 +807,8 @@ namespace ccf
           std::format("No endorsed certificate set to emit signature"));
       }
 
-      // Refused if this node has stopped being primary since the caller
-      // checked, in which case there is nothing to sign.
+      // Refused if this node has stopped being primary, or completed
+      // retirement, since the caller checked, so do not sign.
       auto next_txid = store.next_txid();
       if (!next_txid.has_value())
       {

@@ -9,15 +9,17 @@
 // matching, and the follower would reject valid entries.
 //
 // Store::commit() publishes a local transaction to the history while it
-// holds the Store's role lock shared, and CFT discards everything published
-// after its last index once it has taken that lock exclusively, when the
-// node stops being primary. A local writer therefore either finishes
-// publishing before the node steps down, and is discarded, or is refused.
+// holds the role lock shared, and CFT discards everything published after
+// its last index once it has taken that lock exclusively, when the node
+// stops being primary. A local writer which CFT has not yet accepted
+// therefore either finishes publishing before CFT takes the lock, and is
+// discarded and then refused by replicate(), or is refused before it
+// publishes.
 //
 // Interleaving, from PR #8223:
 //
-// - Tx A is published locally by Store::commit(), which then releases its
-//   locks before calling CFT.
+// - Tx A is published locally by Store::commit(), which then releases the
+//   role lock before calling CFT.
 // - An election rolls the Store and the ledger history back to seqno 1.
 // - CFT rejects A, which must not reappear in the history.
 

@@ -1370,8 +1370,10 @@ namespace ccf::kv
       }
 
       // Consensus takes the role lock exclusively under its own lock, so this
-      // must not be held while calling into it. If this node stops being
-      // primary from here on, consensus refuses the batch and discards it.
+      // must not be held across a call which takes that lock. If this node
+      // stops being primary before replicate() runs, consensus discards the
+      // batch as it does so, and refuses it here, or by its old term if it has
+      // since been re-elected.
       permit.release();
 
       if (c->replicate(batch, replication_view))

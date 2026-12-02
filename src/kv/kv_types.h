@@ -466,9 +466,11 @@ namespace ccf::kv
 
   // A shared hold on consensus's role lock. While it is held, consensus cannot
   // switch between accepting and refusing local writes, so a local writer can
-  // apply and publish its writes without a concurrent demotion discarding them
-  // underneath it. A permit from consensus which does not fence local writes
-  // allows them without holding any lock.
+  // apply, or publish, its writes without a concurrent demotion discarding them
+  // underneath it. Writers must check allows_writes(); a refused commit returns
+  // CommitResult::FAIL_NO_REPLICATE. A permit from
+  // consensus which does not fence local writes allows them without holding
+  // any lock.
   class LocalWritePermit
   {
   private:
@@ -596,9 +598,12 @@ namespace ccf::kv
     virtual void nominate_successor() {}
 
     // Acquires the role lock shared, if this fences local writes against
-    // changes of role. A local writer holds the returned permit from before it
-    // applies its writes until it has published them to the history, and must
-    // neither acquire another permit nor call into consensus while holding it.
+    // changes of role. A local writer holds a permit while it applies its
+    // writes, and Store::commit() holds another while it publishes them to the
+    // history, so the writer must release its own first. A holder must neither
+    // acquire another permit, including through next_txid() or
+    // Store::commit(), nor call into consensus in a way that takes its
+    // lock, such as replicate(), or it may deadlock with a role change.
     virtual LocalWritePermit acquire_local_write_permit()
     {
       return {std::shared_lock<ccf::ds::SharedMutex>{}, true};
@@ -930,7 +935,7 @@ namespace ccf::kv
     virtual void unlock_map_set() = 0;
 
     // Acquires a permit from consensus, see Consensus. A Store without
-    // consensus accepts local writes.
+    // consensus returns one which allows local writes without holding a lock.
     virtual LocalWritePermit acquire_local_write_permit() = 0;
     // Returns nullopt if the permit does not allow local writes, or if the
     // commit term has moved on from expected_commit_term.

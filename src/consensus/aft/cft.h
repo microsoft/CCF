@@ -178,17 +178,18 @@ namespace aft
 
     // Fences local writers (CommittableTx::commit(), Store::next_txid() and
     // Store::commit()) against this node's role changing. Local writers hold
-    // it shared, through a permit, while they apply and publish writes to the
-    // KV and the history. update_local_writes() takes it exclusively, under
-    // state->lock. Lock order: commit_lock -> state->lock -> role_rwlock ->
-    // maps_lock -> version_lock -> history lock. It must never be held across
-    // a call into consensus, nor acquired recursively.
+    // it shared, through a permit, while they apply writes to the KV, and
+    // again, through a separate permit, while they publish them to the history.
+    // update_local_writes() takes it exclusively, under state->lock. Lock
+    // order: commit_lock -> state->lock -> role_rwlock -> maps_lock ->
+    // version_lock -> history lock. It must never be held across a call that
+    // takes state->lock, such as replicate(), nor acquired recursively.
     ccf::ds::SharedMutex role_rwlock;
     // std::shared_mutex may prefer readers, so a steady stream of local
     // writers could starve update_local_writes(), which waits for role_rwlock
     // while holding state->lock. It sets this before it waits, and local
     // writers which see it are refused without taking role_rwlock, so it only
-    // waits for writers already in flight.
+    // waits for writers which checked the flag before it was set.
     std::atomic<bool> role_change_pending = false;
     // Whether local writes are accepted. Only modified by
     // update_local_writes(), with role_rwlock held exclusively.
@@ -704,8 +705,10 @@ namespace aft
 
       if (state->leadership_state.load() != ccf::kv::LeadershipState::Leader)
       {
-        // Local writes were disabled, and the speculative local state these
+        // Local writes were closed, and the speculative local state these
         // entries belong to discarded, when this node stopped being leader.
+        // Entries from before a later re-election are refused by the term
+        // check below, as every candidacy increments the view.
         CFT_DEBUG_FMT(
           "Failed to replicate {} items: not leader", entries.size());
         return false;
@@ -2114,10 +2117,11 @@ namespace aft
 
     // Only a primary whose retirement is not complete accepts local writes.
     // Brings local_writes_open in line with that, waiting for local writers
-    // in flight to finish. When local writes stop, discards the speculative
-    // local state they wrote beyond last_idx, which no further local writer
-    // can add to. Must be called with state->lock held, and not under any
-    // Store lock.
+    // holding a permit to release it. When local writes stop, discards the
+    // speculative local state they wrote beyond last_idx (the end of Aft's
+    // log, committed or not), which no further
+    // local writer can add to. Must be called with state->lock held, and not
+    // under any Store lock other than commit_lock.
     void update_local_writes()
     {
       const auto writable =
@@ -2141,8 +2145,11 @@ namespace aft
       }
     }
 
-    // Every change of leadership state, except completing retirement (see
-    // commit()), goes through here, so that local writes follow it.
+    // Every change of leadership state goes through here, so that local
+    // writes follow it. The one exception is completing retirement, which
+    // runs under the Store's locks, and so is followed up by Aft's commit().
+    // Any other transition made under the Store's locks must likewise leave
+    // calling update_local_writes() until those locks are released.
     void set_leadership_state(ccf::kv::LeadershipState leadership_state)
     {
       state->leadership_state.store(leadership_state);
@@ -2199,8 +2206,8 @@ namespace aft
         return;
       }
 
-      // The view moves on first, so that discarding local state on the way
-      // moves the Store to the new view too.
+      // The view moves on first, so that if this closes local writes,
+      // discarding local state moves the Store to the new view too.
       state->current_view++;
       set_leadership_state(ccf::kv::LeadershipState::Candidate);
       leader_id.reset();
@@ -2255,7 +2262,7 @@ namespace aft
       else
       {
         // The KV's term was already set, by an earlier election or rollback,
-        // so update it without discarding anything.
+        // so this only updates its term; nothing is past last_idx to discard.
         rollback(state->last_idx);
       }
 
@@ -2700,7 +2707,8 @@ namespace aft
       store->compact(idx);
       // Compaction may have run the hook that completes this node's
       // retirement, which cannot itself stop local writes because it runs
-      // under the Store's locks.
+      // under the Store's locks. state->lock is still held, so nothing
+      // published since can have been replicated, and this discards it.
       update_local_writes();
       ledger->commit(idx);
 

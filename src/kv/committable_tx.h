@@ -266,8 +266,8 @@ namespace ccf::kv
 
       // Held from before any write is applied until the Store flags have been
       // applied, so that consensus cannot discard local state in between.
-      // Read-only transactions that set no Store flag do not need it, and can
-      // commit on any node.
+      // Read-only transactions that do not request a snapshot do not need it,
+      // and can commit on any node.
       LocalWritePermit permit;
       if (has_writes() || snapshot_at_next_signature)
       {

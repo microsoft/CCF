@@ -130,8 +130,8 @@ namespace straddling
 
   // Behaves like ccf::kv::MovePendingTx, the PendingTx of every normal
   // transaction: hands over an already-serialised entry and cannot fail. If
-  // given a pause, it pauses first, while Store::commit() holds the Store's
-  // role lock shared, modelling the committing thread being descheduled
+  // given a pause, it pauses first, while Store::commit() holds the role lock
+  // shared, modelling the committing thread being descheduled
   // while it publishes the entry.
   class ReadyPendingTx : public ccf::kv::PendingTx
   {
@@ -157,8 +157,8 @@ namespace straddling
 
   // Pauses the next call to replicate() once armed, before it takes CFT's
   // lock. This models the committing thread being descheduled after
-  // Store::commit() has published the entry locally and released the
-  // Store's locks, but before it reaches CFT. In production this is the
+  // Store::commit() has published the entry locally and released the role
+  // lock, but before it reaches CFT. In production this is the
   // thread blocking on aft::State::lock while an election holds it.
   class PausingCft : public aft::Aft<aft::LedgerStubProxy>
   {
