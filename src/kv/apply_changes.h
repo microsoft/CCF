@@ -28,7 +28,8 @@ namespace ccf::kv
     const MapCollection& new_maps,
     const std::optional<Version>& new_maps_conflict_version,
     bool track_deletes_on_missing_keys,
-    const std::optional<Version>& expected_rollback_count = std::nullopt)
+    const std::optional<Version>& expected_rollback_count = std::nullopt,
+    const std::optional<Term>& expected_commit_term = std::nullopt)
   {
     // All maps with pending writes are locked, transactions are prepared
     // and possibly committed, and then all maps with pending writes are
@@ -64,9 +65,10 @@ namespace ccf::kv
         // acquisition of the map locks on line 69. This guarantees atomicity
         // with respect to rollbacks, which would acquire the map lock on all
         // maps at once to truncate their roll. The net result is that the
-        // transaction becomes a noop if a rollback occurred between it being
-        // committed, and the side effects being applied.
-        ok = store->check_rollback_count(expected_rollback_count.value());
+        // transaction becomes a noop if a rollback or term change occurred
+        // between it being committed, and the side effects being applied.
+        ok = store->check_rollback_count(
+          expected_rollback_count.value(), expected_commit_term);
       }
     }
 

@@ -866,7 +866,8 @@ namespace ccf::kv
       const ccf::TxID& txid,
       std::unique_ptr<PendingTx> pending_tx,
       bool globally_committable) = 0;
-    virtual bool check_rollback_count(Version count) = 0;
+    virtual bool check_rollback_count(
+      Version count, std::optional<Term> expected_term = std::nullopt) = 0;
     virtual bool apply_tx_flags(
       Version version,
       Term expected_term,
