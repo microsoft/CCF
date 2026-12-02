@@ -61,8 +61,7 @@
                 "examples": [["ccf.log"], ["ccf"], ["ccf.cft"]]
               }
             },
-            "required": ["host", "port"],
-            "additionalProperties": false
+            "required": ["host", "port"]
           }
         }
       }
