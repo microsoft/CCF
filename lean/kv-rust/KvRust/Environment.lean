@@ -34,11 +34,49 @@ private theorem filter_ver_indexed_reverse (xs : List Frame) (cut : Nat)
         simp only [hlast, decide_eq_false hc, Bool.false_eq_true, ↓reduceIte, ih hpver,
           List.take_append_of_le_length hlt]
 
+private theorem rollbackFrameIds_reverse (fs : List Frame) (ids : List Nat)
+    (requested cut : Nat) (hlen : ids.length = fs.length)
+    (hver : ∀ (v : Nat) (gf : Frame), fs.reverse[v]? = some gf → gf.version = v)
+    (hcutLe : cut ≤ fs.length - 1)
+    (hcutAgree : ∀ f ∈ fs, decide (f.version > requested) = decide (f.version > cut))
+    : (rollbackFrameIds fs ids requested).reverse = ids.reverse.take (cut + 1) := by
+  unfold rollbackFrameIds
+  induction fs generalizing ids with
+  | nil =>
+      cases ids with
+      | nil => simp
+      | cons _ _ => simp at hlen
+  | cons f fs ih =>
+      cases ids with
+      | nil => simp at hlen
+      | cons fid fids =>
+          simp only [List.length_cons, Nat.succ.injEq] at hlen
+          have hfv : f.version = fs.length :=
+            hver fs.length f (by
+              rw [List.reverse_cons, List.getElem?_append_right (by rw [List.length_reverse]),
+                List.length_reverse, Nat.sub_self]; rfl)
+          simp only [List.zip_cons_cons, List.dropWhile_cons, hcutAgree f List.mem_cons_self]
+          by_cases hgt : f.version > cut
+          · simp only [decide_eq_true hgt]
+            have hfsVer : ∀ (v : Nat) (gf : Frame), fs.reverse[v]? = some gf → gf.version = v := by
+              intro v gf hgv
+              have hv : v < fs.reverse.length := (List.getElem?_eq_some_iff.mp hgv).1
+              exact hver v gf (by rw [List.reverse_cons, List.getElem?_append_left hv]; exact hgv)
+            have hle : cut + 1 ≤ fids.reverse.length := by rw [List.length_reverse]; omega
+            rw [List.reverse_cons, List.take_append_of_le_length hle]
+            exact ih fids hlen hfsVer (by omega) (fun g hg => hcutAgree g (List.mem_cons_of_mem _ hg))
+          · simp only [decide_eq_false hgt, Bool.false_eq_true, ↓reduceIte]
+            simp only [List.length_cons, Nat.add_sub_cancel] at hcutLe
+            have heqCut : cut = fs.length := by omega
+            have hlenEq : fids.length = fs.length := hlen
+            rw [List.map_cons, List.map_snd_zip (Nat.le_of_eq hlenEq),
+              List.take_of_length_le (by rw [List.length_reverse, List.length_cons]; omega)]
+
 /-- Compaction advances the modeled frontier, moves needed compacted active frames into
 `retained` (dropping unneeded ones), shrinks the ring if sparse, and runs bounded retirement. -/
 theorem compact_step_matches (encode : List U8 → String) (inj : Function.Injective encode)
-    (sid : Nat) (native : CcfKv.engine.Store) (w : State) (cut : U64)
-    (related : StateMatches encode sid native w)
+    (sid : Nat) (native : CcfKv.engine.Store) (ow : OpaqueState) (cut : U64)
+    (related : StateMatches encode sid native ow)
     (queueRoom
       : 2
             * (native.history.index.values.dirs.val.length
@@ -50,8 +88,8 @@ theorem compact_step_matches (encode : List U8 → String) (inj : Function.Injec
         ≤ Usize.max)
     : WP.spec (CcfKv.engine.Store.execute native (.Compact cut))
         (StepMatches encode sid (.compact sid cut.val) native
-          (execute w (.compact sid cut.val))) := by
-  obtain ⟨s, natHistory, natArchive, archive, hs, h, hMeta, hattempts⟩ := related.history
+          (opaqueExecute ow (.compact sid cut.val))) := by
+  obtain ⟨s, natHistory, natArchive, archive, hs, h, hMeta, hIdsLen, hIdsAligned, hattempts⟩ := related.history
   obtain ⟨prior, head, hframes, hhead⟩ := h.split
   obtain ⟨bf0, hbf0, hbf0Le, hbf0Re, hsum0⟩ := h.aligned.base
   unfold CcfKv.engine.Store.execute
@@ -67,12 +105,12 @@ theorem compact_step_matches (encode : List U8 → String) (inj : Function.Injec
     ⟨hcut, hglobal, hterm, hident, hreuse, hvalid', hactAfter, hlive', hpres', _, _,
       hretKeep, hretFrom, globalFrame, hglAfter0, hneed⟩
   let store := compactStore s cut.val
-  let w' := {w with stores := Kv.Model.set w.stores sid store}
+  let ow' : OpaqueState := { ow with base := { ow.base with stores := Kv.Model.set ow.base.stores sid store } }
   let next := {native with history := afterHist}
-  have he : execute w (.compact sid cut.val) = some (w', .compacted store.global) := by
-    simp [execute, hs, w', store]
+  have he : opaqueExecute ow (.compact sid cut.val) = some (ow', .compacted store.global) := by
+    simp [opaqueExecute, execute, hs, ow', store]
   have hreach := reachable_execute related.reachable he
-  have hstore : find w'.stores sid = some store := by simp [w', find_set_key]
+  have hstore : find ow'.base.stores sid = some store := by simp [ow', find_set_key]
   have hmono : native.history.global.val ≤ result.val := by
     rw [hcut, ← h.global]
     unfold compactStore
@@ -85,7 +123,7 @@ theorem compact_step_matches (encode : List U8 → String) (inj : Function.Injec
     have hv := active_frame_version h.aligned hbf0 prior.length hidx
     rwa [heq] at hv
   have hresLeHead : result.val ≤ head.version.val := by
-    have hinv := Kv.Properties.reachable_store_invariants w' sid store hreach hstore
+    have hinv := opaque_reachable_store_invariants ow' sid store hreach hstore
     have hbound : store.global ≤ store.head.version := hinv.2.2.1
     have hsh : store.head = s.head := by unfold store compactStore; split <;> rfl
     have hhv : head.version.val = s.head.version := hhead.version
@@ -237,8 +275,30 @@ theorem compact_step_matches (encode : List U8 → String) (inj : Function.Injec
       hvalid' hidxValid' haligned' h.revisions h.natSub
       (by rw [hident]; exact h.nativeArchive) h.natSorted
       (by rw [he']; exact h.modelSub) (by rw [he']; exact h.modelArchive)
-  have rel := replace_history (n' := next) related.unique hattempts hn hmetaAfter hlive'
-    hstore rfl rfl hreach hpres' (fun _ hm => hm) (fun _ hm => hm)
+  have hIdsAligned' : FrameIdsAligned afterHist (storeFrameIds ow' sid) := by
+    change FrameIdsAligned afterHist (storeFrameIds ow sid)
+    refine ⟨?_, ?_⟩
+    · intro bf hbf i nf hnf
+      rw [hshiftEq, List.getElem?_drop] at hbf hnf
+      have hbfVer : bf.version.val = bf0.version.val + shift := by
+        have h1 := active_frame_version h.aligned hbf0 shift hshiftLt
+        have hget : native.history.activeFrames[shift]'hshiftLt = bf :=
+          Option.some.inj ((List.getElem?_eq_getElem hshiftLt).symm.trans (by simpa using hbf))
+        rwa [hget] at h1
+      rw [hbfVer, Nat.add_assoc]
+      exact hIdsAligned.active bf0 hbf0 (shift + i) nf hnf
+    · intro rf hrf
+      rcases hretFrom rf hrf with hold | ⟨_, f, hfTake, rfl⟩
+      · exact hIdsAligned.retained rf hold
+      · obtain ⟨j, hjAct, rfl⟩ := List.getElem_of_mem (List.mem_of_mem_take hfTake)
+        have hverJ := active_frame_version h.aligned hbf0 j hjAct
+        have hgetJ : native.history.activeFrames[j]? = some (native.history.activeFrames[j]'hjAct) :=
+          List.getElem?_eq_getElem hjAct
+        have hidJ := hIdsAligned.active bf0 hbf0 j _ hgetJ
+        simpa [hverJ] using hidJ
+  have rel := replace_history (n' := next) (ow' := ow') related.unique hattempts related.snapIds hn hmetaAfter
+    hIdsLen hIdsAligned' hlive'
+    hstore rfl rfl rfl hreach hpres' (fun _ hm => hm) (fun _ hm => hm)
   change WP.spec (Result.ok (core.result.Result.Ok (CcfKv.engine.Output.Compacted result), next)) _
   rw [WP.spec_ok, he]
   exact ⟨
@@ -251,8 +311,8 @@ theorem compact_step_matches (encode : List U8 → String) (inj : Function.Injec
 /-- Rollback preserves the irrevocable prefix, releases and retires rolled-back active
 frames, leaves `retained` intact, and does not rewrite the attempts' captured cuts. -/
 theorem rollback_step_matches (encode : List U8 → String) (sid : Nat)
-    (native : CcfKv.engine.Store) (w : State) (requested term : U64)
-    (related : StateMatches encode sid native w)
+    (native : CcfKv.engine.Store) (ow : OpaqueState) (requested term : U64)
+    (related : StateMatches encode sid native ow)
     (queueRoom
       : 2
             * (native.history.index.values.dirs.val.length
@@ -261,18 +321,34 @@ theorem rollback_step_matches (encode : List U8 → String) (sid : Nat)
         ≤ Usize.max)
     : WP.spec (CcfKv.engine.Store.execute native (.Rollback requested term))
         (StepMatches encode sid (.rollback sid requested.val term.val) native
-          (execute w (.rollback sid requested.val term.val))) := by
-  obtain ⟨s, natHistory, natArchive, archive, hs, h, hMeta, hattempts⟩ := related.history
+          (opaqueExecute ow (.rollback sid requested.val term.val))) := by
+  obtain ⟨s, natHistory, natArchive, archive, hs, h, hMeta, hIdsLen, hIdsAligned, hattempts⟩ := related.history
   obtain ⟨prior, head, hframes, hhead⟩ := h.split
   obtain ⟨bf0, hbf0, hbf0Le, hbf0Re, hsum0⟩ := h.aligned.base
   by_cases hLow : requested.val < native.history.global.val
   · have hn := rollback_rejected native requested term hLow
-    simp [hn, StepMatches, OutputMatches, execute, hs, h.global, hLow, modelOutput, related]
+    have hLowS : requested.val < s.global := by rwa [h.global]
+    let ow' : OpaqueState := { ow with frameIds := Kv.Model.set ow.frameIds sid (storeFrameIds ow sid) }
+    have hoe : opaqueExecute ow (.rollback sid requested.val term.val) = some (ow', .rollbackRejected) := by
+      simp [opaqueExecute, hs, execute, hLowS, ow']
+    have hIdsEq : storeFrameIds ow' sid = storeFrameIds ow sid := by
+      simp [ow', storeFrameIds, find_set_key]
+    have hreach := reachable_execute related.reachable hoe
+    rw [hn, hoe, WP.spec_ok]
+    refine ⟨.RollbackRejected, rfl, rfl, ?_⟩
+    exact replace_history (n' := native) (ow' := ow') related.unique hattempts related.snapIds h hMeta
+      (by rw [hIdsEq]; exact hIdsLen) (by rw [hIdsEq]; exact hIdsAligned) related.liveness
+      hs rfl rfl rfl hreach (SinglePreservesPins.refl _ _) (fun _ hm => hm) (fun _ hm => hm)
   · by_cases hStale : term.val < native.history.term.val
     · have hn := rollback_stale_term native requested term (Nat.le_of_not_gt hLow) hStale
-      simp [hn, StepMatches, execute, hs, h.global, hLow, h.term, hStale]
+      simp [hn, StepMatches, opaqueExecute, execute, hs, h.global, hLow, h.term, hStale]
     · let store := rollbackStore s requested.val term.val
-      let w' := {w with stores := Kv.Model.set w.stores sid store}
+      let nextIds := rollbackFrameIds s.history (storeFrameIds ow sid) requested.val
+      let ow' : OpaqueState := {
+        ow with
+          base := { ow.base with stores := Kv.Model.set ow.base.stores sid store }
+          frameIds := Kv.Model.set ow.frameIds sid nextIds
+      }
       have hheadVer : head.version.val = bf0.version.val + prior.length := by
         have hidx : prior.length < native.history.activeFrames.length := by simp [hframes]
         have heq : native.history.activeFrames[prior.length]'hidx = head := by simp [hframes]
@@ -313,7 +389,7 @@ theorem rollback_step_matches (encode : List U8 → String) (sid : Nat)
         rw [← hcutEq]
         exact history_order_eq_filter h.frames cut.val
       have hh : store.head.version = cut.val := by
-        have hreachS := (Kv.Properties.reachable_store_invariants w sid s related.reachable hs)
+        have hreachS := (opaque_reachable_store_invariants ow sid s related.reachable hs)
         have hheadAt : store.history.head? = some store.head := by
           change (s.history.filter (fun f => decide (f.version ≤ rollbackCut s requested.val))).head? =
             some (atCut s (rollbackCut s requested.val))
@@ -365,10 +441,12 @@ theorem rollback_step_matches (encode : List U8 → String) (sid : Nat)
                       rfl
                     rw [hrevFilter, List.getElem?_take_of_lt (by omega)] at hlastAt
                     exact h.aligned.verIndexed cut.val first hlastAt
-      have he : execute w (.rollback sid requested.val term.val) = some (w', .rolledBack cut.val) := by
-        simpa [w', store, execute, hs, h.global, hLow, h.term, hStale] using hh
+      have he : opaqueExecute ow (.rollback sid requested.val term.val) = some (ow', .rolledBack cut.val) := by
+        simpa [ow', nextIds, store, opaqueExecute, execute, hs, h.global, hLow, h.term,
+          hStale]
+          using hh
       have reach := reachable_execute related.reachable he
-      have hstore : find w'.stores sid = some store := by simp [w', find_set_key]
+      have hstore : find ow'.base.stores sid = some store := by simp [ow', find_set_key]
       have hidxValid' : HistoryIndexValid afterHist :=
         h.indexValid.of_preserves_pins hlive'.valid hpres'
           (fun f' hf' => Or.inr ⟨f', by rw [hactAfter] at hf'; exact List.mem_of_mem_take hf', rfl⟩)
@@ -562,8 +640,61 @@ theorem rollback_step_matches (encode : List U8 → String) (sid : Nat)
           (by change s.nextIdentity = afterHist.next_identity.val; rw [hident]; exact h.identity)
           hvalid' hidxValid' haligned' hNatRev' hNatSub'
           (by rw [hident]; exact h.nativeArchive) h.natSorted hModSub' h.modelArchive
+      have hIdsEq : storeFrameIds ow' sid = nextIds := by
+        simp [ow', storeFrameIds, find_set_key]
+      have hsVerIdx : ∀ (v : Nat) (gf : Frame), s.history.reverse[v]? = some gf → gf.version = v := by
+        intro v gf hgv
+        have hfa := List.forall₂_iff_get.mp h.frames
+        have hvLt : v < s.history.length := by
+          have h1 := (List.getElem?_eq_some_iff.mp hgv).1
+          rwa [List.length_reverse] at h1
+        have hidxNat : natHistory.length - 1 - v < natHistory.length := by omega
+        have hidxMod : natHistory.length - 1 - v < s.history.length := by omega
+        have hfo := hfa.2 (natHistory.length - 1 - v) hidxNat hidxMod
+        simp only [List.get_eq_getElem] at hfo
+        have hnatRev : natHistory.reverse[v]? = some (natHistory[natHistory.length - 1 - v]'hidxNat) := by
+          rw [List.getElem?_reverse (by omega)]
+          exact List.getElem?_eq_getElem hidxNat
+        have hmodRev : s.history.reverse[v]? = some (s.history[natHistory.length - 1 - v]'hidxMod) := by
+          rw [List.getElem?_reverse hvLt, ← hfa.1]
+          exact List.getElem?_eq_getElem hidxMod
+        have hgfEq : s.history[natHistory.length - 1 - v]'hidxMod = gf :=
+          Option.some.inj (hmodRev.symm.trans hgv)
+        rw [← hgfEq, ← hfo.version]
+        exact h.aligned.verIndexed v _ hnatRev
+      have hIdsRevPrefix : nextIds.reverse = (storeFrameIds ow sid).reverse.take (cut.val + 1) := by
+        have hlenS : (storeFrameIds ow sid).length = s.history.length := by
+          rw [hIdsLen, h.frames.length_eq]
+        have hlenAct : native.history.activeFrames.length = prior.length + 1 := by simp [hframes]
+        have hcutLeS : cut.val ≤ s.history.length - 1 := by
+          rw [← h.frames.length_eq]; omega
+        have hagreeS : ∀ f ∈ s.history, decide (f.version > requested.val) = decide (f.version > cut.val) := by
+          intro f hf
+          obtain ⟨v, hvLt, hvEq⟩ := List.getElem_of_mem (List.mem_reverse.mpr hf)
+          have hfv : f.version = v := hsVerIdx v f (by rw [← hvEq]; exact List.getElem?_eq_getElem hvLt)
+          have hfvLe : f.version ≤ head.version.val := by
+            rw [List.length_reverse, ← h.frames.length_eq] at hvLt
+            omega
+          by_cases hgt : f.version > requested.val <;> simp <;> rw [hcut] <;> omega
+        exact rollbackFrameIds_reverse s.history (storeFrameIds ow sid) requested.val cut.val
+          hlenS hsVerIdx hcutLeS hagreeS
+      have hIdsLen' : (storeFrameIds ow' sid).length = natHistory'.length := by
+        rw [hIdsEq, ← List.length_reverse, hIdsRevPrefix, List.length_take, List.length_reverse,
+          hIdsLen, hlenNat']
+        have hlenAct : native.history.activeFrames.length = prior.length + 1 := by simp [hframes]
+        omega
+      have hIdsAligned' : FrameIdsAligned afterHist (storeFrameIds ow' sid) := by
+        rw [hIdsEq]
+        refine hIdsAligned.rollback h.aligned hcutGeGlobal hIdsRevPrefix
+          (fun bf hbf => by
+            have hbfEq : bf = bf0 := Option.some.inj (hbf.symm.trans hbf0)
+            rw [hbfEq]; omega)
+          ?_ (fun _ hm => hretAfter ▸ hm)
+        have hlenEq : cut.val - bf0.version.val + 1 = cut.val + 1 - bf0.version.val := by omega
+        simpa [hbf0, ← hlenEq] using hactAfter
       have rel := replace_history (n' := {native with history := afterHist})
-        related.unique hattempts hvalid hmetaAfter hlive' hstore rfl rfl reach hpres'
+        related.unique hattempts related.snapIds hvalid hmetaAfter hIdsLen' hIdsAligned'
+        hlive' hstore rfl rfl rfl reach hpres'
         (fun _ hm => hm) (fun _ hm => hm)
       change WP.spec (Result.ok (out, ({native with history := afterHist} : CcfKv.engine.Store))) _
       rw [WP.spec_ok, he, hout]

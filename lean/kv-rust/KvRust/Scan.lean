@@ -647,6 +647,7 @@ private theorem pin_range_refines {encode : List U8 → String}
         have hsorted : (encSel.filter pred).Pairwise (fun a b => a.1 ≤ b.1) := by
           let dummyFrame : CcfKv.engine.Frame := {
             version := 0#u64
+            identity := 0#u64
             data := root
             revisions := alloc.vec.Vec.new _
             births := alloc.vec.Vec.new _

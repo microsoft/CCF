@@ -452,4 +452,114 @@ theorem modelFrame_image_eq_of_perm {encode : List U8 → String}
     (modelFrame_image_sorted inj index f2 v2 m)
     perm
 
+/-- Alignment between the per-frame identities stored in Rust's active ring and
+compacted `retained` list and the newest-first `frameIds` list of `OpaqueState`. -/
+structure FrameIdsAligned (history : CcfKv.engine.History) (frameIds : List Nat)
+    : Prop where
+  active
+    : ∀ (bf : CcfKv.engine.Frame),
+        history.activeFrames[0]? = some bf
+        → ∀ (i : Nat) (nf : CcfKv.engine.Frame),
+            history.activeFrames[i]? = some nf
+            → frameIds.reverse[bf.version.val + i]? = some nf.identity.val
+  retained
+    : ∀ rf ∈ history.retained.val,
+        frameIds.reverse[rf.version.val]? = some rf.identity.val
+
+theorem FrameIdsAligned.preserve {before after : CcfKv.engine.History}
+    {frameIds : List Nat} (h : FrameIdsAligned before frameIds)
+    (hact : after.activeFrames = before.activeFrames)
+    (hret : ∀ rf ∈ after.retained.val, rf ∈ before.retained.val)
+    : FrameIdsAligned after frameIds := by
+  refine ⟨?_, ?_⟩
+  · intro bf hbf i nf hnf
+    rw [hact] at hbf hnf
+    exact h.active bf hbf i nf hnf
+  · intro rf hrf
+    exact h.retained rf (hret rf hrf)
+
+theorem FrameIdsAligned.append {encode : List U8 → String}
+    {before after : CcfKv.engine.History} {natHistory : List Kv.Model.Frame}
+    {frameIds : List Nat} {nfNew : CcfKv.engine.Frame} {newId : Nat}
+    (h : FrameIdsAligned before frameIds)
+    (aligned : ArchiveAligned encode before natHistory)
+    (hglobalBound : before.global.val < natHistory.length)
+    (hlen : frameIds.length = natHistory.length)
+    (hact : after.activeFrames = before.activeFrames ++ [nfNew])
+    (hret : after.retained = before.retained)
+    (hidNew : nfNew.identity.val = newId)
+    : FrameIdsAligned after (newId :: frameIds) := by
+  obtain ⟨bf0, hbf0, _, _, hsum⟩ := aligned.base
+  have hpos0 : 0 < before.activeFrames.length := (List.getElem?_eq_some_iff.mp hbf0).1
+  refine ⟨?_, ?_⟩
+  · intro bf hbf i nf hnf
+    have hbfEq : bf = bf0 := by
+      have h0 : after.activeFrames[0]? = some bf0 := by
+        rw [hact, List.getElem?_append_left hpos0]; exact hbf0
+      exact Option.some.inj (hbf.symm.trans h0)
+    subst bf
+    rw [List.reverse_cons]
+    by_cases hlt : i < before.activeFrames.length
+    · rw [hact, List.getElem?_append_left hlt] at hnf
+      rw [List.getElem?_append_left (by rw [List.length_reverse]; omega)]
+      exact h.active bf0 hbf0 i nf hnf
+    · have hiLt : i < after.activeFrames.length := (List.getElem?_eq_some_iff.mp hnf).1
+      rw [hact, List.length_append, List.length_singleton] at hiLt
+      have hiEq : i = before.activeFrames.length := by omega
+      subst hiEq
+      rw [hact, List.getElem?_append_right (Nat.le_refl _), Nat.sub_self] at hnf
+      have hnfEq : nf = nfNew := Option.some.inj hnf.symm
+      subst hnfEq
+      have hpos : bf0.version.val + before.activeFrames.length = frameIds.reverse.length := by
+        rw [List.length_reverse]; omega
+      rw [hpos, List.getElem?_append_right (Nat.le_refl _), Nat.sub_self, hidNew]
+      rfl
+  · intro rf hrf
+    rw [hret] at hrf
+    obtain ⟨hltG, _, _, _, _⟩ := aligned.retainedEq rf hrf
+    have hltLen : rf.version.val < frameIds.reverse.length := by
+      rw [List.length_reverse]; omega
+    rw [List.reverse_cons, List.getElem?_append_left hltLen]
+    exact h.retained rf hrf
+
+theorem FrameIdsAligned.rollback {encode : List U8 → String}
+    {before after : CcfKv.engine.History} {natHistory : List Kv.Model.Frame}
+    {frameIds nextIds : List Nat} {cut : Nat}
+    (h : FrameIdsAligned before frameIds)
+    (aligned : ArchiveAligned encode before natHistory)
+    (hcutGe : before.global.val ≤ cut)
+    (hprefix : nextIds.reverse = frameIds.reverse.take (cut + 1))
+    (hcutBound : ∀ bf, before.activeFrames[0]? = some bf → bf.version.val ≤ cut)
+    (hact
+      : after.activeFrames
+        = before.activeFrames.take
+            (cut + 1 - (before.activeFrames[0]?.map (fun f => f.version.val)).getD 0))
+    (hret : ∀ rf ∈ after.retained.val, rf ∈ before.retained.val)
+    : FrameIdsAligned after nextIds := by
+  obtain ⟨bf0, hbf0, _, _, hsum⟩ := aligned.base
+  have hleCut := hcutBound bf0 hbf0
+  have hact' : after.activeFrames = before.activeFrames.take (cut + 1 - bf0.version.val) := by
+    simpa [hbf0] using hact
+  refine ⟨?_, ?_⟩
+  · intro bf hbf i nf hnf
+    have hposTake : 0 < cut + 1 - bf0.version.val := by omega
+    have hbfEq : bf = bf0 := by
+      have h0 : after.activeFrames[0]? = some bf0 := by
+        rw [hact', List.getElem?_take_of_lt hposTake]; exact hbf0
+      exact Option.some.inj (hbf.symm.trans h0)
+    subst bf
+    have hiLt : i < cut + 1 - bf0.version.val := by
+      have h1 := (List.getElem?_eq_some_iff.mp hnf).1
+      rw [hact', List.length_take] at h1
+      omega
+    rw [hact', List.getElem?_take_of_lt hiLt] at hnf
+    rw [hprefix, List.getElem?_take_of_lt (by omega)]
+    exact h.active bf0 hbf0 i nf hnf
+  · intro rf hrf
+    have hrf0 := hret rf hrf
+    obtain ⟨hltG, _, _, _, _⟩ := aligned.retainedEq rf hrf0
+    have hltCut : rf.version.val < cut + 1 := by omega
+    rw [hprefix, List.getElem?_take_of_lt hltCut]
+    exact h.retained rf hrf0
+
 end KvRust

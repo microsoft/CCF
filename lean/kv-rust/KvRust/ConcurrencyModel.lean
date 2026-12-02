@@ -275,7 +275,9 @@ theorem store_pin_snapshot_stub_refines (s : CcfKv.engine.Store)
             = Kv.Model.set s.txs.val id
                 {
                   lifecycleNewTx with
-                    snapshot := some { version := version, term := s.history.term }
+                    snapshot :=
+                      some
+                        { version := version, identity := 0#u64, term := s.history.term }
                 }
           ∧ storePins after = storePins s
           ∧ BranchValid after.history.log
@@ -284,7 +286,10 @@ theorem store_pin_snapshot_stub_refines (s : CcfKv.engine.Store)
   unfold CcfKv.engine.Store.pin_snapshot_stub
   rw [tx_new_lifecycle, bind_ok]
   let stub : CcfKv.engine.Tx :=
-    { lifecycleNewTx with snapshot := some { version := version, term := s.history.term } }
+    {
+      lifecycleNewTx with
+        snapshot := some { version := version, identity := 0#u64, term := s.history.term }
+    }
   have hSame : ∀ k : U64, CcfKv.U64.Insts.Ccf_kvEngineKey.same k id = Result.ok (decide (k = id)) := by
     intro k
     unfold CcfKv.U64.Insts.Ccf_kvEngineKey.same

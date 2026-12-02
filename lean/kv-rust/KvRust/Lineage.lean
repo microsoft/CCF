@@ -491,8 +491,8 @@ private theorem tx_needs_frame_loop1_spec (encode : CcfKv.engine.Bytes → Strin
     (views : CcfKv.engine.Assoc CcfKv.engine.Bytes CcfKv.engine.View)
     (frame globalFrame : CcfKv.engine.Frame)
     : WP.spec
-        (CcfKv.engine.tx_needs_frame_loop1 views frame.version frame.data frame.revisions
-          frame.births globalFrame 0#usize)
+        (CcfKv.engine.tx_needs_frame_loop1 views frame.version frame.identity frame.data
+          frame.revisions frame.births globalFrame 0#usize)
         (fun r =>
           r
           = views.val.any
@@ -521,8 +521,9 @@ private theorem tx_needs_frame_loop1_spec (encode : CcfKv.engine.Bytes → Strin
       apply WP.spec_bind (alloc.vec.Vec.index_usize_spec a i hi)
       intro row hrow
       have hframeEq :
-          ({ version := frame.version, data := frame.data, revisions := frame.revisions,
-             births := frame.births } : CcfKv.engine.Frame) = frame := by
+          ({ version := frame.version, identity := frame.identity, data := frame.data,
+             revisions := frame.revisions, births := frame.births } : CcfKv.engine.Frame)
+          = frame := by
         cases frame; rfl
       rw [hframeEq]
       apply WP.spec_bind (view_needs_frame_spec encode inj row frame globalFrame)

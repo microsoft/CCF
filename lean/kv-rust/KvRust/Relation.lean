@@ -156,26 +156,33 @@ structure StoreMetaLive (encode : List U8 → String) (native : CcfKv.engine.Sto
         → ∃ nf ∈ native.history.activeFrames ++ native.history.retained.val,
             frameMatches (encode ∘ alloc.vec.Vec.val) nf bm bv.birth bv.revision = true
 
-/-- The single Rust store represents one live store in the reference transition system,
+/-- The single Rust store represents one live store in the opaque reference transition system,
 with exact refcounted liveness over all active frame and transaction pins. -/
 structure StateMatches (encode : List U8 → String) (sid : Nat)
-    (native : CcfKv.engine.Store) (model : State)
+    (native : CcfKv.engine.Store) (model : OpaqueState)
     : Prop where
   /-- Find the represented store, its ghost branch/archives, and related live attempts. -/
   history
     : ∃ store natHistory natArchive archive,
-        find model.stores sid = some store
+        find model.base.stores sid = some store
         ∧ HistoryMatches encode native.history store natHistory natArchive archive
         ∧ StoreMetaLive encode native natHistory
+        ∧ (storeFrameIds model sid).length = natHistory.length
+        ∧ FrameIdsAligned native.history (storeFrameIds model sid)
         ∧ ∀ id : U64,
             Option.Rel (AttemptMatches encode sid native.history.index natArchive archive)
-              (find native.txs.val id) (find model.txs id.val)
+              (find native.txs.val id) (find model.base.txs id.val)
+  /-- Each live attempt's captured snapshot identity matches `model.snapIds`. -/
+  snapIds
+    : ∀ (id : U64) (t : CcfKv.engine.Tx),
+        find native.txs.val id = some t
+        → find model.snapIds id.val = t.snapshot.map (fun s => s.identity.val)
   /-- Exact radix liveness over all active frame and live transaction root pins. -/
   liveness : IndexLiveness native.history.index (storePins native)
   /-- The native attempt table contains one row per live ID. -/
   unique : (native.txs.val.map Prod.fst).Nodup
   /-- The reference execution started from its real initial state. -/
-  reachable : transitionSystem.Reachable model
+  reachable : opaqueTransitionSystem.Reachable model
 
 theorem frameMatches_congr_meta {encode : List U8 → String}
     {f1 f2 : CcfKv.engine.Frame} {m : CcfKv.engine.Bytes}
@@ -612,41 +619,61 @@ theorem replace_attempts {encode : List U8 → String} {sid : Nat}
               exact .some
                 (hrel.withPreservedPins pres (find_tx_pins_in_store hfq') natSub sub)
 
-/-- Lift a successful one-step reference transition to reachability for the relation. -/
-theorem reachable_execute {w w' : State} {action : Action} {output : Output}
-    (h : transitionSystem.Reachable w) (he : execute w action = some (w', output))
-    : transitionSystem.Reachable w' := by
+/-- Lift a successful one-step opaque reference transition to reachability for the relation. -/
+theorem reachable_execute {ow ow' : OpaqueState} {action : Action} {output : Output}
+    (h : opaqueTransitionSystem.Reachable ow)
+    (he : opaqueExecute ow action = some (ow', output))
+    : opaqueTransitionSystem.Reachable ow' := by
   apply CCF.TransitionSystem.Reachable.step (action := action) h
-  change step w action = some w'
-  simp [step, he]
+  change opaqueStep ow action = some ow'
+  simp [opaqueStep, he]
 
 /-- A successful attempt update preserves the relation whenever the updated row does. -/
 theorem replace_attempt {encode : List U8 → String} {sid : Nat}
-    {n n' : CcfKv.engine.Store} {w w' : State} {s' : Store}
+    {n n' : CcfKv.engine.Store} {ow ow' : OpaqueState} {s' : Store}
     {natHistory' natArchive natArchive' archive archive' : List Frame}
     (uniqueBefore : (n.txs.val.map Prod.fst).Nodup)
     (attemptsBefore
       : ∀ id : U64,
           Option.Rel (AttemptMatches encode sid n.history.index natArchive archive)
-            (find n.txs.val id) (find w.txs id.val))
+            (find n.txs.val id) (find ow.base.txs id.val))
     (id : U64) (i : Nat) (old next : CcfKv.engine.Tx) (tx : Tx)
     (hidx : n.txs.val[i]? = some (id, old))
     (hn : n'.txs.val = n.txs.val.set i (id, next))
-    (hw : w'.txs = Kv.Model.set w.txs id.val tx) (hs' : find w'.stores sid = some s')
+    (hw : ow'.base.txs = Kv.Model.set ow.base.txs id.val tx)
+    (hs' : find ow'.base.stores sid = some s')
     (hAfter : HistoryMatches encode n'.history s' natHistory' natArchive' archive')
     (liveAfter : IndexLiveness n'.history.index (storePins n'))
     (metaAfter : StoreMetaLive encode n' natHistory')
+    (hIdsLen : (storeFrameIds ow' sid).length = natHistory'.length)
+    (hIdsAligned : FrameIdsAligned n'.history (storeFrameIds ow' sid))
+    (hSnapIds
+      : ∀ (q : U64) (t : CcfKv.engine.Tx),
+          find n'.txs.val q = some t
+          → find ow'.snapIds q.val = t.snapshot.map (fun s => s.identity.val))
     (ht : AttemptMatches encode sid n'.history.index natArchive' archive' next tx)
-    (reach : transitionSystem.Reachable w')
+    (reach : opaqueTransitionSystem.Reachable ow')
     (pres : IndexPreservesPins n.history.index n'.history.index (storePins n'))
     (natSub : ∀ f ∈ natArchive, f ∈ natArchive')
     (sub : ∀ f ∈ archive, f ∈ archive')
-    : StateMatches encode sid n' w' :=
+    : StateMatches encode sid n' ow' :=
   let ⟨unique, attempts⟩ :=
     replace_attempts uniqueBefore attemptsBefore id i old next tx hidx
       hn hw ht pres natSub sub
   ⟨
-    ⟨s', natHistory', natArchive', archive', hs', hAfter, metaAfter, attempts⟩,
+    ⟨
+      s',
+      natHistory',
+      natArchive',
+      archive',
+      hs',
+      hAfter,
+      metaAfter,
+      hIdsLen,
+      hIdsAligned,
+      attempts
+    ⟩,
+    hSnapIds,
     liveAfter,
     unique,
     reach
@@ -654,21 +681,20 @@ theorem replace_attempt {encode : List U8 → String} {sid : Nat}
 
 /-- Frame-order-equivalent reference history lifts directly into `HistoryMatches`. -/
 theorem history_related {encode : List U8 → String} {n : CcfKv.engine.History}
-    {w : State} {sid : Nat} {s : Store} {natHistory natArchive archive : List Frame}
-    (reach : transitionSystem.Reachable w) (hs : find w.stores sid = some s)
+    {ow : OpaqueState} {sid : Nat} {s : Store}
+    {natHistory natArchive archive : List Frame}
+    (reach : opaqueTransitionSystem.Reachable ow) (hs : find ow.base.stores sid = some s)
     (frames : List.Forall₂ FrameOrderEq natHistory s.history)
     (global : s.global = n.global.val) (term : s.term = n.term.val)
-    (ident : s.nextIdentity = n.next_identity.val)
-    (valid : BranchValid n.log)
+    (ident : s.nextIdentity = n.next_identity.val) (valid : BranchValid n.log)
     (indexed : HistoryIndexValid n) (aligned : ArchiveAligned encode n natHistory)
-    (revisions : RevisionHistory natHistory)
-    (natSub : ∀ f ∈ natHistory, f ∈ natArchive)
+    (revisions : RevisionHistory natHistory) (natSub : ∀ f ∈ natHistory, f ∈ natArchive)
     (nativeArchive : ArchiveConsistent natArchive n.next_identity.val)
     (natSorted : ∀ f ∈ natArchive, ∀ m, (image f.data m).Pairwise (encKeyLt encode))
     (modelSub : ∀ f ∈ s.history, f ∈ archive)
     (modelArchive : ArchiveConsistent archive s.nextIdentity)
     : HistoryMatches encode n s natHistory natArchive archive := by
-  have h := Kv.Properties.reachable_store_invariants w sid s reach hs
+  have h := opaque_reachable_store_invariants ow sid s reach hs
   have versions {rows : List Frame} {v : Nat} (hh : Kv.Properties.History rows v) :
       rows.length = v + 1 := by
     induction hh with
@@ -704,24 +730,43 @@ theorem history_related {encode : List U8 → String} {n : CcfKv.engine.History}
 
 /-- The modeled store changes without changing the table of attempts. -/
 theorem replace_history {encode : List U8 → String} {sid : Nat}
-    {n n' : CcfKv.engine.Store} {w w' : State} {s' : Store}
+    {n n' : CcfKv.engine.Store} {ow ow' : OpaqueState} {s' : Store}
     {natHistory' natArchive natArchive' archive archive' : List Frame}
     (uniqueBefore : (n.txs.val.map Prod.fst).Nodup)
     (attemptsBefore
       : ∀ id : U64,
           Option.Rel (AttemptMatches encode sid n.history.index natArchive archive)
-            (find n.txs.val id) (find w.txs id.val))
+            (find n.txs.val id) (find ow.base.txs id.val))
+    (snapIdsBefore
+      : ∀ (id : U64) (t : CcfKv.engine.Tx),
+          find n.txs.val id = some t
+          → find ow.snapIds id.val = t.snapshot.map (fun s => s.identity.val))
     (history : HistoryMatches encode n'.history s' natHistory' natArchive' archive')
     (metaAfter : StoreMetaLive encode n' natHistory')
+    (hIdsLen : (storeFrameIds ow' sid).length = natHistory'.length)
+    (hIdsAligned : FrameIdsAligned n'.history (storeFrameIds ow' sid))
     (liveAfter : IndexLiveness n'.history.index (storePins n'))
-    (hs : find w'.stores sid = some s') (hn : n'.txs = n.txs) (hw : w'.txs = w.txs)
-    (reach : transitionSystem.Reachable w')
+    (hs : find ow'.base.stores sid = some s') (hn : n'.txs = n.txs)
+    (hw : ow'.base.txs = ow.base.txs) (hSnapEq : ow'.snapIds = ow.snapIds)
+    (reach : opaqueTransitionSystem.Reachable ow')
     (pres : IndexPreservesPins n.history.index n'.history.index (storePins n'))
     (natSub : ∀ f ∈ natArchive, f ∈ natArchive')
     (sub : ∀ f ∈ archive, f ∈ archive')
-    : StateMatches encode sid n' w' := by
+    : StateMatches encode sid n' ow' := by
   refine ⟨
-    ⟨s', natHistory', natArchive', archive', hs, history, metaAfter, ?_⟩,
+    ⟨
+      s',
+      natHistory',
+      natArchive',
+      archive',
+      hs,
+      history,
+      metaAfter,
+      hIdsLen,
+      hIdsAligned,
+      ?_
+    ⟩,
+    ?_,
     liveAfter,
     ?_,
     reach
@@ -732,24 +777,61 @@ theorem replace_history {encode : List U8 → String} {sid : Nat}
     cases hfq : find n.txs.val id with
     | none =>
         rw [hfq] at hprev
-        cases hfm : find w.txs id.val with
+        cases hfm : find ow.base.txs id.val with
         | none => exact .none
         | some _ => rw [hfm] at hprev; cases hprev
     | some tq =>
         rw [hfq] at hprev
-        cases hfm : find w.txs id.val with
+        cases hfm : find ow.base.txs id.val with
         | none => rw [hfm] at hprev; cases hprev
         | some txq =>
             rw [hfm] at hprev
             have hrel := Option.rel_some_some.mp hprev
             exact .some (hrel.withPreservedPins pres (find_tx_pins_in_store (hn.symm ▸ hfq)) natSub sub)
+  · intro id t ht
+    rw [hn] at ht
+    rw [hSnapEq]
+    exact snapIdsBefore id t ht
   · rw [hn]; exact uniqueBefore
 
-/-- A bounded Rust step either agrees with the reference action modulo relaxed order
+/-- Helper: preserve `snapIds` across a single-row update in `txs` that keeps `snapshot` unchanged. -/
+theorem snapIds_after_replace_same_snap {n n' : CcfKv.engine.Store}
+    {snapIds : Assoc Nat Nat}
+    (uniqueBefore : (n.txs.val.map Prod.fst).Nodup)
+    (snapIdsBefore
+      : ∀ (q : U64) (t : CcfKv.engine.Tx),
+          find n.txs.val q = some t
+          → find snapIds q.val = t.snapshot.map (fun s => s.identity.val))
+    {id : U64} {i : Nat} {old next : CcfKv.engine.Tx}
+    (hidx : n.txs.val[i]? = some (id, old))
+    (hn : n'.txs.val = n.txs.val.set i (id, next))
+    (hSameSnap : next.snapshot = old.snapshot)
+    : ∀ (q : U64) (t : CcfKv.engine.Tx),
+        find n'.txs.val q = some t
+        → find snapIds q.val = t.snapshot.map (fun s => s.identity.val) := by
+  intro q t hq
+  rw [hn, find_index_update _ _ _ _ _ _ hidx uniqueBefore, find_set_key] at hq
+  by_cases heq : q = id
+  · subst heq
+    simp only [↓reduceIte, Option.some.injEq] at hq
+    subst t
+    rw [hSameSnap]
+    have hold : find n.txs.val q = some old := by
+      have hmem := find_index_update n.txs.val i q q old old hidx uniqueBefore
+      have hset : n.txs.val.set i (q, old) = n.txs.val := by
+        obtain ⟨hi, hget⟩ := List.getElem?_eq_some_iff.mp hidx
+        rw [← hget]; exact List.set_getElem_self hi
+      rw [hset] at hmem
+      simpa [find_set_key] using hmem
+    exact snapIdsBefore q old hold
+  · rw [ite_eq_right heq] at hq
+    exact snapIdsBefore q t hq
+
+/-- A bounded Rust step either agrees with the opaque reference action modulo relaxed order
 or rejects without mutation. -/
 def StepMatches (encode : List U8 → String) (sid : Nat) (action : Action)
     (before : CcfKv.engine.Store)
-    (expected : Option (State × Output))
+    (expected : Option (OpaqueState × Output))
     (actual
       : core.result.Result CcfKv.engine.Output CcfKv.engine.Error × CcfKv.engine.Store)
     : Prop :=

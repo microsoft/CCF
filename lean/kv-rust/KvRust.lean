@@ -23,6 +23,7 @@ public import KvRust.KvIndex
 public import KvRust.Lifecycle
 public import KvRust.LifecycleRefinement
 public import KvRust.Lineage
+public import KvRust.OpaqueModel
 public import KvRust.OperateRefinement
 public import KvRust.OrderEquivalence
 public import KvRust.PendingWrites

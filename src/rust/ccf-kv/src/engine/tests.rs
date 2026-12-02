@@ -539,7 +539,7 @@ fn distinct_global_cuts_are_pinned_per_map() {
 }
 
 #[test]
-fn late_acquisition_uses_the_surviving_cut_without_refreshing_existing_views() {
+fn late_acquisition_rejects_rolled_back_snapshot_without_refreshing_existing_views() {
     let mut s = Store::new(0);
     put(&mut s, 0, b"late", b"k", b"base", 1);
     put(&mut s, 0, b"pinned", b"k", b"discarded", 2);
@@ -554,19 +554,110 @@ fn late_acquisition_uses_the_surviving_cut_without_refreshing_existing_views() {
         run(&mut s, Action::Rollback(1, 1)),
         Output::RolledBack(1)
     ));
+    // Replacement commits reuse version 3 with a new frame identity.
     put(&mut s, 0, b"late", b"k", b"replacement", 2);
     run(&mut s, Action::Compact(2));
     put(&mut s, 0, b"late", b"beyond", b"newer", 3);
     put(&mut s, 0, b"late", b"beyond", b"too new", 4);
-    assert!(matches!(
-        acquire(&mut s, 1, b"late"),
-        Output::Acquired(3, 2)
-    ));
-    assert_read(&mut s, 1, b"late", b"k", false, Some(b"replacement"));
-    assert_read(&mut s, 1, b"late", b"beyond", false, Some(b"newer"));
-    assert_read(&mut s, 1, b"late", b"beyond", true, None);
+    assert!(matches!(acquire(&mut s, 1, b"late"), Output::Unavailable));
     assert_read(&mut s, 1, b"pinned", b"k", false, Some(b"discarded"));
     assert_read(&mut s, 1, b"pinned", b"k", true, None);
+}
+
+#[test]
+fn opacity_rejects_rollback_below_snapshot_and_allows_surviving_snapshot() {
+    // Exact PR #8795 opacity scenario: atomic write to (a, b), reader pins a,
+    // rollback discards v1, lazy acquire of b must return Unavailable.
+    let mut s = Store::new(0);
+    begin(&mut s, 1);
+    acquire(&mut s, 1, b"a");
+    acquire(&mut s, 1, b"b");
+    write(&mut s, 1, b"a", b"00", Some(b"11"));
+    write(&mut s, 1, b"b", b"00", Some(b"11"));
+    applied(&mut s, 1, Outcome::Success, 1);
+
+    begin(&mut s, 2);
+    assert!(matches!(acquire(&mut s, 2, b"a"), Output::Acquired(1, 0)));
+    assert_read(&mut s, 2, b"a", b"00", false, Some(b"11"));
+    assert!(matches!(
+        run(&mut s, Action::Rollback(0, 1)),
+        Output::RolledBack(0)
+    ));
+    assert!(matches!(acquire(&mut s, 2, b"b"), Output::Unavailable));
+    assert_read(&mut s, 2, b"a", b"00", false, Some(b"11"));
+    run(&mut s, Action::End(2));
+
+    // Unrelated rollback to cut >= snapshot.version preserves frame identity.
+    put(&mut s, 3, b"a", b"00", b"v1", 1);
+    begin(&mut s, 4);
+    assert!(matches!(acquire(&mut s, 4, b"a"), Output::Acquired(1, 0)));
+    put(&mut s, 5, b"b", b"00", b"discarded", 2);
+    assert!(matches!(
+        run(&mut s, Action::Rollback(1, 1)),
+        Output::RolledBack(1)
+    ));
+    assert!(matches!(acquire(&mut s, 4, b"b"), Output::Acquired(0, 0)));
+    assert_read(&mut s, 4, b"b", b"00", false, None);
+    run(&mut s, Action::End(4));
+
+    // Compacted snapshot frame retained across rollback >= global still matches identity.
+    put(&mut s, 6, b"b", b"00", b"durable", 2);
+    begin(&mut s, 7);
+    assert!(matches!(acquire(&mut s, 7, b"a"), Output::Acquired(1, 0)));
+    put(&mut s, 8, b"c", b"00", b"later", 3);
+    run(&mut s, Action::Compact(3));
+    put(&mut s, 9, b"b", b"00", b"rolled-back", 4);
+    assert!(matches!(
+        run(&mut s, Action::Rollback(3, 2)),
+        Output::RolledBack(3)
+    ));
+    assert!(matches!(acquire(&mut s, 7, b"b"), Output::Acquired(2, 2)));
+    assert_read(&mut s, 7, b"b", b"00", false, Some(b"durable"));
+    run(&mut s, Action::End(7));
+}
+
+#[test]
+fn detached_and_readonly_tx_enforce_snapshot_opacity_across_rollback() {
+    let mut s = Store::new(0);
+    begin(&mut s, 1);
+    acquire(&mut s, 1, b"a");
+    acquire(&mut s, 1, b"b");
+    write(&mut s, 1, b"a", b"k", Some(b"v1"));
+    write(&mut s, 1, b"b", b"k", Some(b"v1"));
+    applied(&mut s, 1, Outcome::Success, 1);
+
+    let mut ro = DetachedTx::new(10);
+    let (ver, _term, out, _, _) = s
+        .snapshot_and_acquire_readonly(&mut ro, Bytes::copy_from(b"a"))
+        .unwrap();
+    assert_eq!(ver, 1);
+    assert!(matches!(out, Output::Acquired(1, 0)));
+
+    let mut rw = DetachedTx::new(11);
+    let (ver, _term, out) = s
+        .snapshot_and_acquire_detached(&mut rw, Bytes::copy_from(b"a"), None)
+        .unwrap();
+    assert_eq!(ver, 1);
+    assert!(matches!(out, Output::Acquired(1, 0)));
+
+    assert!(matches!(
+        run(&mut s, Action::Rollback(0, 1)),
+        Output::RolledBack(0)
+    ));
+    // Reusing version 1 on a new branch must still fail lazy acquisition.
+    put(&mut s, 2, b"b", b"k", b"v1-replacement", 1);
+
+    let (_, _, ro_out, _, _) = s
+        .snapshot_and_acquire_readonly(&mut ro, Bytes::copy_from(b"b"))
+        .unwrap();
+    assert!(matches!(ro_out, Output::Unavailable));
+
+    let (_, _, rw_out) = s
+        .snapshot_and_acquire_detached(&mut rw, Bytes::copy_from(b"b"), None)
+        .unwrap();
+    assert!(matches!(rw_out, Output::Unavailable));
+
+    s.end_detached(&mut rw);
 }
 
 #[test]

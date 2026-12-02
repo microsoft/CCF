@@ -21,6 +21,7 @@ private abbrev NativeStep := NativeResult × CcfKv.engine.Store
 private def emptyFrame (root : CcfKv.radix.RadixRoot) : CcfKv.engine.Frame :=
   {
     version := 0#u64
+    identity := 0#u64
     data := root
     revisions := alloc.vec.Vec.new _
     births := alloc.vec.Vec.new _
@@ -33,6 +34,8 @@ theorem store_new_lifecycle (encode : List U8 → String) (term : U64)
           ∃ head,
             s.history.activeFrames = [head]
             ∧ s.history.retained.val = []
+            ∧ head.version.val = 0
+            ∧ head.identity.val = 0
             ∧ modelFrame encode s.history.index head = ({term := term.val} : Store).head
             ∧ s.history.global.val = 0
             ∧ s.history.term = term
@@ -59,6 +62,8 @@ theorem store_new_lifecycle (encode : List U8 → String) (term : U64)
   refine ⟨
     emptyFrame root,
     hframes,
+    rfl,
+    rfl,
     rfl,
     zero,
     by simp,
@@ -473,7 +478,13 @@ theorem execute_snapshot_lifecycle (s : CcfKv.engine.Store) (id : U64)
                     .Snapshot head.version s.history.global s.history.term,
                     {
                       t with
-                        snapshot := some {version := head.version, term := s.history.term}
+                        snapshot :=
+                          some
+                            {
+                              version := head.version
+                              identity := head.identity
+                              term := s.history.term
+                            }
                     }
                   )
             | _, _ => none) := by
@@ -497,7 +508,12 @@ theorem execute_snapshot_lifecycle (s : CcfKv.engine.Store) (id : U64)
               simp [LifecycleTxPost, ht, hp, hs, core.option.Option.is_some,
                 history_head s.history prior head hframes valid, index_mut_row s i id t hrow]
               simpa [hp] using (row_update s id t
-                {t with snapshot := some {version := head.version, term := s.history.term}} i hrow rfl)
+                { t with
+                    snapshot := some {
+                      version := head.version
+                      identity := head.identity
+                      term := s.history.term
+                    } } i hrow rfl)
       | Committing => simp [LifecycleTxPost, ht, hp]
       | Applied _ => simp [LifecycleTxPost, ht, hp]
       | Finished => simp [LifecycleTxPost, ht, hp]
@@ -818,13 +834,15 @@ theorem execute_set_term_matches_model (s : CcfKv.engine.Store) (w : State) (sid
 
 /-- The exact model row replacement and native in-place update for a matched attempt. -/
 def LifecycleModelRow (encode : List U8 → String) (s : CcfKv.engine.Store) (w : State)
-    (sid : Nat) (id : U64) (natArchive archive : List Frame) (w' : State)
-    (s' : CcfKv.engine.Store)
+    (sid : Nat) (id : U64) (natArchive archive : List Frame)
+    (nextSnap : Option CcfKv.engine.Snapshot → Option CcfKv.engine.Snapshot)
+    (w' : State) (s' : CcfKv.engine.Store)
     : Prop :=
   ∃ old next nextModel,
     find s.txs.val id = some old
     ∧ w' = {w with txs := Kv.Model.set w.txs id.val nextModel}
     ∧ LifecycleRowUpdate s s' id old next
+    ∧ next.snapshot = nextSnap old.snapshot
     ∧ AttemptMatches encode sid s.history.index natArchive archive next nextModel
 
 private theorem match_attempt_step (encode : List U8 → String)
@@ -833,6 +851,7 @@ private theorem match_attempt_step (encode : List U8 → String)
     (action : CcfKv.engine.Action) (modelAction : Action)
     (nativeStep : CcfKv.engine.Tx → Option (CcfKv.engine.Output × CcfKv.engine.Tx))
     (modelStep : Store → Tx → Option (Output × Tx))
+    (nextSnap : Option CcfKv.engine.Snapshot → Option CcfKv.engine.Snapshot)
     (related : CcfKv.engine.Tx → Store → Tx → Prop)
     (lookup
       : Option.Rel (fun t (store, tx) => related t store tx)
@@ -843,6 +862,7 @@ private theorem match_attempt_step (encode : List U8 → String)
           → Option.Rel
               (fun n m =>
                 lifecycleOutput (.Ok n.1) = some m.1
+                ∧ n.2.snapshot = nextSnap t.snapshot
                 ∧ LifecycleAttempt encode s.history.index natArchive archive n.2 m.2)
               (nativeStep t) (modelStep store tx))
     (owner
@@ -859,7 +879,7 @@ private theorem match_attempt_step (encode : List U8 → String)
       : WP.spec (CcfKv.engine.Store.execute s action) (LifecycleTxPost s id nativeStep))
     : WP.spec (CcfKv.engine.Store.execute s action)
         (LifecycleModelPost s (execute w modelAction)
-          (LifecycleModelRow encode s w sid id natArchive archive)) := by
+          (LifecycleModelRow encode s w sid id natArchive archive nextSnap)) := by
   apply WP.spec_mono hNative
   intro r hr
   rw [hModel]
@@ -890,9 +910,9 @@ private theorem match_attempt_step (encode : List U8 → String)
       cases he
       simp only [Option.bind_some, ht, Option.map_some, LifecycleModelPost, hout]
       have ho : nextModel.store = sid := (owner _ _ _ _ ht).trans (lookup_owner hm)
-      have rel := hh.2.related
+      have rel := hh.2.2.related
       rw [ho] at rel
-      exact ⟨hh.1, t, next, nextModel, hn, rfl, hrow, rel⟩
+      exact ⟨hh.1, t, next, nextModel, hn, rfl, hrow, hh.2.1, rel⟩
 
 private theorem phase_not_active (p : Phase) : (p != .active) = decide (p ≠ .active) := by
   cases p <;> rfl
@@ -912,14 +932,14 @@ theorem execute_commit_begin_matches_model (encode : List U8 → String)
           (find s.txs.val id) (lookupTx w sid id.val))
     : WP.spec (CcfKv.engine.Store.execute s (.CommitBegin id))
         (LifecycleModelPost s (execute w (.commitBegin sid id.val))
-          (LifecycleModelRow encode s w sid id natArchive archive)) := by
+          (LifecycleModelRow encode s w sid id natArchive archive _root_.id)) := by
   let nStep (t : CcfKv.engine.Tx) : Option (CcfKv.engine.Output × CcfKv.engine.Tx) :=
     match t.phase with
     | .Active => some (.Unit, {t with phase := .Committing})
     | _ => none
   let mStep (_ : Store) (tx : Tx) : Option (Output × Tx) :=
     if tx.phase != .active then none else some (.unit, {tx with phase := .committing})
-  refine match_attempt_step encode s w sid id natArchive archive _ _ nStep mStep
+  refine match_attempt_step encode s w sid id natArchive archive _ _ nStep mStep _root_.id
     (fun t _ tx => LifecycleAttempt encode s.history.index natArchive archive t tx) lookup
     ?_ ?_ ?_ (execute_commit_begin_lifecycle s id)
   · intro t _ tx h
@@ -955,21 +975,37 @@ theorem execute_snapshot_matches_model (encode : List U8 → String)
           (find s.txs.val id) (lookupTx w sid id.val))
     : WP.spec (CcfKv.engine.Store.execute s (.Snapshot id))
         (LifecycleModelPost s (execute w (.snapshot sid id.val))
-          (LifecycleModelRow encode s w sid id natArchive archive)) := by
+          (LifecycleModelRow encode s w sid id natArchive archive
+            (fun _ =>
+              some
+                {
+                  version := head.version,
+                  identity := head.identity,
+                  term := s.history.term
+                }))) := by
   let nStep (t : CcfKv.engine.Tx) : Option (CcfKv.engine.Output × CcfKv.engine.Tx) :=
     match t.phase, t.snapshot with
     | .Active, none =>
         some (.Snapshot head.version s.history.global s.history.term,
-          {t with snapshot := some {version := head.version, term := s.history.term}})
+          { t with
+              snapshot := some {
+                version := head.version
+                identity := head.identity
+                term := s.history.term
+              } })
     | _, _ => none
   let mStep (store : Store) (tx : Tx) : Option (Output × Tx) :=
     if tx.phase != .active || tx.snapshot.isSome then none
     else some (.snapshot store.head.version store.global store.term,
       {tx with snapshot := some {current := store.head, term := store.term}})
   refine match_attempt_step encode s w sid id natArchive archive _ _ nStep mStep
-    (fun t model tx => LifecycleAttempt encode s.history.index natArchive archive t tx
+    (fun _ =>
+      some {version := head.version, identity := head.identity, term := s.history.term})
+    (fun t model tx =>
+      LifecycleAttempt encode s.history.index natArchive archive t tx
       ∧ model.head.version = head.version.val
-      ∧ model.global = s.history.global.val ∧ model.term = s.history.term.val)
+      ∧ model.global = s.history.global.val
+      ∧ model.term = s.history.term.val)
     lookup ?_ ?_ ?_ (execute_snapshot_lifecycle s id prior head hframes valid)
   · intro t store tx ⟨h, hvs, hg, ht⟩
     dsimp only [nStep, mStep]
@@ -983,7 +1019,8 @@ theorem execute_snapshot_matches_model (encode : List U8 → String)
     exact ⟨by simp [lifecycleOutput, hvs, hg, ht],
       LifecycleAttempt.ofMatched (by
         simpa only [hp, hactive] using h.related.withSnapshot
-          {version := head.version, term := s.history.term} {current := store.head, term := store.term}
+          {version := head.version, identity := head.identity, term := s.history.term}
+          {current := store.head, term := store.term}
           (by simp [snapshotCut, modelSnapshot, hvs, ht]))⟩
   · intro store tx out next he
     unfold mStep at he
@@ -1009,7 +1046,7 @@ theorem execute_commit_result_matches_model (encode : List U8 → String)
     : WP.spec (CcfKv.engine.Store.execute s (.CommitResult id outcome))
         (LifecycleModelPost s
           (execute w (.commitResult sid id.val (lifecycleOutcome outcome)))
-          (LifecycleModelRow encode s w sid id natArchive archive)) := by
+          (LifecycleModelRow encode s w sid id natArchive archive _root_.id)) := by
   let nStep (t : CcfKv.engine.Tx) : Option (CcfKv.engine.Output × CcfKv.engine.Tx) :=
     (lifecycleCommitVersion t outcome).map fun v =>
       (.Committed outcome v, {t with phase := .Finished})
@@ -1022,7 +1059,7 @@ theorem execute_commit_result_matches_model (encode : List U8 → String)
     | _ => none
   let mStep (_ : Store) (tx : Tx) : Option (Output × Tx) :=
     (version tx).map fun v => (.committed (lifecycleOutcome outcome) v, {tx with phase := .finished})
-  refine match_attempt_step encode s w sid id natArchive archive _ _ nStep mStep
+  refine match_attempt_step encode s w sid id natArchive archive _ _ nStep mStep _root_.id
     (fun t _ tx => LifecycleAttempt encode s.history.index natArchive archive t tx) lookup
     ?_ ?_ ?_ (execute_commit_result_lifecycle s id outcome)
   · intro t _ tx h

@@ -325,23 +325,24 @@ theorem operate_disabled (encode : List U8 → String)
 
 /-- The `Operate` dispatcher agrees on all eight operations, including rejection without mutation. -/
 theorem operate_step_matches (encode : List U8 → String) (inj : Function.Injective encode)
-    (order : PreservesByteOrder encode) (sid : Nat) (n : CcfKv.engine.Store) (w : State)
-    (id : U64) (m : CcfKv.engine.Bytes) (op : OperationCase)
-    (h : StateMatches encode sid n w) (room : FitsOperate encode sid n w id m op)
+    (order : PreservesByteOrder encode) (sid : Nat) (n : CcfKv.engine.Store)
+    (ow : OpaqueState) (id : U64) (m : CcfKv.engine.Bytes) (op : OperationCase)
+    (h : StateMatches encode sid n ow) (room : FitsOperate encode sid n ow.base id m op)
     : WP.spec (CcfKv.engine.Store.execute n (.Operate id m op.rust))
         (StepMatches encode sid (.operation sid id.val (op.model encode m)) n
-          (execute w (.operation sid id.val (op.model encode m)))) := by
-  obtain ⟨store, natHistory, natArchive, archive, hStore, hist, hMeta, hattempts⟩ := h.history
+          (opaqueExecute ow (.operation sid id.val (op.model encode m)))) := by
+  obtain ⟨store, natHistory, natArchive, archive, hStore, hist, hMeta, hIdsLen, hIdsAligned, hattempts⟩ := h.history
   unfold CcfKv.engine.Store.execute
   apply WP.spec_bind (tx_index n id)
   intro found hf
   cases found with
   | Err e =>
       obtain ⟨rfl, hm⟩ := hf
-      have hMissing : lookupTx w sid id.val = none := by
+      have hMissing : lookupTx ow.base sid id.val = none := by
         simp [lookupTx, hStore, lookup_missing_of_attempts hattempts hm]
       simp [core.result.Result.Insts.CoreOpsTry.branch,
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, StepMatches, execute, hMissing]
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, StepMatches,
+        opaqueExecute, execute, hMissing]
   | Ok i =>
       obtain ⟨t, hrow, hfind⟩ := hf
       obtain ⟨tx, hLookup, rel⟩ := lookup_of_attempts hStore hattempts hfind
@@ -363,12 +364,12 @@ theorem operate_step_matches (encode : List U8 → String) (inj : Function.Injec
         exact alloc.vec.Vec.set_val_eq _ _ _
       have reject
           (bad : t.phase ≠ .Active ∨ find (rustPinnedViews encode n.history.index t.views) k = none)
-          (disabled : execute w modelAction = none)
+          (disabled : opaqueExecute ow modelAction = none)
           : WP.spec
               (do
                 let (out, next) ← CcfKv.engine.Tx.operate t n.history m op.rust
                 Result.ok (out, {n with txs := back (id, next)}))
-              (StepMatches encode sid modelAction n (execute w modelAction)) := by
+              (StepMatches encode sid modelAction n (opaqueExecute ow modelAction)) := by
         apply WP.spec_bind
           (operate_disabled encode inj n.history t m op.rust bad rel.live)
         intro result hr
@@ -389,7 +390,7 @@ theorem operate_step_matches (encode : List U8 → String) (inj : Function.Injec
               | none => rfl
               | some _ => rw [hn'] at hrel; cases hrel
             apply reject (.inr hNatNone)
-            simp [modelAction, execute, hLookup, modelMap, hview]
+            simp [modelAction, opaqueExecute, execute, hLookup, modelMap, hview]
         | some v =>
             have hSnap : tx.snapshot.isSome := by
               cases hs : tx.snapshot with
@@ -407,13 +408,13 @@ theorem operate_step_matches (encode : List U8 → String) (inj : Function.Injec
                       cases hProjected
             have modelActive : tx.phase = .active := by rw [rel.phase, hp]; rfl
             let ref := executeOperation tx (op.model encode m)
-            let w' := {w with txs := Kv.Model.set w.txs id.val ref.1}
-            have hw : execute w modelAction = some (w', ref.2) := by
+            let ow' := { ow with base := { ow.base with txs := Kv.Model.set ow.base.txs id.val ref.1 } }
+            have hw : opaqueExecute ow modelAction = some (ow', ref.2) := by
               cases hs : tx.snapshot with
               | none => simp [hs] at hSnap
               | some snap =>
                   have he : (Phase.active != Phase.active) = false := rfl
-                  simp [modelAction, execute, hLookup, modelActive, modelMap, hview, hs, he, w', ref]
+                  simp [modelAction, opaqueExecute, execute, hLookup, modelActive, modelMap, hview, hs, he, ow', ref]
             apply WP.spec_bind
               (operate_enabled encode inj order sid n.history natArchive archive t tx m op
                 rel hp v hview hist.modelArchive.unique (room t store tx hfind hLookup).1
@@ -451,14 +452,17 @@ theorem operate_step_matches (encode : List U8 → String) (inj : Function.Injec
                     (hviews ▸ hvm) hgf hb hr
             change WP.spec (Result.ok (out, ({n with txs := back (id,next)} : CcfKv.engine.Store))) _
             rw [WP.spec_ok]
-            change StepMatches encode sid modelAction n (execute w modelAction) _
+            change StepMatches encode sid modelAction n (opaqueExecute ow modelAction) _
             rw [hw]
             exact ⟨
               nativeOut,
               ho,
               hout',
               replace_attempt h.unique hattempts id i.val t next ref.1 hrow (hupdate next)
-                rfl hStore hist hliveAfter hmetaAfter hrel
+                rfl hStore hist hliveAfter hmetaAfter hIdsLen hIdsAligned
+                (snapIds_after_replace_same_snap h.unique h.snapIds hrow (hupdate next)
+                  hsnapEq)
+                hrel
                 (reachable_execute h.reachable hw) (SinglePreservesPins.refl _ _)
                 (fun _ hm => hm) (fun _ hm => hm)
             ⟩
@@ -466,6 +470,6 @@ theorem operate_step_matches (encode : List U8 → String) (inj : Function.Injec
         have hf : (tx.phase != .active) = true := by
           rw [rel.phase]
           exact model_phase_inactive t.phase hp
-        simp [modelAction, execute, hLookup, hf]
+        simp [modelAction, opaqueExecute, execute, hLookup, hf]
 
 end KvRust

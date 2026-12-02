@@ -218,6 +218,82 @@ theorem history_read_cut_retained (s : CcfKv.engine.History) (idx : Usize)
   rw [List.getElem?_eq_getElem hi, ← hgot, Option.some.injEq] at saved
   exact saved
 
+/-- Resolving a snapshot checks both exact version and exact frame identity against
+the resolved cut, rejecting clamped or replacement-branch frames as `none`. -/
+theorem history_resolve_snapshot (s : CcfKv.engine.History) (snap : CcfKv.engine.Snapshot)
+    (baseFrame : CcfKv.engine.Frame)
+    (hbase : s.activeFrames[0]? = some baseFrame)
+    (valid : BranchValid s.log)
+    : WP.spec (CcfKv.engine.History.resolve_snapshot s snap)
+        (fun res =>
+          if snap.version.val < baseFrame.version.val then
+            match res with
+            | none =>
+                (∀ f ∈ s.retained.val, f.version ≠ snap.version)
+                ∨ ∃ f ∈ s.retained.val,
+                    f.version = snap.version ∧ f.identity ≠ snap.identity
+            | some (.Retained idx) =>
+                ∃ f,
+                  s.retained.val[idx.val]? = some f
+                  ∧ f.version = snap.version
+                  ∧ f.identity = snap.identity
+            | some (.Active _) => False
+          else
+            ∃ idx f,
+              idx.val
+                = min (snap.version.val - baseFrame.version.val)
+                    (s.activeFrames.length - 1)
+              ∧ s.activeFrames[idx.val]? = some f
+              ∧ if f.version = snap.version ∧ f.identity = snap.identity then
+                  res = some (.Active idx)
+                else
+                  res = none) := by
+  unfold CcfKv.engine.History.resolve_snapshot
+  apply WP.spec_bind (history_resolve_cut s snap.version baseFrame hbase valid)
+  intro cutRes hcut
+  by_cases hlt : snap.version.val < baseFrame.version.val
+  · rw [ite_eq_left hlt] at hcut
+    cases cutRes with
+    | none =>
+        rw [WP.spec_ok, ite_eq_left hlt]
+        exact Or.inl hcut
+    | some ref =>
+        cases ref with
+        | Active _ => exact hcut.elim
+        | Retained idx =>
+            obtain ⟨f, hfat, hfv⟩ := hcut
+            apply WP.spec_bind (history_read_cut_retained s idx f hfat)
+            intro f' hf'
+            subst f'
+            by_cases hmatch : f.version = snap.version ∧ f.identity = snap.identity
+            · simp only [hmatch.1, hmatch.2, ↓reduceIte, WP.spec_ok, ite_eq_left hlt]
+              exact ⟨f, hfat, hmatch.1, hmatch.2⟩
+            · have hidNe : f.identity ≠ snap.identity := fun hid => hmatch ⟨hfv, hid⟩
+              simp only [hfv, hidNe, ↓reduceIte, WP.spec_ok, ite_eq_left hlt]
+              exact Or.inr ⟨f, List.mem_of_getElem? hfat, hfv, hidNe⟩
+  · rw [ite_eq_right hlt] at hcut
+    obtain ⟨idx, hres, hidx⟩ := hcut
+    subst hres
+    have hne : 0 < s.activeFrames.length := by
+      cases h0 : s.activeFrames with
+      | nil => rw [h0] at hbase; simp at hbase
+      | cons _ _ => simp
+    have hidxLt : idx.val < s.activeFrames.length := by omega
+    let f := s.activeFrames[idx.val]'hidxLt
+    have hfat : s.activeFrames[idx.val]? = some f := List.getElem?_eq_getElem hidxLt
+    dsimp only
+    apply WP.spec_bind (history_read_cut_active s idx f valid hfat)
+    intro f' hf'
+    subst f'
+    by_cases hv : f.version = snap.version
+    · by_cases hi : f.identity = snap.identity
+      · simp only [hv, hi, ↓reduceIte, WP.spec_ok, ite_eq_right hlt]
+        exact ⟨idx, f, hidx, hfat, by simp [hv, hi]⟩
+      · simp only [hv, hi, ↓reduceIte, WP.spec_ok, ite_eq_right hlt]
+        exact ⟨idx, f, hidx, hfat, by simp [hv, hi]⟩
+    · simp only [hv, ↓reduceIte, WP.spec_ok, ite_eq_right hlt]
+      exact ⟨idx, f, hidx, hfat, by simp [hv]⟩
+
 /-- All non-empty radix roots currently retained by active frames. -/
 def framePins (frames : List CcfKv.engine.Frame) : List U32 :=
   frames.filterMap fun f => if f.data = 0#u32 then none else some f.data
@@ -1065,6 +1141,7 @@ private theorem prune_retained_frames_refines
       intro b hbEq
       let dummy : CcfKv.engine.Frame := {
         version := 0#u64
+        identity := 0#u64
         data := empty
         revisions := alloc.vec.Vec.new _
         births := alloc.vec.Vec.new _

@@ -302,6 +302,7 @@ theorem reserve_placeholder_refines (s : CcfKv.engine.Store) (extraPins : List U
     (prior : List CcfKv.engine.Frame) (head : CcfKv.engine.Frame)
     (hframes : s.history.activeFrames = prior ++ [head])
     (hver : head.version.val < U64.max)
+    (hid : s.history.next_identity.val < U64.max)
     (valid : BranchValid s.history.log)
     (idxValid : HistoryIndexValid s.history)
     (live : IndexLiveness s.history.index (framePins s.history.activeFrames ++ extraPins))
@@ -318,12 +319,12 @@ theorem reserve_placeholder_refines (s : CcfKv.engine.Store) (extraPins : List U
           ∃ v next,
             res = .Ok v
             ∧ v.val = head.version.val + 1
-            ∧ next = { head with version := v }
+            ∧ next = { head with version := v, identity := s.history.next_identity }
             ∧ after.history.activeFrames = s.history.activeFrames ++ [next]
             ∧ after.history.retained = s.history.retained
             ∧ after.history.global = s.history.global
             ∧ after.history.term = s.history.term
-            ∧ after.history.next_identity = s.history.next_identity
+            ∧ after.history.next_identity.val = s.history.next_identity.val + 1
             ∧ after.txs = s.txs
             ∧ BranchValid after.history.log
             ∧ HistoryIndexValid after.history
@@ -335,7 +336,9 @@ theorem reserve_placeholder_refines (s : CcfKv.engine.Store) (extraPins : List U
   have hmax : core.num.U64.MAX.val = U64.max := by rw [U64.max_eq]; rfl
   have hne : head.version ≠ core.num.U64.MAX := fun h => by
     have := congrArg UScalar.val h; omega
-  rw [ite_eq_right hne]
+  have hidNe : s.history.next_identity ≠ core.num.U64.MAX := fun h => by
+    have := congrArg UScalar.val h; omega
+  rw [ite_eq_right hne, ite_eq_right hidNe]
   have hone : (1#u64 : U64).val = 1 := rfl
   apply WP.spec_bind (U64.add_spec (x := head.version) (y := 1#u64) (by omega))
   intro v hv
@@ -362,9 +365,11 @@ theorem reserve_placeholder_refines (s : CcfKv.engine.Store) (extraPins : List U
   apply WP.spec_bind
     (index_retain_root_refines s.history.index pins0 head.data live hrootRef hroomRef)
   intro ai ⟨hvals, haiLive⟩
-  let next : CcfKv.engine.Frame := { head with version := v }
+  let next : CcfKv.engine.Frame := { head with version := v, identity := s.history.next_identity }
   apply WP.spec_bind (branch_append_refines s.history.log next valid ringRoom)
   rintro bl ⟨hblValid, hblVals⟩
+  apply WP.spec_bind (U64.add_spec (x := s.history.next_identity) (y := 1#u64) (by omega))
+  intro nextId hnextId
   rw [WP.spec_ok]
   have hactAfter : branchValues bl = s.history.activeFrames ++ [next] := hblVals
   have hpinsPerm : (if head.data = 0#u32 then pins0 else head.data :: pins0).Perm
@@ -379,8 +384,23 @@ theorem reserve_placeholder_refines (s : CcfKv.engine.Store) (extraPins : List U
     · simp only [hz, ↓reduceIte, pins0] at hfp ⊢
       exact hfp.symm
   have hk : IndexKeeps s.history.index ai := by unfold IndexKeeps; rw [hvals]; exact .refl _
-  refine ⟨v, next, rfl, hvVal, rfl, hactAfter, rfl, rfl, rfl, rfl, rfl, hblValid,
-    ⟨haiLive.valid, ?_, idxValid.retainedEmpty⟩, haiLive.perm hpinsPerm, hk⟩
+  refine ⟨
+    v,
+    next,
+    rfl,
+    hvVal,
+    rfl,
+    hactAfter,
+    rfl,
+    rfl,
+    rfl,
+    by dsimp only; omega,
+    rfl,
+    hblValid,
+    ⟨haiLive.valid, ?_, idxValid.retainedEmpty⟩,
+    haiLive.perm hpinsPerm,
+    hk
+  ⟩
   intro f hf
   change f ∈ branchValues bl at hf
   rw [hactAfter] at hf
@@ -798,7 +818,10 @@ theorem snapshot_and_acquire_readonly_refines (s : CcfKv.engine.Store)
     : WP.spec (CcfKv.engine.Store.snapshot_and_acquire_readonly s d map)
         (fun (res, after) =>
           let snap :=
-            d.tx.snapshot.getD { version := head.version, term := s.history.term }
+            d.tx.snapshot.getD
+              {
+                version := head.version, identity := head.identity, term := s.history.term
+              }
           after.id = d.id
           ∧ after.registered = false
           ∧ after.tx.snapshot = some snap
@@ -829,11 +852,11 @@ theorem snapshot_and_acquire_readonly_refines (s : CcfKv.engine.Store)
   rw [hactive, hunreg]
   simp only [↓reduceIte, Bool.false_eq_true, bind_ok]
   let snap : CcfKv.engine.Snapshot :=
-    d.tx.snapshot.getD { version := head.version, term := s.history.term }
+    d.tx.snapshot.getD { version := head.version, identity := head.identity, term := s.history.term }
   have hsnapStep : WP.spec
       (if core.option.Option.is_none d.tx.snapshot then do
           let f ← CcfKv.engine.History.head s.history
-          Result.ok (s, some ({ version := f.version, term := s.history.term } : CcfKv.engine.Snapshot))
+          Result.ok (s, some ({ version := f.version, identity := f.identity, term := s.history.term } : CcfKv.engine.Snapshot))
         else Result.ok (s, d.tx.snapshot))
       (fun (s1, o) => s1 = s ∧ o = some snap) := by
     cases hs : d.tx.snapshot with
@@ -859,7 +882,7 @@ theorem snapshot_and_acquire_readonly_refines (s : CcfKv.engine.Store)
         cases hfind
   subst hidxNone
   simp only [core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-  apply WP.spec_bind (history_resolve_cut s.history snap.version baseFrame hbase0 valid)
+  apply WP.spec_bind (history_resolve_snapshot s.history snap baseFrame hbase0 valid)
   intro cutRef hcutRef
   cases cutRef with
   | none =>
@@ -895,25 +918,22 @@ theorem snapshot_and_acquire_readonly_refines (s : CcfKv.engine.Store)
             by_cases hlt : snap.version.val < baseFrame.version.val
             · simp [hlt] at hcutRef
             · simp only [hlt, ↓reduceIte] at hcutRef
-              obtain ⟨idx', hidxEq, hidxVal⟩ := hcutRef
-              cases hidxEq
-              have hoffLt : off.val < s.history.activeFrames.length := by
-                have hpos : 0 < s.history.activeFrames.length := by
-                  rw [hframes, List.length_append]; simp
-                omega
-              let f := s.history.activeFrames[off.val]
-              have hf : s.history.activeFrames[off.val]? = some f := List.getElem?_eq_getElem hoffLt
-              refine ⟨f, history_read_cut_active s.history off f valid hf, ?_⟩
-              exact List.mem_append_left _ (List.mem_of_getElem? hf)
+              obtain ⟨idx', f, _, hfAt, hcond⟩ := hcutRef
+              by_cases hm : f.version = snap.version ∧ f.identity = snap.identity
+              · rw [ite_eq_left hm] at hcond
+                cases hcond
+                refine ⟨f, history_read_cut_active s.history off f valid hfAt, ?_⟩
+                exact List.mem_append_left _ (List.mem_of_getElem? hfAt)
+              · rw [ite_eq_right hm] at hcond; cases hcond
         | Retained ridx =>
             by_cases hlt : snap.version.val < baseFrame.version.val
             · simp only [hlt, ↓reduceIte] at hcutRef
-              obtain ⟨f, hf, _⟩ := hcutRef
+              obtain ⟨f, hf, _, _⟩ := hcutRef
               refine ⟨f, history_read_cut_retained s.history ridx f hf, ?_⟩
               exact List.mem_append_right _ (List.mem_of_getElem? hf)
             · simp only [hlt, ↓reduceIte] at hcutRef
-              obtain ⟨_, hcontra, _⟩ := hcutRef
-              cases hcontra
+              obtain ⟨idx', f, _, _, hcond⟩ := hcutRef
+              split at hcond <;> cases hcond
       obtain ⟨localFrame, hreadLocal, hlocalMem⟩ := hreadSpec
       apply WP.spec_bind hreadLocal
       intro lf hlf; rw [hlf]

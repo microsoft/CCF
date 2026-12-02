@@ -294,36 +294,39 @@ private theorem eligibility (encode : List U8 → String) (inj : Function.Inject
             · have ht' : store.history.term.val ≠ snap.term.val := fun h => htm (htermEq.mp h)
               simp [htm, ht', hu', canApply, ht.unavailable, validLineage, hms, hs.term, hst]
 
-/-- Local publication both takes the model's enabled transition and preserves the state relation.
+/-- Local publication both takes the opaque model's enabled transition and preserves the state relation.
 Disabled publication leaves the store unchanged. -/
 theorem apply_step_matches (encode : List U8 → String) (inj : Function.Injective encode)
-    (sid : Nat) (n : CcfKv.engine.Store) (w : State) (id : U64)
-    (h : StateMatches encode sid n w) (room : FitsApply n id)
+    (sid : Nat) (n : CcfKv.engine.Store) (ow : OpaqueState) (id : U64)
+    (h : StateMatches encode sid n ow) (room : FitsApply n id)
     : WP.spec (CcfKv.engine.Store.execute n (.Apply id))
         (StepMatches encode sid (.apply sid id.val) n
-          (execute w (.apply sid id.val))) := by
-  obtain ⟨s, natHistory, natArchive, archive, hs, hhist, hMeta, hattempts⟩ := h.history
+          (opaqueExecute ow (.apply sid id.val))) := by
+  obtain ⟨s, natHistory, natArchive, archive, hs, hhist, hMeta, hIdsLen, hIdsAligned, hattempts⟩ := h.history
   obtain ⟨prior, head, hframes, hhead⟩ := hhist.split
   have bind_some {α β : Type} (x : α) (f : α → Option β) : (some x >>= f) = f x := rfl
   cases hn : find n.txs.val id with
   | none =>
       have hr := apply_rejected_keeps_store n id (by simp [hn])
-      have hl : lookupTx w sid id.val = none := by
+      have hl : lookupTx ow.base sid id.val = none := by
         simp [lookupTx, hs, lookup_missing_of_attempts hattempts hn]
-      simp [hr, StepMatches, execute, hl]
+      simp [hr, StepMatches, opaqueExecute, hs, execute, hl]
   | some t =>
       obtain ⟨tx, hl, ht⟩ := lookup_of_attempts hs hattempts hn
       have hempty := apply_empty ht
-      have he : execute w (.apply sid id.val) =
+      have he : opaqueExecute ow (.apply sid id.val) =
           if tx.phase != .committing || tx.normal.writes.isEmpty then none
           else
             if canApply s tx then
               let next := advance s tx.normal.writes
-              some ({ w with stores := Kv.Model.set w.stores sid next
-                             txs := Kv.Model.set w.txs id.val { tx with phase := .applied next.head.version } },
+              some ({ ow with
+                        base := { ow.base with
+                          stores := Kv.Model.set ow.base.stores sid next
+                          txs := Kv.Model.set ow.base.txs id.val { tx with phase := .applied next.head.version } }
+                        frameIds := Kv.Model.set ow.frameIds sid (s.nextIdentity :: storeFrameIds ow sid) },
                 .applied next.head.version s.term tx.normal.writes)
             else none := by
-        simp only [execute, hl, bind_some, tryApply]
+        simp only [opaqueExecute, hs, execute, hl, bind_some, tryApply]
         split
         · rfl
         · split <;> rfl
@@ -367,20 +370,27 @@ theorem apply_step_matches (encode : List U8 → String) (inj : Function.Injecti
             rintro ⟨observed, after⟩
               ⟨version, writes, index, nextFrame, hout, hv, hterm, hreport, hnextOrder, hnextView,
                 hg, hterm', hi, _, hretEq, hidx, hr, hvalid, indexed, haligned',
-                hlive', hpres', hactApp⟩
+                hlive', hpres', hactApp, hnextId⟩
             let store := advance s tx.normal.writes
             let next := {tx with phase := .applied store.head.version}
-            let w' : State := {w with stores := Kv.Model.set w.stores sid store
-                                      txs := Kv.Model.set w.txs id.val next}
+            let ow' : OpaqueState := {
+              ow with
+                base := {
+                  ow.base with
+                    stores := Kv.Model.set ow.base.stores sid store
+                    txs := Kv.Model.set ow.base.txs id.val next
+                }
+                frameIds := Kv.Model.set ow.frameIds sid (s.nextIdentity :: storeFrameIds ow sid)
+            }
             let natHistory' := modelFrame encode after.history.index nextFrame :: natHistory
             let natArchive' := natArchive ++ [modelFrame encode after.history.index nextFrame]
             let archive' := archive ++ [store.head]
             have hstep
-                : execute w (.apply sid id.val)
-                  = some (w', .applied store.head.version s.term tx.normal.writes) := by
-              simp [he, hp, hempty, hPhase, nativeCommitting, hw, ha, w', store, next]
+                : opaqueExecute ow (.apply sid id.val)
+                  = some (ow', .applied store.head.version s.term tx.normal.writes) := by
+              simp [he, hp, hempty, hPhase, nativeCommitting, hw, ha, ow', store, next]
             have reach := reachable_execute h.reachable hstep
-            have hstore : find w'.stores sid = some store := by simp [w', find_set_key]
+            have hstore : find ow'.base.stores sid = some store := by simp [ow', find_set_key]
             have hNatHeadFirst : nativeStore.history.head? = some nativeStore.head :=
               nat_head_in_frames hhist hframes
             have hHeadMemNat : nativeHead ∈ natArchive :=
@@ -499,10 +509,20 @@ theorem apply_step_matches (encode : List U8 → String) (inj : Function.Injecti
                   rcases List.mem_append.mp hnf'Mem with hact | hret
                   · exact List.mem_append_left _ (by rw [hactApp]; exact List.mem_append_left _ hact)
                   · exact List.mem_append_right _ (hretEq.symm ▸ hret)
+            have hIdsEq : storeFrameIds ow' sid = s.nextIdentity :: storeFrameIds ow sid := by
+              simp [ow', storeFrameIds, find_set_key]
+            have hIdsLenAfter : (storeFrameIds ow' sid).length = natHistory'.length := by
+              rw [hIdsEq]; simp [natHistory', hIdsLen]
+            have hIdsAlignedAfter : FrameIdsAligned after.history (storeFrameIds ow' sid) := by
+              rw [hIdsEq]
+              exact hIdsAligned.append hhist.aligned hhist.globalBound hIdsLen hactApp hretEq
+                (by rw [hnextId, hhist.identity])
             have rel :=
               replace_attempt h.unique hattempts id index t
                 {t with phase := .Applied version} next hidx hr rfl hstore hrel hlive'
-                hmetaAfter htx reach hpres' (fun _ hm => List.mem_append_left _ hm)
+                hmetaAfter hIdsLenAfter hIdsAlignedAfter
+                (snapIds_after_replace_same_snap h.unique h.snapIds hidx hr rfl)
+                htx reach hpres' (fun _ hm => List.mem_append_left _ hm)
                 (fun _ hm => List.mem_append_left _ hm)
             rw [hstep]
             refine ⟨.Applied version n.history.term writes, hout, ?_, rel⟩

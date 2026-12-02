@@ -240,7 +240,8 @@ theorem apply_accepted_matches_model (encode : List U8 → String)
                 (modelFrame encode after.history.index next :: natHistory)
             ∧ IndexLiveness after.history.index (storePins after)
             ∧ IndexPreservesPins s.history.index after.history.index (storePins after)
-            ∧ after.history.activeFrames = s.history.activeFrames ++ [next]) := by
+            ∧ after.history.activeFrames = s.history.activeFrames ++ [next]
+            ∧ next.identity = s.history.next_identity) := by
   dsimp only
   unfold CcfKv.engine.Store.apply
   apply WP.spec_bind (tx_index s id)
@@ -285,7 +286,7 @@ theorem apply_accepted_matches_model (encode : List U8 → String)
           valid hHead indexed hlive0 model t.pending version s.history.next_identity
           hModelHead hv' hIdentity.symm hCap.data hCap.addresses hCap.revisions
           hCap.births)
-      rintro ⟨next, prepared⟩ ⟨arena, same, hnext, view, arenaLive, indexKept, hgrowth⟩
+      rintro ⟨next, prepared⟩ ⟨arena, same, hnext, view, arenaLive, indexKept, hgrowth, hnextId⟩
       change prepared = {s.history with index := arena} at same
       subst prepared
       apply WP.spec_bind (optional_report_matches encode t.pending includeReport)
@@ -406,7 +407,8 @@ theorem apply_accepted_matches_model (encode : List U8 → String)
         halignedAfter,
         hstorePinsEq.symm ▸ aiLive,
         hstorePinsEq.symm ▸ hpresFull,
-        hf
+        hf,
+        hnextId
       ⟩
 
 /-- The wire-size preflight reads exactly the write set used by the KV model. -/
@@ -642,7 +644,7 @@ theorem replay_next_matches_advance (encode : List U8 → String)
         valid hHead indexed live model pending version s.history.next_identity hModelHead
         versionEq hIdentity.symm (hlength.symm ▸ hD) keyRoom (hlength.symm ▸ hR)
         (hlength.symm ▸ hB))
-    rintro ⟨next, prepared⟩ ⟨arena, same, modelFrameEq, view, arenaLive, preserved, _⟩
+    rintro ⟨next, prepared⟩ ⟨arena, same, modelFrameEq, view, arenaLive, preserved, _, _⟩
     change prepared = {s.history with index := arena} at same
     subst prepared
     let publish (log : CcfKv.branch_log.BranchLog CcfKv.engine.Frame) (identity : U64)

@@ -364,6 +364,9 @@ TEST_CASE("KV trace compaction rollback")
     CHECK(retained->get("key") == "rolled back");
     rolled_back_store.rollback({0, 0}, 1);
     CHECK(retained->get("key") == "rolled back");
+#if defined(CCF_USE_RUST_KV) || defined(CCF_KV_RUST_TEST_BACKEND)
+    CHECK_THROWS_AS(waiting.rw(a), ccf::kv::CompactedVersionConflict);
+#else
     auto late = waiting.rw(a);
     CHECK_FALSE(late->get("key").has_value());
     CHECK_FALSE(late->get_globally_committed("key").has_value());
@@ -373,6 +376,7 @@ TEST_CASE("KV trace compaction rollback")
     late->put("key", "staged");
     CHECK(late->get("key") == "staged");
     CHECK(waiting.ro(a) == late);
+#endif
   }
 
   for (const bool replace : {false, true})
@@ -402,6 +406,13 @@ TEST_CASE("KV trace compaction rollback")
       REQUIRE(writer.commit() == Result::SUCCESS);
       surviving_store.compact(2);
     }
+#if defined(CCF_USE_RUST_KV) || defined(CCF_KV_RUST_TEST_BACKEND)
+    CHECK_THROWS_AS(waiting.rw(a), ccf::kv::CompactedVersionConflict);
+    CHECK(retained->get("key") == "discarded");
+    CHECK(waiting.ro(b)->get("key") == "unchanged");
+    retained->put("key", "stale branch");
+    CHECK(before_rollback.commit() == Result::FAIL_CONFLICT);
+#else
     auto late = waiting.rw(a);
     CHECK(late->get("key") == (replace ? "replacement" : "survives"));
     CHECK(
@@ -415,6 +426,7 @@ TEST_CASE("KV trace compaction rollback")
     CHECK(waiting.commit() == Result::SUCCESS);
     retained->put("key", "stale branch");
     CHECK(before_rollback.commit() == Result::FAIL_CONFLICT);
+#endif
   }
 
   {

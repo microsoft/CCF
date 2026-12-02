@@ -16,16 +16,20 @@ open Kv.Model
 theorem new_matches (encode : List U8 → String) (sid : Nat) (term : U64)
     : WP.spec (CcfKv.engine.Store.new term)
         (fun n =>
-          ∃ w,
-            execute {} (.storeCreate sid term.val) = some (w, .unit)
-            ∧ StateMatches encode sid n w) := by
+          ∃ ow,
+            opaqueExecute {} (.storeCreate sid term.val) = some (ow, .unit)
+            ∧ StateMatches encode sid n ow) := by
   apply WP.spec_mono (store_new_lifecycle encode term)
-  intro n ⟨head, _, _, _, hg, ht, hi, htx, valid, indexed, aligned, hlive⟩
+  intro n ⟨head, hact, hret, hhv, hhid, _, hg, ht, hi, htx, valid, indexed, aligned, hlive⟩
   let s : Store := {term := term.val}
-  let w : State := {stores := [(sid, s)]}
-  have hs : find w.stores sid = some s := by simp [w, find]
-  have he : execute {} (.storeCreate sid term.val) = some (w, .unit) := by
-    simp [execute, find, Kv.Model.set, erase, s, w]
+  let ow : OpaqueState := {
+    base := {stores := [(sid, s)]}
+    frameIds := [(sid, [0])]
+    snapIds := []
+  }
+  have hs : find ow.base.stores sid = some s := by simp [ow, find]
+  have he : opaqueExecute {} (.storeCreate sid term.val) = some (ow, .unit) := by
+    simp [opaqueExecute, execute, find, Kv.Model.set, erase, s, ow]
   have hReach := reachable_execute (CCF.TransitionSystem.Reachable.initial rfl) he
   have hFrames : List.Forall₂ FrameOrderEq [s.head] s.history :=
     .cons (.refl _) .nil
@@ -45,13 +49,47 @@ theorem new_matches (encode : List U8 → String) (sid : Nat) (term : U64)
   have hMetaInit : StoreMetaLive encode n [s.head] :=
     ⟨fun _ _ _ _ hmem => by simp [htx] at hmem,
       fun _ _ _ _ _ hmem => by simp [htx] at hmem⟩
+  have hIdsEq : storeFrameIds ow sid = [0] := by simp [ow, storeFrameIds, find]
+  have hIdsAligned : FrameIdsAligned n.history (storeFrameIds ow sid) := by
+    rw [hIdsEq]
+    refine ⟨?_, ?_⟩
+    · intro bf hbf i nf hnf
+      rw [hact] at hbf hnf
+      have hbfEq : bf = head := Option.some.inj hbf.symm
+      subst bf
+      cases i with
+      | zero =>
+          have hnfEq : nf = head := Option.some.inj hnf.symm
+          subst nf
+          simp [hhv, hhid]
+      | succ _ => simp at hnf
+    · intro rf hrf; rw [hret] at hrf; cases hrf
   refine ⟨
-    w,
+    ow,
     he,
-    ⟨⟨s, [s.head], [s.head], [{}], hs, hr, hMetaInit, ?_⟩, hlive, ?_, hReach⟩
+    ⟨
+      ⟨
+        s,
+        [s.head],
+        [s.head],
+        [{}],
+        hs,
+        hr,
+        hMetaInit,
+        by rw [hIdsEq]; rfl,
+        hIdsAligned,
+        ?_
+      ⟩,
+      ?_,
+      hlive,
+      ?_,
+      hReach
+    ⟩
   ⟩
   · intro id
-    simp [htx, find, w]
+    simp [htx, find, ow]
+  · intro id t ht'
+    simp [htx, find] at ht'
   · simp [htx]
 
 private theorem lifecycle_observation (encode : List U8 → String)
@@ -65,24 +103,31 @@ private theorem lifecycle_observation (encode : List U8 → String)
       cases v <;> cases h <;> rfl
 
 private theorem refinement_of_lifecycle_post (encode : List U8 → String) (sid : Nat)
-    (n : CcfKv.engine.Store) (w : State) (action : Action)
+    (n : CcfKv.engine.Store) (ow : OpaqueState) (action : Action)
+    (wrap : State → OpaqueState)
+    (hMap
+      : opaqueExecute ow action
+        = (execute ow.base action).map fun (w', out) => (wrap w', out))
     (r : core.result.Result CcfKv.engine.Output CcfKv.engine.Error × CcfKv.engine.Store)
-    (rel : StateMatches encode sid n w) (post : State → CcfKv.engine.Store → Prop)
-    (hp : LifecycleModelPost n (execute w action) post r)
+    (rel : StateMatches encode sid n ow) (post : State → CcfKv.engine.Store → Prop)
+    (hp : LifecycleModelPost n (execute ow.base action) post r)
     (success
       : ∀ w' out,
-          execute w action = some (w', out)
+          execute ow.base action = some (w', out)
           → post w' r.2
-          → transitionSystem.Reachable w'
-          → StateMatches encode sid r.2 w')
-    : StepMatches encode sid action n (execute w action) r := by
-  cases he : execute w action with
-  | none => simpa only [he, StepMatches, LifecycleModelPost] using hp
+          → opaqueTransitionSystem.Reachable (wrap w')
+          → StateMatches encode sid r.2 (wrap w'))
+    : StepMatches encode sid action n (opaqueExecute ow action) r := by
+  rw [hMap]
+  cases he : execute ow.base action with
+  | none => simpa only [he, Option.map_none, StepMatches, LifecycleModelPost] using hp
   | some pair =>
       obtain ⟨w', out⟩ := pair
       simp only [he, LifecycleModelPost] at hp
       obtain ⟨v, hv, hV⟩ := lifecycle_observation encode r.1 out hp.1
-      exact ⟨v, hv, OutputMatches.of_eq hV, success w' out he hp.2 (reachable_execute rel.reachable he)⟩
+      have hoe : opaqueExecute ow action = some (wrap w', out) := by rw [hMap, he]; rfl
+      exact ⟨v, hv, OutputMatches.of_eq hV,
+        success w' out he hp.2 (reachable_execute rel.reachable hoe)⟩
 
 private theorem assoc_find_mem {K V : Type} [DecidableEq K] {rows : Assoc K V} {k : K}
     {v : V} (h : find rows k = some v)
@@ -100,39 +145,57 @@ private theorem assoc_find_mem {K V : Type} [DecidableEq K] {rows : Assoc K V} {
         exact List.mem_cons_of_mem _ (ih h)
 
 private theorem related_row (encode : List U8 → String) (sid : Nat)
-    (n : CcfKv.engine.Store) (w : State) (id : U64) (action : Action)
+    (n : CcfKv.engine.Store) (ow : OpaqueState) (id : U64) (action : Action)
+    (nextSnap : Option CcfKv.engine.Snapshot → Option CcfKv.engine.Snapshot)
+    (wrap : State → OpaqueState)
+    (hWrapBase : ∀ w', (wrap w').base = w')
+    (hWrapFrameIds : ∀ w', (wrap w').frameIds = ow.frameIds)
+    (hMap
+      : opaqueExecute ow action
+        = (execute ow.base action).map fun (w', out) => (wrap w', out))
     {s : Store} {natHistory natArchive archive : List Frame}
-    (hs : find w.stores sid = some s)
+    (hs : find ow.base.stores sid = some s)
     (hhist : HistoryMatches encode n.history s natHistory natArchive archive)
     (hMeta : StoreMetaLive encode n natHistory)
+    (hIdsLen : (storeFrameIds ow sid).length = natHistory.length)
+    (hIdsAligned : FrameIdsAligned n.history (storeFrameIds ow sid))
     (hattempts
       : ∀ q : U64,
           Option.Rel (AttemptMatches encode sid n.history.index natArchive archive)
-            (find n.txs.val q) (find w.txs q.val))
-    (h : StateMatches encode sid n w)
+            (find n.txs.val q) (find ow.base.txs q.val))
+    (h : StateMatches encode sid n ow)
     (op
       : Result
           (core.result.Result CcfKv.engine.Output CcfKv.engine.Error
             × CcfKv.engine.Store))
     (before
       : WP.spec op
-          (LifecycleModelPost n (execute w action)
-            (LifecycleModelRow encode n w sid id natArchive archive)))
+          (LifecycleModelPost n (execute ow.base action)
+            (LifecycleModelRow encode n ow.base sid id natArchive archive nextSnap)))
     (hSnapMeta
       : ∀ w' out old next modelTx snap bf,
-          execute w action = some (w', out)
+          execute ow.base action = some (w', out)
           → find n.txs.val id = some old
-          → w' = {w with txs := Kv.Model.set w.txs id.val modelTx}
+          → w' = {ow.base with txs := Kv.Model.set ow.base.txs id.val modelTx}
+          → next.snapshot = nextSnap old.snapshot
           → AttemptMatches encode sid n.history.index natArchive archive next modelTx
           → next.snapshot = some snap
           → n.history.activeFrames[0]? = some bf
           → snap.version.val < bf.version.val
           → ∃ rf ∈ n.history.retained.val, rf.version = snap.version)
-    : WP.spec op (StepMatches encode sid action n (execute w action)) := by
+    (hSnapIdsAfter
+      : ∀ w' (n' : CcfKv.engine.Store) index old next,
+          n.txs.val[index]? = some (id, old)
+          → n'.txs.val = n.txs.val.set index (id, next)
+          → next.snapshot = nextSnap old.snapshot
+          → ∀ (q : U64) (t : CcfKv.engine.Tx),
+              find n'.txs.val q = some t
+              → find (wrap w').snapIds q.val = t.snapshot.map (fun s => s.identity.val))
+    : WP.spec op (StepMatches encode sid action n (opaqueExecute ow action)) := by
   apply WP.spec_mono before
   intro r hr
-  apply refinement_of_lifecycle_post encode sid n w action r h _ hr
-  intro w' out hstep ⟨old, next, modelTx, hfindOld, hw, ⟨hh, hviews, index, hi, hn⟩, ht⟩ reach
+  apply refinement_of_lifecycle_post encode sid n ow action wrap hMap r h _ hr
+  intro w' out hstep ⟨old, next, modelTx, hfindOld, hw, ⟨hh, hviews, index, hi, hn⟩, hnsEq, ht⟩ reach
   have hpins : storePins r.2 = storePins n := by
     unfold storePins
     rw [hh, hn, txsPins_set_same_views n.txs.val index id old next hi hviews]
@@ -147,7 +210,7 @@ private theorem related_row (encode : List U8 → String) (sid : Nat)
       rcases List.mem_or_eq_of_mem_set hmem with hold | heq
       · exact hMeta.snapLive id' t' snap' bf hold hsnap' hbf hlt
       · obtain ⟨hidEq, htEq⟩ := Prod.mk.inj heq
-        exact hSnapMeta w' out old next modelTx snap' bf hstep hfindOld hw ht
+        exact hSnapMeta w' out old next modelTx snap' bf hstep hfindOld hw hnsEq ht
           (htEq ▸ hsnap') hbf hlt
     · intro id' t' bm bv gf hmem hvm hgf hb hr'
       rw [hh]
@@ -157,11 +220,16 @@ private theorem related_row (encode : List U8 → String) (sid : Nat)
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
         exact hMeta.viewLive id' old bm bv gf (List.mem_of_getElem? hi)
           (hviews ▸ hvm) hgf hb hr'
+  have hIdsEq : storeFrameIds (wrap w') sid = storeFrameIds ow sid := by
+    simp [storeFrameIds, hWrapFrameIds]
   refine replace_attempt h.unique hattempts id index old next modelTx hi hn
-    (congrArg State.txs hw)
-    (by rw [hw]; exact hs)
+    (by rw [hWrapBase, hw])
+    (by rw [hWrapBase, hw]; exact hs)
     (by rw [hh]; exact hhist)
     hlive' hmeta'
+    (by rw [hIdsEq]; exact hIdsLen)
+    (by rw [hh, hIdsEq]; exact hIdsAligned)
+    (hSnapIdsAfter w' r.2 index old next hi hn hnsEq)
     (by rw [hh]; exact ht)
     reach
     (by rw [hh]; exact SinglePreservesPins.refl _ _)
@@ -189,155 +257,135 @@ private theorem lookup_for_lifecycle (encode : List U8 → String) (sid : Nat)
 
 /-- Commit initiation preserves the shared state relation. -/
 theorem commit_begin_step_matches (encode : List U8 → String) (sid : Nat)
-    (n : CcfKv.engine.Store) (w : State) (id : U64) (h : StateMatches encode sid n w)
+    (n : CcfKv.engine.Store) (ow : OpaqueState) (id : U64)
+    (h : StateMatches encode sid n ow)
     : WP.spec (CcfKv.engine.Store.execute n (.CommitBegin id))
         (StepMatches encode sid (.commitBegin sid id.val) n
-          (execute w (.commitBegin sid id.val))) := by
-  obtain ⟨s, natHistory, natArchive, archive, hs, hhist, hMeta, hattempts⟩ := h.history
-  refine related_row encode sid n w id _ hs hhist hMeta hattempts h _
-    (execute_commit_begin_matches_model encode n w sid id natArchive archive
-      (lookup_for_lifecycle encode sid n w id hs hattempts)) ?_
-  intro w' out old next modelTx snap bf hstep hfindOld hw ht hsnap hbf hlt
-  obtain ⟨tx, hlookup, hrelOld⟩ := lookup_of_attempts hs hattempts hfindOld
-  have htxEq : modelTx.snapshot = tx.snapshot := by
-    have hbind : ∀ {α β : Type} (x : α) (f : α → Option β), (some x >>= f) = f x := fun _ _ => rfl
-    simp only [execute, hlookup, hbind] at hstep
-    split at hstep
-    · cases hstep
-    · have hwEq := congrArg Prod.fst (Option.some.inj hstep)
-      have htxsEq := congrArg (fun st : State => find st.txs id.val) (hwEq.trans hw)
-      simp only [find_set_key, ite_true] at htxsEq
-      have hmEq := Option.some.inj htxsEq
-      rw [← hmEq]
-  have hsnapVer : old.snapshot.map (fun s => s.version.val) = some snap.version.val := by
-    have h1 := ht.snapshot
-    have h2 := hrelOld.snapshot
-    rw [htxEq] at h1
-    have h3 := h2.symm.trans h1
-    rw [hsnap] at h3
-    have h4 := congrArg (Option.map Prod.fst) h3
-    simpa [modelSnapshot, Option.map_map] using h4
-  cases holdSnap : old.snapshot with
-  | none => simp [holdSnap] at hsnapVer
-  | some os =>
-      have hosVer : os.version.val = snap.version.val := by simpa [holdSnap] using hsnapVer
-      have hosEq : os.version = snap.version := UScalar.eq_of_val_eq hosVer
-      rw [← hosEq]
-      exact hMeta.snapLive id old os bf (assoc_find_mem hfindOld) holdSnap hbf
-        (hosVer.symm ▸ hlt)
+          (opaqueExecute ow (.commitBegin sid id.val))) := by
+  obtain ⟨s, natHistory, natArchive, archive, hs, hhist, hMeta, hIdsLen, hIdsAligned, hattempts⟩ := h.history
+  refine related_row encode sid n ow id _ _root_.id (fun w' => { ow with base := w' })
+    (fun _ => rfl) (fun _ => rfl) rfl hs hhist hMeta hIdsLen hIdsAligned hattempts h _
+    (execute_commit_begin_matches_model encode n ow.base sid id natArchive archive
+      (lookup_for_lifecycle encode sid n ow.base id hs hattempts)) ?_ ?_
+  · intro _ _ old next _ snap bf _ hfindOld _ hnsEq _ hsnap hbf hlt
+    exact hMeta.snapLive id old snap bf (assoc_find_mem hfindOld) (hnsEq.symm.trans hsnap) hbf hlt
+  · intro _ n' index old next hidx hn' hnsEq q t hq
+    exact snapIds_after_replace_same_snap h.unique h.snapIds hidx hn' hnsEq q t hq
 
 /-- Commit completion preserves the relation even when replication fails. -/
 theorem commit_result_step_matches (encode : List U8 → String) (sid : Nat)
-    (n : CcfKv.engine.Store) (w : State) (id : U64) (result : CcfKv.engine.Outcome)
-    (h : StateMatches encode sid n w)
+    (n : CcfKv.engine.Store) (ow : OpaqueState) (id : U64) (result : CcfKv.engine.Outcome)
+    (h : StateMatches encode sid n ow)
     : WP.spec (CcfKv.engine.Store.execute n (.CommitResult id result))
         (StepMatches encode sid (.commitResult sid id.val (modelOutcome result)) n
-          (execute w (.commitResult sid id.val (modelOutcome result)))) := by
-  obtain ⟨s, natHistory, natArchive, archive, hs, hhist, hMeta, hattempts⟩ := h.history
-  have hSnapPres : ∀ (outKind : Outcome) w' out old next modelTx snap bf,
-      execute w (.commitResult sid id.val outKind) = some (w', out) →
-      find n.txs.val id = some old →
-      w' = {w with txs := Kv.Model.set w.txs id.val modelTx} →
-      AttemptMatches encode sid n.history.index natArchive archive next modelTx →
-      next.snapshot = some snap →
-      n.history.activeFrames[0]? = some bf →
-      snap.version.val < bf.version.val →
-      ∃ rf ∈ n.history.retained.val, rf.version = snap.version := by
-    intro outKind w' out old next modelTx snap bf hstep hfindOld hw ht hsnap hbf hlt
-    obtain ⟨tx, hlookup, hrelOld⟩ := lookup_of_attempts hs hattempts hfindOld
-    have htxEq : modelTx.snapshot = tx.snapshot := by
-      have hbind : ∀ {α β : Type} (x : α) (f : α → Option β), (some x >>= f) = f x := fun _ _ => rfl
-      simp only [execute, hlookup, hbind] at hstep
-      cases hph : tx.phase with
-      | active => simp [hph] at hstep
-      | finished => simp [hph] at hstep
-      | committing =>
-          simp only [hph] at hstep
-          split at hstep
-          · cases hstep
-          · have hwEq := congrArg Prod.fst (Option.some.inj hstep)
-            have htxsEq := congrArg (fun st : State => find st.txs id.val) (hwEq.trans hw)
-            simp only [find_set_key, ite_true] at htxsEq
-            rw [← Option.some.inj htxsEq]
-      | applied v =>
-          simp only [hph] at hstep
-          split at hstep
-          · cases hstep
-          · have hwEq := congrArg Prod.fst (Option.some.inj hstep)
-            have htxsEq := congrArg (fun st : State => find st.txs id.val) (hwEq.trans hw)
-            simp only [find_set_key, ite_true] at htxsEq
-            rw [← Option.some.inj htxsEq]
-    have hsnapVer : old.snapshot.map (fun s => s.version.val) = some snap.version.val := by
-      have h1 := ht.snapshot
-      have h2 := hrelOld.snapshot
-      rw [htxEq] at h1
-      have h3 := h2.symm.trans h1
-      rw [hsnap] at h3
-      have h4 := congrArg (Option.map Prod.fst) h3
-      simpa [modelSnapshot, Option.map_map] using h4
-    cases holdSnap : old.snapshot with
-    | none => simp [holdSnap] at hsnapVer
-    | some os =>
-        have hosVer : os.version.val = snap.version.val := by simpa [holdSnap] using hsnapVer
-        have hosEq : os.version = snap.version := UScalar.eq_of_val_eq hosVer
-        rw [← hosEq]
-        exact hMeta.snapLive id old os bf (assoc_find_mem hfindOld) holdSnap hbf
-          (hosVer.symm ▸ hlt)
-  cases result <;> exact related_row encode sid n w id _ hs hhist hMeta hattempts h _
-    (execute_commit_result_matches_model encode n w sid id natArchive archive _
-      (lookup_for_lifecycle encode sid n w id hs hattempts)) (hSnapPres _)
+          (opaqueExecute ow (.commitResult sid id.val (modelOutcome result)))) := by
+  obtain ⟨s, natHistory, natArchive, archive, hs, hhist, hMeta, hIdsLen, hIdsAligned, hattempts⟩ := h.history
+  cases result <;>
+    refine related_row encode sid n ow id _ _root_.id (fun w' => { ow with base := w' })
+      (fun _ => rfl) (fun _ => rfl) rfl hs hhist hMeta hIdsLen hIdsAligned hattempts h _
+      (execute_commit_result_matches_model encode n ow.base sid id natArchive archive _
+        (lookup_for_lifecycle encode sid n ow.base id hs hattempts)) ?_ ?_
+  all_goals first
+    | (intro _ _ old next _ snap bf _ hfindOld _ hnsEq _ hsnap hbf hlt
+       exact hMeta.snapLive id old snap bf (assoc_find_mem hfindOld) (hnsEq.symm.trans hsnap) hbf hlt)
+    | (intro _ n' index old next hidx hn' hnsEq q t hq
+       exact snapIds_after_replace_same_snap h.unique h.snapIds hidx hn' hnsEq q t hq)
+
+private theorem headFrameId_eq_head {encode : List U8 → String} {n : CcfKv.engine.History}
+    {ow : OpaqueState} {sid : Nat} {natHistory : List Frame}
+    {prior : List CcfKv.engine.Frame} {head : CcfKv.engine.Frame}
+    (aligned : ArchiveAligned encode n natHistory)
+    (hIdsLen : (storeFrameIds ow sid).length = natHistory.length)
+    (hIdsAligned : FrameIdsAligned n (storeFrameIds ow sid))
+    (hframes : n.activeFrames = prior ++ [head])
+    : headFrameId ow sid = head.identity.val := by
+  obtain ⟨bf0, hbf0, _, _, hsum⟩ := aligned.base
+  have hlenAct : n.activeFrames.length = prior.length + 1 := by simp [hframes]
+  have hheadAt : n.activeFrames[prior.length]? = some head := by
+    rw [hframes, List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]; rfl
+  have hidAt := hIdsAligned.active bf0 hbf0 prior.length head hheadAt
+  have hsumNat : bf0.version.val + (prior.length + 1) = natHistory.length := by
+    simpa [hlenAct] using hsum
+  have hpos : bf0.version.val + prior.length = (storeFrameIds ow sid).length - 1 := by
+    omega
+  rw [hpos] at hidAt
+  cases hids : storeFrameIds ow sid with
+  | nil =>
+      have hne := aligned.nonempty
+      have h0 : natHistory.length = 0 := by simpa [hids] using hIdsLen.symm
+      omega
+  | cons hd tl =>
+      rw [hids] at hidAt
+      simp only [List.length_cons, Nat.add_sub_cancel, List.reverse_cons] at hidAt
+      rw [List.getElem?_append_right (by rw [List.length_reverse]), List.length_reverse,
+        Nat.sub_self] at hidAt
+      have heq : hd = head.identity.val := Option.some.inj hidAt
+      unfold headFrameId
+      rw [hids]
+      exact heq
 
 /-- Explicit snapshot capture agrees on both guards and frozen metadata. -/
 theorem snapshot_step_matches (encode : List U8 → String) (sid : Nat)
-    (n : CcfKv.engine.Store) (w : State) (id : U64) (h : StateMatches encode sid n w)
+    (n : CcfKv.engine.Store) (ow : OpaqueState) (id : U64)
+    (h : StateMatches encode sid n ow)
     : WP.spec (CcfKv.engine.Store.execute n (.Snapshot id))
         (StepMatches encode sid (.snapshot sid id.val) n
-          (execute w (.snapshot sid id.val))) := by
-  obtain ⟨s, natHistory, natArchive, archive, hs, hh, hMeta, hattempts⟩ := h.history
+          (opaqueExecute ow (.snapshot sid id.val))) := by
+  obtain ⟨s, natHistory, natArchive, archive, hs, hh, hMeta, hIdsLen, hIdsAligned, hattempts⟩ := h.history
   obtain ⟨prior, head, hf, hhead⟩ := hh.split
-  refine related_row encode sid n w id _ hs hh hMeta hattempts h _ ?_ ?_
-  · apply execute_snapshot_matches_model encode n w sid id natArchive archive prior head hf hh.valid
+  have hHeadId : headFrameId ow sid = head.identity.val :=
+    headFrameId_eq_head hh.aligned hIdsLen hIdsAligned hf
+  refine related_row encode sid n ow id _
+    (fun _ => some {version := head.version, identity := head.identity, term := n.history.term})
+    (fun w' => { ow with base := w', snapIds := Kv.Model.set ow.snapIds id.val (headFrameId ow sid) })
+    (fun _ => rfl) (fun _ => rfl) rfl hs hh hMeta hIdsLen hIdsAligned hattempts h _ ?_ ?_ ?_
+  · apply execute_snapshot_matches_model encode n ow.base sid id natArchive archive prior head hf hh.valid
     have he := lookupRelated_of_attempts hs hattempts id
-    cases hn : find n.txs.val id <;> cases hm : lookupTx w sid id.val <;>
+    cases hn : find n.txs.val id <;> cases hm : lookupTx ow.base sid id.val <;>
       rw [hn, hm] at he
     · exact .none
     · cases he
     · cases he
     · obtain ⟨rfl, hr⟩ := Option.rel_some_some.mp he
       exact .some ⟨LifecycleAttempt.ofMatched hr, hhead.version.symm, hh.global, hh.term⟩
-  · intro w' out old next modelTx snap bf hstep hfindOld hw ht hsnap hbf hlt
-    obtain ⟨tx, hlookup, _⟩ := lookup_of_attempts hs hattempts hfindOld
-    have hmodelSnap : modelTx.snapshot = some {current := s.head, term := s.term} := by
-      have hbind : ∀ {α β : Type} (x : α) (f : α → Option β), (some x >>= f) = f x := fun _ _ => rfl
-      simp only [execute, hlookup, hbind] at hstep
-      split at hstep
-      · cases hstep
-      · have hwEq := congrArg Prod.fst (Option.some.inj hstep)
-        have htxsEq := congrArg (fun st : State => find st.txs id.val) (hwEq.trans hw)
-        simp only [find_set_key, ite_true] at htxsEq
-        rw [← Option.some.inj htxsEq]
-    have hsnapEq : snap.version.val = s.head.version := by
-      have h1 := ht.snapshot
-      rw [hmodelSnap, hsnap] at h1
-      exact (congrArg Prod.fst (Option.some.inj h1)).symm
+  · intro w' out old next modelTx snap bf hstep hfindOld hw hnsEq ht hsnap hbf hlt
+    rw [hnsEq, Option.some.injEq] at hsnap
+    subst hsnap
     obtain ⟨bf0, hbf0, hbf0Le, _, _⟩ := hh.aligned.base
     have hbfEq : bf = bf0 := Option.some.inj (hbf.symm.trans hbf0)
     subst hbfEq
-    have hinv := Kv.Properties.reachable_store_invariants w sid s h.reachable hs
+    have hinv := opaque_reachable_store_invariants ow sid s h.reachable hs
     have hglLe : s.global ≤ s.head.version := hinv.2.2.1
+    have hhv : head.version.val = s.head.version := hhead.version
+    dsimp only at hlt
     rw [hh.global] at hglLe
     omega
+  · intro _ n' index old next hidx hn' hnsEq q t hq
+    rw [hn', find_index_update _ _ _ _ _ _ hidx h.unique, find_set_key] at hq
+    dsimp only
+    rw [find_set_key]
+    by_cases heq : q = id
+    · subst heq
+      simp only [↓reduceIte, Option.some.injEq] at hq
+      subst t
+      simp [hnsEq, hHeadId]
+    · have hv : q.val ≠ id.val := fun e => heq (UScalar.eq_of_val_eq e)
+      rw [ite_eq_right heq] at hq
+      rw [ite_eq_right hv]
+      exact h.snapIds q t hq
 
 /-- A term update does not alter the history frames or any frozen attempts. -/
 theorem set_term_step_matches (encode : List U8 → String) (sid : Nat)
-    (n : CcfKv.engine.Store) (w : State) (term : U64) (h : StateMatches encode sid n w)
+    (n : CcfKv.engine.Store) (ow : OpaqueState) (term : U64)
+    (h : StateMatches encode sid n ow)
     : WP.spec (CcfKv.engine.Store.execute n (.SetTerm term))
         (StepMatches encode sid (.setTerm sid term.val) n
-          (execute w (.setTerm sid term.val))) := by
-  obtain ⟨s, natHistory, natArchive, archive, hs, hh, hMeta, hattempts⟩ := h.history
-  apply WP.spec_mono (execute_set_term_matches_model n w sid term s hs hh.term)
+          (opaqueExecute ow (.setTerm sid term.val))) := by
+  obtain ⟨s, natHistory, natArchive, archive, hs, hh, hMeta, hIdsLen, hIdsAligned, hattempts⟩ := h.history
+  apply WP.spec_mono (execute_set_term_matches_model n ow.base sid term s hs hh.term)
   intro r hr
-  apply refinement_of_lifecycle_post encode sid n w _ r h _ hr
+  apply refinement_of_lifecycle_post encode sid n ow _ (fun w' => { ow with base := w' })
+    rfl r h _ hr
   intro w' _ _ ⟨he, hn⟩ reach
   have hh' : HistoryMatches encode {n.history with term} {s with term := term.val} natHistory natArchive archive :=
     {hh with
@@ -351,8 +399,9 @@ theorem set_term_step_matches (encode : List U8 → String) (sid : Nat)
   have hmeta' : StoreMetaLive encode r.2 natHistory := by
     rw [hn]
     exact ⟨hMeta.snapLive, hMeta.viewLive⟩
-  refine replace_history h.unique hattempts (s' := {s with term := term.val}) ?_ hmeta'
-    hlive' ?_ ?_ ?_ reach ?_ (fun _ hm => hm) (fun _ hm => hm)
+  refine replace_history h.unique hattempts h.snapIds (s' := {s with term := term.val}) ?_
+    hmeta' hIdsLen (by rw [hn]; exact hIdsAligned.preserve rfl (fun _ hm => hm)) hlive' ?_
+    ?_ ?_ rfl reach ?_ (fun _ hm => hm) (fun _ hm => hm)
   · rw [hn]; exact hh'
   · rw [he]; simp [find_set_key]
   · rw [hn]
@@ -392,26 +441,29 @@ private theorem erase_missing {K V : Type} [DecidableEq K] (rows : Assoc K V) (k
 
 /-- Begin agrees with the model's duplicate-ID check and creates a related empty attempt. -/
 theorem begin_step_matches (encode : List U8 → String) (sid : Nat)
-    (n : CcfKv.engine.Store) (w : State) (id : U64) (h : StateMatches encode sid n w)
+    (n : CcfKv.engine.Store) (ow : OpaqueState) (id : U64)
+    (h : StateMatches encode sid n ow)
     (room : find n.txs.val id = none → n.txs.val.length < Usize.max)
     : WP.spec (CcfKv.engine.Store.execute n (.Begin id))
         (StepMatches encode sid (.txCreate sid id.val) n
-          (execute w (.txCreate sid id.val))) := by
-  obtain ⟨s, natHistory, natArchive, archive, hs, hhist, hMeta, hattempts⟩ := h.history
-  have he : (find w.txs id.val).isSome = (find n.txs.val id).isSome := by
+          (opaqueExecute ow (.txCreate sid id.val))) := by
+  obtain ⟨s, natHistory, natArchive, archive, hs, hhist, hMeta, hIdsLen, hIdsAligned, hattempts⟩ := h.history
+  have he : (find ow.base.txs id.val).isSome = (find n.txs.val id).isSome := by
     have hr := hattempts id
-    cases hn : find n.txs.val id <;> cases hw : find w.txs id.val <;>
+    cases hn : find n.txs.val id <;> cases hw : find ow.base.txs id.val <;>
       rw [hn, hw] at hr <;> cases hr <;> rfl
   apply WP.spec_mono
-    (execute_begin_matches_model encode n w sid id s natArchive archive hs he room)
+    (execute_begin_matches_model encode n ow.base sid id s natArchive archive hs he room)
   intro r hr
-  apply refinement_of_lifecycle_post encode sid n w _ r h _ hr
+  apply refinement_of_lifecycle_post encode sid n ow _
+    (fun w' => { ow with base := w', snapIds := Kv.Model.erase ow.snapIds id.val }) rfl r
+    h _ hr
   intro w' _ hstep ⟨hw, hh, hn, ht⟩ reach
   have hmiss : find n.txs.val id = none := by
     cases hfind : find n.txs.val id with
     | none => rfl
     | some _ =>
-        have hsome : (find w.txs id.val).isSome = true := by rw [he, hfind]; rfl
+        have hsome : (find ow.base.txs id.val).isSome = true := by rw [he, hfind]; rfl
         simp [execute, hs, hsome] at hstep
   have hlive' : IndexLiveness r.2.history.index (storePins r.2) := by
     have hpins : storePins r.2 = storePins n := by
@@ -436,7 +488,24 @@ theorem begin_step_matches (encode : List U8 → String) (sid : Nat)
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
         simp [lifecycleNewTx, alloc.vec.Vec.new] at hvm
       · exact hMeta.viewLive id' t' bm bv gf hold hvm hgf hb hr'
-  refine ⟨⟨s, natHistory, natArchive, archive, ?_, ?_, hmeta', ?_⟩, hlive', ?_, reach⟩
+  refine ⟨
+    ⟨
+      s,
+      natHistory,
+      natArchive,
+      archive,
+      ?_,
+      ?_,
+      hmeta',
+      hIdsLen,
+      by rw [hh]; exact hIdsAligned,
+      ?_
+    ⟩,
+    ?_,
+    hlive',
+    ?_,
+    reach
+  ⟩
   · rw [hw]; exact hs
   · rw [hh]; exact hhist
   · intro q
@@ -446,14 +515,27 @@ theorem begin_step_matches (encode : List U8 → String) (sid : Nat)
       simpa using Option.Rel.some ht.related
     · have hv : q.val ≠ id.val := fun he => eq (UScalar.eq_of_val_eq he)
       simpa [eq, hv] using hattempts q
+  · intro q t hq
+    rw [hn, find_set_key] at hq
+    dsimp only
+    rw [find_erase_key]
+    by_cases eq : q = id
+    · subst eq
+      simp only [↓reduceIte, Option.some.injEq] at hq
+      subst t
+      simp [lifecycleNewTx]
+    · have hv : q.val ≠ id.val := fun e => eq (UScalar.eq_of_val_eq e)
+      rw [ite_eq_right eq] at hq
+      rw [ite_eq_right hv]
+      exact h.snapIds q t hq
   · rw [hn]
     exact keys_set _ _ _ h.unique
 
 /-- End releases the attempt's pins, erases its row, prunes unneeded compacted
 retained metadata, and retires freed nodes, or rejects without mutation. -/
 theorem end_step_matches (encode : List U8 → String) (inj : Function.Injective encode)
-    (sid : Nat) (n : CcfKv.engine.Store) (w : State) (id : U64)
-    (h : StateMatches encode sid n w)
+    (sid : Nat) (n : CcfKv.engine.Store) (ow : OpaqueState) (id : U64)
+    (h : StateMatches encode sid n ow)
     (queueRoom
       : 2
             * (n.history.index.values.dirs.val.length
@@ -462,18 +544,20 @@ theorem end_step_matches (encode : List U8 → String) (inj : Function.Injective
         ≤ Usize.max)
     : WP.spec (CcfKv.engine.Store.execute n (.End id))
         (StepMatches encode sid (.txEnd sid id.val) n
-          (execute w (.txEnd sid id.val))) := by
-  obtain ⟨s, natHistory, natArchive, archive, hs, hhist, hMeta, hattempts⟩ := h.history
-  have he : (lookupTx w sid id.val).isSome = (find n.txs.val id).isSome := by
+          (opaqueExecute ow (.txEnd sid id.val))) := by
+  obtain ⟨s, natHistory, natArchive, archive, hs, hhist, hMeta, hIdsLen, hIdsAligned, hattempts⟩ := h.history
+  have he : (lookupTx ow.base sid id.val).isSome = (find n.txs.val id).isSome := by
     have hr := lookupRelated_of_attempts hs hattempts id
-    cases hn : find n.txs.val id <;> cases hw : lookupTx w sid id.val <;>
+    cases hn : find n.txs.val id <;> cases hw : lookupTx ow.base sid id.val <;>
       rw [hn, hw] at hr <;> cases hr <;> rfl
   obtain ⟨baseFrame, hbase0, _, _, _⟩ := hhist.aligned.base
   apply WP.spec_mono
-    (execute_end_matches_model n w sid id he h.unique baseFrame hbase0 hhist.valid
+    (execute_end_matches_model n ow.base sid id he h.unique baseFrame hbase0 hhist.valid
       h.liveness queueRoom)
   intro r hr
-  apply refinement_of_lifecycle_post encode sid n w _ r h _ hr
+  apply refinement_of_lifecycle_post encode sid n ow _
+    (fun w' => { ow with base := w', snapIds := Kv.Model.erase ow.snapIds id.val }) rfl r
+    h _ hr
   intro w' _ _ ⟨hw, hlogEq, hglobalEq, htermEq, hidentEq, hreuseEq, hn, hlive',
     hpres, hretSub, hretDone⟩ reach
   have hactEq : r.2.history.activeFrames = n.history.activeFrames := by
@@ -506,7 +590,8 @@ theorem end_step_matches (encode : List U8 → String) (inj : Function.Injective
       hhist.revisions hhist.natSub
       (by rw [hidentEq]; exact hhist.nativeArchive)
       hhist.natSorted hhist.modelSub hhist.modelArchive
-  refine ⟨⟨s, natHistory, natArchive, archive, ?_, hhist', hmeta', ?_⟩, hlive', ?_, reach⟩
+  refine ⟨⟨s, natHistory, natArchive, archive, ?_, hhist', hmeta', hIdsLen,
+      hIdsAligned.preserve hactEq hretSub, ?_⟩, ?_, hlive', ?_, reach⟩
   · rw [hw]; exact hs
   · intro q
     rw [hn, hw, find_erase_key, find_erase_key]
@@ -519,12 +604,12 @@ theorem end_step_matches (encode : List U8 → String) (inj : Function.Injective
       cases hfq : find n.txs.val q with
       | none =>
           rw [hfq] at hprev
-          cases hfm : find w.txs q.val with
+          cases hfm : find ow.base.txs q.val with
           | none => exact .none
           | some _ => rw [hfm] at hprev; cases hprev
       | some t =>
           rw [hfq] at hprev
-          cases hfm : find w.txs q.val with
+          cases hfm : find ow.base.txs q.val with
           | none => rw [hfm] at hprev; cases hprev
           | some tx =>
               rw [hfm] at hprev
@@ -538,6 +623,16 @@ theorem end_step_matches (encode : List U8 → String) (inj : Function.Injective
                     ⟨(q, t), hmemAfter, List.mem_flatMap.mpr ⟨row, hrow, hr1⟩⟩)
               exact .some ((Option.rel_some_some.mp hprev).withPreservedPins hpres hsub
                 (fun _ hm => hm) (fun _ hm => hm))
+  · intro q t hq
+    rw [hn, find_erase_key] at hq
+    dsimp only
+    rw [find_erase_key]
+    by_cases eq : q = id
+    · subst eq; simp at hq
+    · have hv : q.val ≠ id.val := fun e => eq (UScalar.eq_of_val_eq e)
+      rw [ite_eq_right eq] at hq
+      rw [ite_eq_right hv]
+      exact h.snapIds q t hq
   · rw [hn]
     exact keys_erase _ _ h.unique
 

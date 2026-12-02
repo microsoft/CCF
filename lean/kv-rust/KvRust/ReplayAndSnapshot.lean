@@ -1424,8 +1424,9 @@ theorem install_snapshot_refines (s : CcfKv.engine.Store) (version : U64)
       have hC' : snapshotCellCount (alloc.vec.Vec.deref maps).val ≤ Usize.max := by
         simpa [alloc.vec.Vec.deref] using Nat.le_trans (Nat.le_add_left _ _) hTotalRoom
       apply WP.spec_bind
-        (validate_snapshot_maps_spec { cutFrame with version } (alloc.vec.Vec.deref maps)
-          s.history.next_identity hB' hR' hC')
+        (validate_snapshot_maps_spec
+          { cutFrame with version, identity := s.history.next_identity }
+          (alloc.vec.Vec.deref maps) s.history.next_identity hB' hR' hC')
       rintro ⟨optTotal, frame1⟩ ⟨hf1Ver, hf1Data, hopt⟩
       cases optTotal with
       | none =>
@@ -1774,7 +1775,7 @@ private theorem append_replay_ccf_ok_matches_advance (encode : List U8 → Strin
           valid hHead indexed live model pending version s.history.next_identity
           hModelHead versionEq hIdentity.symm (hlength.symm ▸ hD) keyRoom
           (hlength.symm ▸ hR) (hlength.symm ▸ hB))
-      rintro ⟨next, prepared⟩ ⟨arena, same, modelFrameEq, view, arenaLive, preserved, _⟩
+      rintro ⟨next, prepared⟩ ⟨arena, same, modelFrameEq, view, arenaLive, preserved, _, _⟩
       change prepared = { s.history with index := arena } at same
       subst prepared
       let publishStore (log : CcfKv.branch_log.BranchLog CcfKv.engine.Frame) (identity : U64)
@@ -1906,7 +1907,7 @@ private theorem append_replay_ccf_ok_matches_advance (encode : List U8 → Strin
                 (do
                   let (data, ai) ← s.history.index.build_sorted_batch sorted
                   let bl ← s.history.log.append
-                    { version := version, data := data, revisions := revisions1, births := births1 }
+                    { version := version, identity := s.history.next_identity, data := data, revisions := revisions1, births := births1 }
                   let i ← s.history.next_identity + 1#u64
                   Result.ok
                     { s with
@@ -1946,6 +1947,7 @@ private theorem append_replay_ccf_ok_matches_advance (encode : List U8 → Strin
               rintro ⟨dataRoot, ai⟩ ⟨haiLive, haiKeeps, _, bindings, hrootView, hrootBindings⟩
               let next : CcfKv.engine.Frame :=
                 { version := version
+                  identity := s.history.next_identity
                   data := dataRoot
                   revisions := revisions1
                   births := births1 }

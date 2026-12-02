@@ -19,11 +19,12 @@ def FitsAcquire (n : CcfKv.engine.Store) (id : U64) : Prop :=
     → t.views.val.length < Usize.max
       ∧ (storePins n).length + 17 * n.history.index.values.dirs.val.length + 2 ≤ U32.max
 
-private theorem selected_unique (w : State) (sid : Nat) (s : Store) (snap : Snapshot)
-    (m : String) (h : transitionSystem.Reachable w) (hs : find w.stores sid = some s)
+private theorem selected_unique (ow : OpaqueState) (sid : Nat) (s : Store)
+    (snap : Snapshot) (m : String) (h : opaqueTransitionSystem.Reachable ow)
+    (hs : find ow.base.stores sid = some s)
     : Kv.Properties.Unique (image (captureLocal s snap m).data m) := by
   by_cases hb : (find (atCut s snap.current.version).births m).isSome
-  · have hh := (Kv.Properties.reachable_store_invariants w sid s h hs).1
+  · have hh := (opaque_reachable_store_invariants ow sid s h hs).1
     have he : Kv.Properties.Unique (atCut s snap.current.version).data := by
       unfold atCut
       cases hf : s.history.find? (fun f => decide (f.version ≤ snap.current.version)) with
@@ -71,6 +72,7 @@ private theorem atCut_in_archive {s : Store} {archive : List Frame}
 private theorem updated_relation (encode : List U8 → String) (sid : Nat)
     (oldIndex newIndex : CellIndex) (natArchive archive : List Frame) (s : Store)
     (snap : Snapshot) (rustSnap : CcfKv.engine.Snapshot) (key : String)
+    (avail : Bool)
     (t t' : CcfKv.engine.Tx) (tx tx' : Tx)
     (rel : AttemptMatches encode sid oldIndex natArchive archive t tx)
     (hvals : newIndex.values = oldIndex.values) (hSnap : t.snapshot = some rustSnap)
@@ -90,12 +92,12 @@ private theorem updated_relation (encode : List U8 → String) (sid : Nat)
     (viewsKeep : ∀ row ∈ t.views.val, row ∈ t'.views.val)
     (hu : tx'.unavailable = t'.unavailable)
     (hn
-      : if available s snap key then
+      : if avail then
           t' = {t with views := t'.views}
         else
           t' = {t with unavailable := true})
     (hm
-      : if available s snap key then
+      : if avail then
           tx'
           = {
             tx with
@@ -109,7 +111,7 @@ private theorem updated_relation (encode : List U8 → String) (sid : Nat)
     intro pins r _ bindings hview
     exact ⟨⟨by rw [hvals]; exact hview.lookup, by rw [hvals]; exact hview.values, hview.sorted⟩,
       by simp [singleBindings, hvals]⟩
-  by_cases ha : available s snap key
+  by_cases ha : avail = true
   · rw [ite_eq_left ha] at hn hm
     have hnone : t'.snapshot = some rustSnap := by
       simpa only [hSnap] using congrArg CcfKv.engine.Tx.snapshot hn
@@ -225,34 +227,35 @@ private theorem updated_relation (encode : List U8 → String) (sid : Nat)
 
 /-- Lazy acquisition preserves the relation, including stale and duplicate acquisition guards. -/
 theorem acquire_step_matches (encode : List U8 → String) (inj : Function.Injective encode)
-    (sid : Nat) (n : CcfKv.engine.Store) (w : State) (id : U64) (m : CcfKv.engine.Bytes)
-    (rel : StateMatches encode sid n w) (room : FitsAcquire n id)
+    (sid : Nat) (n : CcfKv.engine.Store) (ow : OpaqueState) (id : U64)
+    (m : CcfKv.engine.Bytes) (rel : StateMatches encode sid n ow)
+    (room : FitsAcquire n id)
     : WP.spec (CcfKv.engine.Store.execute n (.Acquire id m))
         (StepMatches encode sid (.acquire sid id.val (encode (alloc.vec.Vec.val m))) n
-          (execute w (.acquire sid id.val (encode (alloc.vec.Vec.val m))))) := by
-  obtain ⟨s, natHistory, natArchive, archive, hs, hh, hMeta, hattempts⟩ := rel.history
+          (opaqueExecute ow (.acquire sid id.val (encode (alloc.vec.Vec.val m))))) := by
+  obtain ⟨s, natHistory, natArchive, archive, hs, hh, hMeta, hIdsLen, hIdsAligned, hattempts⟩ := rel.history
   let key := encode (alloc.vec.Vec.val m)
   have bind_some {α β : Type} (x : α) (f : α → Option β) : (some x >>= f) = f x := rfl
   have refuse (bad : ∀ t, find n.txs.val id = some t →
       t.snapshot = none ∨ t.phase ≠ .Active ∨ (find (rustPinnedViews encode n.history.index t.views) key).isSome)
-      (hm : execute w (.acquire sid id.val key) = none) :
+      (hm : opaqueExecute ow (.acquire sid id.val key) = none) :
       WP.spec (CcfKv.engine.Store.execute n (.Acquire id m))
-        (StepMatches encode sid (.acquire sid id.val key) n (execute w (.acquire sid id.val key))) := by
+        (StepMatches encode sid (.acquire sid id.val key) n (opaqueExecute ow (.acquire sid id.val key))) := by
     rw [hm]
     exact execute_acquire_disabled encode inj n id m bad
   cases hn : find n.txs.val id with
   | none =>
       apply refuse (by simp [hn])
-      have hm : lookupTx w sid id.val = none := by
+      have hm : lookupTx ow.base sid id.val = none := by
         simp [lookupTx, hs, lookup_missing_of_attempts hattempts hn]
-      simp [execute, hm]
+      simp [opaqueExecute, hm]
   | some t =>
       obtain ⟨tx, hlookup, hr⟩ := lookup_of_attempts hs hattempts hn
       have bad (p : Prop) (hp : p) (why : p →
           t.snapshot = none ∨ t.phase ≠ .Active ∨ (find (rustPinnedViews encode n.history.index t.views) key).isSome)
-          (hm : execute w (.acquire sid id.val key) = none) :
+          (hm : opaqueExecute ow (.acquire sid id.val key) = none) :
           WP.spec (CcfKv.engine.Store.execute n (.Acquire id m))
-            (StepMatches encode sid (.acquire sid id.val key) n (execute w (.acquire sid id.val key))) :=
+            (StepMatches encode sid (.acquire sid id.val key) n (opaqueExecute ow (.acquire sid id.val key))) :=
         refuse (fun other hOther => (Option.some.inj (hn.symm.trans hOther)) ▸ why hp) hm
       cases hns : t.snapshot with
       | none =>
@@ -260,7 +263,7 @@ theorem acquire_step_matches (encode : List U8 → String) (inj : Function.Injec
             have he := hr.snapshot
             rw [hns] at he
             cases h : tx.snapshot <;> simp_all
-          exact bad _ hns Or.inl (by simp [execute, hlookup, hsnap])
+          exact bad _ hns Or.inl (by simp [opaqueExecute, hlookup, hsnap])
       | some rustSnap =>
           cases hms : tx.snapshot with
           | none => have he := hr.snapshot; simp [hms, hns] at he
@@ -272,12 +275,17 @@ theorem acquire_step_matches (encode : List U8 → String) (inj : Function.Injec
                     exact bad _
                       (native_view_present encode sid n.history.index natArchive archive t
                         tx view key hr hm)
-                      (Or.inr ∘ Or.inr) (by simp [execute, hlookup, hms, hm, hphase])
+                      (Or.inr ∘ Or.inr)
+                      (by simp [opaqueExecute, hlookup, hms, hm, hphase])
                 | none =>
                     have hCut : snap.current.version = rustSnap.version.val := by
                       have he := hr.snapshot
                       rw [hms, hns] at he
                       exact congrArg Prod.fst (Option.some.inj he)
+                    have hSnapId : find ow.snapIds id.val = some rustSnap.identity.val := by
+                      have h1 := rel.snapIds id t hn
+                      rw [hns] at h1
+                      exact h1
                     obtain ⟨_, head, _, _⟩ := hh.split
                     obtain ⟨hViewRoom, hRefRoom⟩ := room t hn
                     have hmemTx : (id, t) ∈ n.txs.val := by
@@ -299,8 +307,9 @@ theorem acquire_step_matches (encode : List U8 → String) (inj : Function.Injec
                           ∃ rf ∈ n.history.retained.val, rf.version = rustSnap.version :=
                       fun bf hbf hlt => hMeta.snapLive id t rustSnap bf hmemTx hns hbf hlt
                     apply WP.spec_mono
-                      (execute_acquire_matches_model encode inj n id w sid s natHistory
-                        natArchive tx t snap rustSnap m head hh.frames hh.natSub hh.global
+                      (execute_acquire_matches_model encode inj n id ow sid s natHistory
+                        natArchive tx t snap rustSnap m head hh.frames hIdsLen hIdsAligned
+                        hSnapId hh.natSub hh.global
                         hh.globalBound hh.revisions hn hlookup hns hms hCut hp hphase
                         hr.views hr.unavailable hm (hr.fresh_log hm) hViewRoom hh.valid
                         hh.indexValid hh.aligned hSnapRetained rel.liveness hRefRoom
@@ -335,7 +344,7 @@ theorem acquire_step_matches (encode : List U8 → String) (inj : Function.Injec
                         aligned := halignedAfter
                         nativeArchive := by rw [hident]; exact hh.nativeArchive }
                     have hsnapEqT : tAfter.snapshot = t.snapshot := by
-                      by_cases ha : available s snap key
+                      by_cases ha : opaqueAvailable ow sid id.val s snap key
                       · rw [ite_eq_left ha] at han
                         simpa using congrArg CcfKv.engine.Tx.snapshot han
                       · rw [ite_eq_right ha] at han
@@ -361,7 +370,7 @@ theorem acquire_step_matches (encode : List U8 → String) (inj : Function.Injec
                         rcases List.mem_or_eq_of_mem_set hmem' with hold | heq
                         · exact hMeta.viewLive id' t' bm bv gf hold hvm hgf hb hr'
                         · obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
-                          by_cases ha : available s snap key
+                          by_cases ha : opaqueAvailable ow sid id'.val s snap key
                           · rw [ite_eq_left ha] at hViewStep ham
                             obtain ⟨newView, hcons⟩ := hViewStep
                             rw [hcons] at hvm
@@ -446,7 +455,7 @@ theorem acquire_step_matches (encode : List U8 → String) (inj : Function.Injec
                                     rw [hgfEq] at hfo
                                     have hfindAt : s.history.find? (fun f => decide (f.version ≤ snap.current.version))
                                         = some (s.history[natHistory.length - 1 - offC]'hmLt) := by
-                                      have hinv := (Kv.Properties.reachable_store_invariants w sid s rel.reachable hs).1
+                                      have hinv := (opaque_reachable_store_invariants ow sid s rel.reachable hs).1
                                       have hverS : ∀ j (hj : j < s.history.length),
                                           s.history[j].version = s.history.length - 1 - j := by
                                         have hrec : ∀ (l : List Frame) (v : Nat), Kv.Properties.History l v →
@@ -561,17 +570,26 @@ theorem acquire_step_matches (encode : List U8 → String) (inj : Function.Injec
                           · rw [ite_eq_right ha] at hViewStep
                             exact hMeta.viewLive id' t bm bv gf (List.mem_of_getElem? hidx)
                               (hViewStep ▸ hvm) hgf hb hr'
+                    have hIdsAlignedAfter : FrameIdsAligned after.history (storeFrameIds modelAfter sid) := by
+                      have hfi : storeFrameIds modelAfter sid = storeFrameIds ow sid := by
+                        rw [hw]; rfl
+                      rw [hfi]
+                      exact hIdsAligned.preserve (by unfold CcfKv.engine.History.activeFrames; rw [hlog])
+                        (fun _ hm => hret ▸ hm)
                     refine ⟨
                       out,
                       hout,
                       OutputMatches.of_eq hc,
                       replace_attempt rel.unique hattempts id index t tAfter txAfter
                         hidx hrow
-                        (congrArg State.txs hw)
+                        (by rw [hw])
                         (by rw [hw]; exact hs)
-                        hhistAfter
-                        hliveAfter
-                        hmetaAfter
+                        hhistAfter hliveAfter hmetaAfter
+                        (by rw [hw]; exact hIdsLen)
+                        hIdsAlignedAfter
+                        (by
+                          rw [hw]
+                          exact snapIds_after_replace_same_snap rel.unique rel.snapIds hidx hrow hsnapEqT)
                         ?_
                         (reachable_execute rel.reachable hstep)
                         hpres
@@ -579,15 +597,17 @@ theorem acquire_step_matches (encode : List U8 → String) (inj : Function.Injec
                         (fun _ hm => hm)
                     ⟩
                     exact updated_relation encode sid n.history.index after.history.index
-                      natArchive archive s snap rustSnap key t tAfter tx txAfter hr hvals
+                      natArchive archive s snap rustSnap key
+                      (opaqueAvailable ow sid id.val s snap key)
+                      t tAfter tx txAfter hr hvals
                       hns hm hh.modelSub hh.modelArchive.emptyPresent
-                      (selected_unique w sid s snap key rel.reachable hs)
+                      (selected_unique ow sid s snap key rel.reachable hs)
                       hv hLive hOrig hOther hViewsKeep hu han ham
               · have hm : (tx.phase != .active) = true := by
                   rw [hr.phase]
                   exact model_phase_inactive t.phase hp
                 exact bad _ hp (Or.inr ∘ Or.inl)
-                  (by simp only [execute, hlookup, bind_some, hms, hm, Bool.true_or,
+                  (by simp only [opaqueExecute, hlookup, bind_some, hms, hm, Bool.true_or,
                         ite_true])
 
 end KvRust

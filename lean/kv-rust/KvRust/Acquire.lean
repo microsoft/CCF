@@ -4,6 +4,7 @@
 module
 
 public import KvRust.Apply
+public import KvRust.OpaqueModel
 public import KvRust.PinnedImage
 public import KvRust.RetainedCuts
 
@@ -704,50 +705,165 @@ private theorem atCut_natHistory {s : CcfKv.engine.History} {natHistory : List F
   · rw [hmodel]
     exact List.mem_reverse.mp (List.mem_of_getElem? hgfAt)
 
-private theorem history_resolve_cut_matches_nat (s : CcfKv.engine.History) (cut : U64)
-    (model : Store) (encode : List U8 → String) (natHistory : List Frame)
+private theorem atCutWithId_verIndexed (fs : List Frame) (ids : List Nat) (cut : Nat)
+    (hne : fs ≠ []) (hlen : ids.length = fs.length)
+    (hver : ∀ (v : Nat) (gf : Frame), fs.reverse[v]? = some gf → gf.version = v)
+    : ∃ f fid,
+        atCutWithId fs ids cut = some (f, fid)
+        ∧ f.version = min cut (fs.length - 1)
+        ∧ fs.reverse[min cut (fs.length - 1)]? = some f
+        ∧ ids.reverse[min cut (fs.length - 1)]? = some fid := by
+  induction fs generalizing ids with
+  | nil => exact (hne rfl).elim
+  | cons g gs ih =>
+      cases ids with
+      | nil => simp at hlen
+      | cons gid gids =>
+          simp only [List.length_cons, Nat.succ.injEq] at hlen
+          have hgv : g.version = gs.length :=
+            hver gs.length g (by
+              rw [List.reverse_cons, List.getElem?_append_right (by rw [List.length_reverse]),
+                List.length_reverse, Nat.sub_self]; rfl)
+          unfold atCutWithId
+          by_cases hle : g.version ≤ cut
+          · simp only [hle, ↓reduceIte]
+            have hmin : min cut gs.length = gs.length := Nat.min_eq_right (by omega)
+            refine ⟨g, gid, rfl, by simp [hgv, hmin], ?_, ?_⟩
+            · simp only [List.length_cons, Nat.add_sub_cancel, hmin, List.reverse_cons]
+              rw [List.getElem?_append_right (by rw [List.length_reverse]), List.length_reverse,
+                Nat.sub_self]; rfl
+            · simp only [List.length_cons, Nat.add_sub_cancel, hmin, List.reverse_cons]
+              rw [List.getElem?_append_right (by rw [List.length_reverse]; omega),
+                List.length_reverse, hlen, Nat.sub_self]; rfl
+          · simp only [hle, ↓reduceIte]
+            have hgsNe : gs ≠ [] := by
+              intro hemp; subst hemp; simp at hgv; omega
+            have hverTail : ∀ (v : Nat) (gf : Frame), gs.reverse[v]? = some gf → gf.version = v := by
+              intro v gf hgf
+              have hlt : v < gs.reverse.length := (List.getElem?_eq_some_iff.mp hgf).1
+              exact hver v gf (by rw [List.reverse_cons, List.getElem?_append_left hlt]; exact hgf)
+            obtain ⟨f, fid, hat, hfv, hfs, hids⟩ := ih gids hgsNe hlen hverTail
+            have hltCut : cut < gs.length := by omega
+            have hmin1 : min cut (gs.length - 1) = cut := Nat.min_eq_left (by omega)
+            have hmin2 : min cut gs.length = cut := Nat.min_eq_left (by omega)
+            rw [hmin1] at hfv hfs hids
+            refine ⟨f, fid, hat, by simp [hfv, hmin2], ?_, ?_⟩
+            · simp only [List.length_cons, Nat.add_sub_cancel, hmin2, List.reverse_cons]
+              rw [List.getElem?_append_left (by rw [List.length_reverse]; omega)]
+              exact hfs
+            · simp only [List.length_cons, Nat.add_sub_cancel, hmin2, List.reverse_cons]
+              rw [List.getElem?_append_left (by rw [List.length_reverse]; omega)]
+              exact hids
+
+private theorem atCutWithId_order_eq {fs gs : List Frame} {ids : List Nat} {cut : Nat}
+    (hrel : List.Forall₂ FrameOrderEq fs gs)
+    : (atCutWithId fs ids cut).map (fun p => (p.1.version, p.2))
+      = (atCutWithId gs ids cut).map (fun p => (p.1.version, p.2)) := by
+  induction hrel generalizing ids with
+  | nil => cases ids <;> rfl
+  | cons hhead _ ih =>
+      cases ids with
+      | nil => rfl
+      | cons fid fids =>
+          unfold atCutWithId
+          rw [hhead.version]
+          split
+          · simp [hhead.version]
+          · exact ih
+
+private theorem u64_eq_of_val {a b : U64} (h : a.val = b.val) : a = b := by
+  cases a; cases b
+  have hb : _ := BitVec.eq_of_toNat_eq h
+  simpa using hb
+
+private theorem history_resolve_snapshot_matches_nat (s : CcfKv.engine.History)
+    (rustSnap : CcfKv.engine.Snapshot) (model : Store) (encode : List U8 → String)
+    (natHistory : List Frame) (frameIds : List Nat) (snapId : Nat)
     (hmodel : model.history = natHistory)
+    (hIdsLen : frameIds.length = natHistory.length)
+    (hIdsAligned : FrameIdsAligned s frameIds)
+    (hSnapId : rustSnap.identity.val = snapId)
     (valid : BranchValid s.log) (aligned : ArchiveAligned encode s natHistory)
     (hSnapRetained
       : ∀ bf,
           s.activeFrames[0]? = some bf
-          → cut.val < bf.version.val
-          → ∃ rf ∈ s.retained.val, rf.version = cut)
-    : WP.spec (CcfKv.engine.History.resolve_cut s cut)
+          → rustSnap.version.val < bf.version.val
+          → ∃ rf ∈ s.retained.val, rf.version = rustSnap.version)
+    : let snapAvail :=
+        match atCutWithId model.history frameIds rustSnap.version.val with
+        | some (f, fid) => f.version == rustSnap.version.val && fid == snapId
+        | none => false
+      WP.spec (CcfKv.engine.History.resolve_snapshot s rustSnap)
         (fun res =>
-          ∃ cutRef nf gf,
-            res = some cutRef
-            ∧ FrameMetaEq encode nf gf
-            ∧ gf = atCut model cut.val
-            ∧ gf ∈ model.history
-            ∧ match cutRef with
-              | .Active off =>
-                  s.activeFrames[off.val]? = some nf ∧ modelFrame encode s.index nf = gf
-              | .Retained idx =>
-                  s.retained.val[idx.val]? = some nf
-                  ∧ s.reuse_compacted_images = true
-                  ∧ cut < s.global) := by
+          if snapAvail then
+            ∃ cutRef nf gf,
+              res = some cutRef
+              ∧ FrameMetaEq encode nf gf
+              ∧ gf = atCut model rustSnap.version.val
+              ∧ gf ∈ model.history
+              ∧ match cutRef with
+                | .Active off =>
+                    s.activeFrames[off.val]? = some nf ∧ modelFrame encode s.index nf = gf
+                | .Retained idx =>
+                    s.retained.val[idx.val]? = some nf
+                    ∧ s.reuse_compacted_images = true
+                    ∧ rustSnap.version < s.global
+          else
+            res = none) := by
+  dsimp only
   obtain ⟨baseFrame, hbaseAt, hbaseLe, hbaseRe, hsum⟩ := aligned.base
-  obtain ⟨gf, hgfAt, hgfCut, hgfMem⟩ := atCut_natHistory hmodel aligned cut.val
-  apply WP.spec_mono (history_resolve_cut s cut baseFrame hbaseAt valid)
+  obtain ⟨gf, hgfAt, hgfCut, hgfMem⟩ := atCut_natHistory hmodel aligned rustSnap.version.val
+  have hnatNe : natHistory ≠ [] := List.ne_nil_of_length_pos aligned.nonempty
+  obtain ⟨af, afid, hatId, hafVer, hafAt, hafIdAt⟩ :=
+    atCutWithId_verIndexed natHistory frameIds rustSnap.version.val hnatNe hIdsLen aligned.verIndexed
+  have hatIdModel : atCutWithId model.history frameIds rustSnap.version.val = some (af, afid) := by
+    rw [hmodel]; exact hatId
+  apply WP.spec_mono (history_resolve_snapshot s rustSnap baseFrame hbaseAt valid)
   intro res hres
-  by_cases hlt : cut.val < baseFrame.version.val
+  by_cases hlt : rustSnap.version.val < baseFrame.version.val
   · rw [ite_eq_left hlt] at hres
+    have hactPos : 0 < s.activeFrames.length := (List.getElem?_eq_some_iff.mp hbaseAt).1
+    have hmin : min rustSnap.version.val (natHistory.length - 1) = rustSnap.version.val := by omega
+    rw [hmin] at hafVer hafAt hafIdAt hgfAt
     cases res with
     | none =>
-        obtain ⟨rf, hrfMem, hrfVer⟩ := hSnapRetained baseFrame hbaseAt hlt
-        exact (hres rf hrfMem hrfVer).elim
+        rcases hres with hnone | ⟨rf, hrfMem, hrfVer, hrfIdNe⟩
+        · obtain ⟨rf, hrfMem, hrfVer⟩ := hSnapRetained baseFrame hbaseAt hlt
+          exact (hnone rf hrfMem hrfVer).elim
+        · have hrfId := hIdsAligned.retained rf hrfMem
+          rw [hrfVer] at hrfId
+          have hidEq : afid = rf.identity.val := Option.some.inj (hafIdAt.symm.trans hrfId)
+          have hneNat : afid ≠ snapId := by
+            intro heq
+            apply hrfIdNe
+            exact u64_eq_of_val (by omega)
+          have hsaFalse :
+              (match atCutWithId model.history frameIds rustSnap.version.val with
+                | some (f, fid) => f.version == rustSnap.version.val && fid == snapId
+                | none => false) = false := by
+            rw [hatIdModel]
+            simp [hafVer, beq_false_of_ne hneNat]
+          rw [ite_eq_right (by rw [hsaFalse]; decide)]
     | some cr =>
         cases cr with
         | Active _ => cases hres
         | Retained idx =>
-            obtain ⟨nf, hnfAt, hnfVer⟩ := hres
+            obtain ⟨nf, hnfAt, hnfVer, hnfId⟩ := hres
+            have hrfId := hIdsAligned.retained nf (List.mem_of_getElem? hnfAt)
+            rw [hnfVer] at hrfId
+            have hnfIdVal : nf.identity.val = rustSnap.identity.val := congrArg UScalar.val hnfId
+            have hidEq : afid = snapId := by
+              have h1 := Option.some.inj (hafIdAt.symm.trans hrfId)
+              omega
+            have hsaTrue :
+                (match atCutWithId model.history frameIds rustSnap.version.val with
+                  | some (f, fid) => f.version == rustSnap.version.val && fid == snapId
+                  | none => false) = true := by
+              rw [hatIdModel]
+              simp [hafVer, hidEq]
+            rw [ite_eq_left hsaTrue]
             obtain ⟨hltG, _, gf', hgf'At, hmeta⟩ :=
               aligned.retainedEq nf (List.mem_of_getElem? hnfAt)
-            have hmin : min cut.val (natHistory.length - 1) = cut.val := by
-              have hlenAct : 0 < s.activeFrames.length := (List.getElem?_eq_some_iff.mp hbaseAt).1
-              omega
-            rw [hmin] at hgfAt
             have hgfEq : gf' = gf := Option.some.inj (hgf'At.symm.trans (hnfVer.symm ▸ hgfAt))
             rw [hgfEq] at hmeta
             have hreTrue : s.reuse_compacted_images = true := by
@@ -759,22 +875,62 @@ private theorem history_resolve_cut_matches_nat (s : CcfKv.engine.History) (cut 
                   rw [hemp] at hmem
                   cases hmem
             refine ⟨.Retained idx, nf, gf, rfl, hmeta, hgfCut, hgfMem, hnfAt, hreTrue, ?_⟩
-            change cut.val < s.global.val
+            change rustSnap.version.val < s.global.val
             rw [← hnfVer]; exact hltG
-  · have hge : baseFrame.version.val ≤ cut.val := Nat.le_of_not_gt hlt
+  · have hge : baseFrame.version.val ≤ rustSnap.version.val := Nat.le_of_not_gt hlt
     rw [ite_eq_right hlt] at hres
-    obtain ⟨idx, rfl, hidxVal⟩ := hres
+    obtain ⟨idx, nf, hidxVal, hnfAt, hresCond⟩ := hres
     have hactPos : 0 < s.activeFrames.length := (List.getElem?_eq_some_iff.mp hbaseAt).1
     have hidxLt : idx.val < s.activeFrames.length := by omega
-    let nf := s.activeFrames[idx.val]'hidxLt
-    have hnfAt : s.activeFrames[idx.val]? = some nf := List.getElem?_eq_getElem hidxLt
-    have hsumIdx : baseFrame.version.val + idx.val = min cut.val (natHistory.length - 1) := by
+    have hsumIdx : baseFrame.version.val + idx.val = min rustSnap.version.val (natHistory.length - 1) := by
       omega
-    have hactEq := aligned.activeEq baseFrame hbaseAt idx.val hidxLt
-    rw [hsumIdx] at hactEq
-    have hmfEq : modelFrame encode s.index nf = gf := Option.some.inj (hactEq.symm.trans hgfAt)
-    exact ⟨.Active idx, nf, gf, rfl, hmfEq ▸ frame_meta_eq_modelFrame encode s.index nf,
-      hgfCut, hgfMem, hnfAt, hmfEq⟩
+    have hnfVer : nf.version.val = min rustSnap.version.val (natHistory.length - 1) := by
+      have h1 := aligned.active_version baseFrame hbaseAt idx.val hidxLt
+      have hget : s.activeFrames[idx.val]'hidxLt = nf := Option.some.inj ((List.getElem?_eq_getElem hidxLt).symm.trans hnfAt)
+      rw [hget] at h1
+      omega
+    have hnfId : afid = nf.identity.val := by
+      have h1 := hIdsAligned.active baseFrame hbaseAt idx.val nf hnfAt
+      rw [hsumIdx] at h1
+      exact Option.some.inj (hafIdAt.symm.trans h1)
+    have hcondIff :
+        (nf.version = rustSnap.version ∧ nf.identity = rustSnap.identity)
+        ↔ (af.version = rustSnap.version.val ∧ afid = snapId) := by
+      constructor
+      · rintro ⟨hv, hi⟩
+        exact ⟨by rw [hafVer, ← hnfVer, hv], by rw [hnfId, hi, hSnapId]⟩
+      · rintro ⟨hv, hi⟩
+        exact ⟨u64_eq_of_val (by omega), u64_eq_of_val (by omega)⟩
+    by_cases hmatch : nf.version = rustSnap.version ∧ nf.identity = rustSnap.identity
+    · rw [ite_eq_left hmatch] at hresCond
+      have ⟨hav1, hav2⟩ := hcondIff.mp hmatch
+      have hsaTrue :
+          (match atCutWithId model.history frameIds rustSnap.version.val with
+            | some (f, fid) => f.version == rustSnap.version.val && fid == snapId
+            | none => false) = true := by
+        rw [hatIdModel]; simp [hav1, hav2]
+      rw [ite_eq_left hsaTrue]
+      have hactEq := aligned.activeEq baseFrame hbaseAt idx.val hidxLt
+      have hget : s.activeFrames[idx.val]'hidxLt = nf :=
+        Option.some.inj ((List.getElem?_eq_getElem hidxLt).symm.trans hnfAt)
+      rw [hget, hsumIdx] at hactEq
+      have hmfEq : modelFrame encode s.index nf = gf := Option.some.inj (hactEq.symm.trans hgfAt)
+      exact ⟨.Active idx, nf, gf, hresCond, hmfEq ▸ frame_meta_eq_modelFrame encode s.index nf,
+        hgfCut, hgfMem, hnfAt, hmfEq⟩
+    · rw [ite_eq_right hmatch] at hresCond
+      have hnot : ¬ (af.version = rustSnap.version.val ∧ afid = snapId) :=
+        fun h => hmatch (hcondIff.mpr h)
+      have hsaFalse :
+          (match atCutWithId model.history frameIds rustSnap.version.val with
+            | some (f, fid) => f.version == rustSnap.version.val && fid == snapId
+            | none => false) = false := by
+        rw [hatIdModel]
+        by_cases hv : af.version = rustSnap.version.val
+        · have hi : afid ≠ snapId := fun h => hnot ⟨hv, h⟩
+          simp [hv, beq_false_of_ne hi]
+        · simp [beq_false_of_ne hv]
+      rw [ite_eq_right (by rw [hsaFalse]; decide)]
+      exact hresCond
 
 private theorem stamp_refl (stamp : Stamp) : (stamp == stamp) = true := by
   change (stamp.version == stamp.version && stamp.identity == stamp.identity) = true
@@ -790,10 +946,14 @@ private theorem lineage_of_mem (s : Store) (f : Frame) (m : String) (hf : f ∈ 
 /-- An enabled lazy acquisition pins the model's local and global views or flags unavailability. -/
 theorem acquire_matches_model (encode : List U8 → String)
     (inj : Function.Injective encode) (s : CcfKv.engine.History) (model : Store)
-    (natHistory natArchive : List Frame) (extraPins : List U32)
+    (natHistory natArchive : List Frame) (frameIds : List Nat) (snapId : Nat)
+    (extraPins : List U32)
     (t : CcfKv.engine.Tx) (snap : Snapshot) (rustSnap : CcfKv.engine.Snapshot)
     (m : CcfKv.engine.Bytes)
     (hmodel : model.history = natHistory)
+    (hIdsLen : frameIds.length = natHistory.length)
+    (hIdsAligned : FrameIdsAligned s frameIds)
+    (hSnapId : rustSnap.identity.val = snapId)
     (hNatSub : ∀ f ∈ natHistory, f ∈ natArchive)
     (hglobal : model.global = s.global.val)
     (hglobalBound : s.global.val < natHistory.length)
@@ -821,6 +981,10 @@ theorem acquire_matches_model (encode : List U8 → String)
     (oldOrig : ViewsOrigin encode s.index natArchive t.views)
     : let k := encode (alloc.vec.Vec.val m)
       let v := captureGlobal model snap k
+      let snapAvail :=
+        match atCutWithId model.history frameIds snap.current.version with
+        | some (f, fid) => f.version == snap.current.version && fid == snapId
+        | none => false
       WP.spec (CcfKv.engine.Tx.acquire t s m)
         (fun (output, afterTx, afterHist) =>
           afterHist.log = s.log
@@ -830,7 +994,7 @@ theorem acquire_matches_model (encode : List U8 → String)
           ∧ afterHist.next_identity = s.next_identity
           ∧ afterHist.reuse_compacted_images = s.reuse_compacted_images
           ∧ afterHist.index.values = s.index.values
-          ∧ if available model snap k then
+          ∧ if snapAvail && available model snap k then
               ∃ localVer globalVer views newView,
                 output = .Ok (.Acquired localVer globalVer)
                 ∧ localVer.val = (revision v.current k).version
@@ -851,6 +1015,15 @@ theorem acquire_matches_model (encode : List U8 → String)
   let enc := encode ∘ alloc.vec.Vec.val (α := U8)
   let k := enc m
   let v := captureGlobal model snap k
+  let snapAvail :=
+    match atCutWithId model.history frameIds snap.current.version with
+    | some (f, fid) => f.version == snap.current.version && fid == snapId
+    | none => false
+  have hSnapAvailEq :
+      (match atCutWithId model.history frameIds rustSnap.version.val with
+        | some (f, fid) => f.version == rustSnap.version.val && fid == snapId
+        | none => false) = snapAvail := by
+    dsimp only [snapAvail]; rw [hCut]
   have hi := map_encoding_injective encode inj
   change find (rustPinnedViews encode s.index t.views) k = none at hAbsent
   have hn : find t.views.val m = none := by
@@ -872,187 +1045,232 @@ theorem acquire_matches_model (encode : List U8 → String)
   | none =>
       simp only [core.option.Option.is_some]
       apply WP.spec_bind
-        (history_resolve_cut_matches_nat s rustSnap.version model encode natHistory
-          hmodel valid aligned hSnapRetained)
-      rintro res ⟨localRef, current, gfLocal, rfl, hcurMeta, hCurrent, hMem, hLocalSpec⟩
-      have hreadSpec
-          : WP.spec (CcfKv.engine.History.read_cut s localRef) (· = current) := by
-        cases localRef with
-        | Active off => exact history_read_cut_active s off current valid hLocalSpec.1
-        | Retained idx => exact history_read_cut_retained s idx current hLocalSpec.1
-      apply WP.spec_bind hreadSpec
-      intro frame hf
-      subst frame
-      have hCutFrame : gfLocal = atCut model snap.current.version := by rwa [hCut]
-      apply WP.spec_bind (stamps_find enc hi current.births m)
-      intro birth hbirth
-      have hb : find (atCut model snap.current.version).births k = birth.map modelStamp := by
-        rw [← hCutFrame, ← births_meta_eq (index := s.index) hcurMeta k]
-        exact hbirth.symm
-      cases birth with
-      | none =>
-          have hAv : available model snap k = true := by
-            simp [available, captureLocal, hb, mapAvailable, image, find]
-          have hView : v = {frame := {}} := by
-            simp [v, captureGlobal, captureLocal, hb, find]
-          let empty : CcfKv.engine.View :=
-            { birth := none, revision := {version := 0#u64, identity := 0#u64}
-              «local» := .Empty, global := none }
-          have he : rustPinnedView encode s.index m empty = modelPinnedView k v := by
-            simp [hView, empty, rustPinnedView, modelPinnedView, encodeImage, pinImage, modelStamp,
-              revision, image, find]
-          simp only [core.option.Option.is_none, CcfKv.engine.Stamp.zero, bind_ok]
-          apply WP.spec_bind
-            (install_view encode inj s.index natArchive t.views m empty hRoom hn
-              oldLive ⟨trivial, trivial⟩
-              oldOrig (by simp [ViewOrigin, empty, encodeImage, pinImage, modelStamp]))
-          intro views ⟨hcons, hvers, hLive, hOrig⟩
-          rw [WP.spec_ok]
-          have hViews : rustPinnedViews encode s.index views =
-              Kv.Model.set (rustPinnedViews encode s.index t.views) k (modelPinnedView k v) :=
-            hvers.trans (congrArg (Kv.Model.set (rustPinnedViews encode s.index t.views) k) he)
-          refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
-          have hAv' : available model snap (encode (alloc.vec.Vec.val m)) = true := hAv
-          rw [ite_eq_left hAv']
-          refine ⟨
-            0#u64,
-            0#u64,
-            views,
-            empty,
-            rfl,
-            ?_,
-            ?_,
-            rfl,
-            hcons,
-            hViews,
-            hLive,
-            hOrig,
-            by simpa [viewPins, pinPins, empty] using live
-          ⟩
-          · change (0#u64 : U64).val = (revision v.current k).version
-            rw [hView]; rfl
-          · change (0#u64 : U64).val = (revision v.frame k).version
-            rw [hView]; rfl
-      | some birth =>
-          have hLocal : captureLocal model snap k = gfLocal := by
-            simp [captureLocal, hb, hCutFrame]
-          have hBorn : find gfLocal.births k = some (modelStamp birth) := by
-            simpa [hCutFrame] using hb
-          have hLineage : mapLineage model gfLocal k = true :=
-            lineage_of_mem _ _ _ hMem
-          simp only [core.option.Option.is_none]
-          obtain ⟨baseFrame, hbaseAt, hbaseLe, _, hsum⟩ := aligned.base
-          apply WP.spec_bind (history_relative_cut s s.global baseFrame hbaseAt valid)
-          intro relG hrelG
-          have hrelGVal : relG.val = s.global.val - baseFrame.version.val := by
-            rw [hrelG, ite_eq_right (Nat.not_lt.mpr hbaseLe)]
-          apply WP.spec_bind (branch_cut_refines s.log valid relG)
-          intro globalOff hglobalOff
-          have hactPos : 0 < s.activeFrames.length := (List.getElem?_eq_some_iff.mp hbaseAt).1
-          have hglobalOffVal : globalOff.val = s.global.val - baseFrame.version.val := by
-            have hlenAct : s.activeFrames.length = s.log.len.val := branch_values_length s.log valid
-            rw [hglobalOff, hrelGVal]
-            omega
-          have hglobalOffLt : globalOff.val < s.activeFrames.length := by omega
-          let global := s.activeFrames[globalOff.val]'hglobalOffLt
-          have globalSaved : s.activeFrames[globalOff.val]? = some global :=
-            List.getElem?_eq_getElem hglobalOffLt
-          obtain ⟨gfGlobal, hgfGlobalAt, hGlobalCut, _⟩ :=
-            atCut_natHistory hmodel aligned s.global.val
-          have hglobalLive : modelFrame encode s.index global = gfGlobal := by
-            have hactEq := aligned.activeEq baseFrame hbaseAt globalOff.val hglobalOffLt
-            have hsumG : baseFrame.version.val + globalOff.val = min s.global.val (natHistory.length - 1) := by
-              omega
-            rw [hsumG] at hactEq
-            exact Option.some.inj (hactEq.symm.trans hgfGlobalAt)
-          have hglobMeta : FrameMetaEq encode global gfGlobal :=
-            hglobalLive ▸ frame_meta_eq_modelFrame encode s.index global
-          apply WP.spec_bind (branch_active_at s.log valid globalOff global globalSaved)
-          intro frame hf
-          subst frame
-          have hGlobal : gfGlobal = atCut model model.global := by
-            rw [hglobal]; exact hGlobalCut
-          have hView : v = { current := gfLocal, frame := gfGlobal } := by
-            simp [v, captureGlobal, hLocal, hBorn, hGlobal]
-          apply WP.spec_bind (revision_frame encode inj s.index current m)
-          intro localRev hl
-          rw [revision_meta_eq hcurMeta] at hl
-          apply WP.spec_bind (revision_frame encode inj s.index global m)
-          intro globalRev hgRev
-          rw [revision_meta_eq hglobMeta] at hgRev
-          have hAv : available model snap k = decide (globalRev.version.val ≤ localRev.version.val) := by
-            have hl' := congrArg Stamp.version hl
-            have hg' := congrArg Stamp.version hgRev
-            change localRev.version.val = (revision gfLocal k).version at hl'
-            change globalRev.version.val = (revision gfGlobal k).version at hg'
-            simp [available, hLocal, mapAvailable, hBorn, hLineage, ← hGlobal, ← hl', ← hg']
-          by_cases hOld : localRev.version < globalRev.version
-          · have hlt : localRev.version.val < globalRev.version.val := hOld
-            rw [ite_eq_left hOld, WP.spec_ok]
-            refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
-            have hAvF : ¬ available model snap (encode (alloc.vec.Vec.val m)) = true := by
-              change ¬ available model snap k = true
-              rw [hAv]
-              simp [Nat.not_le.mpr hlt]
-            rw [ite_eq_right hAvF]
-            exact ⟨rfl, rfl, rfl⟩
-          · rw [ite_eq_right hOld]
-            have hle : globalRev.version.val ≤ localRev.version.val := Nat.le_of_not_gt hOld
-            have hShared (past : rustSnap.version.val ≤ s.global.val) :
-                image gfLocal.data (encode m.val) = image gfGlobal.data (encode m.val) := by
-              have avail : available model snap k = true := hAv.trans (decide_eq_true hle)
-              have older : snap.current.version ≤ model.global := by rwa [hCut, hglobal]
-              rcases available_compacted_image model stable snap k older avail with absent | same
-              · rw [hLocal, hBorn] at absent
-                cases absent
-              · rw [hLocal, ← hGlobal] at same
-                exact same
+        (history_resolve_snapshot_matches_nat s rustSnap model encode natHistory
+          frameIds snapId hmodel hIdsLen hIdsAligned hSnapId valid aligned hSnapRetained)
+      intro res hres
+      rw [hSnapAvailEq] at hres
+      by_cases hsa : snapAvail = true
+      · rw [ite_eq_left hsa] at hres
+        obtain ⟨localRef, current, gfLocal, rfl, hcurMeta, hCurrent, hMem, hLocalSpec⟩ := hres
+        have hreadSpec
+            : WP.spec (CcfKv.engine.History.read_cut s localRef) (· = current) := by
+          cases localRef with
+          | Active off => exact history_read_cut_active s off current valid hLocalSpec.1
+          | Retained idx => exact history_read_cut_retained s idx current hLocalSpec.1
+        apply WP.spec_bind hreadSpec
+        intro frame hf
+        subst frame
+        have hCutFrame : gfLocal = atCut model snap.current.version := by rwa [hCut]
+        apply WP.spec_bind (stamps_find enc hi current.births m)
+        intro birth hbirth
+        have hb : find (atCut model snap.current.version).births k = birth.map modelStamp := by
+          rw [← hCutFrame, ← births_meta_eq (index := s.index) hcurMeta k]
+          exact hbirth.symm
+        cases birth with
+        | none =>
+            have hAv : available model snap k = true := by
+              simp [available, captureLocal, hb, mapAvailable, image, find]
+            have hView : v = {frame := {}} := by
+              simp [v, captureGlobal, captureLocal, hb, find]
+            let empty : CcfKv.engine.View :=
+              { birth := none, revision := {version := 0#u64, identity := 0#u64}
+                «local» := .Empty, global := none }
+            have he : rustPinnedView encode s.index m empty = modelPinnedView k v := by
+              simp [hView, empty, rustPinnedView, modelPinnedView, encodeImage, pinImage, modelStamp,
+                revision, image, find]
+            simp only [core.option.Option.is_none, CcfKv.engine.Stamp.zero, bind_ok]
             apply WP.spec_bind
-              (pin_maps_spec encode inj s current global gfLocal gfGlobal m extraPins
-                localRef globalOff rustSnap.version valid idxValid live globalSaved
-                hLocalSpec hglobalLive hShared refRoom)
-            rintro ⟨⟨localPin, globalPin⟩, afterHist⟩
-              ⟨hlogEq, hretEq, hglEq, htmEq, hidEq, hreEq, hvalsEq, hliveAfter,
-                hLocalRows, hGlobalRows, localLive, globalLive⟩
-            have hkAfter : IndexKeeps s.index afterHist.index := by
-              unfold IndexKeeps; rw [hvalsEq]; exact .refl _
-            have hPresOld := pinned_views_preserved encode hkAfter t.views oldLive
-            have hOrigOld := views_origin_preserved encode hkAfter (fun _ h => h) t.views oldLive oldOrig
-            let newView : CcfKv.engine.View :=
-              { birth := some birth, revision := localRev, «local» := localPin, global := globalPin }
-            have newOrig : ViewOrigin encode afterHist.index natArchive m newView := by
-              refine ⟨gfLocal, hNatSub gfLocal (hmodel ▸ hMem), ?_, ?_⟩
-              · exact hl.symm
-              · exact hLocalRows
-            apply WP.spec_bind
-              (install_view encode inj afterHist.index natArchive t.views m newView hRoom hn
-                hPresOld.1 ⟨localLive, globalLive⟩ hOrigOld newOrig)
-            intro views ⟨hcons, hViews, hLive, hOrig⟩
-            have hPin : rustPinnedView encode afterHist.index m newView = modelPinnedView k v := by
-              change find gfLocal.births (encode (alloc.vec.Vec.val m)) = some (modelStamp birth) at hBorn
-              simp only [newView, rustPinnedView, modelPinnedView, hView, hBorn, hLocalRows, hGlobalRows, k, enc, Function.comp_def]
-              congr 1
-            change WP.spec (Result.ok _) _
+              (install_view encode inj s.index natArchive t.views m empty hRoom hn
+                oldLive ⟨trivial, trivial⟩
+                oldOrig (by simp [ViewOrigin, empty, encodeImage, pinImage, modelStamp]))
+            intro views ⟨hcons, hvers, hLive, hOrig⟩
             rw [WP.spec_ok]
-            refine ⟨hlogEq, hretEq, hglEq, htmEq, hidEq, hreEq, hvalsEq, ?_⟩
-            have hAvT : available model snap (encode (alloc.vec.Vec.val m)) = true := by
-              change available model snap k = true
-              rw [hAv]
-              exact decide_eq_true hle
-            rw [ite_eq_left hAvT]
-            refine ⟨localRev.version, globalRev.version, views, newView, rfl, ?_, ?_, rfl, hcons,
-              ?_, hLive, hOrig, ?_⟩
-            · change localRev.version.val = (revision v.current k).version
-              rw [hView]
-              exact congrArg Stamp.version hl
-            · change globalRev.version.val = (revision v.frame k).version
-              rw [hView]
-              exact congrArg Stamp.version hgRev
-            · change rustPinnedViews encode afterHist.index views =
-                Kv.Model.set (rustPinnedViews encode s.index t.views) k (modelPinnedView k v)
-              rw [hViews, hPresOld.2, hPin]
-              rfl
-            · exact hliveAfter
+            have hViews : rustPinnedViews encode s.index views =
+                Kv.Model.set (rustPinnedViews encode s.index t.views) k (modelPinnedView k v) :=
+              hvers.trans (congrArg (Kv.Model.set (rustPinnedViews encode s.index t.views) k) he)
+            refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+            have hBoth : (snapAvail && available model snap k) = true := by
+              rw [hsa, hAv]; rfl
+            change if snapAvail && available model snap k then _ else _
+            rw [ite_eq_left hBoth]
+            refine ⟨
+              0#u64,
+              0#u64,
+              views,
+              empty,
+              rfl,
+              ?_,
+              ?_,
+              rfl,
+              hcons,
+              hViews,
+              hLive,
+              hOrig,
+              by simpa [viewPins, pinPins, empty] using live
+            ⟩
+            · change (0#u64 : U64).val = (revision v.current k).version
+              rw [hView]; rfl
+            · change (0#u64 : U64).val = (revision v.frame k).version
+              rw [hView]; rfl
+        | some birth =>
+            have hLocal : captureLocal model snap k = gfLocal := by
+              simp [captureLocal, hb, hCutFrame]
+            have hBorn : find gfLocal.births k = some (modelStamp birth) := by
+              simpa [hCutFrame] using hb
+            have hLineage : mapLineage model gfLocal k = true :=
+              lineage_of_mem _ _ _ hMem
+            simp only [core.option.Option.is_none]
+            obtain ⟨baseFrame, hbaseAt, hbaseLe, _, hsum⟩ := aligned.base
+            apply WP.spec_bind (history_relative_cut s s.global baseFrame hbaseAt valid)
+            intro relG hrelG
+            have hrelGVal : relG.val = s.global.val - baseFrame.version.val := by
+              rw [hrelG, ite_eq_right (Nat.not_lt.mpr hbaseLe)]
+            apply WP.spec_bind (branch_cut_refines s.log valid relG)
+            intro globalOff hglobalOff
+            have hactPos : 0 < s.activeFrames.length :=
+              (List.getElem?_eq_some_iff.mp hbaseAt).1
+            have hglobalOffVal
+                : globalOff.val = s.global.val - baseFrame.version.val := by
+              have hlenAct : s.activeFrames.length = s.log.len.val :=
+                branch_values_length s.log valid
+              rw [hglobalOff, hrelGVal]
+              omega
+            have hglobalOffLt : globalOff.val < s.activeFrames.length := by omega
+            let global := s.activeFrames[globalOff.val]'hglobalOffLt
+            have globalSaved : s.activeFrames[globalOff.val]? = some global :=
+              List.getElem?_eq_getElem hglobalOffLt
+            obtain ⟨gfGlobal, hgfGlobalAt, hGlobalCut, _⟩ :=
+              atCut_natHistory hmodel aligned s.global.val
+            have hglobalLive : modelFrame encode s.index global = gfGlobal := by
+              have hactEq := aligned.activeEq baseFrame hbaseAt globalOff.val hglobalOffLt
+              have hsumG
+                  : baseFrame.version.val + globalOff.val
+                    = min s.global.val (natHistory.length - 1) := by
+                omega
+              rw [hsumG] at hactEq
+              exact Option.some.inj (hactEq.symm.trans hgfGlobalAt)
+            have hglobMeta : FrameMetaEq encode global gfGlobal :=
+              hglobalLive ▸ frame_meta_eq_modelFrame encode s.index global
+            apply WP.spec_bind (branch_active_at s.log valid globalOff global globalSaved)
+            intro frame hf
+            subst frame
+            have hGlobal : gfGlobal = atCut model model.global := by
+              rw [hglobal]; exact hGlobalCut
+            have hView : v = { current := gfLocal, frame := gfGlobal } := by
+              simp [v, captureGlobal, hLocal, hBorn, hGlobal]
+            apply WP.spec_bind (revision_frame encode inj s.index current m)
+            intro localRev hl
+            rw [revision_meta_eq hcurMeta] at hl
+            apply WP.spec_bind (revision_frame encode inj s.index global m)
+            intro globalRev hgRev
+            rw [revision_meta_eq hglobMeta] at hgRev
+            have hAv
+                : available model snap k
+                  = decide (globalRev.version.val ≤ localRev.version.val) := by
+              have hl' := congrArg Stamp.version hl
+              have hg' := congrArg Stamp.version hgRev
+              change localRev.version.val = (revision gfLocal k).version at hl'
+              change globalRev.version.val = (revision gfGlobal k).version at hg'
+              simp [available, hLocal, mapAvailable, hBorn, hLineage, ← hGlobal, ← hl', ← hg']
+            by_cases hOld : localRev.version < globalRev.version
+            · have hlt : localRev.version.val < globalRev.version.val := hOld
+              rw [ite_eq_left hOld, WP.spec_ok]
+              refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+              have hAvF : ¬ (snapAvail && available model snap k) = true := by
+                rw [hAv]
+                simp [Nat.not_le.mpr hlt]
+              change if snapAvail && available model snap k then _ else _
+              rw [ite_eq_right hAvF]
+              exact ⟨rfl, rfl, rfl⟩
+            · rw [ite_eq_right hOld]
+              have hle : globalRev.version.val ≤ localRev.version.val :=
+                Nat.le_of_not_gt hOld
+              have hShared (past : rustSnap.version.val ≤ s.global.val)
+                  : image gfLocal.data (encode m.val)
+                    = image gfGlobal.data (encode m.val) := by
+                have avail : available model snap k = true :=
+                  hAv.trans (decide_eq_true hle)
+                have older : snap.current.version ≤ model.global := by rwa [hCut, hglobal]
+                rcases available_compacted_image model stable snap k older avail with absent | same
+                · rw [hLocal, hBorn] at absent
+                  cases absent
+                · rw [hLocal, ← hGlobal] at same
+                  exact same
+              apply WP.spec_bind
+                (pin_maps_spec encode inj s current global gfLocal gfGlobal m extraPins
+                  localRef globalOff rustSnap.version valid idxValid live globalSaved
+                  hLocalSpec hglobalLive hShared refRoom)
+              rintro ⟨⟨localPin, globalPin⟩, afterHist⟩
+                ⟨hlogEq, hretEq, hglEq, htmEq, hidEq, hreEq, hvalsEq, hliveAfter,
+                  hLocalRows, hGlobalRows, localLive, globalLive⟩
+              have hkAfter : IndexKeeps s.index afterHist.index := by
+                unfold IndexKeeps; rw [hvalsEq]; exact .refl _
+              have hPresOld := pinned_views_preserved encode hkAfter t.views oldLive
+              have hOrigOld :=
+                views_origin_preserved encode hkAfter (fun _ h => h) t.views oldLive
+                  oldOrig
+              let newView : CcfKv.engine.View :=
+                { birth := some birth, revision := localRev, «local» := localPin, global := globalPin }
+              have newOrig : ViewOrigin encode afterHist.index natArchive m newView := by
+                refine ⟨gfLocal, hNatSub gfLocal (hmodel ▸ hMem), ?_, ?_⟩
+                · exact hl.symm
+                · exact hLocalRows
+              apply WP.spec_bind
+                (install_view encode inj afterHist.index natArchive t.views m newView
+                  hRoom hn hPresOld.1 ⟨localLive, globalLive⟩ hOrigOld newOrig)
+              intro views ⟨hcons, hViews, hLive, hOrig⟩
+              have hPin
+                  : rustPinnedView encode afterHist.index m newView
+                    = modelPinnedView k v := by
+                change find gfLocal.births (encode (alloc.vec.Vec.val m)) = some (modelStamp birth) at hBorn
+                simp only [newView, rustPinnedView, modelPinnedView, hView, hBorn, hLocalRows, hGlobalRows, k, enc, Function.comp_def]
+                congr 1
+              change WP.spec (Result.ok _) _
+              rw [WP.spec_ok]
+              refine ⟨hlogEq, hretEq, hglEq, htmEq, hidEq, hreEq, hvalsEq, ?_⟩
+              have hAvT : (snapAvail && available model snap k) = true := by
+                rw [hsa, hAv]
+                exact decide_eq_true hle
+              change if snapAvail && available model snap k then _ else _
+              rw [ite_eq_left hAvT]
+              refine ⟨
+                localRev.version,
+                globalRev.version,
+                views,
+                newView,
+                rfl,
+                ?_,
+                ?_,
+                rfl,
+                hcons,
+                ?_,
+                hLive,
+                hOrig,
+                ?_
+              ⟩
+              · change localRev.version.val = (revision v.current k).version
+                rw [hView]
+                exact congrArg Stamp.version hl
+              · change globalRev.version.val = (revision v.frame k).version
+                rw [hView]
+                exact congrArg Stamp.version hgRev
+              · change rustPinnedViews encode afterHist.index views =
+                  Kv.Model.set (rustPinnedViews encode s.index t.views) k (modelPinnedView k v)
+                rw [hViews, hPresOld.2, hPin]
+                rfl
+              · exact hliveAfter
+      · rw [ite_eq_right hsa] at hres
+        subst res
+        dsimp only
+        rw [WP.spec_ok]
+        have hFalse : ¬ (snapAvail && available model snap k) = true := by
+          intro h
+          have h1 := (Bool.and_eq_true _ _).mp h
+          exact hsa h1.1
+        refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+        change if snapAvail && available model snap k then _ else _
+        rw [ite_eq_right hFalse]
+        exact ⟨rfl, rfl, rfl⟩
 
 /-- Compare the observable result of a completed acquisition, including both reported revisions. -/
 def modelAcquisition (out : core.result.Result CcfKv.engine.Output CcfKv.engine.Error)
@@ -1150,20 +1368,21 @@ theorem execute_acquire_disabled (encode : List U8 → String)
         ({s with history := s.history, txs := back (id, t)} : CcfKv.engine.Store))) _
       simp [hunchanged]
 
-/-- The extracted dispatcher and `Kv.Model.execute` agree on an enabled acquisition and the updated attempt. -/
+/-- The extracted dispatcher and `opaqueExecute` agree on an enabled acquisition and the updated attempt. -/
 theorem execute_acquire_matches_model (encode : List U8 → String)
-    (inj : Function.Injective encode) (s : CcfKv.engine.Store) (id : U64) (w : State)
-    (sid : Nat) (model : Store) (natHistory natArchive : List Frame)
-    (tx : Tx) (t : CcfKv.engine.Tx) (snap : Snapshot)
-    (rustSnap : CcfKv.engine.Snapshot) (m : CcfKv.engine.Bytes)
-    (head : CcfKv.engine.Frame)
+    (inj : Function.Injective encode) (s : CcfKv.engine.Store) (id : U64)
+    (ow : OpaqueState) (sid : Nat) (model : Store) (natHistory natArchive : List Frame)
+    (tx : Tx) (t : CcfKv.engine.Tx) (snap : Snapshot) (rustSnap : CcfKv.engine.Snapshot)
+    (m : CcfKv.engine.Bytes) (head : CcfKv.engine.Frame)
     (hmodel : List.Forall₂ FrameOrderEq natHistory model.history)
+    (hIdsLen : (storeFrameIds ow sid).length = natHistory.length)
+    (hIdsAligned : FrameIdsAligned s.history (storeFrameIds ow sid))
+    (hSnapId : find ow.snapIds id.val = some rustSnap.identity.val)
     (hNatSub : ∀ f ∈ natHistory, f ∈ natArchive)
     (hglobal : model.global = s.history.global.val)
     (hglobalBound : s.history.global.val < natHistory.length)
-    (stable : RevisionHistory natHistory)
-    (hNativeTx : find s.txs.val id = some t)
-    (hLookup : lookupTx w sid id.val = some (model, tx))
+    (stable : RevisionHistory natHistory) (hNativeTx : find s.txs.val id = some t)
+    (hLookup : lookupTx ow.base sid id.val = some (model, tx))
     (hNativeSnap : t.snapshot = some rustSnap) (hModelSnap : tx.snapshot = some snap)
     (hCut : snap.current.version = rustSnap.version.val)
     (hNativePhase : t.phase = .Active) (hModelPhase : tx.phase = .active)
@@ -1173,8 +1392,8 @@ theorem execute_acquire_matches_model (encode : List U8 → String)
     (hUnavailable : tx.unavailable = t.unavailable)
     (hFresh : find tx.globalViews (encode (alloc.vec.Vec.val m)) = none)
     (hLog : tx.normal.log.all (fun op => op.map != encode (alloc.vec.Vec.val m)) = true)
-    (hRoom : t.views.val.length < Usize.max)
-    (valid : BranchValid s.history.log) (idxValid : HistoryIndexValid s.history)
+    (hRoom : t.views.val.length < Usize.max) (valid : BranchValid s.history.log)
+    (idxValid : HistoryIndexValid s.history)
     (aligned : ArchiveAligned encode s.history natHistory)
     (hSnapRetained
       : ∀ bf,
@@ -1189,18 +1408,24 @@ theorem execute_acquire_matches_model (encode : List U8 → String)
     : WP.spec (CcfKv.engine.Store.execute s (.Acquire id m))
         (fun (output, after) =>
           ∃ modelAfter txAfter tAfter obs index,
-            execute w (.acquire sid id.val (encode (alloc.vec.Vec.val m)))
+            opaqueExecute ow (.acquire sid id.val (encode (alloc.vec.Vec.val m)))
               = some (modelAfter, obs)
             ∧ modelAcquisition output = some obs
-            ∧ modelAfter = {w with txs := Kv.Model.set w.txs id.val txAfter}
+            ∧ modelAfter
+              = {
+                ow with
+                  base := { ow.base with txs := Kv.Model.set ow.base.txs id.val txAfter }
+              }
             ∧ ViewsOrderEq (modelPinnedViews txAfter.globalViews)
                 (rustPinnedViews encode after.history.index tAfter.views)
             ∧ txAfter.unavailable = tAfter.unavailable
-            ∧ (if available model snap (encode (alloc.vec.Vec.val m)) then
+            ∧ (if opaqueAvailable ow sid id.val model snap
+                    (encode (alloc.vec.Vec.val m)) then
                   tAfter = {t with views := tAfter.views}
                 else
                   tAfter = {t with unavailable := true})
-            ∧ (if available model snap (encode (alloc.vec.Vec.val m)) then
+            ∧ (if opaqueAvailable ow sid id.val model snap
+                    (encode (alloc.vec.Vec.val m)) then
                   txAfter
                   = {
                     tx with
@@ -1215,7 +1440,8 @@ theorem execute_acquire_matches_model (encode : List U8 → String)
                   txAfter = {tx with unavailable := true})
             ∧ (∀ other,
                 image txAfter.data other
-                = if available model snap (encode (alloc.vec.Vec.val m))
+                = if opaqueAvailable ow sid id.val model snap
+                        (encode (alloc.vec.Vec.val m))
                       ∧ other = encode (alloc.vec.Vec.val m) then
                     image (captureLocal model snap (encode (alloc.vec.Vec.val m))).data
                       other
@@ -1234,7 +1460,8 @@ theorem execute_acquire_matches_model (encode : List U8 → String)
             ∧ ViewsLive after.history.index tAfter.views
             ∧ ViewsOrigin encode after.history.index natArchive tAfter.views
             ∧ (∀ row ∈ t.views.val, row ∈ tAfter.views.val)
-            ∧ (if available model snap (encode (alloc.vec.Vec.val m)) then
+            ∧ (if opaqueAvailable ow sid id.val model snap
+                    (encode (alloc.vec.Vec.val m)) then
                   ∃ newView, tAfter.views.val = (m, newView) :: t.views.val
                 else
                   tAfter.views = t.views)
@@ -1256,8 +1483,28 @@ theorem execute_acquire_matches_model (encode : List U8 → String)
     cases h : find (rustPinnedViews encode s.history.index t.views) k with
     | none => rfl
     | some _ => rw [h] at rel; cases rel
-  have hAvailEq : available nativeModel snap k = available model snap k :=
-    history_order_eq_available (s := nativeModel) (t := model) hmodel rfl snap k
+  have hSnapAvailEq :
+      (match atCutWithId nativeModel.history (storeFrameIds ow sid) snap.current.version with
+        | some (f, fid) => f.version == snap.current.version && fid == rustSnap.identity.val
+        | none => false)
+      = snapshotAvailable ow sid id.val model snap := by
+    unfold snapshotAvailable
+    rw [hSnapId]
+    have hmap := atCutWithId_order_eq (ids := storeFrameIds ow sid) (cut := snap.current.version) hmodel
+    change (atCutWithId nativeModel.history (storeFrameIds ow sid) snap.current.version).map (fun p => (p.1.version, p.2))
+      = (atCutWithId model.history (storeFrameIds ow sid) snap.current.version).map (fun p => (p.1.version, p.2)) at hmap
+    cases h1 : atCutWithId nativeModel.history (storeFrameIds ow sid) snap.current.version <;>
+      cases h2 : atCutWithId model.history (storeFrameIds ow sid) snap.current.version <;>
+      simp [h1, h2] at hmap ⊢
+    · rcases hmap with ⟨hv, hid⟩; simp [hv, hid]
+  have hAvailEq :
+      ((match atCutWithId nativeModel.history (storeFrameIds ow sid) snap.current.version with
+          | some (f, fid) => f.version == snap.current.version && fid == rustSnap.identity.val
+          | none => false)
+        && available nativeModel snap k)
+      = opaqueAvailable ow sid id.val model snap k := by
+    unfold opaqueAvailable
+    rw [hSnapAvailEq, history_order_eq_available (s := nativeModel) (t := model) hmodel rfl snap k]
   have hCurEq : FrameOrderEq nv.current v.current := by
     have h1 : nv.current = captureLocal nativeModel snap k := by
       unfold nv captureGlobal
@@ -1274,18 +1521,18 @@ theorem execute_acquire_matches_model (encode : List U8 → String)
   have hViewEq : PinnedViewOrderEq (modelPinnedView k v) (modelPinnedView k nv) :=
     ⟨(hCurEq.births k).symm, (hCurEq.revision_eq k).symm,
       (hCurEq.image_perm k).symm, (hFrameEq.image_perm k).symm⟩
-  have hStep : execute w (.acquire sid id.val k) =
-      if available model snap k then
-        some ({w with txs := Kv.Model.set w.txs id.val {tx with
+  have hStep : opaqueExecute ow (.acquire sid id.val k) =
+      if opaqueAvailable ow sid id.val model snap k then
+        some ({ow with base := {ow.base with txs := Kv.Model.set ow.base.txs id.val {tx with
           globalViews := Kv.Model.set tx.globalViews k v
-          data := pinData tx.data k v.current.data}},
+          data := pinData tx.data k v.current.data}}},
           .acquired (revision v.current k).version (revision v.frame k).version)
-      else some ({w with txs := Kv.Model.set w.txs id.val {tx with unavailable := true}},
+      else some ({ow with base := {ow.base with txs := Kv.Model.set ow.base.txs id.val {tx with unavailable := true}}},
         .unavailable) := by
     change find tx.globalViews k = none at hFresh
     change (tx.normal.log.all (fun op => op.map != k)) = true at hLog
     have hp : (Phase.active != Phase.active) = false := rfl
-    simp only [execute, hLookup, option_bind_some, hModelSnap, hModelPhase, hp, hFresh,
+    simp only [opaqueExecute, hLookup, option_bind_some, hModelSnap, hModelPhase, hp, hFresh,
       Option.isSome_none, Bool.false_or, hLog, Bool.not_true, Bool.false_eq_true, ite_false]
     rfl
   unfold CcfKv.engine.Store.execute
@@ -1308,17 +1555,21 @@ theorem execute_acquire_matches_model (encode : List U8 → String)
         Result.ok (out, {s with history := hist, txs := back (id, next)})) _
       apply WP.spec_bind
         (acquire_matches_model encode inj s.history nativeModel natHistory natArchive
-          (txsPins s.txs.val) t snap rustSnap m rfl hNatSub hglobal
-          hglobalBound hNativeSnap stable hCut hNativePhase hMissing hRoom valid idxValid
-          aligned hSnapRetained live refRoom oldLive oldOrig)
+          (storeFrameIds ow sid) rustSnap.identity.val (txsPins s.txs.val) t snap rustSnap
+          m rfl hIdsLen hIdsAligned rfl hNatSub hglobal hglobalBound hNativeSnap stable
+          hCut hNativePhase hMissing hRoom valid idxValid aligned hSnapRetained live
+          refRoom oldLive oldOrig)
       rintro ⟨out, next, hist⟩ ⟨hlogEq, hretEq, hglEq, htmEq, hidEq, hreEq, hvalsEq, hn⟩
+      change (if (match atCutWithId nativeModel.history (storeFrameIds ow sid) snap.current.version with
+            | some (f, fid) => f.version == snap.current.version && fid == rustSnap.identity.val
+            | none => false) && available nativeModel snap k then _ else _) at hn
       rw [hAvailEq] at hn
       have hupdate : (back (id, next)).val = s.txs.val.set i.val (id, next) := by
         rw [hback.2]
         exact alloc.vec.Vec.set_val_eq _ _ _
       change WP.spec (Result.ok (out, ({s with history := hist, txs := back (id, next)} : CcfKv.engine.Store))) _
       rw [WP.spec_ok]
-      by_cases ha : available model snap k
+      by_cases ha : opaqueAvailable ow sid id.val model snap k
       · rw [ite_eq_left ha] at hn
         obtain ⟨lv, gv, views, newView, hout, hl, hg, hNext, hcons, hViews, hLive, hOrig, hLiveAfter⟩ := hn
         have hl' : lv.val = (revision v.current k).version :=
@@ -1351,11 +1602,11 @@ theorem execute_acquire_matches_model (encode : List U8 → String)
               rw [List.append_assoc]
             exact ha1.trans (ha2.trans ha3)
           exact h1.trans (htxsPinsPerm.symm.append_left _)
-        refine ⟨{w with txs := Kv.Model.set w.txs id.val modelNext}, modelNext, next,
+        refine ⟨{ow with base := {ow.base with txs := Kv.Model.set ow.base.txs id.val modelNext}}, modelNext, next,
           .acquired lv.val gv.val, i.val, ?_, ?_, rfl, ?_, ?_, ?_, ?_, ?_,
           hlogEq, hretEq, hglEq, htmEq, hidEq, hreEq, hvalsEq, hLiveAfter.perm hstorePinsPerm,
           hrow, hupdate, ?_, ?_, ?_, ?_, ?_⟩
-        · change execute w (.acquire sid id.val k) = _
+        · change opaqueExecute ow (.acquire sid id.val k) = _
           rw [hStep, ite_eq_left ha, ← hl', ← hg']
         · rw [hout]
           rfl
@@ -1365,9 +1616,9 @@ theorem execute_acquire_matches_model (encode : List U8 → String)
           exact hPinned.set k hViewEq
         · rw [hNext]
           exact hUnavailable
-        · change (if available model snap k then _ else _)
+        · change (if opaqueAvailable ow sid id.val model snap k then _ else _)
           rw [ite_eq_left ha, hNext]
-        · change (if available model snap k then _ else _)
+        · change (if opaqueAvailable ow sid id.val model snap k then _ else _)
           rw [ite_eq_left ha]
           have hv : v.current = captureLocal model snap k := by
             change (captureGlobal model snap k).current = _
@@ -1381,7 +1632,7 @@ theorem execute_acquire_matches_model (encode : List U8 → String)
             by_cases h : (find (captureLocal model snap k).births k).isNone <;>
               simp [captureGlobal, h]
           change image (pinData tx.data k v.current.data) other =
-            (if available model snap k ∧ other = k
+            (if opaqueAvailable ow sid id.val model snap k ∧ other = k
               then image (captureLocal model snap k).data other else image tx.data other)
           simp [pinned_data_image, he, ha]
         · rw [hNext]; exact hLive
@@ -1403,22 +1654,22 @@ theorem execute_acquire_matches_model (encode : List U8 → String)
           exact txsPins_set_same_views s.txs.val i.val id t next hrow (by rw [hNext])
         have hstorePinsEq : storePins { s with history := s.history, txs := back (id, next) } = storePins s := by
           simp [storePins, htxsPinsEq]
-        refine ⟨{w with txs := Kv.Model.set w.txs id.val modelNext}, modelNext, next,
+        refine ⟨{ow with base := {ow.base with txs := Kv.Model.set ow.base.txs id.val modelNext}}, modelNext, next,
           .unavailable, i.val, ?_, ?_, rfl, ?_, ?_, ?_, ?_, ?_,
           rfl, rfl, rfl, rfl, rfl, rfl, rfl, hstorePinsEq.symm ▸ live,
           hrow, hupdate, ?_, ?_, ?_, ?_, ?_⟩
-        · change execute w (.acquire sid id.val k) = _
+        · change opaqueExecute ow (.acquire sid id.val k) = _
           rw [hStep, ite_eq_right ha]
         · rw [hout]
           rfl
         · rw [hNext]
           exact hPinned
         · rw [hNext]
-        · change (if available model snap k then _ else _)
+        · change (if opaqueAvailable ow sid id.val model snap k then _ else _)
           rw [ite_eq_right ha, hNext]
-        · change (if available model snap k then _ else _)
+        · change (if opaqueAvailable ow sid id.val model snap k then _ else _)
           rw [ite_eq_right ha]
-        · have ha' : ¬available model snap (encode (alloc.vec.Vec.val m)) = true := ha
+        · have ha' : ¬opaqueAvailable ow sid id.val model snap (encode (alloc.vec.Vec.val m)) = true := ha
           simp [modelNext, ha']
         · rw [hNext]; exact oldLive
         · rw [hNext]; exact oldOrig

@@ -270,6 +270,7 @@ fn stage_write(pending: &mut Pending, address: Address, write: Write) {
 #[derive(Clone)]
 struct Frame {
     version: Version,
+    identity: u64,
     data: RadixRoot,
     revisions: Assoc<Bytes, Stamp>,
     births: Assoc<Bytes, Stamp>,
@@ -279,6 +280,7 @@ impl Frame {
     fn empty(data: RadixRoot) -> Self {
         Self {
             version: 0,
+            identity: 0,
             data,
             revisions: Assoc::new(),
             births: Assoc::new(),
@@ -326,6 +328,7 @@ impl Frame {
         let base = publication_base(index, self.data, pending);
         Self {
             version,
+            identity,
             data: publish_selected(index, base, pending, version),
             revisions,
             births,
@@ -587,6 +590,18 @@ impl History {
         Some(CutRef::Active(self.log.at_cut(cut - base)))
     }
 
+    fn resolve_snapshot(&self, snapshot: Snapshot) -> Option<CutRef> {
+        let Some(local_ref) = self.resolve_cut(snapshot.version) else {
+            return None;
+        };
+        let local = self.read_cut(local_ref);
+        if local.version == snapshot.version && local.identity == snapshot.identity {
+            Some(local_ref)
+        } else {
+            None
+        }
+    }
+
     fn read_cut(&self, cut: CutRef) -> &Frame {
         match cut {
             CutRef::Active(offset) => self.log.active_at(offset),
@@ -761,6 +776,7 @@ fn rollback_cut(global: Version, head: Version, requested: Version) -> Version {
 #[derive(Clone, Copy)]
 struct Snapshot {
     version: Version,
+    identity: u64,
     term: Term,
 }
 
@@ -1157,7 +1173,7 @@ impl Tx {
         if !matches!(self.phase, Phase::Active) || self.views.index(&map).is_some() {
             return Err(Error::Disabled);
         }
-        let Some(local_ref) = history.resolve_cut(snapshot.version) else {
+        let Some(local_ref) = history.resolve_snapshot(snapshot) else {
             self.unavailable = true;
             return Ok(Output::Unavailable);
         };
@@ -2170,9 +2186,15 @@ impl Store {
                 if !matches!(phase, Phase::Active) || self.txs.0[i].1.snapshot.is_some() {
                     return Err(Error::Disabled);
                 }
-                let version = self.history.head().version;
+                let head = self.history.head();
+                let version = head.version;
+                let identity = head.identity;
                 let term = self.history.term;
-                self.txs.0[i].1.snapshot = Some(Snapshot { version, term });
+                self.txs.0[i].1.snapshot = Some(Snapshot {
+                    version,
+                    identity,
+                    term,
+                });
                 Ok(Output::Snapshot(version, self.history.global, term))
             }
             Action::Acquire(tx, map) => {
@@ -2249,7 +2271,7 @@ impl Store {
         if !matches!(t.phase, Phase::Active) || t.views.index(&map).is_some() {
             return Err(Error::Disabled);
         }
-        let Some(local_ref) = self.history.resolve_cut(snapshot.version) else {
+        let Some(local_ref) = self.history.resolve_snapshot(snapshot) else {
             t.unavailable = true;
             return Ok(Output::Unavailable);
         };
@@ -2364,8 +2386,13 @@ impl Store {
         {
             return Err(Error::Disabled);
         }
+        let identity = self.history.at_cut(version).identity;
         let term = self.history.term;
-        t.snapshot = Some(Snapshot { version, term });
+        t.snapshot = Some(Snapshot {
+            version,
+            identity,
+            term,
+        });
         Ok(Output::Snapshot(version, self.history.global, term))
     }
 
@@ -2476,6 +2503,7 @@ impl Store {
 
         let mut frame = self.history.at_cut(version).clone();
         frame.version = version;
+        frame.identity = identity;
         let Some(total_cells) = validate_snapshot_maps(&mut frame, &maps, identity) else {
             return Err(Error::Disabled);
         };
@@ -2718,6 +2746,7 @@ impl Store {
                     let data = self.history.index.build_sorted_batch(sorted);
                     let next = Frame {
                         version,
+                        identity,
                         data,
                         revisions,
                         births,
@@ -2853,7 +2882,7 @@ impl Store {
         if !matches!(t.phase, Phase::Active) || t.views.index(&map).is_some() {
             return Err(Error::Disabled);
         }
-        let Some(local_ref) = self.history.resolve_cut(snapshot.version) else {
+        let Some(local_ref) = self.history.resolve_snapshot(snapshot) else {
             t.unavailable = true;
             return Ok(Output::Unavailable);
         };
@@ -2900,18 +2929,22 @@ impl Store {
             if self.txs.index(&tx.id).is_some() {
                 return Err(Error::Disabled);
             }
-            let version = match reserved_version {
+            let (version, identity) = match reserved_version {
                 Some(v) => {
                     if v < self.history.log.active_at(0).version || v > self.history.head().version
                     {
                         return Err(Error::Disabled);
                     }
-                    v
+                    (v, self.history.at_cut(v).identity)
                 }
-                None => self.history.head().version,
+                None => {
+                    let head = self.history.head();
+                    (head.version, head.identity)
+                }
             };
             let snap = Snapshot {
                 version,
+                identity,
                 term: self.history.term,
             };
             tx.tx.snapshot = Some(snap);
@@ -3026,8 +3059,10 @@ impl Store {
             return Err(Error::Disabled);
         }
         if tx.tx.snapshot.is_none() {
+            let head = self.history.head();
             let snap = Snapshot {
-                version: self.history.head().version,
+                version: head.version,
+                identity: head.identity,
                 term: self.history.term,
             };
             tx.tx.snapshot = Some(snap);
@@ -3038,7 +3073,7 @@ impl Store {
         if tx.tx.views.index(&map).is_some() {
             return Err(Error::Disabled);
         }
-        let Some(local_ref) = self.history.resolve_cut(snap.version) else {
+        let Some(local_ref) = self.history.resolve_snapshot(snap) else {
             tx.tx.unavailable = true;
             return Ok((snap.version, snap.term, Output::Unavailable, 0, 0));
         };
@@ -3170,6 +3205,7 @@ impl Store {
         let mut stub = Tx::new();
         stub.snapshot = Some(Snapshot {
             version,
+            identity: 0,
             term: self.history.term,
         });
         self.txs.set(id, stub);
@@ -3198,20 +3234,23 @@ impl Store {
     /// shares the current head's radix root and metadata until backfilled.
     pub fn reserve_placeholder_ccf(&mut self) -> Result<Version, Error> {
         let head = self.history.head();
-        if head.version == u64::MAX {
+        if head.version == u64::MAX || self.history.next_identity == u64::MAX {
             return Err(Error::Exhausted);
         }
         let version = head.version + 1;
+        let identity = self.history.next_identity;
         let data = head.data;
         let revisions = head.revisions.clone();
         let births = head.births.clone();
         self.history.index.retain_root(data);
         self.history.log.append(Frame {
             version,
+            identity,
             data,
             revisions,
             births,
         });
+        self.history.next_identity += 1;
         Ok(version)
     }
 
@@ -3329,6 +3368,7 @@ impl Store {
             let mut revisions = self.history.log.active_at(off).revisions.clone();
             let mut births = self.history.log.active_at(off).births.clone();
             let frame_version = self.history.log.active_at(off).version;
+            let frame_identity = self.history.log.active_at(off).identity;
             apply_backfill_stamps(
                 &mut revisions,
                 &mut births,
@@ -3347,6 +3387,7 @@ impl Store {
                 off,
                 Frame {
                     version: frame_version,
+                    identity: frame_identity,
                     data: new_root,
                     revisions,
                     births,

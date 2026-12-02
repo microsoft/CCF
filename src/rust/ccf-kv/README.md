@@ -162,9 +162,10 @@ All proofs live in `lean/kv-rust/KvRust/` (`~40.8k` LOC across 49 files), compil
 
 ### What IS formally proved in Lean
 
-1. **End-to-end single-store simulation against `lean/kv` (`Simulation.lean::initialized_run_matches`)**:
-   - Proves a step-by-step forward simulation from the Aeneas-extracted `ccf_kv::engine::Store::execute` to the exact `Kv.Model` transition system in `lean/kv/Kv/Model/Transitions.lean`.
+1. **End-to-end single-store simulation and transaction-view opacity (`OpaqueModel.lean`, `Simulation.lean::initialized_run_matches`, `Simulation.lean::initialized_run_preserves_opaque_view`)**:
+   - Proves a step-by-step forward simulation from the Aeneas-extracted `ccf_kv::engine::Store::execute` to `KvRust.OpaqueModel`, an opacity-hardened refinement of `Kv.Model` in `lean/kv/Kv/Model/Transitions.lean`.
    - Every single-store property already proved on `Kv.Model` in `lean/kv/Kv/Properties.lean` transfers to all in-bounds executions of the extracted Rust core: read-your-writes, atomic publication, snapshot/branch/segment serializability, OCC validation (point and whole-map), durable-cut rollback, stale-term rejection, discarded-lineage rejection, and compaction semantics.
+   - Additionally enforces and proves universal transaction-view opacity (`Kv.Properties.OpaqueView` from `microsoft/CCF#8795`) at every prefix of every in-bounds execution (`initialized_run_preserves_opaque_view`), while proving step-for-step agreement with upstream `Kv.Model` on every non-stale-rollback transition (`execute_matches_upstream_when_non_stale`) and proving that `#8795`'s rollback counterexample returns `Unavailable` (`opacity_witness_returns_unavailable`).
 2. **Data-structure and reclamation invariants (`Radix.lean`, `RadixBatch.lean`, `RadixLiveness.lean`, `RetireQueue.lean`, `RadixSingleReclaim.lean`, `BranchLog.lean`, `IndexedHistory.lean`, `RetainedCuts.lean`)**:
    - Exact `u32` refcount accounting (`RefCountsExact`), zero dangling links (`SingleLiveness`), lockstep preservation of all pinned roots across `put`, `remove`, sorted batch build, `retire_budget`, `retire_scaled`, `shrink_if_sparse`, ring grow/shrink, and retained-metadata pruning.
 3. **Adapter fast paths (`Detached.lean`)**:
@@ -199,16 +200,18 @@ At the CCF application, node, and wire-protocol levels, the Rust KV engine is **
 - **Full-node & API parity**: All public headers under `include/ccf/kv/` are unchanged.
   Under `-DUSE_RUST_KV=ON`, all 66/66 unit tests, `cft_scenario_test`, 25/25 e2e tests and suites (including governance, code update, JS/modules, programmability, reconfiguration, snapshot recovery, `e2e_basic_rust`, and `lts_compatibility`), full-node TSAN (`kv_test`, `cft_test`, `historical_queries_test`, `snapshot_test`, `frontend_test`, `node_frontend_test`, `retry_on_compacted_version_conflict_test`, `e2e_logging`, `e2e_basic_rust`), and `test_install.sh` pass.
 
-However, there are **six real, observable differences and caveats** worth keeping in mind:
+However, there are **seven real, observable differences and caveats** worth keeping in mind:
 
-1. **Map iteration order (`foreach`, `foreach_key`, `foreach_value`)**: C++ CHAMP iterates keys in hash-bucket order; Rust KV iterates keys in ascending byte order.
+1. **Transaction-view opacity across rollback (`microsoft/CCF#8795`)**: Rust KV stamps every `Frame` and `Snapshot` with a monotonic frame `identity` and rejects lazy map acquisition (`CompactedVersionConflict` / `Output::Unavailable`) if a rollback discarded or replaced the transaction's captured snapshot frame.
+   Upstream C++ KV instead clamps lazy map acquisition to the surviving head or a replacement frame at the same version, which violates `Kv.Properties.OpaqueView` (`transaction_view_opacity_counterexample`); CCF's request frontend already retries `CompactedVersionConflict` automatically.
+2. **Map iteration order (`foreach`, `foreach_key`, `foreach_value`)**: C++ CHAMP iterates keys in hash-bucket order; Rust KV iterates keys in ascending byte order.
    CCF's KV API never guaranteed a specific `foreach` order (`range` is byte-ordered in both), but any test or app that implicitly relied on CHAMP's iteration order can observe a different order (for example, `tests/programmability.py` had to sort returned module lists before comparing).
-2. **Internal C++ `AbstractMap` virtuals**: `RustStore::get_map`, `get_map_unsafe`, and `add_dynamic_map` throw `std::logic_error` because Rust KV does not materialize per-map C++ `untyped::Map` objects.
+3. **Internal C++ `AbstractMap` virtuals**: `RustStore::get_map`, `get_map_unsafe`, and `add_dynamic_map` throw `std::logic_error` because Rust KV does not materialize per-map C++ `untyped::Map` objects.
    No production node code or public `include/ccf/kv/` API calls these methods; only legacy C++-specific unit tests (`FakeMap` / `add_dynamic_map` error tests and raw C++ `Map::Snapshot` codec tests) depended on them.
-3. **Pre-application stale-term classification and exception messages**: Rust KV rejects stale-term commits before local publication (`FAIL_NO_REPLICATE`), and a few internal `std::logic_error` exception strings differ slightly from C++ KV.
-4. **Live-store `map_deltas` trimming**: For maps without a registered `global_hook` on a live store, `RustStore` retains only the latest committed delta rather than every intermediate uncompacted delta.
+4. **Pre-application stale-term classification and exception messages**: Rust KV rejects stale-term commits before local publication (`FAIL_NO_REPLICATE`), and a few internal `std::logic_error` exception strings differ slightly from C++ KV.
+5. **Live-store `map_deltas` trimming**: For maps without a registered `global_hook` on a live store, `RustStore` retains only the latest committed delta rather than every intermediate uncompacted delta.
    Hooked maps and historical stores preserve every version's delta, matching C++ behavior for global hooks and historical `TxDiff`.
-5. **Memory release dynamics under pathological key lifetimes**: Peak RSS under sustained churn is substantially lower than C++ (`~12.3 MB` in `pinned-churn 65536`), and `compact`/`rollback`/`install_snapshot` drain and shrink sparse trailing slabs.
+6. **Memory release dynamics under pathological key lifetimes**: Peak RSS under sustained churn is substantially lower than C++ (`~12.3 MB` in `pinned-churn 65536`), and `compact`/`rollback`/`install_snapshot` drain and shrink sparse trailing slabs.
    However, because slab shrinkage never relocates live indices, a workload that spikes to millions of keys, keeps one newly allocated high-index key forever, and deletes everything else will keep the slab backing array allocated (with free slots reusable by future writes) until that high-index key is rewritten or deleted.
-6. **Remaining CI-only environment checks**: Local validation on non-root x86_64 Linux could not run `partitions` (needs `CAP_NET_ADMIN` / `iptables`), ARM64 (`aarch64`) hardware concurrency tests, `scripts/clang-tidier.py` (`clang-query` not installed; checked by scan), or RPM `cpack` generation (`rpmbuild` not installed).
+7. **Remaining CI-only environment checks**: Local validation on non-root x86_64 Linux could not run `partitions` (needs `CAP_NET_ADMIN` / `iptables`), ARM64 (`aarch64`) hardware concurrency tests, `scripts/clang-tidier.py` (`clang-query` not installed; checked by scan), or RPM `cpack` generation (`rpmbuild` not installed).
    Those checks remain to be confirmed in GitHub Actions CI before switching the default or retiring C++ KV.
