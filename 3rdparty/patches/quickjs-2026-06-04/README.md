@@ -58,7 +58,7 @@ Remove this patch when the vendored snapshot includes that commit.
 
 ## 0007-poll-interrupts-in-array-functions.patch
 
-`every()`, `some()`, `forEach()`, `map()`, `filter()`, `reduce()`, `reduceRight()`, `includes()`, `indexOf()` and `lastIndexOf()` skip the missing elements of an array-like object without calling a function, and so without polling for interrupts, which is how CCF enforces the execution time limit.
+`every()`, `some()`, `forEach()`, `map()`, `filter()`, `reduce()`, `reduceRight()`, `includes()`, `indexOf()` and `lastIndexOf()` go through the missing elements of an array-like object without calling a function, and so without polling for interrupts, which is how CCF enforces the execution time limit.
 Called on an array-like object with a large `length` and no elements, each of them could therefore run long after the time limit.
 This patch applies upstream commit `fa8665bdd4d9192f04b30a46eaa64ebd6b61e4b5`, which polls for interrupts in their loops, except for its change to `find()`, `findIndex()`, `findLast()` and `findLastIndex()`.
 Those already poll when they call their callback, which they do for every index, and the poll which that commit adds at the start of their loop frees the element of the previous iteration a second time when it stops the loop.
@@ -68,7 +68,8 @@ Remove this patch when the vendored snapshot includes that commit and a fix for 
 ## 0008-limit-closure-variables-of-direct-eval.patch
 
 A direct `eval()` can use every variable that its calling function can see, including the variables which that function captures from enclosing functions.
-QuickJS stores the indexes of these variables on 16 bits, so in a function which can see more than 65,534 variables, the code compiled by `eval()` could read and write the wrong variables, without an error.
-This patch applies upstream commit `9032e44db5863f91c8ba3b96403306d82e9e9d7a`, which makes such an `eval()` throw a `SyntaxError`.
+QuickJS gives the code compiled by `eval()` the variables of the calling function, and of the functions and modules around it, through indexes stored on 16 bits, so when these variables need more indexes than 16 bits can hold, that code could read and write the wrong variables, without an error.
+This patch applies upstream commit `9032e44db5863f91c8ba3b96403306d82e9e9d7a`, which makes `eval()` throw a `SyntaxError` when these variables would need more than 65,534 indexes.
+That is the limit that QuickJS already applies separately to the arguments, the local variables and the captured variables of a function, slightly below what 16 bits can hold.
 The `QuickJS limits the variables that a direct eval can use` test in `src/js/test/js.cpp` covers this behavior.
 Remove this patch when the vendored snapshot includes that commit.

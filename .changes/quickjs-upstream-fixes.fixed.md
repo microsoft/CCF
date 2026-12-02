@@ -1,4 +1,2 @@
-The JavaScript engine now includes three upstream QuickJS fixes.
-Calling `next()` on a long chain of iterator helpers throws an `InternalError` at the stack limit, instead of overflowing the native stack and crashing the node.
-The execution time limit also stops array functions such as `indexOf()` and `every()` when they are called on an array-like object with a large `length` and no elements.
-A direct `eval()` in a function which can see more than 65,534 variables throws a `SyntaxError`, instead of reading and writing the wrong variables.
+The JavaScript engine includes upstream QuickJS fixes: calling `next()` on a long chain of iterator helpers throws an `InternalError` at the stack limit instead of crashing the node, and the execution time limit stops array functions such as `indexOf()` and `every()` called on an array-like object with a large `length` and no elements.
+A direct `eval()` also throws a `SyntaxError` when QuickJS would need more than 65,534 indexes for the variables of its calling function and of the functions and modules around it, rather than risk reading and writing the wrong variables.
