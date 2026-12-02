@@ -18,9 +18,9 @@ msgpack_struct
     names : List String := readMapKeys
 
 msgpack_struct!
-  /-- A structure which rejects unknown keys. -/
+  /-- A structure which rejects unknown keys and uses a wire key distinct from its field name. -/
   structure Strict where
-    x : Nat := readNat
+    y : Nat := ("x", readNat)
 
 deriving instance BEq, Repr for Sample, Strict
 
@@ -135,8 +135,8 @@ def run : IO Unit := do
   -- {"names": {}}
   expectError "struct without a required field" Sample.read
     #[0x81, 0xA5, 0x6E, 0x61, 0x6D, 0x65, 0x73, 0x80]
-  expectOk "strict struct" Strict.read #[0x81, 0xA1, 0x78, 0x09] { x := 9 }
-  -- {"x": 9, "y": 1}
+  expectOk "strict struct" Strict.read #[0x81, 0xA1, 0x78, 0x09] { y := 9 }
+  -- {"x": 9, "y": 1}: rejects unknown key, including the Lean field name
   expectError "strict struct with an unknown key" Strict.read
     #[0x82, 0xA1, 0x78, 0x09, 0xA1, 0x79, 0x01]
   IO.println "Msgpack reader checks passed."

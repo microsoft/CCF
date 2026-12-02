@@ -98,3 +98,26 @@ namespace ccf::msgpack
       CCF_MSGPACK_FIELD, TYPE, __VA_ARGS__)) \
   } \
   REQUIRES_SEMICOLON_TERMINATION
+
+#define CCF_MSGPACK_FIELD_WITH_RENAMES_FOR_JSON_NEXT(TYPE, MEMBER, KEY) \
+  ccf::msgpack::write_str(out, KEY); \
+  write_msgpack(out, value.MEMBER);
+#define CCF_MSGPACK_FIELD_WITH_RENAMES_FOR_JSON_FINAL(TYPE, MEMBER, KEY) \
+  CCF_MSGPACK_FIELD_WITH_RENAMES_FOR_JSON_NEXT(TYPE, MEMBER, KEY)
+
+#define CCF_MSGPACK_COUNT_WITH_RENAMES_FOR_JSON_NEXT(TYPE, MEMBER, KEY) +1
+#define CCF_MSGPACK_COUNT_WITH_RENAMES_FOR_JSON_FINAL(TYPE, MEMBER, KEY) +1
+
+#define DECLARE_MSGPACK_FIELDS_WITH_RENAMES(TYPE, ...) \
+  inline void write_msgpack( \
+    std::vector<uint8_t>& out, [[maybe_unused]] const TYPE& value) \
+  { \
+    using ccf::msgpack::write_msgpack; \
+    ccf::msgpack::write_map_header( \
+      out, \
+      0 __VA_OPT__(_FOR_JSON_COUNT_NN(__VA_ARGS__)(POP2)( \
+        CCF_MSGPACK_COUNT_WITH_RENAMES, TYPE, __VA_ARGS__))); \
+    __VA_OPT__(_FOR_JSON_COUNT_NN(__VA_ARGS__)(POP2)( \
+      CCF_MSGPACK_FIELD_WITH_RENAMES, TYPE, __VA_ARGS__)) \
+  } \
+  REQUIRES_SEMICOLON_TERMINATION
