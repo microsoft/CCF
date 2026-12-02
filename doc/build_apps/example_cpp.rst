@@ -233,6 +233,8 @@ This app can then define its own endpoints from a blank slate. If it wants to pr
     :end-before: SNIPPET_END: get_quote_api_v1
     :dedent:
 
+For JavaScript applications hosted by a custom C++ registry, see :ref:`build_apps/js_app_bundle:Custom C++ Registries` for selecting which default endpoints to expose.
+
 Historical Queries
 ~~~~~~~~~~~~~~~~~~
 

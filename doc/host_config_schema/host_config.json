@@ -829,7 +829,7 @@
     "client_connection_timeout": {
       "type": "string",
       "default": "2000ms",
-      "description": "Maximum duration after which unestablished client connections will be marked as timed out and either re-established or discarded"
+      "description": "TCP user timeout for node-to-node connections: maximum duration transmitted data may remain unacknowledged or blocked by a zero receive window. Must be at least 1ms and, when TLS is enabled, fit an unsigned 32-bit millisecond value"
     },
     "idle_connection_timeout": {
       "type": ["string", "null"],
@@ -889,7 +889,7 @@
     "node_to_node_message_limit": {
       "type": "integer",
       "default": 23726566,
-      "description": "Cap at which node-to-node message channels will be closed, and a new channel will be created. Can be used to limit use of single cryptographic key",
+      "description": "Per-key usage limit for node-to-node communication. Legacy channels count messages and establish a new channel; TLS connections count outgoing encrypted records and update the sending key. When TLS is enabled, must be between 2 and 23726566",
       "minimum": 0
     },
     "historical_cache_soft_limit": {

@@ -164,6 +164,43 @@ Some applications may not wish to expose this information in node logs, which ar
 This logging can be disabled by a call to ``ccf.enableMetricsLogging(false)`` at any point in the application code.
 This could be at the global scope to disable this logging for all calls, or within a single request handler to selectively mute that request.
 
+Custom C++ Registries
+---------------------
+
+C++ applications can host JavaScript endpoints by subclassing ``ccf::js::BaseDynamicJSEndpointRegistryT<Base>`` from ``ccf/js/registry.h``.
+The :ccf_repo:`samples/apps/programmability/` sample uses ``ccf::js::DynamicJSEndpointRegistryT<Base>``, which also provides helpers for auditing application changes and preventing replay.
+Both registries install bundles through ``install_custom_endpoints_v1``.
+
+The ``Base`` argument selects the native endpoint surface:
+
+- ``ccf::BaseEndpointRegistry`` does not install default endpoints.
+- ``ccf::CommonEndpointRegistry`` installs :ref:`default endpoints <build_apps/example_cpp:Default Endpoints>` such as ``/app/tx``, ``/app/commit``, and ``/app/receipt``.
+- ``ccf::UserEndpointRegistry`` adds user-application request logging behavior to ``ccf::CommonEndpointRegistry``.
+
+Only these three base types are supported.
+Applications can subclass any of these JavaScript registry variants to customise its behaviour.
+For example, an application without default endpoints can declare:
+
+.. code-block:: cpp
+
+    using JSRegistry =
+      ccf::js::DynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry>;
+
+    class AppRegistry : public JSRegistry
+    {
+    public:
+      AppRegistry(ccf::AbstractNodeContext& context) :
+        JSRegistry(context, "public:custom_endpoints", "app")
+      {}
+    };
+
+The first two constructor arguments select the node context and JavaScript KV namespace.
+Any remaining arguments are forwarded to the chosen base registry's constructor, followed by the node context; here, ``"app"`` is the HTTP method prefix.
+JavaScript endpoints take precedence over native endpoints with the same path and method.
+
+The ``GovernanceDrivenJSRegistry`` sample in ``ccf/js/samples/governance_driven_registry.h`` reads bundles from governance-managed tables and exposes the default user-application endpoints.
+It is the registry used by ``js_generic`` for the governance deployment described below.
+
 Deployment
 ----------
 

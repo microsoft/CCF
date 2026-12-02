@@ -14,6 +14,22 @@ Removal of request forwarding between nodes is planned for 8.0. Migrate applicat
 
 This requires changes to RPC interface configuration, endpoint definitions, and client redirect handling. See :doc:`fwd_to_redirect` for configuration examples, endpoint strategy mappings, and authentication considerations.
 
+Node-to-Node TLS
+----------------
+
+The 7.x bridge supports opt-in TLS alongside legacy channels.
+TLS-only configuration and removal of the legacy endpoint are deferred to 8.0.
+First upgrade every node to a TLS-capable bridge release.
+Only TLS-capable nodes should advertise TLS endpoints: do not configure ``node_to_node_tls_interface`` on pre-bridge releases, which preserve the field but do not open a TLS listener.
+Then replace nodes with the TLS-capable bridge release, explicitly configuring both endpoints and permitting network access to both.
+TLS is exercised between dual-enabled nodes while pairs involving legacy-only nodes continue using legacy channels.
+
+Before any later TLS-only upgrade, inspect each trusted node's recorded network information through ``GET /node/network/nodes`` and verify its TLS published endpoint is present and reachable.
+An older primary may have dropped the TLS field from a joining node's metadata.
+Upgrading that primary or changing local configuration alone does not repair previously recorded metadata: replace the affected node through a metadata-aware primary.
+Do not introduce TLS-only nodes until all required peers advertise usable TLS endpoints.
+See :doc:`/operations/configuration` for the opt-in configuration.
+
 Ringbuffer-Era Configuration
 ----------------------------------------
 
@@ -151,4 +167,7 @@ Nodes that join a service never create one.
   After the recovery that introduces the identity and before the first renewal, install the 8.x default constitution with ``set_constitution``, or port its ``set_pq_service_certificate_validity`` action into the custom constitution.
 - When a service with an ML-DSA identity opens, it endorses the ML-DSA identity of the previous service with its own, as it does for the classical identity (see :ref:`audit/builtin_maps:``previous_service_identity_endorsement```).
   A service whose previous service had no ML-DSA identity, such as the one that introduces it, endorses its own ML-DSA identity, which starts the chain.
-- Nodes fetch and validate the ML-DSA endorsement chain with the classical one, and applications read it and the trusted ML-DSA keys through the ``_pq`` getters of :cpp:class:`ccf::NetworkIdentitySubsystemInterface`.
+- Nodes fetch and validate the ML-DSA endorsement chain with the classical one, and applications read the endorsement chain and trusted keys of either identity type through :cpp:class:`ccf::NetworkIdentitySubsystemInterface`.
+- Each transaction signed by a service with an ML-DSA identity also has an ML-DSA COSE receipt, returned by ``GET /node/receipt/cose`` with ``identity_type=PQ``, which is trusted across recoveries through the chain of ML-DSA endorsements (see :ref:`use_apps/verify_tx:COSE Receipt Verification`).
+  Without ``identity_type`` the endpoint returns the classical receipt, but this default may change in a future release.
+  Clients should set ``identity_type=CLASSICAL`` or ``identity_type=PQ`` explicitly.
