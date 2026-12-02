@@ -338,7 +338,7 @@ jobs:
   coverage_snp_genoa:
     # Coverage Virtual waits for this job by name, and merges its profile.
     name: "Coverage SNP Genoa"
-    runs-on: [gha-aci-genoa]
+    runs-on: [gha-aci-genoa-al4]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
