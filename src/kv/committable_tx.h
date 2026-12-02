@@ -278,6 +278,18 @@ namespace ccf::kv
         permit = pimpl->store->acquire_local_write_permit();
       }
 
+      if (snapshot_at_next_signature && !permit.allows_writes())
+      {
+        // A snapshot can only be requested on a node that will emit the next
+        // signature. A transaction which writes is refused anyway, when it is
+        // allocated a version.
+        LOG_TRACE_FMT(
+          "Could not request a snapshot because this node does not accept "
+          "local writes");
+        KV_TRACE(trace_commit.result("no_replicate", 0));
+        return CommitResult::FAIL_NO_REPLICATE;
+      }
+
       {
         MapSetLockGuard map_set_guard(*pimpl->store, maps_created);
 #ifdef CCF_KV_TRACING
@@ -322,19 +334,6 @@ namespace ccf::kv
         LOG_TRACE_FMT("Could not commit transaction due to conflict");
         KV_TRACE(trace_commit.result("conflict", 0));
         return CommitResult::FAIL_CONFLICT;
-      }
-
-      if (
-        c.value() == NoVersion && snapshot_at_next_signature &&
-        !permit.allows_writes())
-      {
-        // A snapshot can only be requested on a node that will emit the next
-        // signature.
-        LOG_TRACE_FMT(
-          "Could not request a snapshot because this node does not accept "
-          "local writes");
-        KV_TRACE(trace_commit.result("no_replicate", 0));
-        return CommitResult::FAIL_NO_REPLICATE;
       }
 
       committed = true;
@@ -582,9 +581,11 @@ namespace ccf::kv
         throw std::logic_error("Reserved transaction cannot be empty");
       }
 
-      // A reserved transaction is committed from inside Store::commit, whose
-      // permit keeps this stable. Its TxID may have been reserved before a
-      // step-down, so it must not write the follower's maps.
+      // A reserved transaction must be committed from inside Store::commit,
+      // whose permit keeps this stable and whose view check rejects a TxID
+      // reserved in an earlier term before this is called. Its TxID may have
+      // been reserved before a step-down, so it must not write the follower's
+      // maps.
       if (!pimpl->store->local_writes_enabled())
       {
         committed = true;
