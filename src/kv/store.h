@@ -1022,7 +1022,9 @@ namespace ccf::kv
       {
         return {std::shared_lock<ccf::ds::SharedMutex>{}, true};
       }
-      return c->acquire_local_write_permit();
+      auto permit = c->acquire_local_write_permit();
+      permit.set_owner(c);
+      return permit;
     }
 
     [[nodiscard]] bool local_writes_enabled() override

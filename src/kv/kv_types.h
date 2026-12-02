@@ -44,6 +44,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace ccf
@@ -471,6 +472,8 @@ namespace ccf::kv
   class LocalWritePermit
   {
   private:
+    // Keeps the owner of the lock alive until the guard has released it.
+    std::shared_ptr<void> owner;
     std::shared_lock<ccf::ds::SharedMutex> guard;
     bool writable = false;
 
@@ -483,11 +486,32 @@ namespace ccf::kv
       writable(writable_)
     {}
 
-    LocalWritePermit(LocalWritePermit&&) = default;
-    LocalWritePermit& operator=(LocalWritePermit&&) = default;
+    LocalWritePermit(LocalWritePermit&& other) noexcept :
+      owner(std::move(other.owner)),
+      guard(std::move(other.guard)),
+      writable(std::exchange(other.writable, false))
+    {}
+
+    LocalWritePermit& operator=(LocalWritePermit&& other) noexcept
+    {
+      if (this != &other)
+      {
+        release();
+        guard = std::move(other.guard);
+        owner = std::move(other.owner);
+        writable = std::exchange(other.writable, false);
+      }
+      return *this;
+    }
+
     LocalWritePermit(const LocalWritePermit&) = delete;
     LocalWritePermit& operator=(const LocalWritePermit&) = delete;
     ~LocalWritePermit() = default;
+
+    void set_owner(std::shared_ptr<void> owner_)
+    {
+      owner = std::move(owner_);
+    }
 
     [[nodiscard]] bool allows_writes() const
     {
