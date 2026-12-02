@@ -10,6 +10,7 @@
 #include "ccf/ds/hex.h"
 #include "ccf/ds/join.h"
 #include "ccf/ds/json.h"
+#include "ccf/ds/locking.h"
 #include "ccf/ds/net_address.h"
 #include "ccf/ds/nonstd.h"
 #include "ccf/entity_id.h"
@@ -36,6 +37,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <shared_mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -830,6 +832,46 @@ namespace ccf::kv
     consume_commit_evidence_digest() = 0;
   };
 
+  // A shared hold on a Store's role lock. While it is held, the Store cannot
+  // switch between accepting and refusing local writes, so a local writer can
+  // apply and publish its writes without a concurrent demotion discarding them
+  // underneath it.
+  class LocalWritePermit
+  {
+  private:
+    std::shared_lock<ccf::ds::SharedMutex> guard;
+    bool writable = false;
+
+  public:
+    LocalWritePermit() = default;
+
+    LocalWritePermit(
+      std::shared_lock<ccf::ds::SharedMutex>&& guard_, bool writable_) :
+      guard(std::move(guard_)),
+      writable(writable_)
+    {}
+
+    LocalWritePermit(LocalWritePermit&&) = default;
+    LocalWritePermit& operator=(LocalWritePermit&&) = default;
+    LocalWritePermit(const LocalWritePermit&) = delete;
+    LocalWritePermit& operator=(const LocalWritePermit&) = delete;
+    ~LocalWritePermit() = default;
+
+    [[nodiscard]] bool allows_writes() const
+    {
+      return guard.owns_lock() && writable;
+    }
+
+    void release()
+    {
+      writable = false;
+      if (guard.owns_lock())
+      {
+        guard.unlock();
+      }
+    }
+  };
+
   class AbstractStore
   {
   public:
@@ -847,9 +889,17 @@ namespace ccf::kv
     virtual void lock_map_set() = 0;
     virtual void unlock_map_set() = 0;
 
+    // Acquires the role lock shared. A local writer holds the returned permit
+    // from before it applies its writes until it has applied any Store flags,
+    // and must not acquire another permit while holding it.
+    virtual LocalWritePermit acquire_local_write_permit() = 0;
+    // Returns nullopt if the permit does not allow local writes, or if the
+    // commit term has moved on from expected_commit_term.
     virtual std::optional<std::tuple<Version, Version>> next_version(
-      Term expected_commit_term) = 0;
-    virtual ccf::TxID next_txid() = 0;
+      Term expected_commit_term, const LocalWritePermit& permit) = 0;
+    // Reserves the next TxID, or returns nullopt if this Store does not
+    // currently accept local writes.
+    virtual std::optional<ccf::TxID> next_txid() = 0;
 
     virtual Version current_version() = 0;
     virtual ccf::TxID current_txid() = 0;

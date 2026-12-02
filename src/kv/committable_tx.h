@@ -259,6 +259,21 @@ namespace ccf::kv
         }
       }
 #endif
+      const auto force_ledger_chunk =
+        tx_flag_enabled(TxFlag::LEDGER_CHUNK_AT_NEXT_SIGNATURE);
+      const auto snapshot_at_next_signature =
+        tx_flag_enabled(TxFlag::SNAPSHOT_AT_NEXT_SIGNATURE);
+
+      // Held from before any write is applied until the Store flags have been
+      // applied, so that consensus cannot discard local state in between.
+      // Read-only transactions that set no Store flag do not need it, and can
+      // commit on any node.
+      LocalWritePermit permit;
+      if (has_writes() || snapshot_at_next_signature)
+      {
+        permit = pimpl->store->acquire_local_write_permit();
+      }
+
       {
         MapSetLockGuard map_set_guard(*pimpl->store, maps_created);
 #ifdef CCF_KV_TRACING
@@ -268,7 +283,8 @@ namespace ccf::kv
         c = apply_changes(
           all_changes,
           [&]() {
-            auto resolution = pimpl->store->next_version(pimpl->commit_view);
+            auto resolution =
+              pimpl->store->next_version(pimpl->commit_view, permit);
             commit_term_changed = !resolution.has_value();
             if (!resolution.has_value())
             {
@@ -304,13 +320,21 @@ namespace ccf::kv
         return CommitResult::FAIL_CONFLICT;
       }
 
+      if (
+        c.value() == NoVersion && snapshot_at_next_signature &&
+        !permit.allows_writes())
+      {
+        // A snapshot can only be requested on a node that will emit the next
+        // signature.
+        LOG_TRACE_FMT(
+          "Could not request a snapshot because this node does not accept "
+          "local writes");
+        KV_TRACE(trace_commit.result("no_replicate", 0));
+        return CommitResult::FAIL_NO_REPLICATE;
+      }
+
       committed = true;
       version = c.value();
-
-      const auto force_ledger_chunk =
-        tx_flag_enabled(TxFlag::LEDGER_CHUNK_AT_NEXT_SIGNATURE);
-      const auto snapshot_at_next_signature =
-        tx_flag_enabled(TxFlag::SNAPSHOT_AT_NEXT_SIGNATURE);
 
       if (version == NoVersion)
       {
@@ -348,6 +372,10 @@ namespace ccf::kv
           return CommitResult::FAIL_NO_REPLICATE;
         }
       }
+
+      // Store::commit() acquires its own permit, and the write set observer
+      // may call into the Store, so this must not be held past here.
+      permit.release();
 
       // From here, we have received a unique commit version and made
       // modifications to our local kv. If we fail in any way, we cannot

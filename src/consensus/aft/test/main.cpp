@@ -3492,7 +3492,7 @@ DOCTEST_TEST_CASE(
 
     ccf::kv::Version append_signature()
     {
-      const auto txid = sender_store.next_txid();
+      const auto txid = sender_store.next_txid().value();
       auto tx = sender_store.create_reserved_tx(txid);
       tx.rw(signatures)->put(ccf::PrimarySignature(primary_id, txid.seqno));
       tx.rw(serialised_tree)->put({});
@@ -3508,7 +3508,7 @@ DOCTEST_TEST_CASE(
       size_t value,
       const std::optional<aft::Configuration::Nodes>& new_config = std::nullopt)
     {
-      const auto txid = sender_store.next_txid();
+      const auto txid = sender_store.next_txid().value();
       auto tx = sender_store.create_reserved_tx(txid);
       tx.rw(values)->put(key, value);
       if (new_config.has_value())

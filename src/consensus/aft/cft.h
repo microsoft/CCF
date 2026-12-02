@@ -170,6 +170,10 @@ namespace aft
     // append entries
     bool public_only = false;
 
+    // Whether this has set the Store's term, which can only be initialised
+    // once, and must later be updated by rollback.
+    bool store_term_initialised = false;
+
     // Randomness
     std::uniform_int_distribution<int> distrib;
     std::default_random_engine rand;
@@ -213,7 +217,12 @@ namespace aft
 
       ledger(std::move(ledger_)),
       channels(std::move(channels_))
-    {}
+    {
+      // Only a primary accepts local writes. The Store may already hold
+      // state, from a snapshot or a recovered ledger, which must not be
+      // rolled back here.
+      store->disable_local_writes();
+    }
 
     ~Aft() override = default;
 
@@ -664,9 +673,10 @@ namespace aft
 
       if (state->leadership_state.load() != ccf::kv::LeadershipState::Leader)
       {
+        // Local writes were disabled, and the speculative local state these
+        // entries belong to discarded, when this node stopped being leader.
         CFT_DEBUG_FMT(
           "Failed to replicate {} items: not leader", entries.size());
-        rollback(state->last_idx);
         return false;
       }
 
@@ -685,7 +695,6 @@ namespace aft
         CFT_DEBUG_FMT(
           "Failed to replicate {} items: node retirement is complete",
           entries.size());
-        rollback(state->last_idx);
         return false;
       }
 
@@ -2072,6 +2081,19 @@ namespace aft
       }
     }
 
+    // Stops the Store accepting local writes, once local writers that may
+    // still publish have finished. If it was accepting them, discards the
+    // speculative local state they wrote beyond last_idx, which no further
+    // local writer can add to. Must be called with state->lock held, and not
+    // under any Store lock.
+    void close_local_writes()
+    {
+      if (store->disable_local_writes())
+      {
+        rollback(state->last_idx);
+      }
+    }
+
     void become_pre_vote_candidate()
     {
       if (configurations.empty())
@@ -2086,6 +2108,7 @@ namespace aft
 
       state->leadership_state.store(ccf::kv::LeadershipState::PreVoteCandidate);
       leader_id.reset();
+      close_local_writes();
 
       reset_votes_for_me();
       restart_election_timeout();
@@ -2128,6 +2151,7 @@ namespace aft
       voted_for = state->node_id;
       reset_votes_for_me();
       state->current_view++;
+      close_local_writes();
 
       restart_election_timeout();
       reset_last_ack_timeouts();
@@ -2167,15 +2191,26 @@ namespace aft
       {
         rollback(election_index);
       }
-      else
+      else if (!store_term_initialised)
       {
         // but we still want the KV to know which term we're in
         store->initialise_term(state->current_view);
+        store_term_initialised = true;
+      }
+      else
+      {
+        // The KV's term was already set, by an earlier election or rollback,
+        // so update it without discarding anything.
+        rollback(state->last_idx);
       }
 
       state->leadership_state.store(ccf::kv::LeadershipState::Leader);
       leader_id = state->node_id;
       should_sign = true;
+
+      // The KV is now in this term, and holds no speculative state from an
+      // earlier one, so local writes can start.
+      store->enable_local_writes();
 
       using namespace std::chrono_literals;
       timeout_elapsed = 0ms;
@@ -2218,6 +2253,7 @@ namespace aft
       reset_last_ack_timeouts();
 
       state->leadership_state.store(ccf::kv::LeadershipState::Follower);
+      close_local_writes();
       CFT_INFO_FMT(
         "Becoming follower {}: {}.{}",
         state->node_id,
@@ -2608,6 +2644,13 @@ namespace aft
 
       CFT_DEBUG_FMT("Compacting...");
       store->compact(idx);
+      // Compaction may have run the hook that completes this node's
+      // retirement, which cannot itself stop local writes because it runs
+      // under the Store's locks.
+      if (is_retired_committed())
+      {
+        close_local_writes();
+      }
       ledger->commit(idx);
 
       if (commit_observer != nullptr)
@@ -2690,6 +2733,7 @@ namespace aft
       }
 
       store->rollback({get_term_internal(idx), idx}, state->current_view);
+      store_term_initialised = true;
 
       CFT_DEBUG_FMT("Setting term in store to: {}", state->current_view);
       ledger->truncate(idx);

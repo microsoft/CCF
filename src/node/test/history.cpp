@@ -227,7 +227,7 @@ struct SigningFixture
   std::optional<ccf::kv::ApplyResult> emit_signature(
     CustomSignaturePendingTx::WriteSignatures write_signatures)
   {
-    const auto txid = primary_store.next_txid();
+    const auto txid = primary_store.next_txid().value();
     primary_store.commit(
       txid,
       std::make_unique<CustomSignaturePendingTx>(
@@ -929,7 +929,7 @@ TEST_CASE("Pending signatures retain their endorsed certificate")
   store.initialise_term(store_term);
 
   MapT table("public:table");
-  const auto gap_txid = store.next_txid();
+  const auto gap_txid = store.next_txid().value();
 
   history->emit_signature();
   REQUIRE(consensus->number_of_replicas() == 0);
@@ -1109,7 +1109,7 @@ TEST_CASE(
 
   INFO("Batch of two, starting with a commitable");
   {
-    auto rv = store.next_txid();
+    auto rv = store.next_txid().value();
 
     auto tx = store.create_tx();
     auto txv = tx.rw(table);
@@ -1262,7 +1262,7 @@ TEST_CASE(
 
   REQUIRE(store.current_version() == 2);
 
-  auto txid = store.next_txid();
+  auto txid = store.next_txid().value();
   REQUIRE(txid == ccf::TxID(store_term, 3));
 
   PausedSignatureCommit paused;

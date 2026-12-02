@@ -29,6 +29,11 @@ namespace aft
     virtual void rollback(
       const ccf::TxID& tx_id, Term term_of_next_version) = 0;
     virtual void initialise_term(Term t) = 0;
+    // Stops accepting local writes, waiting for local writers that may still
+    // publish to finish. Returns true if local writes were accepted until now,
+    // in which case the caller must discard any speculative local state.
+    virtual bool disable_local_writes() = 0;
+    virtual void enable_local_writes() = 0;
     virtual std::unique_ptr<ccf::kv::AbstractExecutionWrapper> deserialize(
       std::vector<uint8_t> data,
       bool public_only = false,
@@ -68,6 +73,25 @@ namespace aft
       if (p)
       {
         p->initialise_term(t);
+      }
+    }
+
+    bool disable_local_writes() override
+    {
+      auto p = x.lock();
+      if (p)
+      {
+        return p->disable_local_writes();
+      }
+      return false;
+    }
+
+    void enable_local_writes() override
+    {
+      auto p = x.lock();
+      if (p)
+      {
+        p->enable_local_writes();
       }
     }
 
