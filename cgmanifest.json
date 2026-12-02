@@ -46,7 +46,7 @@
         "type": "git",
         "git": {
           "repositoryUrl": "https://github.com/bellard/quickjs",
-          "commitHash": "802848b558554f74b026a02dff169a5b2a881a1a"
+          "commitHash": "e585640ffa2cf88ce7c2d587583c6fe15928ec2f"
         }
       }
     },

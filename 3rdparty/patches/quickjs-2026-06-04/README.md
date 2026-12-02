@@ -1,6 +1,6 @@
 # Local QuickJS patches
 
-The vendored snapshot is upstream commit `802848b558554f74b026a02dff169a5b2a881a1a`.
+The vendored snapshot is upstream commit `e585640ffa2cf88ce7c2d587583c6fe15928ec2f`.
 `cmake/quickjs.cmake` applies the patches in numbered order to a generated copy of `quickjs.c`, leaving the vendored source unchanged.
 Patch application disables fuzz and automatic reversal, and a failure stops the build.
 
@@ -47,30 +47,3 @@ Either crashes the node.
 This patch clears the size of any table which was not allocated, and releases the context's reference so that the module is freed and can be loaded again.
 The `QuickJS frees a module which could not be read from bytecode` and `QuickJS reloads a module after failing to read it from bytecode` tests in `src/js/test/js.cpp` cover this behavior.
 Remove this patch when upstream releases the module on failure.
-
-## 0006-reset-freed-values-in-array-find.patch
-
-Upstream commit `fa8665bdd4d9192f04b30a46eaa64ebd6b61e4b5` added an interrupt check at the start of each iteration of `Array.prototype.find`, `findIndex`, `findLast` and `findLastIndex`.
-When it fires, the function's exception path frees the element and index of the previous iteration a second time, so the element is freed while the array still holds it.
-CCF enforces its execution time limit through this interrupt, so a script which reached its time limit inside one of these methods could crash or corrupt the node.
-This patch resets both values after each iteration frees them.
-The `QuickJS frees each array element once when find is interrupted` test in `src/js/test/js.cpp` covers this behavior.
-Remove this patch when upstream resets them.
-
-## 0007-check-wrapped-iterator-results.patch
-
-Upstream commit `fbc494bd89669015f0f668559c51ec290636643f` makes the `next()` method of the wrapper returned by `Iterator.from()` return the wrapped iterator's result as is, as the specification requires.
-The fast path for built-in iterators in `JS_IteratorNext3()` returns that result without checking that it is an object.
-Iterating the wrapper, for example with `for...of`, spread or an iterator helper, could therefore yield `undefined` for a primitive result other than `null` or `undefined` instead of throwing a `TypeError`, and a loop or spread over an iterator which only returned primitives could run until the execution time limit or the heap limit.
-This patch applies the object check to such a raw result whenever the caller asks for it, as it does for the result of a call.
-This covers the wrapper's `next()` and `return()` methods, while a direct call to either still returns the result as is.
-The `QuickJS rejects primitive results from an Iterator.from() wrapper` test in `src/js/test/js.cpp` covers this behavior for `next()`, called directly and through iteration.
-Remove this patch when upstream checks them.
-
-## 0008-free-converted-value-in-typed-array-with.patch
-
-`TypedArray.prototype.with()` converts its value before checking the index, and throws a `RangeError` for an invalid index without freeing the converted value.
-Upstream commit `b5fe2d4890626a04b6b4fbb23ab6bda209129d6c` converts the value for a `BigInt64Array` or `BigUint64Array` to a BigInt, which allocates a new BigInt every time it parses a string of a large integer, even a constant one such as `"18446744073709551616"`, so each such call leaked memory in the interpreter; before it, the same path leaked other converted values, such as a string built at run time.
-This patch frees the converted value before throwing the `RangeError`.
-The `QuickJS frees the value converted by TypedArray.prototype.with()` test in `src/js/test/js.cpp` covers this behavior.
-Remove this patch when upstream frees it.

@@ -16,9 +16,6 @@ set(
   ${QUICKJS_PATCH_DIR}/0003-commit-growable-shared-array-buffer.patch
   ${QUICKJS_PATCH_DIR}/0004-defer-memory-limit-during-compilation.patch
   ${QUICKJS_PATCH_DIR}/0005-release-module-on-failed-read.patch
-  ${QUICKJS_PATCH_DIR}/0006-reset-freed-values-in-array-find.patch
-  ${QUICKJS_PATCH_DIR}/0007-check-wrapped-iterator-results.patch
-  ${QUICKJS_PATCH_DIR}/0008-free-converted-value-in-typed-array-with.patch
 )
 # Mirror the source prefix (3rdparty/exported/quickjs) under the build
 # directory so that the generated, patched quickjs.c still matches the
