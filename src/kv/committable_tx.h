@@ -205,11 +205,7 @@ namespace ccf::kv
 #ifdef CCF_KV_TRACING
       trace::Commit trace_commit(pimpl->trace_attempt.id);
 #endif
-      // A snapshot request without any handle still needs a permit, so it is
-      // refused rather than silently dropped on a node that will not sign.
-      if (
-        all_changes.empty() &&
-        !tx_flag_enabled(TxFlag::SNAPSHOT_AT_NEXT_SIGNATURE))
+      if (all_changes.empty())
       {
         committed = true;
         success = true;

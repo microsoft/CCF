@@ -224,10 +224,6 @@ TEST_CASE(
   CHECK(snapshot_tx.commit() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
   CHECK_FALSE(fixture.store->flag_enabled(
     ccf::kv::AbstractStore::StoreFlag::SNAPSHOT_AT_NEXT_SIGNATURE));
-  auto empty_snapshot_tx = fixture.store->create_tx();
-  empty_snapshot_tx.set_tx_flag(
-    ccf::kv::CommittableTx::TxFlag::SNAPSHOT_AT_NEXT_SIGNATURE);
-  CHECK(empty_snapshot_tx.commit() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
 
   INFO("Writes are accepted again once the node is re-elected");
   fixture.cft->force_become_primary();
