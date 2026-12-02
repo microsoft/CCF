@@ -22,6 +22,38 @@ env:
   NPM_CONFIG_FETCH_TIMEOUT: "60000"
 
 jobs:
+  vmss-storage:
+    name: "Storage on ${{ matrix.pool }}"
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 8919
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        pool:
+          - gha-vmss-d16av7-ci-azl4
+          - gha-vmss-d16av7-ci-b-azl4
+          - gha-vmss-d16av7-ci-c-azl4
+    runs-on: ${{ matrix.pool }}
+    timeout-minutes: 5
+    steps:
+      - name: Measure host disks and runner filesystems
+        shell: bash
+        run: |
+          set -euo pipefail
+          lsblk -o NAME,MAJ:MIN,TYPE,MODEL,SIZE,FSTYPE,MOUNTPOINTS
+          docker_root=$(docker info --format '{{.DockerRootDir}}')
+          for path in / /mnt/azure_nvme_temp "$GITHUB_WORKSPACE" "$RUNNER_TEMP" /usr/local/vss-agent/*/_diag "$docker_root" /var/lib/containerd; do
+            printf '\n%s\n' "$path"
+            if [[ ! -e "$path" ]]; then
+              echo "Not present"
+              continue
+            fi
+            findmnt -T "$path" -o TARGET,SOURCE,FSTYPE
+            df -hT "$path"
+            df -i "$path"
+          done
+          docker system df
+
   vmss-virtual-a:
     name: "VMSS Virtual A" # CI Checks, Clang Tidy, Python package tests, Unit tests, e2e (bucket_a)
     runs-on: [gha-vmss-d16av7-ci-azl4]
