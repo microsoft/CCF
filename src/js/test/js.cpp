@@ -2503,6 +2503,43 @@ TEST_CASE("QuickJS frees each array element once when find is interrupted")
   }
 }
 
+TEST_CASE("QuickJS rejects primitive results from an Iterator.from() wrapper")
+{
+  // The wrapper's next() returns the wrapped iterator's result as is, but
+  // iterating the wrapper must still reject a result which isn't an object.
+  ccf::js::core::Context ctx(TxAccess::APP_RW);
+  const std::string script = R"(
+const wrap = () => {
+  let calls = 0;
+  return Iterator.from({ next: () => (calls++ === 0 ? 1 : { done: true }) });
+};
+const outcome = (iterate) => {
+  try {
+    iterate(wrap());
+    return "no error";
+  } catch (e) {
+    return e.name;
+  }
+};
+[
+  "next: " + wrap().next(),
+  "for-of: " + outcome((it) => { for (const x of it) {} }),
+  "spread: " + outcome((it) => [...it]),
+  "take: " + outcome((it) => it.take(1).next()),
+].join(", ");
+)";
+  JSValue result = JS_Eval(
+    ctx, script.c_str(), script.size(), "iterator.js", JS_EVAL_TYPE_GLOBAL);
+  REQUIRE_FALSE(JS_IsException(result));
+  const char* outcomes = JS_ToCString(ctx, result);
+  REQUIRE(outcomes != nullptr);
+  CHECK(
+    std::string(outcomes) ==
+    "next: 1, for-of: TypeError, spread: TypeError, take: TypeError");
+  JS_FreeCString(ctx, outcomes);
+  JS_FreeValue(ctx, result);
+}
+
 TEST_CASE("Context::to_str preserves embedded NUL bytes")
 {
   ccf::js::core::Context ctx(TxAccess::APP_RW);

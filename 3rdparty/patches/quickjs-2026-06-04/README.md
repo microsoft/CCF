@@ -56,3 +56,13 @@ CCF enforces its execution time limit through this interrupt, so a script which 
 This patch resets both values after each iteration frees them.
 The `QuickJS frees each array element once when find is interrupted` test in `src/js/test/js.cpp` covers this behavior.
 Remove this patch when upstream resets them.
+
+## 0007-check-wrapped-iterator-results.patch
+
+Upstream commit `fbc494bd89669015f0f668559c51ec290636643f` makes the `next()` method of the wrapper returned by `Iterator.from()` return the wrapped iterator's result as is, as the specification requires.
+The fast path for built-in iterators in `JS_IteratorNext3()` returns that result without checking that it is an object.
+Iterating the wrapper, for example with `for...of`, spread or an iterator helper, could therefore yield `undefined` for a primitive result other than `null` or `undefined` instead of throwing a `TypeError`, and a loop or spread over an iterator which only returned primitives could run until the execution time limit or the heap limit.
+This patch applies the object check to such a raw result whenever the caller asks for it, as it does for the result of a call.
+This covers the wrapper's `next()` and `return()` methods, while a direct call to either still returns the result as is.
+The `QuickJS rejects primitive results from an Iterator.from() wrapper` test in `src/js/test/js.cpp` covers this behavior for `next()`, called directly and through iteration.
+Remove this patch when upstream checks them.
