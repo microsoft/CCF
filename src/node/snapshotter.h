@@ -786,6 +786,14 @@ namespace ccf
         pending_snapshots.erase(last_snapshot);
       }
 
+      // Evidence transactions from different generations may commit out of
+      // generation order, so an older snapshot may still have rolled back
+      // evidence.
+      std::erase_if(pending_snapshots, [idx](const auto& entry) {
+        const auto& evidence_idx = entry.second.evidence_idx;
+        return evidence_idx.has_value() && evidence_idx.value() > idx;
+      });
+
       // A remaining snapshot's evidence survives, but the signature its
       // receipt was taken from may not. Discard that receipt material, so
       // that it is recorded again from the next signature.
