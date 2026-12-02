@@ -2,15 +2,12 @@
 # Licensed under the Apache 2.0 License.
 
 import base64
-from collections.abc import Mapping
 from hashlib import sha256
-from io import BytesIO
-from math import isnan
 from typing import Any, cast
 
 import cwt
 import cwt.const
-from cbor2 import CBORDecodeError, CBORDecoder, CBORTag
+from cbor2 import CBORTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives.asymmetric.types import CertificatePublicKeyTypes
@@ -30,95 +27,9 @@ from ccf.cose import (
     COSE_PHDR_VDS_LABEL,
     COSE_RECEIPT_CONSISTENCY_PROOF_LABEL,
     COSE_RECEIPT_INCLUSION_PROOF_LABEL,
+    decode_cbor,
     key_fingerprint_from_key,
 )
-
-_MAX_RECEIPT_CBOR_DEPTH = 400
-
-# Tags that cbor2 6 converts to Python values by default. Receipt decoding
-# keeps them as CBORTag, so that, for example, a bignum cannot stand in for an
-# integer label or a self-described CBOR tag for a plain map.
-_CBOR2_SEMANTIC_TAGS = (
-    *range(6),
-    25,
-    28,
-    29,
-    30,
-    35,
-    36,
-    37,
-    52,
-    54,
-    100,
-    256,
-    258,
-    260,
-    261,
-    1004,
-    43000,
-    55799,
-)
-# cbor2 decodes the contents of other tags as immutable containers. Decoding
-# COSE_Sign1 like the tags above keeps its contents as a mutable array and map.
-_COSE_SIGN1_TAG = cwt.const.COSE_TYPE_TO_TAG[cwt.COSETypes.SIGN1]
-
-
-def _keep_tag(tag: int):
-    def decode(value: Any, _immutable: bool) -> CBORTag:
-        return CBORTag(tag, value)
-
-    return decode
-
-
-_KEEP_TAGS = {tag: _keep_tag(tag) for tag in (*_CBOR2_SEMANTIC_TAGS, _COSE_SIGN1_TAG)}
-
-
-def _contains_nan(value: Any) -> bool:
-    """Return whether value is, or contains, a NaN."""
-    if type(value) is float:
-        return isnan(value)
-    if type(value) is tuple:
-        return any(_contains_nan(item) for item in cast(tuple[Any, ...], value))
-    if isinstance(value, Mapping):
-        items = cast(Mapping[Any, Any], value).items()
-        return any(_contains_nan(k) or _contains_nan(v) for k, v in items)
-    if type(value) is CBORTag:
-        return _contains_nan(value.value)
-    return False
-
-
-def _reject_nan_keys(value: Mapping[Any, Any], _immutable: bool) -> Mapping[Any, Any]:
-    """Reject NaN map keys, which cbor2 does not compare as RFC 8949 requires.
-
-    NaNs never compare equal in Python, and cbor2 quiets signaling NaNs when
-    widening half and single precision floats, so the encoded significands
-    needed to detect duplicate NaN keys are unavailable.
-    """
-    if any(_contains_nan(key) for key in value):
-        raise ValueError("NaN map key")
-    return value
-
-
-def _decode_receipt_cbor(encoded: bytes) -> Any:
-    """Strictly decode a single complete CBOR item from encoded."""
-    if type(encoded) is not bytes:
-        raise ValueError("Encoded receipt data must be bstr")
-    stream = BytesIO(encoded)
-    try:
-        result = CBORDecoder(
-            stream,
-            object_hook=_reject_nan_keys,
-            semantic_decoders=_KEEP_TAGS,
-            max_depth=_MAX_RECEIPT_CBOR_DEPTH,
-            allow_duplicate_keys=False,
-        ).decode()
-    except CBORDecodeError as exc:
-        cause = f" ({exc.__cause__})" if exc.__cause__ else ""
-        raise ValueError(f"Invalid receipt CBOR: {exc}{cause}") from exc
-    if stream.read(1):
-        raise ValueError("Trailing data after receipt CBOR")
-    return result
-
 
 # Each element is [left, sibling digest], where left is True if the sibling
 # is on the left.
@@ -273,7 +184,7 @@ def verify_cose(
     )
     expected_kid = key_fingerprint_from_key(key_pem)
 
-    receipt = _decode_receipt_cbor(receipt_bytes)
+    receipt = decode_cbor(receipt_bytes, name="receipt CBOR")
     if (
         type(receipt) is not CBORTag
         or receipt.tag != cwt.const.COSE_TYPE_TO_TAG[cwt.COSETypes.SIGN1]
@@ -283,7 +194,7 @@ def verify_cose(
     if type(receipt_value) is not list or len(receipt_value) != 4:
         raise ValueError("Receipt must be a tagged four-element COSE Sign1 message")
     phdr_bytes, uhdr, payload, signature = receipt_value
-    phdr = _require_map(_decode_receipt_cbor(phdr_bytes), "Protected header")
+    phdr = _require_map(decode_cbor(phdr_bytes, name="receipt CBOR"), "Protected header")
     uhdr = _require_map(uhdr, "Unprotected header")
     if payload is not None:
         raise ValueError("Receipt payload must be detached (nil)")
@@ -325,7 +236,7 @@ def verify_cose(
     signed_root: bytes | None = None
     for inclusion_proof in proofs[COSE_RECEIPT_INCLUSION_PROOF_LABEL]:
         proof = _require_map(
-            _decode_receipt_cbor(inclusion_proof),
+            decode_cbor(inclusion_proof, name="receipt CBOR"),
             "Inclusion proof",
             {CCF_PROOF_LEAF_LABEL, CCF_PROOF_PATH_LABEL},
         )
@@ -354,7 +265,7 @@ def verify_cose(
 
     for consistency_proof in proofs.get(COSE_RECEIPT_CONSISTENCY_PROOF_LABEL, []):
         proof = _require_map(
-            _decode_receipt_cbor(consistency_proof),
+            decode_cbor(consistency_proof, name="receipt CBOR"),
             "Consistency proof",
             {CCF_CONSISTENCY_PROOF_ANCHOR_LABEL, CCF_CONSISTENCY_PROOF_PATH_LABEL},
         )
