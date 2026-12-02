@@ -47,3 +47,12 @@ Either crashes the node.
 This patch clears the size of any table which was not allocated, and releases the context's reference so that the module is freed and can be loaded again.
 The `QuickJS frees a module which could not be read from bytecode` and `QuickJS reloads a module after failing to read it from bytecode` tests in `src/js/test/js.cpp` cover this behavior.
 Remove this patch when upstream releases the module on failure.
+
+## 0006-reset-freed-values-in-array-find.patch
+
+Upstream commit `fa8665bdd4d9192f04b30a46eaa64ebd6b61e4b5` added an interrupt check at the start of each iteration of `Array.prototype.find`, `findIndex`, `findLast` and `findLastIndex`.
+When it fires, the function's exception path frees the element and index of the previous iteration a second time, so the element is freed while the array still holds it.
+CCF enforces its execution time limit through this interrupt, so a script which reached its time limit inside one of these methods could crash or corrupt the node.
+This patch resets both values after each iteration frees them.
+The `QuickJS frees each array element once when find is interrupted` test in `src/js/test/js.cpp` covers this behavior.
+Remove this patch when upstream resets them.

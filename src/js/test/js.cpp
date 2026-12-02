@@ -2423,6 +2423,86 @@ Object.defineProperty(run, "name", {value: "\u1234".repeat(128 * 1024)});
   REQUIRE(trace->contains("/heap-backtrace.js:"));
 }
 
+TEST_CASE("QuickJS frees each array element once when find is interrupted")
+{
+  // Array.prototype.find and its variants check for interrupts, which is how
+  // CCF enforces the execution time limit, at the start of each iteration.
+  // Stopping there must not free the previous element again while the array
+  // still holds it. Each iteration also checks when it calls the callback, so
+  // every method runs after zero, one and two extra checks, to stop the loop at
+  // each of its checks even if an update adds a third one.
+  struct Counts
+  {
+    size_t handler_calls = 0;
+    size_t finalized = 0;
+  };
+
+  static JSClassID element_class_id = 0;
+  JS_NewClassID(&element_class_id);
+  JSClassDef element_class{};
+  element_class.class_name = "Element";
+  element_class.finalizer = [](JSRuntime* rt, JSValue) {
+    static_cast<Counts*>(JS_GetRuntimeOpaque(rt))->finalized++;
+  };
+  const auto never =
+    [](JSContext*, JSValueConst, int, JSValueConst*) -> JSValue {
+    return JS_FALSE;
+  };
+  // The handler is called once every 10,000 checks, so by its second call the
+  // loop is well past its first iteration.
+  const auto stop_on_second_call = [](JSRuntime*, void* opaque) -> int {
+    return ++static_cast<Counts*>(opaque)->handler_calls >= 2 ? 1 : 0;
+  };
+  constexpr uint32_t element_count = 20000;
+
+  for (const std::string method :
+       {"find", "findIndex", "findLast", "findLastIndex"})
+  {
+    for (const std::string extra_checks : {"", "never();", "never();never();"})
+    {
+      INFO("Method: ", method, ", extra checks: ", extra_checks);
+      Counts counts;
+      JSRuntime* rt = JS_NewRuntime();
+      REQUIRE(rt != nullptr);
+      JS_SetRuntimeOpaque(rt, &counts);
+      REQUIRE(JS_NewClass(rt, element_class_id, &element_class) == 0);
+      JSContext* ctx = JS_NewContext(rt);
+      REQUIRE(ctx != nullptr);
+
+      JSValue global = JS_GetGlobalObject(ctx);
+      JSValue elements = JS_NewArray(ctx);
+      bool stored = true;
+      for (uint32_t i = 0; stored && i < element_count; ++i)
+      {
+        stored =
+          JS_SetPropertyUint32(
+            ctx, elements, i, JS_NewObjectClass(ctx, element_class_id)) == 1;
+      }
+      REQUIRE(stored);
+      REQUIRE(JS_SetPropertyStr(ctx, global, "elements", elements) == 1);
+      REQUIRE(
+        JS_SetPropertyStr(
+          ctx, global, "never", JS_NewCFunction(ctx, never, "never", 3)) == 1);
+      JS_FreeValue(ctx, global);
+
+      JS_SetInterruptHandler(rt, stop_on_second_call, &counts);
+      const auto script = extra_checks + "elements." + method + "(never);";
+      JSValue result = JS_Eval(
+        ctx, script.c_str(), script.size(), "find.js", JS_EVAL_TYPE_GLOBAL);
+      JS_SetInterruptHandler(rt, nullptr, nullptr);
+      REQUIRE(JS_IsException(result));
+      JS_FreeValue(ctx, JS_GetException(ctx));
+      CHECK(counts.handler_calls == 2);
+      // Freeing a runtime which holds a freed element could crash the test run
+      REQUIRE(counts.finalized == 0);
+
+      JS_FreeContext(ctx);
+      JS_FreeRuntime(rt);
+      CHECK(counts.finalized == element_count);
+    }
+  }
+}
+
 TEST_CASE("Context::to_str preserves embedded NUL bytes")
 {
   ccf::js::core::Context ctx(TxAccess::APP_RW);
