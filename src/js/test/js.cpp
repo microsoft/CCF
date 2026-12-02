@@ -2456,10 +2456,12 @@ export function run() {
 TEST_CASE("QuickJS array functions poll for interrupts on array-like objects")
 {
   // CCF enforces the execution time limit through the interrupt handler, which
-  // QuickJS calls once every 10,000 polls. These functions skip the missing
-  // elements of an array-like object without calling a function, so their
-  // loops must poll. The handler is first called when the script starts, so
-  // stopping on its second call stops the loop.
+  // QuickJS calls once every 10,000 polls. These functions go through the
+  // missing elements of an array-like object without calling a function, so
+  // their loops must poll, including the loop in which reduce() and
+  // reduceRight() look for a first element when they get no initial value.
+  // The handler is first called when the script starts, so stopping on its
+  // second call stops the loop.
   const auto stop_on_second_call = [](JSRuntime*, void* opaque) -> int {
     return ++*static_cast<size_t*>(opaque) >= 2 ? 1 : 0;
   };
@@ -2477,14 +2479,16 @@ TEST_CASE("QuickJS array functions poll for interrupts on array-like objects")
     {"map", "(x) => x"},
     {"filter", "() => true"},
     {"reduce", "() => 0, 0"},
+    {"reduce", "() => 0"},
     {"reduceRight", "() => 0, 0"},
+    {"reduceRight", "() => 0"},
     {"includes", "1"},
     {"indexOf", "1"},
     {"lastIndexOf", "1"}};
 
   for (const auto& call : calls)
   {
-    INFO("Function: ", call.function);
+    INFO("Call: ", call.function, "(", call.arguments, ")");
     size_t handler_calls = 0;
     JSRuntime* rt = JS_NewRuntime();
     REQUIRE(rt != nullptr);
@@ -2511,12 +2515,15 @@ TEST_CASE("QuickJS array functions poll for interrupts on array-like objects")
 
 TEST_CASE("QuickJS limits the variables that a direct eval can use")
 {
-  // A direct eval can use every variable that its calling function can see,
-  // and QuickJS stores their indexes on 16 bits, so it must reject a function
-  // which can see more than 65,534 variables rather than use the wrong ones.
-  // The inner function sees its own parameters and, through its closure, those
-  // of the outer function. Parameters compile faster than declared variables,
-  // and capturing the outer ones is quadratic, so the outer function has few.
+  // A direct eval gets the variables of its calling function, and of the
+  // functions and modules around it, through indexes stored on 16 bits. So
+  // that it never uses the wrong variables, it throws when these variables
+  // would need more than 65,534 indexes, the limit that QuickJS applies to the
+  // variables of a function. The inner function sees its own parameters and,
+  // through its closure, those of the outer function. Parameters compile
+  // faster than declared variables, and capturing the outer ones is quadratic,
+  // so the outer function has few. Calling the inner function puts its 60,000
+  // parameters on the stack, about 940 KiB of the default 1 MiB stack limit.
   const auto parameters = [](char prefix, size_t count) {
     std::string list;
     for (size_t i = 0; i < count; ++i)
@@ -2550,9 +2557,8 @@ TEST_CASE("QuickJS limits the variables that a direct eval can use")
   };
 
   CHECK(evaluate(5000, 60000) == "outer,inner");
-  CHECK(
-    evaluate(6000, 60000) ==
-    "SyntaxError: too many closure variables used (only 65533 allowed)");
+  const std::string rejection = "SyntaxError: too many closure variables used";
+  CHECK(evaluate(6000, 60000).substr(0, rejection.size()) == rejection);
 }
 
 TEST_CASE("Context::to_str preserves embedded NUL bytes")
