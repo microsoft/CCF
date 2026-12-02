@@ -132,11 +132,12 @@ namespace ccf::kv
     // consensus, nor acquired recursively.
     ccf::ds::SharedMutex role_rwlock;
     // std::shared_mutex may prefer readers, so a steady stream of local
-    // writers could starve consensus, which waits for role_rwlock while
-    // holding its own lock. Consensus holds this turnstile while it waits, and
-    // local writers pass through it, without holding it, before taking
-    // role_rwlock shared, so they queue behind consensus.
-    ccf::ds::Mutex role_turnstile;
+    // writers could starve consensus, which waits for role_rwlock exclusively
+    // while holding its own lock. Consensus sets this before it waits, and
+    // local writers which see it are refused without taking role_rwlock, so
+    // consensus only waits for writers already in flight. Only set by
+    // consensus, under its own lock.
+    std::atomic<bool> role_change_pending = false;
     // Only modified under role_rwlock held exclusively. A Store without
     // consensus accepts local writes; consensus disables them when it binds to
     // the Store, until it becomes primary.
@@ -1038,8 +1039,9 @@ namespace ccf::kv
 
     LocalWritePermit acquire_local_write_permit() override
     {
+      if (role_change_pending.load())
       {
-        std::lock_guard<ccf::ds::Mutex> turnstile(role_turnstile);
+        return {};
       }
       std::shared_lock<ccf::ds::SharedMutex> guard(role_rwlock);
       const auto writable = can_write_locally.load();
@@ -1052,15 +1054,17 @@ namespace ccf::kv
     // speculative local state, which no further local writer can add to.
     bool disable_local_writes()
     {
-      std::lock_guard<ccf::ds::Mutex> turnstile(role_turnstile);
+      role_change_pending.store(true);
       std::unique_lock<ccf::ds::SharedMutex> guard(role_rwlock);
+      role_change_pending.store(false);
       return can_write_locally.exchange(false);
     }
 
     void enable_local_writes()
     {
-      std::lock_guard<ccf::ds::Mutex> turnstile(role_turnstile);
+      role_change_pending.store(true);
       std::unique_lock<ccf::ds::SharedMutex> guard(role_rwlock);
+      role_change_pending.store(false);
       can_write_locally.store(true);
     }
 
