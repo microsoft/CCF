@@ -11,6 +11,7 @@
 #include "ccf/ds/locking.h"
 #include "ccf/json_handler.h"
 #include "ccf/kv/map.h"
+#include "crypto/certs.h"
 #include "crypto/cose.h"
 #include "crypto/openssl/hash.h"
 #include "ds/files.h"
@@ -20,11 +21,13 @@
 #include "kv/test/stub_consensus.h"
 #include "node/internal_tables_access.h"
 #include "node/network_state.h"
+#include "node/node_to_node_channel_manager.h"
 #include "node/rpc/member_frontend.h"
 #include "node/rpc/node_frontend.h"
 #include "node/test/channel_stub.h"
 #include "node_stub.h"
 
+#include <deque>
 #include <doctest/doctest.h>
 #include <iostream>
 #include <latch>
@@ -1708,6 +1711,465 @@ TEST_CASE("Forwarding timeout" * doctest::test_suite("forwarding"))
     body["error"]["message"] ==
     "Request was forwarded to node n[primary], but no response was received "
     "after 50ms");
+}
+
+TEST_CASE(
+  "Dropped forwarded response after N2N hard message limit preserves "
+  "forwarding timeout" *
+  doctest::test_suite("forwarding"))
+{
+  struct RecordingResponder : public ccf::AbstractRPCResponder
+  {
+    int64_t session_id = ccf::InvalidSessionId;
+    bool terminate_session = true;
+    std::vector<uint8_t> response;
+    size_t reply_count = 0;
+
+    bool reply_async(
+      int64_t id,
+      bool terminate_after_reply,
+      std::vector<uint8_t>&& data) override
+    {
+      session_id = id;
+      terminate_session = terminate_after_reply;
+      response = std::move(data);
+      ++reply_count;
+      return true;
+    }
+  };
+
+  struct QueuedNodeTransport : public ccf::AbstractNodeTransport
+  {
+    struct Packet
+    {
+      ccf::NodeId to;
+      ccf::NodeMsgType type;
+      ccf::NodeId from;
+      std::vector<uint8_t> payload;
+    };
+
+    std::deque<Packet> outbound;
+
+    void associate_node_address(
+      const ccf::NodeId&, const std::string&, const std::string&) override
+    {}
+
+    void send(
+      const ccf::NodeId& to,
+      ccf::NodeMsgType type,
+      const ccf::NodeId& from,
+      std::vector<uint8_t>&& payload) override
+    {
+      outbound.push_back({to, type, from, std::move(payload)});
+    }
+
+    void close(const ccf::NodeId&) override {}
+
+    void set_inbound_handler(std::shared_ptr<ccf::NodeInboundHandler>) override
+    {}
+
+    Packet pop_front()
+    {
+      REQUIRE_FALSE(outbound.empty());
+      auto pkt = std::move(outbound.front());
+      outbound.pop_front();
+      return pkt;
+    }
+  };
+
+  struct CapturingLogger : public ccf::logger::AbstractLogger
+  {
+    std::shared_ptr<std::vector<std::string>> lines;
+
+    explicit CapturingLogger(std::shared_ptr<std::vector<std::string>> dst) :
+      lines(std::move(dst))
+    {}
+
+    void write(const ccf::logger::LogLine& ll) override
+    {
+      lines->push_back(std::format(
+        "{}:{} [{}] {}",
+        ll.file_name,
+        ll.line_number,
+        ccf::logger::to_string(ll.log_level),
+        ll.msg));
+    }
+  };
+
+  struct ScopedLogCapture
+  {
+    std::shared_ptr<std::vector<std::string>> lines =
+      std::make_shared<std::vector<std::string>>();
+
+    ScopedLogCapture()
+    {
+      ccf::logger::config::loggers().emplace_back(
+        std::make_unique<CapturingLogger>(lines));
+    }
+
+    ~ScopedLogCapture()
+    {
+      ccf::logger::config::loggers().pop_back();
+    }
+
+    bool contains(std::string_view needle) const
+    {
+      for (const auto& line : *lines)
+      {
+        if (line.find(needle) != std::string::npos)
+        {
+          return true;
+        }
+      }
+      return false;
+    }
+  };
+
+  ScopedLogCapture logs;
+
+  NetworkState network;
+  prepare_callers(network);
+
+  // nid1 > nid0 gives nid1 channel-initiation priority, matching the failing
+  // CI run (dc6b... > 3865...).
+  const NodeId nid0{"3865"};
+  const NodeId nid1{"dc6b"};
+
+  auto kp0 = ccf::crypto::make_ec_key_pair();
+  auto cert0 = ccf::crypto::create_endorsed_cert(
+    kp0->create_csr("CN=Node0"),
+    valid_from,
+    valid_to,
+    network.identity->priv_key,
+    network.identity->cert);
+
+  auto kp1 = ccf::crypto::make_ec_key_pair();
+  auto cert1 = ccf::crypto::create_endorsed_cert(
+    kp1->create_csr("CN=Node1"),
+    valid_from,
+    valid_to,
+    network.identity->priv_key,
+    network.identity->cert);
+
+  auto transport0 = std::make_shared<QueuedNodeTransport>();
+  auto transport1 = std::make_shared<QueuedNodeTransport>();
+  auto n2n_0 = std::make_shared<ccf::NodeToNodeChannelManager>(transport0);
+  auto n2n_1 = std::make_shared<ccf::NodeToNodeChannelManager>(transport1);
+
+  constexpr size_t message_limit = 40;
+  n2n_0->initialize(nid0, network.identity->cert, kp0, cert0);
+  n2n_0->set_message_limit(message_limit);
+  n2n_1->initialize(nid1, network.identity->cert, kp1, cert1);
+  n2n_1->set_message_limit(message_limit);
+
+  // Configure Node 0 as an old primary that steps down before processing its
+  // queued forwarded command, returning 503 RequestAlreadyForwarded.
+  auto consensus0 = std::make_shared<ccf::kv::test::BackupStubConsensus>();
+  consensus0->current_view = 3;
+  network.tables->set_consensus(consensus0);
+
+  auto frontend0 = std::make_shared<BaseTestFrontend>(*network.tables);
+  frontend0
+    ->make_endpoint(
+      "/records/daisy",
+      HTTP_PUT,
+      [](auto& ctx) {
+        ctx.rpc_ctx->set_response_status(HTTP_STATUS_NO_CONTENT);
+      })
+    .set_forwarding_required(endpoints::ForwardingRequired::Always)
+    .install();
+  frontend0->open();
+  publish_frontend_state(*frontend0, network);
+
+  auto rpc_map0 = std::make_shared<ccf::RPCMap>();
+  rpc_map0->register_frontend<ccf::ActorsType::users>(frontend0);
+  auto responder0 = std::make_shared<RecordingResponder>();
+  auto forwarder0 =
+    std::make_shared<Forwarder<ccf::NodeToNode>>(responder0, n2n_0, rpc_map0);
+  frontend0->set_cmd_forwarder(forwarder0);
+
+  auto responder1 = std::make_shared<RecordingResponder>();
+  Forwarder<ccf::NodeToNode> forwarder1(responder1, n2n_1, {});
+
+  std::array<uint8_t, 16> hb{};
+  hb.fill(0xab);
+
+  auto deliver_consensus = [&](
+                             ccf::NodeToNodeChannelManager& dst,
+                             const QueuedNodeTransport::Packet& pkt) {
+    REQUIRE(pkt.type == ccf::NodeMsgType::consensus_msg);
+    REQUIRE(pkt.payload.size() >= hb.size());
+    const uint8_t* data = pkt.payload.data() + hb.size();
+    size_t size = pkt.payload.size() - hb.size();
+    return dst.recv_authenticated(
+      pkt.from, {pkt.payload.data(), hb.size()}, data, size);
+  };
+
+  // 1. Establish initial N2N channel (K_old) between Node 1 and Node 0.
+  REQUIRE(n2n_1->send_authenticated(
+    nid0, ccf::NodeMsgType::consensus_msg, hb.data(), hb.size()));
+  {
+    auto init = transport1->pop_front();
+    REQUIRE(init.type == ccf::NodeMsgType::channel_msg);
+    REQUIRE(n2n_0->recv_channel_message(
+      nid1, init.payload.data(), init.payload.size()));
+
+    auto resp = transport0->pop_front();
+    REQUIRE(resp.type == ccf::NodeMsgType::channel_msg);
+    REQUIRE(n2n_1->recv_channel_message(
+      nid0, resp.payload.data(), resp.payload.size()));
+
+    auto fin = transport1->pop_front();
+    REQUIRE(fin.type == ccf::NodeMsgType::channel_msg);
+    REQUIRE(n2n_0->recv_channel_message(
+      nid1, fin.payload.data(), fin.payload.size()));
+
+    auto flushed = transport1->pop_front();
+    REQUIRE(deliver_consensus(*n2n_0, flushed));
+  }
+  REQUIRE(n2n_1->channel_open(nid0));
+  REQUIRE(n2n_0->channel_open(nid1));
+  REQUIRE(transport0->outbound.empty());
+  REQUIRE(transport1->outbound.empty());
+
+  // 2. Suspend Node 0 (packets stay queued in transport1->outbound) and
+  // forward PUT /records/daisy from Node 1 under K_old.
+  constexpr size_t session_id = 77;
+  const std::chrono::milliseconds timeout(50);
+  auto session =
+    std::make_shared<ccf::SessionContext>(session_id, std::vector<uint8_t>{});
+  session->active_view = 2;
+  ::http::Request req("/app/records/daisy", HTTP_PUT);
+  req.set_body("value");
+  auto ctx = ccf::make_rpc_context(session, req.build_request());
+
+  REQUIRE(forwarder1.forward_command(ctx, nid0, {}, timeout));
+  REQUIRE(transport1->outbound.size() == 1);
+  REQUIRE(transport1->outbound.front().type == ccf::NodeMsgType::forwarded_msg);
+
+  // 3. Node 1 wins the election and sends heartbeats to suspended Node 0:
+  //    - 17 heartbeats reach lower_limit (20), queueing KeyShare A init while
+  //      keeping K_old active.
+  //    - 18 more heartbeats advance send_nonce to 38 (< 40).
+  for (size_t i = 0; i < 17; ++i)
+  {
+    REQUIRE(n2n_1->send_authenticated(
+      nid0, ccf::NodeMsgType::consensus_msg, hb.data(), hb.size()));
+  }
+  CHECK(n2n_1->channel_open(nid0));
+  REQUIRE(transport1->outbound.back().type == ccf::NodeMsgType::channel_msg);
+
+  for (size_t i = 0; i < 18; ++i)
+  {
+    REQUIRE(n2n_1->send_authenticated(
+      nid0, ccf::NodeMsgType::consensus_msg, hb.data(), hb.size()));
+  }
+  CHECK(n2n_1->channel_open(nid0));
+
+  // 4. Node 0 resumes: emits a stale term-2 heartbeat on K_old, steps down,
+  //    decrypts forwarded_cmd_v3 on K_old (replying with forwarded_response_v3
+  //    on K_old), drains pre-rekey heartbeats, and responds to KeyShare A.
+  REQUIRE(n2n_0->send_authenticated(
+    nid1, ccf::NodeMsgType::consensus_msg, hb.data(), hb.size()));
+
+  {
+    auto fwd_cmd = transport1->pop_front();
+    REQUIRE(fwd_cmd.type == ccf::NodeMsgType::forwarded_msg);
+    forwarder0->recv_message(
+      nid1, fwd_cmd.payload.data(), fwd_cmd.payload.size());
+  }
+  for (size_t i = 0; i < 17; ++i)
+  {
+    REQUIRE(deliver_consensus(*n2n_0, transport1->pop_front()));
+  }
+  {
+    auto kex_init_a = transport1->pop_front();
+    REQUIRE(kex_init_a.type == ccf::NodeMsgType::channel_msg);
+    REQUIRE(n2n_0->recv_channel_message(
+      nid1, kex_init_a.payload.data(), kex_init_a.payload.size()));
+  }
+
+  // 5. Deliver Node 0's frames to Node 1 in wire order:
+  //    - Node 0's stale heartbeat + Node 1's reply push Node 1 to the hard
+  //      message limit (40), dropping recv_key to nullptr and starting
+  //      KeyShare B.
+  //    - forwarded_response_v3 (encrypted under K_old) arrives with
+  //      recv_key == nullptr and is dropped.
+  //    - key_exchange_response for KeyShare A fails signature verification
+  //      against KeyShare B.
+  {
+    auto stale_hb = transport0->pop_front();
+    REQUIRE(deliver_consensus(*n2n_1, stale_hb));
+    REQUIRE(n2n_1->send_authenticated(
+      nid0, ccf::NodeMsgType::consensus_msg, hb.data(), hb.size()));
+    CHECK_FALSE(n2n_1->channel_open(nid0));
+  }
+
+  {
+    auto fwd_resp = transport0->pop_front();
+    REQUIRE(fwd_resp.type == ccf::NodeMsgType::forwarded_msg);
+    forwarder1.recv_message(
+      nid0, fwd_resp.payload.data(), fwd_resp.payload.size());
+    CHECK(responder1->response.empty());
+  }
+
+  bool saw_stale_kex_response_failure = false;
+  while (!transport0->outbound.empty())
+  {
+    auto pkt = transport0->pop_front();
+    REQUIRE(pkt.type == ccf::NodeMsgType::channel_msg);
+    if (!n2n_1->recv_channel_message(
+          nid0, pkt.payload.data(), pkt.payload.size()))
+    {
+      saw_stale_kex_response_failure = true;
+    }
+  }
+  CHECK(saw_stale_kex_response_failure);
+
+  // Drain Node 1's remaining post-KeyShare-A packets through Node 0 so the
+  // KeyShare B handshake completes and the N2N channel recovers, just as in
+  // the CI run, while the client HTTP session is still waiting on its reply.
+  while (!transport1->outbound.empty() || !transport0->outbound.empty())
+  {
+    while (!transport1->outbound.empty())
+    {
+      auto pkt = transport1->pop_front();
+      if (pkt.type == ccf::NodeMsgType::channel_msg)
+      {
+        n2n_0->recv_channel_message(
+          nid1, pkt.payload.data(), pkt.payload.size());
+      }
+      else
+      {
+        deliver_consensus(*n2n_0, pkt);
+      }
+    }
+    while (!transport0->outbound.empty())
+    {
+      auto pkt = transport0->pop_front();
+      REQUIRE(pkt.type == ccf::NodeMsgType::channel_msg);
+      n2n_1->recv_channel_message(nid0, pkt.payload.data(), pkt.payload.size());
+    }
+  }
+  CHECK(n2n_1->channel_open(nid0));
+  CHECK(n2n_0->channel_open(nid1));
+
+  CHECK(logs.contains(
+    "cannot receive encrypted message: not established a receive key, "
+    "status=INITIATED"));
+  CHECK(logs.contains("Dropping forwarded message from n[3865]"));
+  CHECK(logs.contains(
+    "Peer certificate verification failed - recv_key_exchange_response "
+    "failed to verify signature"));
+
+  // 6. Because forwarded_response_v3 was dropped unauthenticated before being
+  //    delivered to the client, the forwarding timeout task must still fire
+  //    and return 504 ForwardingTimeout rather than hanging the session.
+  ccf::tasks::tick(timeout);
+  while (auto task = ccf::tasks::get_main_job_board().get_task())
+  {
+    task->do_task();
+  }
+
+  CHECK(responder1->reply_count == 1);
+  CHECK(responder1->session_id == session_id);
+  CHECK_FALSE(responder1->terminate_session);
+  REQUIRE_FALSE(responder1->response.empty());
+  {
+    const auto response = parse_response(responder1->response);
+    CHECK(response.status == HTTP_STATUS_GATEWAY_TIMEOUT);
+    const auto body = nlohmann::json::parse(response.body);
+    CHECK(body["error"]["code"] == "ForwardingTimeout");
+  }
+
+  // 7. On the recovered channel, a corrupted forwarded_response_v3 carrying
+  //    the unauthenticated cmd_id must not cancel the pending entry: the
+  //    authentic response from Node 0 still succeeds and cancels the timeout.
+  {
+    auto ctx2 = ccf::make_rpc_context(session, req.build_request());
+    REQUIRE(forwarder1.forward_command(ctx2, nid0, {}, timeout));
+    auto fwd_cmd2 = transport1->pop_front();
+    forwarder0->recv_message(
+      nid1, fwd_cmd2.payload.data(), fwd_cmd2.payload.size());
+    auto valid_resp = transport0->pop_front();
+    REQUIRE(valid_resp.type == ccf::NodeMsgType::forwarded_msg);
+
+    auto corrupted = valid_resp.payload;
+    corrupted.back() ^= 0xff;
+    forwarder1.recv_message(nid0, corrupted.data(), corrupted.size());
+    CHECK(responder1->reply_count == 1);
+
+    forwarder1.recv_message(
+      nid0, valid_resp.payload.data(), valid_resp.payload.size());
+    CHECK(responder1->reply_count == 2);
+    const auto response = parse_response(responder1->response);
+    CHECK(response.status == HTTP_STATUS_SERVICE_UNAVAILABLE);
+    const auto body = nlohmann::json::parse(response.body);
+    CHECK(body["error"]["code"] == "RequestAlreadyForwarded");
+
+    ccf::tasks::tick(timeout);
+    while (auto task = ccf::tasks::get_main_job_board().get_task())
+    {
+      task->do_task();
+    }
+    CHECK(responder1->reply_count == 2);
+  }
+
+  // 8. A late valid forwarded_response_v3 arriving after the timeout has
+  //    already fired must be ignored rather than sending a duplicate reply.
+  {
+    auto ctx3 = ccf::make_rpc_context(session, req.build_request());
+    REQUIRE(forwarder1.forward_command(ctx3, nid0, {}, timeout));
+    auto fwd_cmd3 = transport1->pop_front();
+    forwarder0->recv_message(
+      nid1, fwd_cmd3.payload.data(), fwd_cmd3.payload.size());
+    auto late_resp = transport0->pop_front();
+
+    ccf::tasks::tick(timeout);
+    while (auto task = ccf::tasks::get_main_job_board().get_task())
+    {
+      task->do_task();
+    }
+    CHECK(responder1->reply_count == 3);
+    CHECK(
+      parse_response(responder1->response).status ==
+      HTTP_STATUS_GATEWAY_TIMEOUT);
+
+    forwarder1.recv_message(
+      nid0, late_resp.payload.data(), late_resp.payload.size());
+    CHECK(responder1->reply_count == 3);
+    CHECK(logs.contains(
+      "Response for 2 received too late - already sent timeout error to "
+      "client"));
+  }
+
+  // 9. If forward_command fails to send on the N2N channel, its timeout task
+  //    is cancelled immediately rather than emitting a delayed 504 later.
+  {
+    struct RejectingChannelProxy
+    {
+      bool send_encrypted(
+        const NodeId&,
+        const NodeMsgType&,
+        const std::vector<uint8_t>&,
+        const ForwardedCommandHeader_v3&)
+      {
+        return false;
+      }
+    };
+
+    Forwarder<RejectingChannelProxy> rejecting_forwarder(
+      responder1, std::make_shared<RejectingChannelProxy>(), {});
+    auto ctx4 = ccf::make_rpc_context(session, req.build_request());
+    CHECK_FALSE(rejecting_forwarder.forward_command(ctx4, nid0, {}, timeout));
+
+    ccf::tasks::tick(timeout);
+    while (auto task = ccf::tasks::get_main_job_board().get_task())
+    {
+      task->do_task();
+    }
+    CHECK(responder1->reply_count == 3);
+  }
 }
 
 TEST_CASE(
