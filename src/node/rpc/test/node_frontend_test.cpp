@@ -833,7 +833,7 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
   network.tables->initialise_term(2);
 
   auto publish_signature = [&](ccf::kv::Version reported_seqno) {
-    const auto txid = network.tables->next_txid();
+    const auto txid = network.tables->next_txid().value();
     auto tx = network.tables->create_reserved_tx(txid);
     tx.wo<ccf::Signatures>(Tables::SIGNATURES)
       ->put(

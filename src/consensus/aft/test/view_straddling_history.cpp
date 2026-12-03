@@ -1,23 +1,27 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the Apache 2.0 License.
 
-// A transaction which CFT is going to reject must never be published
-// to the ledger history. Readers of the history, for instance
-// set_root_on_proposals(), take no Store lock, so a transiently appended
-// digest would give them a root which is in neither the KV nor the ledger.
+// A transaction which CFT is going to reject must not remain published in
+// the ledger history. Readers of the history, for instance
+// set_root_on_proposals(), take no Store lock, so a stale digest would give
+// them a root which is in neither the KV nor the ledger. On a follower, a
+// stale digest would also prevent the root signed by the primary from
+// matching, and the follower would reject valid entries.
 //
-// Store::commit() checks the transaction's view under version_lock, then
-// releases that lock before appending to the history. A rollback can land in
-// that window. The guard is the view captured under version_lock, which is
-// passed to TxHistory::append_entry() and compared against the history's own
-// view under the history lock, dropping the append if they differ.
+// Store::commit() publishes a local transaction to the history while it
+// holds the role lock shared, and CFT discards everything published after
+// its last index once it has taken that lock exclusively, when the node
+// stops being primary. A local writer which CFT has not yet accepted
+// therefore either finishes publishing before CFT takes the lock, and is
+// discarded and then refused by replicate(), or is refused before it
+// publishes.
 //
 // Interleaving, from PR #8223:
 //
-// - Tx A passes Store::commit()'s view check under version_lock, which is
-//   then released.
+// - Tx A is published locally by Store::commit(), which then releases the
+//   role lock before calling CFT.
 // - An election rolls the Store and the ledger history back to seqno 2.
-// - A appends its digest to the history, then CFT rejects it.
+// - CFT rejects A, which must not reappear in the history.
 
 #include "node/history.h"
 #include "view_straddling_common.h"
@@ -28,48 +32,39 @@ using namespace straddling;
 
 namespace
 {
-  // A history which pauses once, on the next append_entry() call after it is
-  // armed, after the base class has done its work and released its lock. What
-  // it has published at that point is exactly what any concurrent reader of
-  // the history would see.
-  class PausableHistory : public ccf::MerkleTxHistory
-  {
-    std::atomic<bool> armed = false;
-
-  public:
-    using ccf::MerkleTxHistory::MerkleTxHistory;
-
-    CommitPause pause;
-
-    void arm()
-    {
-      armed.store(true);
-    }
-
-    void append_entry(
-      const ccf::crypto::Sha256Hash& digest,
-      std::optional<ccf::kv::Term> expected_term_of_next_version =
-        std::nullopt) override
-    {
-      ccf::MerkleTxHistory::append_entry(digest, expected_term_of_next_version);
-
-      if (armed.exchange(false))
-      {
-        pause.pause();
-      }
-    }
-  };
-
   struct HistoryFixture : public Fixture
   {
     ccf::crypto::ECKeyPairPtr node_kp = ccf::crypto::make_ec_key_pair();
-    std::shared_ptr<PausableHistory> history;
+    std::shared_ptr<ccf::MerkleTxHistory> history;
 
     HistoryFixture()
     {
-      history = std::make_shared<PausableHistory>(*store, node_id, *node_kp);
+      history =
+        std::make_shared<ccf::MerkleTxHistory>(*store, node_id, *node_kp);
       store->set_history(history);
       start();
+    }
+
+    ccf::crypto::Sha256Hash root()
+    {
+      const auto [txid, root, term] =
+        history->get_replicated_state_txid_and_root();
+      return root;
+    }
+
+    ccf::SeqNo history_seqno()
+    {
+      const auto [txid, root, term] =
+        history->get_replicated_state_txid_and_root();
+      return txid.seqno;
+    }
+
+    // Applies a signature at the next TxID, without committing it to the
+    // Store.
+    std::pair<ccf::TxID, ccf::kv::PendingTxInfo> prepare(uint8_t marker)
+    {
+      const auto txid = store->next_txid().value();
+      return {txid, SignaturePendingTx(txid, *store, marker).call()};
     }
   };
 }
@@ -80,64 +75,248 @@ TEST_CASE(
 {
   HistoryFixture fixture;
 
-  const auto [baseline_txid, baseline_root, _] =
-    fixture.history->get_replicated_state_txid_and_root();
-  REQUIRE(baseline_txid.seqno == 2);
-  REQUIRE(read_value(*fixture.store, fixture.table, 0) == 1);
-  REQUIRE(read_signature_seqno(*fixture.store) == baseline_txid.seqno);
+  const auto baseline_root = fixture.root();
+  REQUIRE(fixture.history_seqno() == 2);
 
   INFO("Apply and serialise A at seqno 3 in the initial view");
-  const auto stale_txid = fixture.store->next_txid();
+  auto [stale_txid, stale_info] = fixture.prepare(2);
   REQUIRE(stale_txid == ccf::TxID(fixture.initial_view, 3));
-  auto stale_info = SignaturePendingTx(stale_txid, *fixture.store, 2).call();
   REQUIRE(stale_info.success == ccf::kv::CommitResult::SUCCESS);
 
-  INFO("A enters Store::commit, passes its view check, then is descheduled");
-  CommitPause commit_pause;
+  INFO(
+    "A is published locally by Store::commit, then is descheduled before "
+    "reaching consensus");
+  CommitPause replicate_pause;
+  fixture.cft->pause_next_replicate(replicate_pause);
   std::optional<ccf::kv::CommitResult> stale_result;
-  Worker stale_worker({&commit_pause, &fixture.history->pause}, [&]() {
+  Worker stale_worker({&replicate_pause}, [&]() {
     stale_result = fixture.store->commit(
       stale_txid,
-      std::make_unique<PausingMovePendingTx>(
-        std::move(stale_info), commit_pause),
+      std::make_unique<ReadyPendingTx>(std::move(stale_info)),
       false);
   });
-  REQUIRE(commit_pause.wait_until_paused());
+  REQUIRE(replicate_pause.wait_until_paused());
+  REQUIRE(fixture.history_seqno() == 3);
 
   INFO("Lose leadership and win a later election, rolling back to seqno 2");
   fixture.reelect();
-  {
-    const auto [rolled_back_txid, rolled_back_root, rolled_back_term] =
-      fixture.history->get_replicated_state_txid_and_root();
-    REQUIRE(rolled_back_txid.seqno == 2);
-    REQUIRE(rolled_back_root == baseline_root);
-  }
+  REQUIRE(fixture.history_seqno() == 2);
+  REQUIRE(fixture.root() == baseline_root);
 
-  INFO("Resume A, and observe the history once its append has completed");
-  fixture.history->arm();
-  commit_pause.release();
-  REQUIRE(fixture.history->pause.wait_until_paused());
-  {
-    const auto [observed_txid, observed_root, observed_term] =
-      fixture.history->get_replicated_state_txid_and_root();
-    CHECK(observed_txid.seqno == 2);
-    CHECK(observed_root == baseline_root);
-  }
-  fixture.history->pause.release();
+  INFO("Resume A: cft rejects it, and history, KV and ledger agree");
+  replicate_pause.release();
   stale_worker.join();
-
-  INFO("cft rejects A, and history, KV and ledger agree");
   REQUIRE(stale_result.has_value());
   CHECK(stale_result.value() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
-  {
-    const auto [final_txid, final_root, final_term] =
-      fixture.history->get_replicated_state_txid_and_root();
-    CHECK(final_txid.seqno == 2);
-    CHECK(final_root == baseline_root);
-  }
+  CHECK(fixture.history_seqno() == 2);
+  CHECK(fixture.root() == baseline_root);
   CHECK(fixture.store->current_txid().seqno == 2);
-  CHECK(read_value(*fixture.store, fixture.table, 0) == 1);
-  CHECK(read_signature_seqno(*fixture.store) == baseline_txid.seqno);
   CHECK(fixture.cft->get_last_idx() == 2);
   CHECK(fixture.cft->ledger->ledger.size() == 2);
+}
+
+TEST_CASE(
+  "Stepping down waits for an in-flight local writer, then discards it" *
+  doctest::test_suite("view_straddling_history"))
+{
+  HistoryFixture fixture;
+
+  const auto baseline_root = fixture.root();
+
+  INFO("A enters Store::commit and is descheduled while publishing");
+  auto [txid, info] = fixture.prepare(2);
+  CommitPause publish_pause;
+  std::optional<ccf::kv::CommitResult> result;
+  Worker writer({&publish_pause}, [&]() {
+    result = fixture.store->commit(
+      txid,
+      std::make_unique<ReadyPendingTx>(std::move(info), &publish_pause),
+      false);
+  });
+  REQUIRE(publish_pause.wait_until_paused());
+
+  INFO(
+    "Consensus starts stepping down, under its lock, but cannot complete "
+    "while A is publishing");
+  const auto view = fixture.cft->get_view();
+  std::atomic<bool> holds_consensus_lock = false;
+  std::atomic<bool> stepped_down = false;
+  std::thread demoter([&]() {
+    std::lock_guard<ccf::ds::Mutex> guard(fixture.state->lock);
+    holds_consensus_lock.store(true);
+    fixture.cft->become_aware_of_new_term(view + 1);
+    stepped_down.store(true);
+  });
+  while (!holds_consensus_lock.load())
+  {
+    std::this_thread::yield();
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  CHECK_FALSE(stepped_down.load());
+
+  INFO("Once A has published, stepping down discards it");
+  publish_pause.release();
+  writer.join();
+  demoter.join();
+  REQUIRE(stepped_down.load());
+  REQUIRE(result.has_value());
+  CHECK(result.value() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
+  CHECK(fixture.history_seqno() == 2);
+  CHECK(fixture.root() == baseline_root);
+  CHECK(fixture.store->current_txid().seqno == 2);
+  CHECK(read_signature_seqno(*fixture.store) == 2);
+  CHECK(fixture.cft->get_last_idx() == 2);
+  CHECK(fixture.cft->ledger->ledger.size() == 2);
+}
+
+TEST_CASE(
+  "A follower refuses local writes and signatures, but not reads" *
+  doctest::test_suite("view_straddling_history"))
+{
+  HistoryFixture fixture;
+  fixture.history->set_endorsed_certificate(fixture.node_kp->self_sign(
+    "CN=Node",
+    ccf::ds::to_x509_time_string(std::chrono::system_clock::now()),
+    ccf::ds::to_x509_time_string(
+      std::chrono::system_clock::now() + std::chrono::hours(24))));
+
+  INFO("A transaction starts, and a TxID is reserved, while primary");
+  auto stale_tx = fixture.store->create_tx();
+  stale_tx.rw(fixture.table)->put(1, 1);
+  const auto reserved_txid = fixture.store->next_txid();
+  REQUIRE(reserved_txid.has_value());
+
+  fixture.step_down();
+  const auto baseline_root = fixture.root();
+  const auto baseline_txid = fixture.store->current_txid();
+
+  INFO("A signature, which is reserved directly, is not emitted");
+  CHECK_FALSE(fixture.store->next_txid().has_value());
+  fixture.history->emit_signature();
+  CHECK(fixture.store->current_txid() == baseline_txid);
+  CHECK(fixture.root() == baseline_root);
+
+  INFO("A transaction reserved before stepping down cannot write");
+  CHECK(
+    SignaturePendingTx(reserved_txid.value(), *fixture.store, 2)
+      .call()
+      .success == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
+  CHECK(read_signature_seqno(*fixture.store) == 2);
+
+  INFO("Writes are refused, whether started before or after stepping down");
+  CHECK(stale_tx.commit() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
+  auto tx = fixture.store->create_tx();
+  tx.rw(fixture.table)->put(2, 2);
+  CHECK(tx.commit() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
+  CHECK(fixture.store->current_txid() == baseline_txid);
+  CHECK(fixture.root() == baseline_root);
+
+  INFO("A read-only transaction still commits");
+  auto ro_tx = fixture.store->create_tx();
+  CHECK(ro_tx.rw(fixture.table)->get(0) == 1);
+  CHECK(ro_tx.commit() == ccf::kv::CommitResult::SUCCESS);
+
+  INFO("A snapshot cannot be requested");
+  auto snapshot_tx = fixture.store->create_tx();
+  CHECK(snapshot_tx.ro(fixture.table)->get(0) == 1);
+  snapshot_tx.set_tx_flag(
+    ccf::kv::CommittableTx::TxFlag::SNAPSHOT_AT_NEXT_SIGNATURE);
+  CHECK(snapshot_tx.commit() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
+  CHECK_FALSE(fixture.store->flag_enabled(
+    ccf::kv::AbstractStore::StoreFlag::SNAPSHOT_AT_NEXT_SIGNATURE));
+
+  INFO("Writes are accepted again once the node is re-elected");
+  fixture.cft->force_become_primary();
+  auto new_tx = fixture.store->create_tx();
+  new_tx.rw(fixture.table)->put(3, 3);
+  CHECK(new_tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  CHECK(fixture.store->next_txid().has_value());
+}
+
+TEST_CASE(
+  "Completing retirement on global commit stops local writes" *
+  doctest::test_suite("view_straddling_history"))
+{
+  HistoryFixture fixture;
+
+  INFO(
+    "As in production, a global hook run by compaction completes this "
+    "node's retirement, under the Store's locks");
+  TestMap retired{"public:retired"};
+  fixture.store->set_global_hook(
+    retired.get_name(),
+    TestMap::wrap_commit_hook(
+      [&fixture](ccf::kv::Version version, const TestMap::Write&) {
+        fixture.cft->set_retired_committed(version, {fixture.node_id});
+      }));
+
+  // Retirement is otherwise driven by reconfiguration, which needs more
+  // nodes, so start from its last phase before RetiredCommitted.
+  fixture.state->membership_state = ccf::kv::MembershipState::Retired;
+  fixture.state->retirement_phase = ccf::kv::RetirementPhase::Completed;
+  fixture.state->retirement_idx = 2;
+  fixture.state->retirement_committable_idx = 2;
+
+  INFO("Committing the retirement completes it, without deadlocking");
+  auto tx = fixture.store->create_tx();
+  tx.rw(retired)->put(0, 0);
+  REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  const auto txid = fixture.store->next_txid().value();
+  REQUIRE(
+    fixture.store->commit(
+      txid,
+      std::make_unique<SignaturePendingTx>(txid, *fixture.store, 2),
+      true) == ccf::kv::CommitResult::SUCCESS);
+  REQUIRE(fixture.cft->get_committed_seqno() == 4);
+  REQUIRE(fixture.cft->is_retired_committed());
+
+  const auto baseline_root = fixture.root();
+  const auto baseline_txid = fixture.store->current_txid();
+
+  INFO("Local writes are refused");
+  CHECK_FALSE(fixture.store->next_txid().has_value());
+  auto write_tx = fixture.store->create_tx();
+  write_tx.rw(fixture.table)->put(1, 1);
+  CHECK(write_tx.commit() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
+
+  INFO("And remain refused, since a retired node cannot become primary");
+  fixture.cft->force_become_primary();
+  CHECK_FALSE(fixture.store->next_txid().has_value());
+  auto later_tx = fixture.store->create_tx();
+  later_tx.rw(fixture.table)->put(2, 2);
+  CHECK(later_tx.commit() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
+  CHECK(fixture.store->current_txid() == baseline_txid);
+  CHECK(fixture.root() == baseline_root);
+}
+
+TEST_CASE(
+  "A node can be re-elected before anything is committed" *
+  doctest::test_suite("view_straddling_history"))
+{
+  Fixture fixture;
+  fixture.start_consensus();
+  REQUIRE(fixture.cft->get_committed_seqno() == 0);
+
+  INFO(
+    "A transaction, such as the genesis transaction, is replicated but not "
+    "committed in the first term");
+  auto tx = fixture.store->create_tx();
+  tx.rw(fixture.table)->put(1, 1);
+  REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  REQUIRE(fixture.cft->get_last_idx() == 1);
+  REQUIRE(fixture.cft->get_committed_seqno() == 0);
+
+  INFO("Re-election keeps it, and moves the Store to the new term");
+  fixture.step_down();
+  REQUIRE_NOTHROW(fixture.cft->force_become_primary());
+  const auto view = fixture.cft->get_view();
+  REQUIRE(view > fixture.initial_view);
+  CHECK(fixture.cft->get_last_idx() == 1);
+  CHECK(read_value(*fixture.store, fixture.table, 1) == 1);
+
+  auto next_tx = fixture.store->create_tx();
+  next_tx.rw(fixture.table)->put(2, 2);
+  CHECK(next_tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  CHECK(next_tx.get_txid() == ccf::TxID(view, 2));
+  CHECK(fixture.cft->get_last_idx() == 2);
 }

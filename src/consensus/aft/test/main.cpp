@@ -3496,7 +3496,7 @@ DOCTEST_TEST_CASE(
 
     ccf::kv::Version append_signature()
     {
-      const auto txid = sender_store.next_txid();
+      const auto txid = sender_store.next_txid().value();
       auto tx = sender_store.create_reserved_tx(txid);
       tx.wo(signatures)->put(ccf::PrimarySignature(primary_id, txid.seqno));
       tx.wo(serialised_tree)->put({});

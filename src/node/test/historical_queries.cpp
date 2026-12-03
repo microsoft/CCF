@@ -1792,7 +1792,7 @@ TEST_CASE("Historical receipts preserve the transaction view across signatures")
   auto state = create_and_init_state();
   auto& store = *state.kv_store;
   const auto emit_signature = [&]() {
-    const auto txid = store.next_txid();
+    const auto txid = store.next_txid().value();
     auto history = store.get_history();
     auto cert = std::make_shared<const ccf::crypto::Pem>(
       state.node_kp->self_sign("CN=Test node", valid_from, valid_to));
@@ -1965,7 +1965,7 @@ TEST_CASE("Historical cache rejects signatures which misreport their TxID")
 
   // Write a signature transaction by hand, which declares a TxID in a later
   // view than the one it is actually committed in
-  const auto signature_txid = store.next_txid();
+  const auto signature_txid = store.next_txid().value();
   const auto signature_seqno = signature_txid.seqno;
   const ccf::TxID declared_id{signature_txid.view + 1, signature_seqno};
   {
@@ -4126,7 +4126,7 @@ TEST_CASE(
 
   for (const auto& written_signatures : signature_transactions)
   {
-    const auto txid = store.next_txid();
+    const auto txid = store.next_txid().value();
     auto tx = store.create_reserved_tx(txid);
     auto* signatures = tx.wo<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES);
     for (const auto& [identity_type, signature] : written_signatures)

@@ -16,10 +16,10 @@
 // src/consensus/aft/cft.h):
 //
 // - Tx A is applied locally in view V and given TxID V.3. It enters
-//   Store::commit(), passes the view check, and is descheduled before it
+//   Store::commit(), is published locally, and is descheduled before it
 //   reaches CFT.
-// - An election happens. The node wins in view W > V, and become_leader()
-//   rolls the Store back past A, to seqno 2.
+// - An election happens. Stepping down rolls the Store back past A, to seqno
+//   2, and the node then wins in view W > V.
 // - Tx B is applied locally in view W and given TxID W.3. It has not yet
 //   entered Store::commit().
 // - A continues. CFT rejects it. If that rejection rolls the Store
@@ -58,20 +58,22 @@ TEST_CASE(
   fixture.start();
 
   INFO("Apply and serialise A at seqno 3 in the initial view");
-  const auto stale_txid = fixture.store->next_txid();
+  const auto stale_txid = fixture.store->next_txid().value();
   REQUIRE(stale_txid == ccf::TxID(fixture.initial_view, 3));
   auto stale_info = SignaturePendingTx(stale_txid, *fixture.store, 2).call();
   REQUIRE(stale_info.success == ccf::kv::CommitResult::SUCCESS);
   REQUIRE(read_signature_seqno(*fixture.store) == 2);
 
-  INFO("A enters Store::commit, passes its view check, then is descheduled");
+  INFO(
+    "A enters Store::commit, is published locally, then is descheduled "
+    "before reaching consensus");
   CommitPause stale_pause;
+  fixture.cft->pause_next_replicate(stale_pause);
   std::optional<ccf::kv::CommitResult> stale_result;
   Worker stale_worker({&stale_pause}, [&]() {
     stale_result = fixture.store->commit(
       stale_txid,
-      std::make_unique<PausingMovePendingTx>(
-        std::move(stale_info), stale_pause),
+      std::make_unique<ReadyPendingTx>(std::move(stale_info)),
       false);
   });
   REQUIRE(stale_pause.wait_until_paused());
