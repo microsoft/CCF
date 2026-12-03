@@ -79,10 +79,12 @@ So is recovery from the ledger and snapshots of 7.x, in the `long` runs of the s
 The Virtual A, B, and C jobs target `gha-vmss-d16av7-ci`, `gha-vmss-d16av7-ci-b`, and `gha-vmss-d16av7-ci-c`, respectively, to distribute demand across the regional pools.
 
 End to end tests record each network's trace events, of every tag, and upload the capture with their logs.
+The Virtual B and C jobs also run with `CCF_CONSISTENCY_TRACE=1`, record consistency traces for each traced network, and upload them with their logs.
 The SNP Genoa job also runs with `CCF_RECOVERY_TRACE=1`, records a recovery trace manifest for each recovery decision protocol scenario, and uploads the manifests with its node logs.
 The `Replay e2e traces` job runs after the Virtual and SNP Genoa jobs complete (unless the workflow is cancelled), builds or restores the cached Lean replayers, and invokes `tests/trace_replay.py` to validate both sets of logs.
 It replays the `ccf.cft` events of every capture from the Virtual logs against the consensus model with `tests/cft_trace_validation.py`.
 A capture may be incomplete, for example if a test killed a node, so consensus replay runs with `--lenient` and fails if the model disagrees with a capture, if replay consumes less than 90% of the events of one of a capture's nodes, or if there is no capture.
+It replays the consistency traces from the Virtual logs against the consistency model with `tests/consistency_trace_replay.py`, failing if replay rejects a trace or if no trace is found.
 It replays the recovery decision protocol node logs referenced by each manifest in the SNP Genoa logs against the disaster recovery model with `tests/recovery_trace_validation.py`, failing if any manifest is invalid, if replay rejects a scenario, or if no manifest is found.
 
 File: `ci.yml`
