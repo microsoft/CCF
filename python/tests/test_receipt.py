@@ -724,9 +724,9 @@ def _assert_tag_preserved(tag, in_map_key):
     for payload in _TAG_PAYLOADS:
         encoded = header + cbor2.dumps(payload)
         if in_map_key:
-            (value,) = ccf.receipt._decode_receipt_cbor(b"\xa1" + encoded + b"\x00")
+            (value,) = ccf.cose.decode_cbor(b"\xa1" + encoded + b"\x00")
         else:
-            value = ccf.receipt._decode_receipt_cbor(encoded)
+            value = ccf.cose.decode_cbor(encoded)
         assert type(value) is cbor2.CBORTag, (tag, payload, value)
         assert cbor2.dumps(value) == encoded, (tag, payload, value)
 
@@ -738,7 +738,7 @@ def test_decoding_preserves_tags():
         _assert_tag_preserved(tag, in_map_key=False)
 
 
-@pytest.mark.parametrize("tag", ccf.receipt._CBOR2_SEMANTIC_TAGS)
+@pytest.mark.parametrize("tag", ccf.cose._CBOR2_SEMANTIC_TAGS)
 def test_decoding_preserves_tags_in_map_keys(tag):
     _assert_tag_preserved(tag, in_map_key=True)
 

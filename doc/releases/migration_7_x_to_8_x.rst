@@ -171,3 +171,12 @@ Nodes that join a service never create one.
 - Each transaction signed by a service with an ML-DSA identity also has an ML-DSA COSE receipt, returned by ``GET /node/receipt/cose`` with ``identity_type=PQ``, which is trusted across recoveries through the chain of ML-DSA endorsements (see :ref:`use_apps/verify_tx:COSE Receipt Verification`).
   Without ``identity_type`` the endpoint returns the classical receipt, but this default may change in a future release.
   Clients should set ``identity_type=CLASSICAL`` or ``identity_type=PQ`` explicitly.
+
+Signature-Transaction Tables
+----------------------------
+
+From CCF 8.0, ``public:ccf.internal.signatures``, ``public:ccf.internal.cose_signatures`` and ``public:ccf.internal.tree`` are inaccessible in live transactions across C++, Rust and JavaScript application and governance contexts.
+Use historical KV views, :doc:`receipt APIs </use_apps/rpc_api>` or :doc:`offline ledger parsing </audit/python_library>` instead; see :ref:`audit/read_write_restrictions:Signature-Transaction Tables` and :ref:`build_apps/kv/kv_how_to:Signature Metadata`.
+
+- Custom constitutions based on releases before 7.0.17 that read ``public:ccf.internal.signatures`` or ``public:ccf.internal.cose_signatures`` when adding or resetting a member must remove those reads and use the :ref:`state-digest update and acknowledgement workflow <governance/adding_member:Activating a New Member>`.
+- :http:GET:`/node/state` is now non-transactional: it no longer returns the ``x-ms-ccf-transaction-id`` header, and it is served before the KV store is ready, including during public ledger recovery.
