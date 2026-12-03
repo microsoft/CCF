@@ -58,7 +58,8 @@ CCF supports EC and RSA keys; public keys are held in [RSA|EC]PublicKey objects 
 ML-DSA Signing Keys
 ~~~~~~~~~~~~~~~~~~~
 
-CCF supports ML-DSA (FIPS 204) keys with OpenSSL 3.5 or newer; public keys are held in MLDSAPublicKey objects and private keys in MLDSAKeyPair objects. Signatures are pure ML-DSA over the message, with an optional context string of at most 255 bytes.
+CCF supports ML-DSA (FIPS 204) keys; public keys are held in MLDSAPublicKey objects and private keys in MLDSAKeyPair objects.
+Signatures are pure ML-DSA over the message, with an optional context string of at most 255 bytes.
 Private keys are exported in plaintext, so callers are responsible for protecting the returned buffers.
 
 .. doxygenclass:: ccf::crypto::MLDSAPublicKey

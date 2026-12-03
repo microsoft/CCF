@@ -6,7 +6,6 @@
 #include "ccf/ds/locking.h"
 #include "crypto/cose.h"
 #include "crypto/openssl/ec_key_pair.h"
-#include "crypto/openssl/mldsa_support.h"
 #include "kv/null_encryptor.h"
 #include "kv/test/stub_consensus.h"
 #include "node/internal_tables_access.h"
@@ -1458,11 +1457,6 @@ TEST_CASE(
 
 TEST_CASE("PQ chain starts at the first service with a PQ identity")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SubsystemFixture f;
   ChainBuilder cb;
   // Services created at 2.1, 6.201 and, current, 10.401
@@ -1503,11 +1497,6 @@ TEST_CASE("PQ chain starts at the first service with a PQ identity")
 
 TEST_CASE("PQ chain covers every service which has a PQ identity")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SubsystemFixture f;
   ChainBuilder cb;
   cb.add_self({2, 1}).add_next({2, 1}, {4, 200}).add_next({6, 201}, {8, 400});
@@ -1535,11 +1524,6 @@ TEST_CASE("PQ chain covers every service which has a PQ identity")
 
 TEST_CASE("PQ chain of the service which starts it is empty")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SubsystemFixture f;
   ChainBuilder cb;
   cb.add_self({2, 1}).add_next({2, 1}, {4, 200});
@@ -1564,11 +1548,6 @@ TEST_CASE("PQ chain of the service which starts it is empty")
 
 TEST_CASE("No PQ chain for a service without a PQ identity")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SubsystemFixture f;
   ChainBuilder cb;
   cb.add_self({2, 1}).add_next({2, 1}, {4, 200}).add_next({6, 201}, {8, 400});
@@ -1591,11 +1570,6 @@ TEST_CASE("No PQ chain for a service without a PQ identity")
 
 TEST_CASE("A PQ endorsement outside the PQ chain fails fetching")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SubsystemFixture f;
   ChainBuilder cb;
   // Services created at 2.1, 6.201, 10.401 and, current, 14.601
@@ -1649,11 +1623,6 @@ TEST_CASE("A PQ endorsement outside the PQ chain fails fetching")
 
 TEST_CASE("Classical chain continues past the start of the PQ chain")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SubsystemFixture f;
   ChainBuilder cb;
   // Services created at 2.1, 6.201, 10.401 and, current, 14.601
@@ -1689,11 +1658,6 @@ TEST_CASE("Classical chain continues past the start of the PQ chain")
 
 TEST_CASE("PQ chain is read once the live KV reaches the current service")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SubsystemFixture f;
   ChainBuilder cb;
   cb.add_self({2, 1}).add_next({2, 1}, {4, 200}).add_next({6, 201}, {6, 400});
@@ -1723,11 +1687,6 @@ TEST_CASE("PQ chain is read once the live KV reaches the current service")
 
 TEST_CASE("An inconsistent PQ chain fails fetching")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SubsystemFixture f;
   ChainBuilder cb;
   cb.add_self({2, 1}).add_next({2, 1}, {4, 200}).add_next({6, 201}, {8, 400});
@@ -1915,11 +1874,6 @@ TEST_CASE("An inconsistent PQ chain fails fetching")
 
 TEST_CASE("An inconsistent PQ chain fails fetching in Partial")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SubsystemFixture f;
   ChainBuilder cb;
   cb.add_self({2, 1})
@@ -1945,11 +1899,6 @@ TEST_CASE("An inconsistent PQ chain fails fetching in Partial")
 
 TEST_CASE("PQ chain which ends before the classical one settles as Partial")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SubsystemFixture f;
   ChainBuilder cb;
   // Services created at 2.1, 6.201, 8.401 and, current, 10.601
@@ -1996,11 +1945,6 @@ TEST_CASE("PQ chain which ends before the classical one settles as Partial")
 
 TEST_CASE("PQ chain is the validated suffix in Partial")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SubsystemFixture f;
   ChainBuilder cb;
   cb.add_self({2, 1})
@@ -2221,11 +2165,6 @@ namespace
 
 TEST_CASE("Endorsements written by consecutive services are fetched")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   WrittenServices services;
   const WrittenServices::Keys first;
   const WrittenServices::Keys second;
@@ -2287,17 +2226,9 @@ TEST_CASE("NetworkIdentity carries an ML-DSA identity when the build has one")
   const auto classical = ccf::crypto::make_verifier(identity.cert);
 
   const auto json = nlohmann::json(identity);
-  REQUIRE(json.contains("pq_cert") == ccf::crypto::mldsa_supported());
-  REQUIRE(json.contains("pq_priv_key") == ccf::crypto::mldsa_supported());
+  REQUIRE(json.contains("pq_cert"));
+  REQUIRE(json.contains("pq_priv_key"));
   REQUIRE(json.get<ccf::NetworkIdentity>() == identity);
-
-  if (!ccf::crypto::mldsa_supported())
-  {
-    REQUIRE_FALSE(identity.pq_cert.has_value());
-    REQUIRE_FALSE(identity.pq_priv_key.has_value());
-    REQUIRE(identity.get_pq_key_pair() == nullptr);
-    return;
-  }
 
   REQUIRE(identity.pq_cert.has_value());
   REQUIRE(identity.pq_priv_key.has_value());
@@ -2337,12 +2268,6 @@ TEST_CASE(
   const auto classical =
     ccf::crypto::make_verifier(identity.renew_certificate(renewed_from, 30));
   const auto renewed = identity.renew_pq_certificate(renewed_from, 30);
-
-  if (!ccf::crypto::mldsa_supported())
-  {
-    REQUIRE_FALSE(renewed.has_value());
-    return;
-  }
 
   REQUIRE(renewed.has_value());
   const auto pq = ccf::crypto::make_verifier(renewed.value());

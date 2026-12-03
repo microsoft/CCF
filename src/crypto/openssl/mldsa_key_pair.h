@@ -2,12 +2,8 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
-#include <openssl/opensslv.h>
-
-#if OPENSSL_VERSION_PREREQ(3, 5)
-
-#  include "ccf/crypto/mldsa_key_pair.h"
-#  include "crypto/openssl/mldsa_public_key.h"
+#include "ccf/crypto/mldsa_key_pair.h"
+#include "crypto/openssl/mldsa_public_key.h"
 
 namespace ccf::crypto
 {
@@ -60,5 +56,3 @@ namespace ccf::crypto
       Signer signer) const override;
   };
 }
-
-#endif // OPENSSL_VERSION_PREREQ

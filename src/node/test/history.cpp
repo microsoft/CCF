@@ -9,7 +9,6 @@
 #include "ccf/service/tables/nodes.h"
 #include "crypto/certs.h"
 #include "crypto/openssl/hash.h"
-#include "crypto/openssl/mldsa_support.h"
 #include "ds/internal_logger.h"
 #include "kv/kv_types.h"
 #include "kv/null_encryptor.h"
@@ -440,11 +439,6 @@ TEST_CASE("Check signature verification with the signing identities table")
 
 TEST_CASE("Signing identity carries an ML-DSA key next to the classical key")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   auto encryptor = std::make_shared<ccf::kv::NullTxEncryptor>();
   auto node_kp = ccf::crypto::make_ec_key_pair();
   auto service_kp = std::dynamic_pointer_cast<ccf::crypto::ECKeyPair_OpenSSL>(
@@ -544,11 +538,6 @@ TEST_CASE("Signing identity carries an ML-DSA key next to the classical key")
 
 TEST_CASE("Every COSE signature is verified with the identity of its type")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SigningFixture f(ccf::crypto::make_mldsa_key_pair(
     ccf::crypto::MLDSAParameterSet::ML_DSA_65));
   f.publish_service_keys();
