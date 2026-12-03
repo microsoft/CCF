@@ -48,6 +48,7 @@ namespace ccf::kv::untyped
     const Version start_version = {};
 
     std::optional<Version> read_version = std::nullopt;
+    bool read_globally_committed = false;
     ccf::kv::untyped::Read reads;
     ccf::kv::untyped::Write writes;
 

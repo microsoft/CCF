@@ -1,8 +1,11 @@
+#!/usr/bin/env python3
 # Copyright (c) Microsoft Corporation. All rights reserved.
 # Licensed under the Apache 2.0 License.
+import copy
 import datetime
 import json
 import os
+import platform
 import re
 import shutil
 
@@ -10,6 +13,7 @@ import ccf.ledger
 import infra.crypto
 import infra.e2e_args
 import infra.github
+import infra.interfaces
 import infra.jwt_issuer
 import infra.logging_app as app
 import infra.network
@@ -46,13 +50,80 @@ DEFAULT_NODE_CERTIFICATE_VALIDITY_DAYS = 365
 FIRST_RELEASE_WITH_COSE_SNAPSHOT_RECEIPTS = "ccf-7.0.0"
 
 
+# Releases before 8.0 are only built for Azure Linux 3. They cannot run directly
+# on later Azure Linux versions, where the cross-platform LTS workflow runs them
+# in a matching container instead.
+FIRST_MAJOR_VERSION_BUILT_FOR_AZURE_LINUX_4 = 8
+
+
+def is_azure_linux_4_or_later():
+    try:
+        os_release = platform.freedesktop_os_release()
+    except OSError:
+        return False
+    if os_release.get("ID") != "azurelinux":
+        return False
+    major_version = os_release.get("VERSION_ID", "").split(".")[0]
+    return major_version.isdigit() and int(major_version) >= 4
+
+
+def can_run_release_natively(tag, on_azure_linux_4=None):
+    """
+    Whether the published binaries of release `tag` can be executed directly on
+    the distribution this test runs on, rather than in a container.
+    """
+    if on_azure_linux_4 is None:
+        on_azure_linux_4 = is_azure_linux_4_or_later()
+    if not on_azure_linux_4:
+        return True
+    return (
+        infra.github.get_version_from_tag_name(tag).major
+        >= FIRST_MAJOR_VERSION_BUILT_FOR_AZURE_LINUX_4
+    )
+
+
 def writes_cose_snapshot_receipts(version):
     return not infra.node.CCFVersion(version) < infra.node.CCFVersion(
         FIRST_RELEASE_WITH_COSE_SNAPSHOT_RECEIPTS
     )
 
 
-def validate_compatibility_report(report, branch):
+def validate_tls_upgrade(network, args, binary_dir, library_dir):
+    """Repair metadata stripped by old primaries, then exercise TLS traffic."""
+    primary, _ = network.find_primary()
+    with primary.client() as client:
+        recorded = {
+            entry["node_id"]: entry
+            for entry in client.get("/node/network/nodes").body.json()["nodes"]
+        }
+    for node in list(network.get_joined_nodes()):
+        if recorded[node.node_id].get("node_to_node_tls_interface") is not None:
+            continue
+        LOG.info(
+            f"Replacing {node.node_id}: its old primary did not preserve TLS metadata"
+        )
+        replacement = create_and_join_node(network, args, binary_dir, library_dir, None)
+        network.trust_node(replacement, args)
+        network.retire_node(primary, node)
+        if node == primary:
+            primary, _ = network.wait_for_new_primary(primary)
+        node.stop()
+    network.txs.issue(network, number_txs=2, on_backup=True, repeat=True)
+    primary, _ = network.find_primary()
+    _, backups = network.find_nodes()
+    observed = False
+    for backup in backups:
+        stdout, _ = backup.get_logs()
+        with open(stdout, encoding="utf-8") as logs:
+            text = logs.read()
+        observed |= (
+            f"authenticated n[{primary.node_id}] (ccf-consensus/1)" in text
+            and f"authenticated n[{primary.node_id}] (ccf-forwarding/1)" in text
+        )
+    assert observed, "No backup established TLS consensus and forwarding streams"
+
+
+def validate_compatibility_report(report, branch, previous_lts_skipped=False):
     # A development branch can still point at a final release tag, but discovery
     # uses development-branch targets rather than release-validation targets.
     if not infra.github.is_release_branch(infra.github.sanitise_branch_name(branch)):
@@ -67,7 +138,7 @@ def validate_compatibility_report(report, branch):
     live_compatibility = report["live compatibility"]
 
     previous_lts = live_compatibility["with previous LTS"]
-    if current_major == 1:
+    if current_major == 1 or previous_lts_skipped:
         assert previous_lts is None, f"Expected no previous LTS, got {previous_lts}"
     else:
         previous_lts_match = FINAL_RELEASE_TAG.fullmatch(previous_lts or "")
@@ -289,8 +360,10 @@ def test_new_service(
             not table_has_entries(table, public_state) for table in legacy_tables
         )
 
-        # Cannot remove legacy if the current table is not populated but required to be
-        network.consortium.remove_jwt_issuer(primary, network.jwt_issuer.issuer_url)
+        # Cannot remove legacy if the current table is not populated but required to be.
+        # Stored end-of-life files also carry the issuers of the runs which wrote them.
+        for issuer in public_state.get("public:ccf.gov.jwt.issuers", {}):
+            network.consortium.remove_jwt_issuer(primary, issuer.decode())
         public_state = get_fresh_public_state()
         assert not table_has_entries(new_table, public_state)
         try:
@@ -324,7 +397,16 @@ def create_and_join_node(
     node_container_image=None,
     **join_kwargs,
 ):
+    host = (
+        infra.interfaces.HostSpec().with_args(args)
+        if version is None
+        else infra.interfaces.HostSpec()
+    )
+    if args.node_to_node_tls and version is None:
+        for interface in host.rpc_interfaces.values():
+            interface.redirections = None
     node = network.create_node(
+        host=host,
         binary_dir=binary_dir,
         library_dir=library_dir,
         version=version,
@@ -397,8 +479,12 @@ def run_code_upgrade_from(
 
     with jwt_issuer.start_openid_server():
         txs = app.LoggingTxs(jwt_issuer=jwt_issuer)
+        hosts = copy.deepcopy(args.nodes)
+        if from_version is not None:
+            for host in hosts:
+                host.node_to_node_tls_interface = None
         with infra.network.network(
-            args.nodes,
+            hosts,
             binary_directory=from_binary_dir,
             library_directory=from_library_dir,
             pdb=args.pdb,
@@ -593,6 +679,8 @@ def run_code_upgrade_from(
                 expected_subject_name=service_subject_name,
                 node_container_image=to_container_image,
             )
+            if args.node_to_node_tls and to_version is None:
+                validate_tls_upgrade(network, args, to_binary_dir, to_library_dir)
             if not primary.major_version:
                 # test_new_service installs the new bundle only after every old
                 # node has left, so old nodes retain their version-matched app.
@@ -630,8 +718,17 @@ def run_live_compatibility_with_latest(
     the local checkout.
     """
     if lts_install_path is None:
+        lts_branch = os.getenv(ENV_VAR_LATEST_LTS_BRANCH_NAME, local_branch)
+        lts_tag = repo.get_latest_released_tag_for_branch(
+            lts_branch, this_release_branch_only
+        )
+        if lts_tag and not can_run_release_natively(lts_tag):
+            LOG.warning(
+                f"Skipping live compatibility with {lts_tag}: it is not built for this distribution, and is covered by the cross-platform LTS workflow instead"
+            )
+            return None
         lts_version, lts_install_path = repo.install_latest_lts_for_branch(
-            os.getenv(ENV_VAR_LATEST_LTS_BRANCH_NAME, local_branch),
+            lts_branch,
             this_release_branch_only,
             platform=infra.platform_detection.get_platform(),
         )
@@ -665,12 +762,19 @@ def run_live_compatibility_with_latest(
 
 @reqs.description("Run ledger compatibility since first LTS")
 def run_ledger_compatibility_since_first(
-    args, repo, lts_releases, use_snapshot, test_jwt_cleanup
+    args,
+    releases,
+    use_snapshot,
+    test_jwt_cleanup,
+    local_install_path=LOCAL_CHECKOUT_DIRECTORY,
+    local_container_image=None,
 ):
     """
     Tests that a service from the very first LTS can be recovered
     to the next LTS, and so forth, until the version of the local checkout.
 
+    `releases` lists the version, install path and node container image of each
+    release, oldest first. Nodes without an image run directly on the host.
     The supplied release selection is shared between the ledger and snapshot passes.
     Snapshots are used if `use_snapshot` is True. Otherwise, the entire historical
     ledger is used.
@@ -681,7 +785,7 @@ def run_ledger_compatibility_since_first(
     """
 
     LOG.info("Use snapshot: {}", use_snapshot)
-    LOG.info(f"LTS releases: {list(lts_releases.values())}")
+    LOG.info(f"LTS releases: {[version for version, _, _ in releases]}")
 
     lts_versions = []
 
@@ -697,19 +801,17 @@ def run_ledger_compatibility_since_first(
     with jwt_issuer.start_openid_server():
         txs = app.LoggingTxs(jwt_issuer=jwt_issuer)
         # None is the final local-checkout step.
-        for idx, lts_release in enumerate([*lts_releases.values(), None]):
+        for idx, lts_release in enumerate([*releases, None]):
             if lts_release:
-                version, install_path = repo.install_release(
-                    lts_release,
-                    platform=infra.platform_detection.get_platform(),
-                )
+                version, install_path, container_image = lts_release
                 if not use_snapshot or writes_cose_snapshot_receipts(version):
                     lts_versions.append(version)
                 set_js_args(args, install_path)
             else:
                 version = args.ccf_version
-                install_path = LOCAL_CHECKOUT_DIRECTORY
+                install_path = local_install_path
                 get_new_constitution_for_install(args, install_path)
+                container_image = local_container_image
 
             binary_dir, library_dir = get_bin_and_lib_dirs_for_install_path(
                 install_path
@@ -731,10 +833,15 @@ def run_ledger_compatibility_since_first(
                 ):
                     kwargs["reconfiguration_type"] = "OneTransaction"
 
+                # The eol snapshots carry JSON receipts, which releases writing
+                # COSE receipts reject, so those recover from the eol ledger alone
+                use_eol_snapshots = use_snapshot and not writes_cose_snapshot_receipts(
+                    version
+                )
                 # The nodes of this step start from the eol snapshots, or from
                 # the snapshots handed over by the previous step
-                started_from_snapshots = use_snapshot and (
-                    idx == 0 or snapshots_dir is not None
+                started_from_snapshots = (
+                    use_eol_snapshots if idx == 0 else snapshots_dir is not None
                 )
 
                 if idx == 0:
@@ -766,7 +873,7 @@ def run_ledger_compatibility_since_first(
                         dirs_exist_ok=True,
                     )
 
-                    if use_snapshot:
+                    if use_eol_snapshots:
                         new_snapshots = os.path.join(new_common, "snapshots")
                         shutil.copytree(
                             os.path.join(service_dir, "snapshots"),
@@ -785,8 +892,9 @@ def run_ledger_compatibility_since_first(
                     network.start_in_recovery(
                         args,
                         committed_ledger_dirs=[new_ledger],
-                        snapshots_dir=new_snapshots if use_snapshot else None,
+                        snapshots_dir=new_snapshots if use_eol_snapshots else None,
                         common_dir=new_common,
+                        node_container_image=container_image,
                         **kwargs,
                     )
 
@@ -808,6 +916,7 @@ def run_ledger_compatibility_since_first(
                         committed_ledger_dirs,
                         snapshots_dir=snapshots_dir,
                         set_authenticate_session=update_gov_authn(version),
+                        node_container_image=container_image,
                         **kwargs,
                     )
                     # Recovery count is not stored in pre-2.0.3 ledgers
@@ -855,6 +964,7 @@ def run_ledger_compatibility_since_first(
                         library_dir,
                         version,
                         test_jwt_cleanup=run_jwt_cleanup,
+                        node_container_image=container_image,
                     )
 
                 # Snapshots written by releases before 7.0 carry JSON receipts,
@@ -998,28 +1108,41 @@ if __name__ == "__main__":
             {"with same LTS": latest_lts_version}
         )
 
-        if args.check_ledger_compatibility:
-            compatibility_report["data compatibility"] = {}
-            lts_releases = repo.get_supported_lts_releases(local_branch)
+    if args.check_ledger_compatibility:
+        if args.release_install_path:
+            releases = [
+                (
+                    infra.github.get_version_from_install(args.release_install_path),
+                    args.release_install_path,
+                    args.release_install_image,
+                )
+            ]
+        else:
+            releases = [
+                (
+                    *repo.install_release(
+                        tag, platform=infra.platform_detection.get_platform()
+                    ),
+                    None,
+                )
+                for tag in repo.get_supported_lts_releases(local_branch).values()
+            ]
+        compatibility_report["data compatibility"] = {}
+        for use_snapshot, report_key in (
+            (False, "with previous ledger"),
+            (True, "with previous snapshots"),
+        ):
             lts_versions = run_ledger_compatibility_since_first(
                 args,
-                repo,
-                lts_releases,
-                use_snapshot=False,
-                test_jwt_cleanup=False,
+                releases,
+                use_snapshot=use_snapshot,
+                # Destructive, so only once the ledger pass is done
+                test_jwt_cleanup=use_snapshot,
+                local_install_path=args.local_install_path,
+                local_container_image=args.local_install_image,
             )
             compatibility_report["data compatibility"].update(
-                {"with previous ledger": lts_versions}
-            )
-            lts_versions = run_ledger_compatibility_since_first(
-                args,
-                repo,
-                lts_releases,
-                use_snapshot=True,
-                test_jwt_cleanup=True,
-            )
-            compatibility_report["data compatibility"].update(
-                {"with previous snapshots": lts_versions}
+                {report_key: lts_versions}
             )
 
     if not args.dry_run:
@@ -1034,9 +1157,15 @@ if __name__ == "__main__":
             with open(
                 args.compatibility_report_file, encoding="utf-8"
             ) as compatibility_report_file:
+                lts_branch = os.getenv(ENV_VAR_LATEST_LTS_BRANCH_NAME, local_branch)
+                previous_lts_tag = repo.get_latest_released_tag_for_branch(
+                    lts_branch, this_release_branch_only=False
+                )
                 validate_compatibility_report(
                     json.load(compatibility_report_file),
-                    os.getenv(ENV_VAR_LATEST_LTS_BRANCH_NAME, local_branch),
+                    lts_branch,
+                    previous_lts_skipped=previous_lts_tag is not None
+                    and not can_run_release_natively(previous_lts_tag),
                 )
 
     LOG.success(f"Compatibility report:\n {json.dumps(compatibility_report, indent=2)}")

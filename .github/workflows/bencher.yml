@@ -19,15 +19,18 @@ jobs:
     name: Benchmark Virtual
     runs-on: [gha-vmss-d16av7-ci]
     container:
-      image: mcr.microsoft.com/azurelinux/base/core:3.0
+      image: mcr.microsoft.com/azurelinux/core:4
+      # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       options: --user root
     steps:
       - name: "Checkout dependencies"
         shell: bash
         run: |
-          gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-          tdnf -y update
-          tdnf -y install ca-certificates git gh
+          set -ex
+          dnf -y update
+          dnf -y install ca-certificates git
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,6 +38,11 @@ jobs:
 
       - name: "Install dependencies"
         uses: ./.github/actions/install-ci-dependencies
+
+      # Azure Linux 4 does not package the GitHub CLI.
+      - name: "Install GitHub CLI"
+        shell: bash
+        run: bash scripts/install_gh.sh
 
       - name: "Machine info"
         shell: bash
@@ -57,7 +65,7 @@ jobs:
       - name: "Confirm running on Virtual"
         run: |
           set -ex
-          python3 tests/infra/platform_detection.py virtual
+          tests/infra/platform_detection.py virtual
         shell: bash
 
       - name: "Restore previous perf results"
@@ -94,7 +102,7 @@ jobs:
           ./tests.sh -VV -L perf -C perf
           # Convert microbenchmark output to bencher json
           source env/bin/activate
-          PYTHONPATH=../tests python convert_pico_to_bencher.py
+          PYTHONPATH=../tests ./convert_pico_to_bencher.py
         shell: bash
 
       - name: "Collect perf results"
@@ -110,7 +118,7 @@ jobs:
       - name: "Summarise perf data files"
         run: &perf_summary |
           set -ex
-          python3 scripts/perf_summary.py perf >> "$GITHUB_STEP_SUMMARY"
+          scripts/perf_summary.py perf >> "$GITHUB_STEP_SUMMARY"
         shell: bash
         if: success() || failure()
 
@@ -141,15 +149,16 @@ jobs:
 
   benchmark_snp:
     name: Benchmark SNP
-    runs-on: [gha-aci-genoa]
+    runs-on: [gha-aci-genoa-al4]
     steps:
-      - name: "Install gh"
-        shell: bash
-        run: tdnf -y install gh
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      # Azure Linux 4 does not package the GitHub CLI.
+      - name: "Install GitHub CLI"
+        shell: bash
+        run: bash scripts/install_gh.sh
 
       - name: "Machine info"
         shell: bash
@@ -158,7 +167,7 @@ jobs:
       - name: "Confirm running on SEV-SNP Genoa"
         run: |
           set -ex
-          python3 tests/infra/platform_detection.py snp genoa
+          tests/infra/platform_detection.py snp genoa
         shell: bash
 
       - name: "Restore previous perf results"
@@ -181,7 +190,7 @@ jobs:
           ./tests.sh -VV -L perf -C perf
           # Convert microbenchmark output to bencher json
           source env/bin/activate
-          PYTHONPATH=../tests python convert_pico_to_bencher.py
+          PYTHONPATH=../tests ./convert_pico_to_bencher.py
         shell: bash
 
       - name: "Collect perf results"

@@ -1859,6 +1859,8 @@ def test_ledger_chunk_redirect_gap(network, args):
 
     with new_node.client(interface_name=infra.interfaces.PRIMARY_RPC_INTERFACE) as c:
         r = c.get("/node/state")
+        assert r.status_code == http.HTTPStatus.OK, r
+        assert infra.clients.CCF_TX_ID_HEADER not in r.headers, r.headers
         startup_seqno = r.body.json()["startup_seqno"]
         # The new node should have started from a snapshot taken after the commit at the start of the test
         assert (
@@ -2271,6 +2273,8 @@ def run_runtime_lifecycle_checks(args):
             with tempfile.TemporaryDirectory(dir=root) as temp:
                 temp = pathlib.Path(temp).resolve()
                 config = copy.deepcopy(original_config)
+                # These nodes are not part of the network, or its trace capture.
+                config.pop("observability", None)
                 config["ledger"]["directory"] = str(temp / "ledger")
                 config["snapshots"]["directory"] = str(temp / "snapshots")
                 config["output_files"]["pid_file"] = str(temp / "node.pid")
@@ -2443,6 +2447,32 @@ def run_configuration_file_checks(args):
                         ), result
                         assert b'context: <root>["worker_threads"]' in output, result
 
+        interface_name = next(iter(config_json["network"]["rpc_interfaces"]))
+        for accepted_endpoints, valid in (
+            (["/node/.*"], True),
+            (["/node/.*", "("], False),
+        ):
+            endpoints_config = copy.deepcopy(config_json)
+            endpoints_config["network"]["rpc_interfaces"][interface_name][
+                "accepted_endpoints"
+            ] = accepted_endpoints
+            with tempfile.NamedTemporaryFile(mode="w+") as temp_config:
+                json.dump(endpoints_config, temp_config)
+                temp_config.flush()
+                for flags in (["--check"],) if valid else (["--check"], []):
+                    result = infra.proc.ccall(
+                        bin_path, f"--config={temp_config.name}", *flags
+                    )
+                    if valid:
+                        assert result.returncode == 0, result
+                    else:
+                        # CLI::ExitCodes::ValidationError
+                        assert result.returncode == 105, result
+                        assert (
+                            "Invalid accepted_endpoints pattern '(' for RPC "
+                            f"interface '{interface_name}'"
+                        ).encode() in result.stdout + result.stderr, result
+
         for timeout in ("0s", "0us", "1us", "500us", "999us", "1000us", "1ms"):
             valid = timeout in ("0s", "0us", "1000us", "1ms")
             config_json["pending_node_timeout"] = timeout
@@ -2534,6 +2564,65 @@ def run_limit_config_checks(args):
                         in output
                     )
 
+    for tls_enabled in (False, True):
+        for limit in (None, 0, 1, 2, 23726566, 23726567):
+            config = copy.deepcopy(base)
+            if tls_enabled:
+                config["network"]["node_to_node_tls_interface"] = {
+                    "bind_address": "127.0.0.1:0"
+                }
+            if limit is not None:
+                config["node_to_node_message_limit"] = limit
+            valid = not tls_enabled or limit in (None, 2, 23726566)
+            with tempfile.NamedTemporaryFile(mode="w+") as temp_config:
+                json.dump(config, temp_config)
+                temp_config.flush()
+                for flags in (["--check"],) if valid else (["--check"], []):
+                    result = infra.proc.ccall(
+                        args.package, f"--config={temp_config.name}", *flags
+                    )
+                    if valid:
+                        assert result.returncode == 0, result
+                    else:
+                        assert result.returncode != 0, result
+                        assert (
+                            b"TLS sending-key record budget must be between 2 and 23726566"
+                            in result.stdout + result.stderr
+                        ), result
+
+        for timeout, valid in (
+            (None, True),
+            ("0ms", False),
+            ("999us", False),
+            ("1ms", True),
+            ("4294967295ms", True),
+            ("4294967296ms", not tls_enabled),
+        ):
+            config = copy.deepcopy(base)
+            if tls_enabled:
+                config["network"]["node_to_node_tls_interface"] = {
+                    "bind_address": "127.0.0.1:0"
+                }
+            if timeout is not None:
+                config["client_connection_timeout"] = timeout
+            with tempfile.NamedTemporaryFile(mode="w+") as temp_config:
+                json.dump(config, temp_config)
+                temp_config.flush()
+                for flags in (["--check"],) if valid else (["--check"], []):
+                    result = infra.proc.ccall(
+                        args.package, f"--config={temp_config.name}", *flags
+                    )
+                    if valid:
+                        assert result.returncode == 0, result
+                    else:
+                        assert result.returncode != 0, result
+                        expected_error = (
+                            b"TCP user timeout must fit a positive uint32"
+                            if timeout == "4294967296ms"
+                            else b"client_connection_timeout must be at least 1ms"
+                        )
+                        assert expected_error in result.stdout + result.stderr, result
+
 
 def run_preopen_readiness_check(args):
     with infra.network.network(
@@ -2580,12 +2669,10 @@ def run_pid_file_check(args):
             if node.remote.check_done(timeout=0):
                 break
             time.sleep(0.1)
-        out, _ = node.remote.get_logs()
-        with open(out, "r") as outf:
-            last_line = outf.readlines()[-1].strip()
-        assert last_line.endswith(
+        # The restart truncated the log, and a trace exporter may log after this.
+        assert node.check_log_for_error_message(
             "PID file node.pid already exists. Exiting."
-        ), last_line
+        )
         LOG.info("Node shut down for the right reason")
         network.ignoring_shutdown_errors = True
 
@@ -4821,6 +4908,9 @@ def run_snp_tests(args):
     run_recovery_local_unsealing(args, recovery_f=1, suffix="_unsealing_with_f_equal_1")
     run_recovery_unsealing_validate_audit(args)
     run_error_message_on_failure_to_read_aci_sec_context(args)
+
+
+def run_snp_recovery_decision_protocol_tests(args):
     run_recovery_decision_protocol(args)
     run_recovery_decision_protocol_timeout_path(args)
     run_recovery_decision_protocol_multiple_timeout(args)

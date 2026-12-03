@@ -14,7 +14,7 @@ import cwt
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa, utils
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     NoEncryption,
@@ -250,3 +250,138 @@ def test_certificate_free_signing_cli(curve, tmp_path):
     protected, _, verified = verify_with_did_key(did, finished.stdout)
     assert protected[int(cwt.COSEHeaders.KID)] == did.encode("ascii")
     assert verified == payload
+
+
+def test_verify_cose_sign1_mldsa():
+    key = mldsa.MLDSA65PrivateKey.generate()
+    spki = key.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    protected = {1: ccf.cose.COSE_ALG_ML_DSA_65}
+
+    def sign1(headers, detached, protected_bytes=None):
+        phdr = cbor2.dumps(headers) if protected_bytes is None else protected_bytes
+        signature = key.sign(cbor2.dumps(["Signature1", phdr, b"", b"payload"]))
+        payload = None if detached else b"payload"
+        return cbor2.dumps(cbor2.CBORTag(18, [phdr, {}, payload, signature]))
+
+    embedded = sign1(protected, detached=False)
+    detached = sign1(protected, detached=True)
+    verify = ccf.cose.verify_cose_sign1_mldsa
+    assert verify(spki, embedded) == (protected, {}, b"payload")
+    assert verify(spki, detached, b"payload") == (protected, {}, b"payload")
+
+    for message, payload, error in (
+        (detached, None, "detached"),
+        (embedded, b"payload", "must be detached"),
+        (detached, b"other", "verification failed"),
+        (sign1({**protected, 4: b"other"}, False), None, "expected key"),
+        (embedded[:-1], None, "Invalid COSE Sign1 CBOR"),
+        (sign1({}, False, b"\xa1"), None, "Invalid protected header CBOR"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            verify(spki, message, payload)
+
+    ec_spki = (
+        make_private_key(ec.SECP384R1())
+        .public_key()
+        .public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    )
+    with pytest.raises(TypeError):
+        verify(ec_spki, embedded)
+
+
+@pytest.mark.parametrize("location", ["protected", "unprotected"])
+@pytest.mark.parametrize(
+    "extension,error",
+    [
+        (b"\xa2\x01\x00\x18\x01\x00", "Duplicate map key"),
+        (b"\xa1\x81\xf9\x7e\x00\x00", "NaN map key"),
+        (b"\x81" * 401 + b"\x00", "depth"),
+    ],
+)
+def test_mldsa_rejects_invalid_cbor_extensions(location, extension, error):
+    key = mldsa.MLDSA65PrivateKey.generate()
+    spki = key.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    protected = b"\xa2\x01\x38\x30\x61x" + extension
+    unprotected = b"\xa1\x61x" + extension
+    phdr = protected if location == "protected" else b"\xa1\x01\x38\x30"
+    uhdr = unprotected if location == "unprotected" else b"\xa0"
+    signature = key.sign(cbor2.dumps(["Signature1", phdr, b"", b"payload"]))
+    message = (
+        b"\xd2\x84"
+        + cbor2.dumps(phdr)
+        + uhdr
+        + cbor2.dumps(b"payload")
+        + cbor2.dumps(signature)
+    )
+    with pytest.raises(ValueError, match=error):
+        ccf.cose.verify_cose_sign1_mldsa(spki, message)
+
+
+@pytest.mark.parametrize("location", ["outer", "protected"])
+def test_mldsa_rejects_trailing_cbor(location):
+    key = mldsa.MLDSA65PrivateKey.generate()
+    spki = key.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    phdr = cbor2.dumps({1: ccf.cose.COSE_ALG_ML_DSA_65})
+    if location == "protected":
+        phdr += b"\x00"
+    signature = key.sign(cbor2.dumps(["Signature1", phdr, b"", b"payload"]))
+    message = cbor2.dumps(cbor2.CBORTag(18, [phdr, {}, b"payload", signature]))
+    if location == "outer":
+        message += b"\x00"
+    with pytest.raises(ValueError, match="Trailing data"):
+        ccf.cose.verify_cose_sign1_mldsa(spki, message)
+
+
+@pytest.mark.parametrize("location", ["protected", "unprotected"])
+def test_mldsa_rejects_duplicate_header_labels(location):
+    key = mldsa.MLDSA65PrivateKey.generate()
+    spki = key.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    phdr = b"\xa1\x01\x38\x30"
+    uhdr = b"\xa0"
+    if location == "protected":
+        phdr = b"\xa2\x01\x38\x30\x18\x01\x38\x30"
+    else:
+        uhdr = b"\xa2\x04\x41x\x18\x04\x41x"
+    signature = key.sign(cbor2.dumps(["Signature1", phdr, b"", b"payload"]))
+    message = (
+        b"\xd2\x84"
+        + cbor2.dumps(phdr)
+        + uhdr
+        + cbor2.dumps(b"payload")
+        + cbor2.dumps(signature)
+    )
+    with pytest.raises(ValueError, match="Duplicate map key"):
+        ccf.cose.verify_cose_sign1_mldsa(spki, message)
+
+
+def test_mldsa_preserves_semantic_tags():
+    key = mldsa.MLDSA65PrivateKey.generate()
+    spki = key.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    tagged = cbor2.CBORTag(55799, [1, 2])
+    protected = {1: ccf.cose.COSE_ALG_ML_DSA_65, "extension": tagged}
+    phdr = cbor2.dumps(protected)
+    signature = key.sign(cbor2.dumps(["Signature1", phdr, b"", b"payload"]))
+    message = cbor2.dumps(
+        cbor2.CBORTag(18, [phdr, {"extension": tagged}, b"payload", signature])
+    )
+    assert ccf.cose.verify_cose_sign1_mldsa(spki, message) == (
+        protected,
+        {"extension": tagged},
+        b"payload",
+    )
+
+    phdr = b"\xa1\x01\xc3\x41\x30"
+    signature = key.sign(cbor2.dumps(["Signature1", phdr, b"", b"payload"]))
+    message = cbor2.dumps(cbor2.CBORTag(18, [phdr, {}, b"payload", signature]))
+    with pytest.raises(ValueError, match="Protected alg"):
+        ccf.cose.verify_cose_sign1_mldsa(spki, message)

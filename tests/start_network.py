@@ -47,7 +47,6 @@ def run(args):
         hosts = []
         for host_desc in host_descs:
             interface = infra.interfaces.RPCInterface()
-            interface.apply_args(args)
             interface.parse_from_str(host_desc)
 
             if args.redirection_kind == "node-by-role":
@@ -79,7 +78,7 @@ def run(args):
             hosts.append(
                 infra.interfaces.HostSpec(
                     rpc_interfaces={infra.interfaces.PRIMARY_RPC_INTERFACE: interface}
-                )
+                ).with_args(args)
             )
 
     if not args.verbose:
@@ -146,10 +145,10 @@ def run(args):
             for node in nodes:
                 with node.client() as c:
                     if args.verbose:
-                        r = c.get("/app/commit")
+                        r = c.get("/node/ready/app")
                     else:
-                        r = c.get("/app/commit", log_capture=[])
-                    assert r.status_code == http.HTTPStatus.OK, r.status_code
+                        r = c.get("/node/ready/app", log_capture=[])
+                    assert r.status_code == http.HTTPStatus.NO_CONTENT, r.status_code
 
             def pad_node_id(nid):
                 return (f"{{:{max_len}d}}").format(nid)

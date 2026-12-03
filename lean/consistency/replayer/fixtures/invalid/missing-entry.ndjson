@@ -1,0 +1,3 @@
+{"msg":{"fn":"become_leader","st":{"id":"n0","vw":2,"li":0}}}
+{"msg":{"fn":"replicate_entry","st":{"id":"n0"},"vw":2,"sn":1}}
+{"msg":{"fn":"replicate_entry","st":{"id":"n0"},"vw":2,"sn":3}}

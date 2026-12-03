@@ -11,6 +11,8 @@
 #include "node/snapshot_serdes.h"
 #include "service/tables/signatures.h"
 
+#include <format>
+
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 #undef FAIL
@@ -119,7 +121,7 @@ TEST_CASE("Snapshot with merkle tree" * doctest::test_suite("snapshot"))
     {
       auto tx = source_store.create_tx();
       auto map = tx.rw(string_map);
-      map->put(fmt::format("key#{}", i), "value");
+      map->put(std::format("key#{}", i), "value");
       REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
     }
   }
@@ -138,7 +140,7 @@ TEST_CASE("Snapshot with merkle tree" * doctest::test_suite("snapshot"))
   {
     // No snapshot here, only verify that a fresh tree can be started from the
     // mini-tree in a signature and the hash of the signature
-    auto tx = source_store.create_read_only_tx();
+    auto tx = source_store.create_read_only_tx_at_replicated_state();
     auto signatures = tx.ro<ccf::Signatures>(ccf::Tables::SIGNATURES);
     REQUIRE(signatures->has());
     auto sig = signatures->get().value();

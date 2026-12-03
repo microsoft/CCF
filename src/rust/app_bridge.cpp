@@ -8,6 +8,7 @@
 #include "ccf/odata_error.h"
 #include "ccf/rust_ffi.h"
 #include "kv/compacted_version_conflict.h"
+#include "kv/map_access_denied.h"
 
 #include <memory>
 #include <optional>
@@ -311,6 +312,10 @@ namespace
         ctx->compacted_version_conflict = e;
         return CCF_RUST_INTERNAL_ERROR;
       }
+      catch (const ccf::kv::MapAccessDenied&)
+      {
+        return CCF_RUST_ACCESS_DENIED;
+      }
     });
   }
 
@@ -342,7 +347,7 @@ namespace
       rpc->set_error(
         HTTP_STATUS_INTERNAL_SERVER_ERROR,
         ccf::errors::InternalError,
-        fmt::format("Rust endpoint bridge failed: {}", e.what()));
+        std::format("Rust endpoint bridge failed: {}", e.what()));
     }
     catch (...)
     {

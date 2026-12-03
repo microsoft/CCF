@@ -17,14 +17,25 @@ Build CCF with -DCOVERAGE=ON, run the desired tests (e.g. via ctest -L unit),
 then call this script from the build directory.
 
 Options:
-  -d <dir>          Directory to search for .profraw files (default: .)
-  -o <file>         Output merged profile file (default: <dir>/coverage.profdata)
+  -d <dir>          Build directory containing coverage_binaries.txt,
+                    compile_commands.json, and (unless --profraw-dir or
+                    --profiles-file is given) .profraw files (default: .)
+  --profraw-dir <dir>
+                    Directory to search for .profraw files instead of -d
+  --profiles-file <file>
+                    Read newline-separated .profraw/.profdata paths from <file>
+                    (or '-' for stdin) instead of scanning for .profraw files
+  -o <file>         Output merged profile file (default: <profraw-dir>/coverage.profdata)
   --add-profile <file>
                     Also merge <file>, a .profraw or .profdata file such as one
                     produced with --merge-only on another machine (repeatable)
   --merge-only      Only merge profiles into the output file, without reading
                     binaries or producing reports
+  --no-summary      Skip the text summary report (requires --html, --json, or
+                    --show-uncovered)
   --html <dir>      Generate an HTML coverage report in <dir>
+  --json <file>     Export LLVM JSON coverage data to <file> (gzip-compressed
+                    if <file> ends with .gz; macro expansions are omitted)
   --show-uncovered  Print files and line numbers with zero coverage
   -h, --help        Show this help
 
@@ -40,6 +51,9 @@ Examples:
 
   # Generate an HTML report:
   ../scripts/coverage.sh --html ./coverage_html
+
+  # Export LLVM JSON coverage data (gzip-compressed):
+  ../scripts/coverage.sh --json ./coverage.json.gz
 
   # Show which specific lines are uncovered:
   ../scripts/coverage.sh --show-uncovered
@@ -73,11 +87,15 @@ EOF
   exit 0
 }
 
-PROFRAW_DIR="."
+BUILD_DIR="."
+PROFRAW_DIR=""
+PROFILES_FILE=""
 OUTPUT_FILE=""
 ADDITIONAL_PROFILES=()
 MERGE_ONLY=0
+NO_SUMMARY=0
 HTML_DIR=""
+JSON_FILE=""
 SHOW_UNCOVERED=0
 BINARIES=()
 SOURCE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -85,11 +103,15 @@ FRAMEWORK_SOURCE_DIRS=("${SOURCE_DIR}/src" "${SOURCE_DIR}/include")
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -d) PROFRAW_DIR="$2"; shift 2 ;;
+    -d) BUILD_DIR="$2"; shift 2 ;;
+    --profraw-dir) PROFRAW_DIR="$2"; shift 2 ;;
+    --profiles-file) PROFILES_FILE="$2"; shift 2 ;;
     -o) OUTPUT_FILE="$2"; shift 2 ;;
     --add-profile) ADDITIONAL_PROFILES+=("$2"); shift 2 ;;
     --merge-only) MERGE_ONLY=1; shift ;;
+    --no-summary) NO_SUMMARY=1; shift ;;
     --html) HTML_DIR="$2"; shift 2 ;;
+    --json) JSON_FILE="$2"; shift 2 ;;
     --show-uncovered) SHOW_UNCOVERED=1; shift ;;
     -h|--help) usage ;;
     --) shift; BINARIES+=("$@"); break ;;
@@ -98,13 +120,28 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -n "${PROFILES_FILE}" && -n "${PROFRAW_DIR}" ]]; then
+  echo "Error: --profiles-file cannot be combined with --profraw-dir." >&2
+  exit 1
+fi
+
+if [[ -z "${PROFRAW_DIR}" ]]; then
+  PROFRAW_DIR="${BUILD_DIR}"
+fi
+
 if [[ -z "${OUTPUT_FILE}" ]]; then
   OUTPUT_FILE="${PROFRAW_DIR}/coverage.profdata"
 fi
 
 if [[ "${MERGE_ONLY}" -eq 1 ]] &&
-  [[ -n "${HTML_DIR}" || "${SHOW_UNCOVERED}" -eq 1 || ${#BINARIES[@]} -gt 0 ]]; then
+  [[ "${NO_SUMMARY}" -eq 1 || -n "${HTML_DIR}" || -n "${JSON_FILE}" || "${SHOW_UNCOVERED}" -eq 1 || ${#BINARIES[@]} -gt 0 ]]; then
   echo "Error: --merge-only cannot be combined with binaries or report options." >&2
+  exit 1
+fi
+
+if [[ "${NO_SUMMARY}" -eq 1 ]] &&
+  [[ -z "${HTML_DIR}" && -z "${JSON_FILE}" && "${SHOW_UNCOVERED}" -eq 0 ]]; then
+  echo "Error: --no-summary requires at least one of --html, --json, or --show-uncovered." >&2
   exit 1
 fi
 
@@ -132,7 +169,7 @@ fi
 # Auto-discover binaries from coverage_binaries.txt if none given explicitly
 # ---------------------------------------------------------------------------
 if [[ "${MERGE_ONLY}" -eq 0 && ${#BINARIES[@]} -eq 0 ]]; then
-  BINARIES_FILE="${PROFRAW_DIR}/coverage_binaries.txt"
+  BINARIES_FILE="${BUILD_DIR}/coverage_binaries.txt"
   if [[ ! -f "${BINARIES_FILE}" ]]; then
     echo "Error: no binaries specified and '${BINARIES_FILE}' not found." >&2
     echo "Either pass binary paths as arguments or build with -DCOVERAGE=ON." >&2
@@ -149,17 +186,34 @@ if [[ "${MERGE_ONLY}" -eq 0 && ${#BINARIES[@]} -eq 0 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Collect .profraw files
+# Collect profile files
 # ---------------------------------------------------------------------------
-mapfile -t PROFRAW_FILES < <(find "${PROFRAW_DIR}" -name "*.profraw" -type f | sort)
+if [[ -n "${PROFILES_FILE}" ]]; then
+  if [[ "${PROFILES_FILE}" == "-" ]]; then
+    mapfile -t PROFRAW_FILES < <(grep -v '^[[:space:]]*$' || true)
+  else
+    if [[ ! -f "${PROFILES_FILE}" ]]; then
+      echo "Error: profiles file '${PROFILES_FILE}' not found." >&2
+      exit 1
+    fi
+    mapfile -t PROFRAW_FILES < <(grep -v '^[[:space:]]*$' "${PROFILES_FILE}" || true)
+  fi
+  if [[ ${#PROFRAW_FILES[@]} -eq 0 ]]; then
+    echo "No profile files provided via '${PROFILES_FILE}'." >&2
+    exit 1
+  fi
+  echo "Using ${#PROFRAW_FILES[@]} profile file(s) from '${PROFILES_FILE}'"
+else
+  mapfile -t PROFRAW_FILES < <(find "${PROFRAW_DIR}" -name "*.profraw" -type f | sort)
 
-if [[ ${#PROFRAW_FILES[@]} -eq 0 ]]; then
-  echo "No .profraw files found in '${PROFRAW_DIR}'." >&2
-  echo "Make sure tests were built and run with -DCOVERAGE=ON." >&2
-  exit 1
+  if [[ ${#PROFRAW_FILES[@]} -eq 0 ]]; then
+    echo "No .profraw files found in '${PROFRAW_DIR}'." >&2
+    echo "Make sure tests were built and run with -DCOVERAGE=ON." >&2
+    exit 1
+  fi
+
+  echo "Found ${#PROFRAW_FILES[@]} .profraw file(s) in '${PROFRAW_DIR}'"
 fi
-
-echo "Found ${#PROFRAW_FILES[@]} .profraw file(s) in '${PROFRAW_DIR}'"
 
 # ---------------------------------------------------------------------------
 # Merge profile data
@@ -169,6 +223,7 @@ for profile in "${ADDITIONAL_PROFILES[@]}"; do
 done
 
 echo "Merging coverage data into '${OUTPUT_FILE}'..."
+mkdir -p "$(dirname "${OUTPUT_FILE}")"
 "${LLVM_PROFDATA}" merge -sparse "${PROFRAW_FILES[@]}" "${ADDITIONAL_PROFILES[@]}" \
   -o "${OUTPUT_FILE}"
 
@@ -190,7 +245,7 @@ fi
 # ---------------------------------------------------------------------------
 COMPILATION_DIR=""
 PATH_EQUIVALENCE=""
-COMPILE_DB="${PROFRAW_DIR}/compile_commands.json"
+COMPILE_DB="${BUILD_DIR}/compile_commands.json"
 if [[ -f "${COMPILE_DB}" ]]; then
   prefix_map=$(grep -m1 -o '\-ffile-prefix-map=[^ "]*' "${COMPILE_DB}" | sed 's/-ffile-prefix-map=//' || true)
   if [[ -n "${prefix_map}" ]]; then
@@ -233,14 +288,27 @@ mapfile -t COV_ARGS < <(build_cov_args)
 # patched below to count each physical source line once instead; all other
 # columns are unmodified llvm-cov output.
 # ---------------------------------------------------------------------------
-REPORT_FILE=$(mktemp)
-trap 'rm -f "${REPORT_FILE}"' EXIT
-"${LLVM_COV}" report "${COV_ARGS[@]}" > "${REPORT_FILE}"
+REPORT_FILE=""
+JSON_TMP=""
+cleanup() {
+  if [[ -n "${REPORT_FILE}" ]]; then
+    rm -f "${REPORT_FILE}"
+  fi
+  if [[ -n "${JSON_TMP}" ]]; then
+    rm -f "${JSON_TMP}"
+  fi
+}
+trap cleanup EXIT
 
-echo ""
-echo "=== Coverage Summary ==="
-"${LLVM_COV}" export -format=lcov "${COV_ARGS[@]}" |
-  python3 "${SOURCE_DIR}/scripts/coverage_lines.py" "${REPORT_FILE}"
+if [[ "${NO_SUMMARY}" -eq 0 ]]; then
+  REPORT_FILE=$(mktemp)
+  "${LLVM_COV}" report "${COV_ARGS[@]}" > "${REPORT_FILE}"
+
+  echo ""
+  echo "=== Coverage Summary ==="
+  "${LLVM_COV}" export -format=lcov "${COV_ARGS[@]}" |
+    "${SOURCE_DIR}/scripts/coverage_lines.py" "${REPORT_FILE}"
+fi
 
 # ---------------------------------------------------------------------------
 # Uncovered lines detail
@@ -287,4 +355,26 @@ if [[ -n "${HTML_DIR}" ]]; then
   echo "Note: the HTML index totals use llvm-cov's own per-function summary,"
   echo "not the corrected line counts above. Each file's own source view is"
   echo "unaffected, and already shows every line once."
+fi
+
+# ---------------------------------------------------------------------------
+# JSON export
+# ---------------------------------------------------------------------------
+if [[ -n "${JSON_FILE}" ]]; then
+  echo ""
+  echo "Exporting JSON coverage report to '${JSON_FILE}'..."
+  mkdir -p "$(dirname "${JSON_FILE}")"
+  # Write via a temp file in the destination directory so an incomplete export
+  # never leaves a truncated file behind.
+  JSON_TMP=$(mktemp "${JSON_FILE}.XXXXXX")
+  if [[ "${JSON_FILE}" == *.gz ]]; then
+    "${LLVM_COV}" export -format=text -skip-expansions "${COV_ARGS[@]}" |
+      gzip -c > "${JSON_TMP}"
+  else
+    "${LLVM_COV}" export -format=text -skip-expansions "${COV_ARGS[@]}" \
+      > "${JSON_TMP}"
+  fi
+  mv -f "${JSON_TMP}" "${JSON_FILE}"
+  JSON_TMP=""
+  echo "JSON coverage report written to '${JSON_FILE}'"
 fi

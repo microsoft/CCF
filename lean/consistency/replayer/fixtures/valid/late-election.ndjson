@@ -1,0 +1,12 @@
+{"msg":{"fn":"become_leader","st":{"id":"n0","vw":2,"li":0}}}
+{"msg":{"fn":"replicate_entry","st":{"id":"n0"},"vw":2,"sn":1}}
+{"msg":{"fn":"commit","st":{"id":"n0","vw":2},"idx":1}}
+{"msg":{"fn":"send_request_vote","st":{"id":"n1"},"pkt":{"tm":3,"cmi":1,"cmt":2}}}
+{"msg":{"fn":"send_request_vote","st":{"id":"n2"},"pkt":{"tm":4,"cmi":1,"cmt":2}}}
+{"msg":{"fn":"become_leader","st":{"id":"n2","vw":4,"li":1}}}
+{"msg":{"fn":"replicate_entry","st":{"id":"n2"},"vw":4,"sn":2}}
+{"msg":{"fn":"commit","st":{"id":"n2","vw":4},"idx":2}}
+{"msg":{"fn":"become_leader","st":{"id":"n1","vw":3,"li":1}}}
+{"msg":{"fn":"replicate_entry","st":{"id":"n1"},"vw":3,"sn":2}}
+{"msg":{"fn":"tx_status","vw":3,"sn":2,"status":"Invalid"}}
+{"msg":{"fn":"tx_status","vw":4,"sn":2,"status":"Committed"}}

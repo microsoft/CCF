@@ -17,9 +17,11 @@
 #include "node/node_transport.h"
 #include "node/node_types.h"
 
+#include <format>
 #include <iostream>
 #include <map>
 #include <openssl/crypto.h>
+#include <utility>
 
 // -Wpedantic flags token pasting of __VA_ARGS__
 #pragma clang diagnostic push
@@ -46,10 +48,8 @@ namespace ccf
   };
 }
 
-FMT_BEGIN_NAMESPACE
-
 template <>
-struct formatter<ccf::ChannelStatus>
+struct std::formatter<ccf::ChannelStatus>
 {
   template <typename ParseContext>
   constexpr auto parse(ParseContext& ctx)
@@ -85,11 +85,9 @@ struct formatter<ccf::ChannelStatus>
       }
     }
 
-    return format_to(ctx.out(), "{}", s);
+    return std::format_to(ctx.out(), "{}", s);
   }
 };
-
-FMT_END_NAMESPACE
 
 namespace ccf
 {
@@ -231,7 +229,7 @@ namespace ccf
       {
         CHANNEL_RECV_TRACE(
           "Reached message limit ({}+{} >= {}), triggering new key exchange",
-          send_nonce,
+          send_nonce.load(),
           local_recv_nonce,
           lower_limit);
         reset_key_exchange();
@@ -241,7 +239,7 @@ namespace ccf
       {
         CHANNEL_RECV_TRACE(
           "Reached hard message limit ({}+{} >= {}), dropping previous keys",
-          send_nonce,
+          send_nonce.load(),
           local_recv_nonce,
           message_limit);
 
@@ -960,7 +958,7 @@ namespace ccf
       node_cert(node_cert_),
       transport(std::move(transport_)),
       peer_id(std::move(peer_id_)),
-      status(fmt::format("Channel to {}", peer_id), INACTIVE),
+      status(std::format("Channel to {}", peer_id), INACTIVE),
       message_limit(message_limit_)
     {
       auto e = ccf::crypto::get_entropy();
@@ -1018,42 +1016,6 @@ namespace ccf
       if (!verify(hdr, aad))
       {
         CHANNEL_RECV_FAIL("Failed to verify node");
-        return false;
-      }
-
-      return true;
-    }
-
-    bool recv_authenticated_with_load(const uint8_t*& data, size_t& size)
-    {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
-
-      // Receive authenticated message, modifying data to point to the start of
-      // the non-authenticated plaintext payload. data contains payload first,
-      // then GCM header
-
-      if (recv_key == nullptr)
-      {
-        LOG_INFO_FMT(
-          "Node channel with {} cannot receive authenticated message with "
-          "payload: not established a receive key, status={}",
-          peer_id,
-          status.value());
-        advance_connection_attempt();
-        return false;
-      }
-
-      const uint8_t* data_ = data;
-      size_t size_ = size;
-
-      GcmHdr hdr;
-      serialized::skip(data_, size_, (size_ - GcmHdr::serialised_size()));
-      hdr.deserialise(data_, size_);
-      size -= GcmHdr::serialised_size();
-
-      if (!verify(hdr, std::span<const uint8_t>(data, size)))
-      {
-        CHANNEL_RECV_FAIL("Failed to verify node message with payload");
         return false;
       }
 
@@ -1130,10 +1092,10 @@ namespace ccf
 
           default:
           {
-            throw std::runtime_error(fmt::format(
+            throw std::runtime_error(std::format(
               "Received message with initial bytes {} from {} - not recognised "
               "as a key exchange message",
-              chmsg,
+              std::to_underlying(chmsg),
               peer_id));
           }
         }

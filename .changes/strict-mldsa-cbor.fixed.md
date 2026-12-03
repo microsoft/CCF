@@ -1,0 +1,1 @@
+`ccf.cose.verify_cose_sign1_mldsa` now rejects malformed CBOR, duplicate map keys, and trailing data in standalone COSE messages. See [COSE receipt verification](doc/use_apps/verify_tx.rst#cose-receipt-verification).

@@ -4,20 +4,16 @@
 #include "ccf/crypto/mldsa_public_key.h"
 
 #include "crypto/openssl/mldsa.h"
+#include "crypto/openssl/mldsa_public_key.h"
+#include "ds/internal_logger.h"
 
-#include <openssl/opensslv.h>
-
-#if OPENSSL_VERSION_PREREQ(3, 5)
-
-#  include "crypto/openssl/mldsa_public_key.h"
-#  include "ds/internal_logger.h"
-
-#  include <openssl/core_names.h>
-#  include <openssl/params.h>
-#  include <openssl/pem.h>
-#  include <openssl/x509.h>
-#  include <stdexcept>
-#  include <tuple>
+#include <format>
+#include <openssl/core_names.h>
+#include <openssl/params.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <stdexcept>
+#include <tuple>
 
 namespace ccf::crypto
 {
@@ -50,7 +46,7 @@ namespace ccf::crypto
       imported == nullptr)
     {
       throw std::invalid_argument(
-        fmt::format("Malformed ML-DSA public key: {}", OpenSSL::first_error()));
+        std::format("Malformed ML-DSA public key: {}", OpenSSL::first_error()));
     }
     OpenSSL::Unique_PKEY key(imported, EVP_PKEY_free);
     return std::make_shared<MLDSAPublicKey_OpenSSL>(std::move(key));
@@ -63,7 +59,7 @@ namespace ccf::crypto
     auto* decoded = PEM_read_bio_PUBKEY(mem, nullptr, nullptr, nullptr);
     if (decoded == nullptr)
     {
-      throw std::invalid_argument(fmt::format(
+      throw std::invalid_argument(std::format(
         "Malformed ML-DSA public key PEM: {}", OpenSSL::first_error()));
     }
     key.reset(decoded);
@@ -78,7 +74,7 @@ namespace ccf::crypto
     auto* decoded = d2i_PUBKEY(nullptr, &cursor, static_cast<long>(der.size()));
     if (decoded == nullptr)
     {
-      throw std::invalid_argument(fmt::format(
+      throw std::invalid_argument(std::format(
         "Malformed ML-DSA public key DER: {}", OpenSSL::first_error()));
     }
     key.reset(decoded);
@@ -163,7 +159,7 @@ namespace ccf::crypto
       LOG_TRACE_FMT("ML-DSA signature verification failed: {}", error);
       return false;
     }
-    throw std::runtime_error(fmt::format(
+    throw std::runtime_error(std::format(
       "ML-DSA provider failed verification (rc={}): {}",
       rc,
       OpenSSL::first_error()));
@@ -197,37 +193,3 @@ namespace ccf::crypto
     return MLDSAPublicKey_OpenSSL::from_raw(raw_public_key, parameter_set);
   }
 }
-#else // Remove this fallback after dropping AL3 support.
-
-namespace ccf::crypto
-{
-  MLDSAPublicKeyPtr make_mldsa_public_key(const Pem& /*pem*/)
-  {
-    mldsa::unsupported();
-  }
-
-  MLDSAPublicKeyPtr make_mldsa_public_key(std::span<const uint8_t> /*der*/)
-  {
-    mldsa::unsupported();
-  }
-
-  MLDSAPublicKeyPtr make_mldsa_public_key(
-    const Pem& /*pem*/, MLDSAParameterSet /*expected*/)
-  {
-    mldsa::unsupported();
-  }
-
-  MLDSAPublicKeyPtr make_mldsa_public_key(
-    std::span<const uint8_t> /*der*/, MLDSAParameterSet /*expected*/)
-  {
-    mldsa::unsupported();
-  }
-
-  MLDSAPublicKeyPtr make_mldsa_public_key_from_raw(
-    std::span<const uint8_t> /*raw_public_key*/,
-    MLDSAParameterSet /*parameter_set*/)
-  {
-    mldsa::unsupported();
-  }
-}
-#endif // OPENSSL_VERSION_PREREQ

@@ -5,12 +5,19 @@
 #include "ccf/js/kv_access_permissions.h"
 #include "ccf/js/namespace_restrictions.h"
 #include "ccf/js/tx_access.h"
+#include "js/extensions/ccf/kv_map_handle_state.h"
+#include "kv/internal_table_names.h"
 #include "kv/kv_types.h"
+
+#include <format>
 
 namespace ccf::js
 {
   static KVAccessPermissions check_kv_map_access(
-    TxAccess execution_context, const std::string& table_name)
+    TxAccess execution_context,
+    const std::string& table_name,
+    extensions::kvhelpers::KVSource source =
+      extensions::kvhelpers::KVSource::CurrentTx)
   {
     // Enforce the restrictions described in the read_write_restrictions page in
     // the docs. Note that table is more readable, so should be considered the
@@ -50,6 +57,13 @@ namespace ccf::js
         {
           case ccf::kv::AccessCategory::INTERNAL:
           {
+            if (
+              source == extensions::kvhelpers::KVSource::CurrentTx &&
+              ccf::kv::is_signature_table(table_name))
+            {
+              return KVAccessPermissions::ILLEGAL;
+            }
+
             return KVAccessPermissions::READ_ONLY;
           }
 
@@ -90,7 +104,7 @@ namespace ccf::js
 
       case (ccf::kv::SecurityDomain::SECURITY_DOMAIN_MAX):
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Unexpected security domain (max) for table {}", table_name));
       }
     }
@@ -124,7 +138,7 @@ namespace ccf::js
       }
       default:
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Unexpected KV access permission: {}",
           std::to_underlying(permission)));
       }
@@ -164,7 +178,7 @@ namespace ccf::js
       "https://microsoft.github.io/CCF/main/audit/"
       "read_write_restrictions.html";
 
-    return fmt::format(
+    return std::format(
       "This table is {} in current ({}) execution context. See {} for more "
       "detail.",
       table_kind,

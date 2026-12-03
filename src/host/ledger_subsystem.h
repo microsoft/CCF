@@ -275,9 +275,11 @@ namespace asynchost
 
     bool open() override
     {
-      // open renames committed recovery files. Those are never classified as
-      // committed (they stay in Ledger::files until now), so every read of
-      // them runs in this lane and is already ordered against this action.
+      // open renames committed recovery files and advances the committed
+      // boundary once they have their final names. Before open runs, those
+      // files are never classified as committed (they stay in Ledger::files
+      // until now), so every earlier read of them runs in this lane and is
+      // already ordered against this action.
       return submit_ordered(
         "Ledger open", [this]() { ledger.complete_recovery(); });
     }

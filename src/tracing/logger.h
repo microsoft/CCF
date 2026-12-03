@@ -11,25 +11,25 @@ namespace ccf::tracing
   public:
     void write(const ccf::logger::LogLine& line) override
     {
-      if (!FluentdSink::is_running() || !FluentdSink::accepts("ccf.log"))
+      if (!FluentdSink::is_running())
       {
         return;
       }
-      ::timespec host_ts{};
-      if (::timespec_get(&host_ts, TIME_UTC) == 0)
-      {
-        throw std::runtime_error("timespec_get failed");
-      }
-      std::tm host_tm{};
-      ::gmtime_r(&host_ts.tv_sec, &host_tm);
-      try
-      {
-        ccf::tracing::emit(
+      FluentdSink::submit("ccf.log", [&line](std::vector<uint8_t>& buffer) {
+        ::timespec host_ts{};
+        if (::timespec_get(&host_ts, TIME_UTC) == 0)
+        {
+          throw std::runtime_error("timespec_get failed");
+        }
+        std::tm host_tm{};
+        ::gmtime_r(&host_ts.tv_sec, &host_tm);
+        ccf::tracing::encode(
+          buffer,
           "ccf.log",
           "h_ts",
           ccf::logger::get_timestamp(host_tm, host_ts),
           "thread_id",
-          fmt::format("{}", line.thread_id),
+          std::format("{}", line.thread_id),
           "level",
           ccf::logger::to_string(line.log_level),
           "tag",
@@ -37,14 +37,10 @@ namespace ccf::tracing
           "file",
           line.file_name,
           "number",
-          fmt::format("{}", line.line_number),
+          std::format("{}", line.line_number),
           "msg",
           line.msg);
-      }
-      catch (const std::bad_alloc&)
-      {
-        FluentdSink::record_drop("ccf.log");
-      }
+      });
     }
   };
 }

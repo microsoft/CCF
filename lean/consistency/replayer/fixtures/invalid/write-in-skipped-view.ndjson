@@ -1,0 +1,4 @@
+{"msg":{"fn":"become_leader","st":{"id":"n0","vw":2,"li":0}}}
+{"msg":{"fn":"send_request_vote","st":{"id":"n2"},"pkt":{"tm":4,"cmi":0,"cmt":0}}}
+{"msg":{"fn":"become_leader","st":{"id":"n2","vw":4,"li":0}}}
+{"msg":{"fn":"replicate_entry","st":{"id":"n1"},"vw":3,"sn":1}}

@@ -13,6 +13,8 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <concepts>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -29,6 +31,26 @@
 
 namespace ccf::tracing
 {
+  inline constexpr size_t INITIAL_EVENT_BUFFER_CAPACITY = 2048;
+  inline constexpr size_t MAX_RETAINED_EVENT_BUFFER_CAPACITY =
+    size_t{16} * 1024;
+
+  inline std::vector<uint8_t>& event_buffer()
+  {
+    thread_local auto buffer = [] {
+      std::vector<uint8_t> buffer;
+      buffer.reserve(INITIAL_EVENT_BUFFER_CAPACITY);
+      return buffer;
+    }();
+    return buffer;
+  }
+
+  inline bool& emitting()
+  {
+    thread_local bool in_progress = false;
+    return in_progress;
+  }
+
   // Configure before producers start; stop producers before shutdown.
   class FluentdSink
   {
@@ -37,14 +59,32 @@ namespace ccf::tracing
   public:
     using Endpoint = ccf::FluentdConfig;
     static constexpr uint64_t DROP_REPORT_INTERVAL = 65536;
+    static constexpr size_t MAX_PENDING_SEND_FAILURES = 3;
 
     static size_t validate(const Endpoint& endpoint, size_t producers = 1)
     {
-      const auto size = endpoint.queue_capacity;
+      const auto size = endpoint.max_queued_records;
+      const auto max_bytes = endpoint.max_queued_bytes.count_bytes();
+      const auto max_record = endpoint.max_record_bytes.count_bytes();
       if (producers == 0 || size == 0)
       {
         throw std::invalid_argument(
           "Trace queue capacity and producer count must be greater than zero");
+      }
+      if (max_bytes == 0)
+      {
+        throw std::invalid_argument(
+          "Trace max_queued_bytes must be greater than zero");
+      }
+      if (max_record == 0)
+      {
+        throw std::invalid_argument(
+          "Trace max_record_bytes must be greater than zero");
+      }
+      if (max_record > (max_bytes - 1) / 2)
+      {
+        throw std::invalid_argument(
+          "Trace max_record_bytes must be less than half of max_queued_bytes");
       }
       unsigned port = 0;
       const auto* end = endpoint.port.data() + endpoint.port.size();
@@ -114,9 +154,13 @@ namespace ccf::tracing
       std::chrono::steady_clock::time_point deadline CCF_GUARDED_BY(mutex);
       std::chrono::steady_clock::time_point retry_after CCF_GUARDED_BY(mutex);
       uint64_t reported = 0;
+      // Set while the consumer sleeps and this transport can drain, so
+      // producers must wake it. Like io_uring's IORING_SQ_NEED_WAKEUP.
+      std::atomic<bool> needs_wakeup = false;
       int fd CCF_GUARDED_BY(mutex) = -1;
       std::unique_ptr<std::vector<uint8_t>> pending CCF_GUARDED_BY(mutex);
       size_t write_offset CCF_GUARDED_BY(mutex) = 0;
+      size_t pending_send_failures CCF_GUARDED_BY(mutex) = 0;
       QueueReader reader CCF_GUARDED_BY(mutex);
       bool finished CCF_GUARDED_BY(mutex) = false;
 
@@ -136,17 +180,21 @@ namespace ccf::tracing
         if (rc != 0)
         {
           throw std::invalid_argument(
-            fmt::format("Cannot resolve Fluentd host: {}", gai_strerror(rc)));
+            std::format("Cannot resolve Fluentd host: {}", gai_strerror(rc)));
         }
         std::memcpy(&address, addresses->ai_addr, addresses->ai_addrlen);
         address_size = addresses->ai_addrlen;
         freeaddrinfo(addresses);
+        const auto max_bytes = endpoint.max_queued_bytes.count_bytes();
+        const auto max_record = endpoint.max_record_bytes.count_bytes();
         for (size_t i = 0; i < producers; ++i)
         {
-          queues.push_back(std::make_unique<SPSCQueue>(size));
+          queues.push_back(
+            std::make_unique<SPSCQueue>(size, max_bytes, max_record));
         }
-        // Unbound producers share one queue, serialised before enqueueing.
-        queues.push_back(std::make_unique<SPSCQueue>(size));
+        // Unbound producers share one queue, under unbound_producer_mutex.
+        queues.push_back(
+          std::make_unique<SPSCQueue>(size, max_bytes, max_record));
       }
 
       [[nodiscard]] bool accepts(std::string_view tag) const
@@ -155,6 +203,39 @@ namespace ccf::tracing
           tag_prefix_allow_list.begin(),
           tag_prefix_allow_list.end(),
           [tag](const auto& prefix) { return tag.starts_with(prefix); });
+      }
+
+      // The next step would send a new record or, when unbuffered, discard
+      // it. Must be false whenever queued records would stay queued, or the
+      // consumer would spin.
+      [[nodiscard]] bool can_drain() const CCF_REQUIRES(mutex)
+      {
+        return !stopping.load(std::memory_order_relaxed) &&
+          ((connected && !pending) ||
+           delivery == Endpoint::Delivery::UNBUFFERED_NON_BLOCKING);
+      }
+
+      // Waiting to connect, for a blocked send, or to finish shutting down.
+      // Nothing signals when these can progress, so the consumer polls them.
+      [[nodiscard]] bool needs_polling() const CCF_REQUIRES(mutex)
+      {
+        return !finished &&
+          (!connected || pending || stopping.load(std::memory_order_relaxed));
+      }
+
+      [[nodiscard]] bool has_queued_records() const
+      {
+        return std::any_of(queues.begin(), queues.end(), [](const auto& queue) {
+          return queue->size() != 0;
+        });
+      }
+
+      // Producer-only, for the producer that owns this slot.
+      [[nodiscard]] bool has_space(size_t slot) const
+      {
+        return slot < queues.size() &&
+          !stopping.load(std::memory_order_relaxed) &&
+          queues[slot]->has_space();
       }
 
       [[nodiscard]] bool expired() const CCF_REQUIRES(mutex)
@@ -274,11 +355,14 @@ namespace ccf::tracing
             {
               break;
             }
+            pending_send_failures = 0;
             result.progress = true;
           }
           if (write_offset == pending->size())
           {
             pending.reset();
+            write_offset = 0;
+            pending_send_failures = 0;
             continue;
           }
           const auto sent = ::send(
@@ -294,6 +378,7 @@ namespace ccf::tracing
             {
               pending.reset();
               write_offset = 0;
+              pending_send_failures = 0;
             }
             continue;
           }
@@ -305,6 +390,15 @@ namespace ccf::tracing
           {
             result.blocked = true;
             break;
+          }
+          // Count only post-connect send failures so collector outages that
+          // fail connect() do not consume the record's retry budget.
+          ++pending_send_failures;
+          if (pending_send_failures >= MAX_PENDING_SEND_FAILURES)
+          {
+            pending.reset();
+            pending_send_failures = 0;
+            dropped.fetch_add(1, std::memory_order_relaxed);
           }
           disconnect();
           result.blocked = true;
@@ -344,6 +438,7 @@ namespace ccf::tracing
         {
           dropped.fetch_add(remaining, std::memory_order_relaxed);
           pending.reset();
+          pending_send_failures = 0;
           disconnect();
           finished = true;
         }
@@ -389,10 +484,28 @@ namespace ccf::tracing
       }
     };
 
+    // The consumer sleeps like io_uring's SQPOLL thread: when out of work, it
+    // sets needs_wakeup on each transport that can drain, rechecks their
+    // queues, then sleeps. Producers check needs_wakeup after pushing, so they
+    // only pay for a wake-up when the consumer sleeps. Unlike SQPOLL, the
+    // consumer sleeps rather than spins through its idle period (LINGER), and
+    // its sleep times out to poll stalled transports and report drops.
     struct Worker
     {
+      // Longest wait between passes, which bounds how long drop reports can be
+      // delayed.
+      static constexpr auto MAX_IDLE_WAIT = std::chrono::milliseconds(100);
+      // An idle consumer checks once more after this delay before blocking, so
+      // records closer together than this never make producers wake it.
+      static constexpr auto LINGER = std::chrono::milliseconds(1);
+      // Polls wait 2 ms, doubling to at most 2^6 = 64 ms.
+      static constexpr size_t MAX_POLL_BACKOFF_SHIFT = 6;
+
       std::vector<std::unique_ptr<Transport>> transports;
       ccf::ds::Mutex unbound_producer_mutex;
+      ccf::ds::Mutex wake_mutex;
+      ccf::ds::ConditionVariable wake_condition;
+      bool wake_pending CCF_GUARDED_BY(wake_mutex) = false;
       std::thread consumer;
 
       explicit Worker(std::vector<std::unique_ptr<Transport>> instances) :
@@ -402,16 +515,19 @@ namespace ccf::tracing
 
       void run()
       {
+        size_t idle_passes = 0;
         while (true)
         {
           bool progress = false;
           bool finished = true;
+          bool poll = false;
           for (const auto& t : transports)
           {
             {
               ccf::ds::MutexGuard lock(t->mutex);
               progress |= t->step();
               finished &= t->finished;
+              poll |= t->needs_polling();
             }
             t->report_drops();
           }
@@ -419,11 +535,74 @@ namespace ccf::tracing
           {
             break;
           }
-          if (!progress)
+          if (progress)
           {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            idle_passes = 0;
+            continue;
+          }
+          ++idle_passes;
+          if (idle_passes == 1)
+          {
+            wait(LINGER, false);
+            continue;
+          }
+          const auto poll_wait = std::chrono::milliseconds(
+            int64_t{1} << std::min(idle_passes - 1, MAX_POLL_BACKOFF_SHIFT));
+          wait(poll ? poll_wait : MAX_IDLE_WAIT, true);
+        }
+      }
+
+      // Returns on timeout, on wake(), or, if wake_on_records, when a producer
+      // pushes a record that a transport can drain.
+      void wait(std::chrono::milliseconds timeout, bool wake_on_records)
+      {
+        bool queued = false;
+        if (wake_on_records)
+        {
+          for (const auto& t : transports)
+          {
+            {
+              ccf::ds::MutexGuard lock(t->mutex);
+              if (!t->can_drain())
+              {
+                continue;
+              }
+            }
+            t->needs_wakeup.store(true, std::memory_order_relaxed);
+            // Pairs with the fence in push_at_slot(): either the producer
+            // observes needs_wakeup, or this observes the producer's record.
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            if (t->has_queued_records())
+            {
+              queued = true;
+              break;
+            }
           }
         }
+        {
+          ccf::ds::MutexGuard lock(wake_mutex);
+          if (!queued)
+          {
+            wake_condition.wait_for(
+              lock, timeout, [this]() CCF_REQUIRES(wake_mutex) {
+                return wake_pending;
+              });
+          }
+          wake_pending = false;
+        }
+        for (const auto& t : transports)
+        {
+          t->needs_wakeup.store(false, std::memory_order_relaxed);
+        }
+      }
+
+      void wake()
+      {
+        {
+          ccf::ds::MutexGuard lock(wake_mutex);
+          wake_pending = true;
+        }
+        wake_condition.notify_one();
       }
 
       void shutdown()
@@ -436,6 +615,7 @@ namespace ccf::tracing
           {
             t->stop(deadline);
           }
+          wake();
           consumer.join();
           for (const auto& t : transports)
           {
@@ -563,8 +743,46 @@ namespace ccf::tracing
     }
 
   private:
-    static bool enqueue_at_slot(
-      std::string_view tag, std::span<const uint8_t> bytes, size_t slot)
+    static void record_drop(std::string_view tag)
+    {
+      for (const auto& t : worker()->transports)
+      {
+        if (t->accepts(tag))
+        {
+          t->dropped.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    }
+
+    static void report_allocation_failure()
+    {
+      // Logging here would allocate, and re-enter this exporter.
+      thread_local bool reported = false;
+      if (!reported)
+      {
+        reported = true;
+        static_cast<void>(std::fputs(
+          "Fluentd exporter is dropping records: allocation failed\n", stderr));
+      }
+    }
+
+    static bool has_any_space(std::string_view tag, size_t slot)
+    {
+      for (const auto& t : worker()->transports)
+      {
+        if (t->accepts(tag) && t->has_space(slot))
+        {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    static bool push_at_slot(
+      std::string_view tag,
+      std::span<const uint8_t> bytes,
+      size_t slot,
+      bool& allocation_failed)
     {
       bool enqueued = true;
       for (const auto& t : worker()->transports)
@@ -573,21 +791,33 @@ namespace ccf::tracing
         {
           continue;
         }
-        if (
-          slot >= t->queues.size() ||
-          t->stopping.load(std::memory_order_relaxed) ||
-          !t->queues[slot]->push(bytes))
+        bool pushed = false;
+        try
+        {
+          pushed = t->has_space(slot) && t->queues[slot]->push(bytes);
+        }
+        catch (const std::bad_alloc&)
+        {
+          allocation_failed = true;
+        }
+        if (!pushed)
         {
           t->dropped.fetch_add(1, std::memory_order_relaxed);
           enqueued = false;
+          continue;
+        }
+        // Pairs with the fence in Worker::wait().
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (t->needs_wakeup.load(std::memory_order_relaxed))
+        {
+          worker()->wake();
         }
       }
       return enqueued;
     }
 
-  public:
-    // False may mean partial acceptance: other sinks still receive the record.
-    static bool enqueue(std::string_view tag, std::span<const uint8_t> bytes)
+    template <typename F>
+    static bool with_slot(F&& fn)
     {
       if (!is_configured())
       {
@@ -597,25 +827,116 @@ namespace ccf::tracing
       if (slot == std::numeric_limits<size_t>::max())
       {
         ccf::ds::MutexGuard lock(worker()->unbound_producer_mutex);
-        return enqueue_at_slot(
-          tag, bytes, worker()->transports.front()->queues.size() - 1);
+        return std::forward<F>(fn)(
+          worker()->transports.front()->queues.size() - 1);
       }
-      return enqueue_at_slot(tag, bytes, slot);
+      return std::forward<F>(fn)(slot);
     }
 
-    static void record_drop(std::string_view tag)
+  public:
+    // Calls serialise(buffer) only if a sink that selects tag has space for
+    // a record; otherwise the record is counted as dropped without being
+    // built. max_queued_bytes is a hard limit enforced by stopping admission
+    // once queued bytes reach the queue's headroom threshold and dropping
+    // encoded records larger than max_record_bytes without allocating a queue
+    // entry. False may mean partial acceptance: other sinks still receive the
+    // record.
+    template <typename F>
+      requires std::invocable<F, std::vector<uint8_t>&>
+    static bool submit(std::string_view tag, F&& serialise)
     {
       if (!is_configured())
       {
-        return;
+        return false;
       }
-      for (const auto& t : worker()->transports)
+      if (!accepts(tag))
       {
-        if (t->accepts(tag))
-        {
-          t->dropped.fetch_add(1, std::memory_order_relaxed);
-        }
+        return true;
       }
+      auto& active = emitting();
+      if (active)
+      {
+        record_drop(tag);
+        return false;
+      }
+
+      struct Scope
+      {
+        bool& active;
+        std::vector<uint8_t>* buffer = nullptr;
+
+        ~Scope()
+        {
+          if (buffer && buffer->capacity() > MAX_RETAINED_EVENT_BUFFER_CAPACITY)
+          {
+            std::vector<uint8_t>().swap(*buffer);
+          }
+          active = false;
+        }
+      };
+
+      active = true;
+      Scope scope{active};
+
+      if (!with_slot([&](size_t slot) { return has_any_space(tag, slot); }))
+      {
+        record_drop(tag);
+        return false;
+      }
+
+      std::vector<uint8_t>* buffer = nullptr;
+      try
+      {
+        buffer = &event_buffer();
+        scope.buffer = buffer;
+        buffer->clear();
+        if (buffer->capacity() < INITIAL_EVENT_BUFFER_CAPACITY)
+        {
+          buffer->reserve(INITIAL_EVENT_BUFFER_CAPACITY);
+        }
+        std::forward<F>(serialise)(*buffer);
+      }
+      catch (const std::bad_alloc&)
+      {
+        report_allocation_failure();
+        record_drop(tag);
+        return false;
+      }
+      bool allocation_failed = false;
+      const bool enqueued = with_slot([&](size_t slot) {
+        return push_at_slot(tag, *buffer, slot, allocation_failed);
+      });
+      if (allocation_failed)
+      {
+        report_allocation_failure();
+      }
+      return enqueued;
+    }
+
+    static bool enqueue(std::string_view tag, std::span<const uint8_t> bytes)
+    {
+      if (!is_configured())
+      {
+        return false;
+      }
+      if (!accepts(tag))
+      {
+        return true;
+      }
+      if (emitting())
+      {
+        record_drop(tag);
+        return false;
+      }
+      bool allocation_failed = false;
+      const bool enqueued = with_slot([&](size_t slot) {
+        return push_at_slot(tag, bytes, slot, allocation_failed);
+      });
+      if (allocation_failed)
+      {
+        report_allocation_failure();
+      }
+      return enqueued;
     }
 
     static uint64_t dropped_count()

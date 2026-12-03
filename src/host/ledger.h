@@ -14,18 +14,21 @@
 #include "ledger/filenames.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <limits>
 #include <list>
 #include <map>
 #include <memory>
 #include <string>
 #include <sys/types.h>
+#include <system_error>
 #include <tuple>
 #include <unistd.h>
 #include <utility>
@@ -37,44 +40,51 @@ namespace asynchost
 {
   static constexpr size_t ledger_max_read_cache_files_default = 5;
 
-  static std::optional<std::string> get_file_name_with_idx(
-    const std::string& dir, size_t idx, bool allow_recovery_files)
+  enum class LedgerFileFilter : std::uint8_t
   {
-    std::optional<std::string> match = std::nullopt;
+    Committed,
+    CommittedIncludingRecovery
+  };
+
+  static std::optional<std::string> get_file_name_with_idx(
+    const fs::path& dir, size_t idx, LedgerFileFilter filter)
+  {
+    const bool include_recovery =
+      filter == LedgerFileFilter::CommittedIncludingRecovery;
+
     for (auto const& f : fs::directory_iterator(dir))
     {
-      // If any file, based on its name, contains idx. Only committed
-      // (i.e. those with a last idx) are considered here.
-      auto f_name = f.path().filename();
-      if (
-        ccf::ledger::is_ledger_file_name_ignored(f_name) ||
-        ccf::ledger::is_ledger_file_name_committed_prefix(f_name) ||
-        (!allow_recovery_files &&
-         ccf::ledger::is_ledger_file_name_recovery(f_name)))
+      auto f_name = f.path().filename().string();
+      const auto range = ccf::ledger::get_ledger_committed_range_from_file_name(
+        f_name, include_recovery);
+      if (!range.has_value())
       {
         continue;
       }
 
-      size_t start_idx = 0;
-      std::optional<size_t> last_idx = std::nullopt;
-      try
+      const auto [start_idx, last_idx] = *range;
+      if (idx < start_idx || idx > last_idx)
       {
-        start_idx = ccf::ledger::get_start_idx_from_file_name(f_name);
-        last_idx = ccf::ledger::get_last_idx_from_file_name(f_name);
-      }
-      catch (const std::exception& e)
-      {
-        // Ignoring invalid ledger file
         continue;
       }
-      if (idx >= start_idx && last_idx.has_value() && idx <= last_idx.value())
+
+      std::error_code ec;
+      if (!f.is_regular_file(ec))
       {
-        match = f_name;
-        break;
+        if (ec && ec != std::errc::no_such_file_or_directory)
+        {
+          LOG_FAIL_FMT(
+            "Could not determine file type for {}: {}",
+            f.path().string(),
+            ec.message());
+        }
+        continue;
       }
+
+      return f_name;
     }
 
-    return match;
+    return std::nullopt;
   }
 
   struct LedgerReadResult
@@ -195,10 +205,10 @@ namespace asynchost
       if (fseeko(file, offset, whence) != 0)
       {
         const auto seek_errno = errno;
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Failed to seek ledger file {} to offset {} (whence {}): {} (errno "
           "{})",
-          dir / file_name,
+          (dir / file_name).string(),
           offset,
           whence,
           ccf::nonstd::strerror(seek_errno),
@@ -212,9 +222,9 @@ namespace asynchost
       if (offset < 0)
       {
         const auto tell_errno = errno;
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Failed to get current offset in ledger file {}: {} (errno {})",
-          dir / file_name,
+          (dir / file_name).string(),
           ccf::nonstd::strerror(tell_errno),
           tell_errno));
       }
@@ -229,7 +239,7 @@ namespace asynchost
       }
 
       ccf::ds::TimeBoundLogger log_if_slow(
-        fmt::format("Closing ledger file - fclose({})", file_name));
+        std::format("Closing ledger file - fclose({})", file_name.string()));
       errno = 0;
       auto* file_to_close = file;
       file = nullptr;
@@ -243,13 +253,13 @@ namespace asynchost
     // Used when creating a new (empty) ledger file
     LedgerFile(const fs::path& dir, size_t start_idx, bool recovery = false) :
       dir(dir),
-      file_name(fmt::format("{}_{}", file_name_prefix, start_idx)),
+      file_name(std::format("{}_{}", file_name_prefix, start_idx)),
       start_idx(start_idx),
       recovery(recovery)
     {
       if (recovery)
       {
-        file_name = fmt::format(
+        file_name = std::format(
           "{}{}", file_name.string(), ccf::ledger::ledger_recovery_file_suffix);
       }
 
@@ -259,22 +269,22 @@ namespace asynchost
       // with restrictive permissions (0600) rather than relying on umask.
       {
         ccf::ds::TimeBoundLogger log_if_slow(
-          fmt::format("Creating ledger file - open({})", file_path));
+          std::format("Creating ledger file - open({})", file_path.string()));
         file = files::open_file(file_path, O_RDWR | O_CREAT | O_EXCL, "w+b");
       }
       if (file == nullptr)
       {
         if (errno == EEXIST)
         {
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Cannot create new ledger file {} in main ledger directory {} as "
             "it already exists",
-            file_name,
-            dir));
+            file_name.string(),
+            dir.string()));
         }
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Unable to open ledger file {}: {}",
-          file_path,
+          file_path.string(),
           ccf::nonstd::strerror(errno)));
       }
       FileGuardOnException file_guard(file);
@@ -302,16 +312,16 @@ namespace asynchost
 
       {
         ccf::ds::TimeBoundLogger log_if_slow(
-          fmt::format("Opening ledger file - fopen({})", file_path));
+          std::format("Opening ledger file - fopen({})", file_path.string()));
         // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
         file = fopen(file_path.c_str(), mode);
       }
 
       if (file == nullptr)
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Unable to open ledger file {}: {}",
-          file_path,
+          file_path.string(),
           ccf::nonstd::strerror(errno)));
       }
       FileGuardOnException file_guard(file);
@@ -324,21 +334,22 @@ namespace asynchost
       checked_seek(0, SEEK_SET);
       positions_offset_header_t table_offset = 0;
       {
-        ccf::ds::TimeBoundLogger log_if_slow(
-          fmt::format("Reading positions offset - fread({})", file_path));
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
+          "Reading positions offset - fread({})", file_path.string()));
         if (
           fread(&table_offset, sizeof(positions_offset_header_t), 1, file) != 1)
         {
-          throw std::logic_error(fmt::format(
-            "Failed to read positions offset from ledger file {}", file_path));
+          throw std::logic_error(std::format(
+            "Failed to read positions offset from ledger file {}",
+            file_path.string()));
         }
       }
 
       if (committed && table_offset == 0)
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Committed ledger file {} cannot be read: invalid table offset (0)",
-          file_path));
+          file_path.string()));
       }
 
       total_len = sizeof(positions_offset_header_t);
@@ -358,7 +369,7 @@ namespace asynchost
 
         if (table_offset > total_file_size)
         {
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Invalid table offset {} greater than total file size {}",
             table_offset,
             total_file_size));
@@ -370,10 +381,10 @@ namespace asynchost
           (total_file_size - table_offset) / sizeof(positions.at(0)));
 
         {
-          ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
+          ccf::ds::TimeBoundLogger log_if_slow(std::format(
             "Reading positions table ({} entries) - fread({})",
             positions.size(),
-            file_path));
+            file_path.string()));
           if (
             fread(
               positions.data(),
@@ -381,8 +392,9 @@ namespace asynchost
               positions.size(),
               file) != positions.size())
           {
-            throw std::logic_error(fmt::format(
-              "Failed to read positions table from ledger file {}", file_path));
+            throw std::logic_error(std::format(
+              "Failed to read positions table from ledger file {}",
+              file_path.string()));
           }
         }
         completed = true;
@@ -394,9 +406,9 @@ namespace asynchost
         total_len = sizeof(positions_offset_header_t);
         auto len = total_file_size - total_len;
 
-        ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
           "Recovering entries from incomplete ledger file {} ({} bytes)",
-          file_path,
+          file_path.string(),
           len));
 
         ccf::kv::SerialisedEntryHeader entry_header = {};
@@ -410,7 +422,7 @@ namespace asynchost
           {
             LOG_FAIL_FMT(
               "Failed to read entry header from ledger file {} at seqno {}",
-              file_path,
+              file_path.string(),
               current_idx);
             return;
           }
@@ -423,7 +435,7 @@ namespace asynchost
             LOG_FAIL_FMT(
               "Malformed incomplete ledger file {} at seqno {} (expecting "
               "entry of size {}, remaining {})",
-              file_path,
+              file_path.string(),
               current_idx,
               entry_size,
               len);
@@ -495,10 +507,10 @@ namespace asynchost
         std::vector<uint8_t> entry(size);
         bool read_mismatch = false;
         {
-          ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
+          ccf::ds::TimeBoundLogger log_if_slow(std::format(
             "Reading existing entry for comparison ({} bytes) - fread({})",
             size,
-            file_name));
+            file_name.string()));
           read_mismatch = fread(entry.data(), size, 1, file) != 1 ||
             memcmp(entry.data(), data, size) != 0;
         }
@@ -521,8 +533,10 @@ namespace asynchost
       if (should_write)
       {
         {
-          ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
-            "Writing ledger entry ({} bytes) - fwrite({})", size, file_name));
+          ccf::ds::TimeBoundLogger log_if_slow(std::format(
+            "Writing ledger entry ({} bytes) - fwrite({})",
+            size,
+            file_name.string()));
           if (fwrite(data, size, 1, file) != 1)
           {
             throw std::logic_error("Failed to write entry to ledger");
@@ -532,11 +546,11 @@ namespace asynchost
         // Committable entries get flushed straight away
         if (committable)
         {
-          ccf::ds::TimeBoundLogger log_if_slow(
-            fmt::format("Flushing ledger entry - fflush({})", file_name));
+          ccf::ds::TimeBoundLogger log_if_slow(std::format(
+            "Flushing ledger entry - fflush({})", file_name.string()));
           if (fflush(file) != 0)
           {
-            throw std::logic_error(fmt::format(
+            throw std::logic_error(std::format(
               "Failed to flush entry to ledger: {}",
               ccf::nonstd::strerror(errno)));
           }
@@ -581,7 +595,7 @@ namespace asynchost
             "Single ledger entry at {} in file {} is too large for remaining "
             "space (size {} > max {})",
             from,
-            file_name,
+            file_name.string(),
             size,
             max_size.value());
           return {0, 0};
@@ -592,7 +606,7 @@ namespace asynchost
           "max size {}: now requesting up to {}",
           from,
           to,
-          file_name,
+          file_name.string(),
           size,
           max_size.value(),
           to_);
@@ -611,7 +625,7 @@ namespace asynchost
           "Cannot find entries: {} - {} in ledger file {}",
           from,
           to,
-          file_name);
+          file_name.string());
         return std::nullopt;
       }
 
@@ -619,7 +633,7 @@ namespace asynchost
         "Read entries from {} to {} in {} [max size: {}]",
         from,
         to,
-        file_name,
+        file_name.string(),
         max_size.value_or(0));
 
       auto [size, to_] = entries_size(from, to, max_size);
@@ -631,19 +645,19 @@ namespace asynchost
       checked_seek(positions.at(from - start_idx), SEEK_SET);
 
       {
-        ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
           "Reading ledger entries {} to {} ({} bytes) - fread({})",
           from,
           to_,
           size,
-          file_name));
+          file_name.string()));
         if (fread(entries.data(), size, 1, file) != 1)
         {
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Failed to read entry range {} - {} from file {}",
             from,
             to,
-            file_name));
+            file_name.string()));
         }
       }
 
@@ -673,7 +687,7 @@ namespace asynchost
         uint8_t* out, size_t size, size_t offset_in_entries) const
       {
         ccf::ds::TimeBoundLogger log_if_slow(
-          fmt::format("{} - pread({} bytes)", description, size));
+          std::format("{} - pread({} bytes)", description, size));
 
         auto remaining = size;
         auto offset = file_offset + static_cast<off_t>(offset_in_entries);
@@ -793,7 +807,7 @@ namespace asynchost
       if (file == nullptr)
       {
         throw std::logic_error(
-          fmt::format("Ledger file {} is not open", file_name));
+          std::format("Ledger file {} is not open", file_name.string()));
       }
 
       const auto entry_count = to - from + 1;
@@ -801,7 +815,7 @@ namespace asynchost
         raw_entries_size >
         std::numeric_limits<size_t>::max() - sizeof(positions_offset_header_t))
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Ledger entry range {}-{} is too large to represent as a chunk",
           from,
           to));
@@ -813,7 +827,7 @@ namespace asynchost
         entry_count > (std::numeric_limits<size_t>::max() - positions_offset) /
             sizeof(positions.at(0)))
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Ledger entry range {}-{} is too large to represent as a chunk",
           from,
           to));
@@ -838,7 +852,7 @@ namespace asynchost
           positions.at(idx - start_idx) - first_position;
         if (relative_position > std::numeric_limits<uint32_t>::max())
         {
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Entry {} offset is too large to represent in a ledger chunk",
             idx));
         }
@@ -850,9 +864,9 @@ namespace asynchost
       UniqueFd fd(::dup(fileno(file)));
       if (fd.get() < 0)
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Failed to duplicate descriptor for ledger file {}: {}",
-          file_name,
+          file_name.string(),
           ccf::nonstd::strerror(errno)));
       }
 
@@ -862,11 +876,11 @@ namespace asynchost
         std::move(fd),
         static_cast<off_t>(first_position),
         raw_entries_size,
-        fmt::format(
+        std::format(
           "Reading committed ledger prefix {} to {} from {}",
           from,
           to,
-          file_name));
+          file_name.string()));
     }
 
     bool truncate(size_t idx, bool remove_file_if_empty = true)
@@ -882,16 +896,19 @@ namespace asynchost
       {
         // Truncating everything triggers file deletion
         {
-          ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
-            "Removing ledger file on truncation - remove({})", file_name));
+          ccf::ds::TimeBoundLogger log_if_slow(std::format(
+            "Removing ledger file on truncation - remove({})",
+            file_name.string()));
           if (!fs::remove(dir / file_name))
           {
             throw std::logic_error(
-              fmt::format("Could not remove file {}", file_name));
+              std::format("Could not remove file {}", file_name.string()));
           }
         }
         LOG_TRACE_FMT(
-          "Removed ledger file {} on truncation at {}", file_name, idx);
+          "Removed ledger file {} on truncation at {}",
+          file_name.string(),
+          idx);
         return true;
       }
 
@@ -899,8 +916,8 @@ namespace asynchost
       checked_seek(0, SEEK_SET);
       positions_offset_header_t table_offset = 0;
       {
-        ccf::ds::TimeBoundLogger log_if_slow(
-          fmt::format("Resetting positions offset - fwrite({})", file_name));
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
+          "Resetting positions offset - fwrite({})", file_name.string()));
         if (fwrite(&table_offset, sizeof(table_offset), 1, file) != 1)
         {
           throw std::logic_error("Failed to reset positions table offset");
@@ -915,27 +932,28 @@ namespace asynchost
       }
 
       {
-        ccf::ds::TimeBoundLogger log_if_slow(
-          fmt::format("Flushing truncated ledger - fflush({})", file_name));
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
+          "Flushing truncated ledger - fflush({})", file_name.string()));
         if (fflush(file) != 0)
         {
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Failed to flush ledger file: {}", ccf::nonstd::strerror(errno)));
         }
       }
 
       {
-        ccf::ds::TimeBoundLogger log_if_slow(
-          fmt::format("Truncating ledger file - ftruncate({})", file_name));
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
+          "Truncating ledger file - ftruncate({})", file_name.string()));
         if (ftruncate(fileno(file), total_len) != 0)
         {
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Failed to truncate ledger: {}", ccf::nonstd::strerror(errno)));
         }
       }
 
       checked_seek(total_len, SEEK_SET);
-      LOG_TRACE_FMT("Truncated ledger file {} at seqno {}", file_name, idx);
+      LOG_TRACE_FMT(
+        "Truncated ledger file {} at seqno {}", file_name.string(), idx);
       return false;
     }
 
@@ -962,10 +980,10 @@ namespace asynchost
       const size_t table_offset = checked_tell();
 
       {
-        ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
           "Writing positions table ({} entries) - fwrite({})",
           positions.size(),
-          file_name));
+          file_name.string()));
         if (
           fwrite(
             reinterpret_cast<uint8_t*>(positions.data()),
@@ -981,8 +999,8 @@ namespace asynchost
       checked_seek(0, SEEK_SET);
 
       {
-        ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
-          "Writing positions table offset - fwrite({})", file_name));
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
+          "Writing positions table offset - fwrite({})", file_name.string()));
         if (fwrite(&table_offset, sizeof(table_offset), 1, file) != 1)
         {
           throw std::logic_error(
@@ -991,16 +1009,16 @@ namespace asynchost
       }
 
       {
-        ccf::ds::TimeBoundLogger log_if_slow(
-          fmt::format("Completing ledger file - fflush({})", file_name));
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
+          "Completing ledger file - fflush({})", file_name.string()));
         if (fflush(file) != 0)
         {
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Failed to flush ledger file: {}", ccf::nonstd::strerror(errno)));
         }
       }
 
-      LOG_TRACE_FMT("Completed ledger file {}", file_name);
+      LOG_TRACE_FMT("Completed ledger file {}", file_name.string());
 
       completed = true;
     }
@@ -1023,18 +1041,18 @@ namespace asynchost
         const auto close_error = close();
         if (close_error != 0)
         {
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Failed to close ledger file {}: {}",
-            file_path,
+            file_path.string(),
             ccf::nonstd::strerror(close_error)));
         }
       }
 
       try
       {
-        ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
           "Renaming ledger file {} to {} - rename()",
-          file_name,
+          file_name.string(),
           new_file_name));
         files::rename(file_path, new_file_path);
       }
@@ -1048,6 +1066,7 @@ namespace asynchost
         // If the file cannot be renamed (e.g. file was removed), report an
         // error and continue
         LOG_FAIL_FMT("Error renaming ledger file: {}", e.what());
+        return false;
       }
       file_name = new_file_name;
 
@@ -1055,8 +1074,8 @@ namespace asynchost
       {
         int open_errno = 0;
         {
-          ccf::ds::TimeBoundLogger log_if_slow(
-            fmt::format("Reopening ledger file - fopen({})", new_file_path));
+          ccf::ds::TimeBoundLogger log_if_slow(std::format(
+            "Reopening ledger file - fopen({})", new_file_path.string()));
           errno = 0;
           // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
           file = fopen(new_file_path.c_str(), "r+b");
@@ -1064,9 +1083,9 @@ namespace asynchost
         }
         if (file == nullptr)
         {
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Failed to reopen ledger file {}: {}",
-            new_file_path,
+            new_file_path.string(),
             ccf::nonstd::strerror(open_errno != 0 ? open_errno : EIO)));
         }
       }
@@ -1080,7 +1099,7 @@ namespace asynchost
         ccf::ledger::remove_recovery_suffix(file_name.c_str());
       rename(new_file_name, true /* close_and_reopen */);
       recovery = false;
-      LOG_DEBUG_FMT("Open recovery ledger file {}", new_file_name);
+      LOG_DEBUG_FMT("Open recovery ledger file {}", new_file_name.string());
     }
 
     bool commit(size_t idx)
@@ -1091,21 +1110,18 @@ namespace asynchost
         return false;
       }
 
-      // Files that are completed and committed are fsync'ed under lock
-      // (acquired in LedgerFiles::commit()) to ensure that any file returned by
-      // committed_ledger_path_with_idx() is complete and can be safely read and
-      // served to other nodes.
+      // Sync before publishing the committed name to directory scans.
       {
-        ccf::ds::TimeBoundLogger log_if_slow(
-          fmt::format("Committing ledger file - fsync({})", file_name));
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
+          "Committing ledger file - fsync({})", file_name.string()));
         if (fsync(fileno(file)) != 0)
         {
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Failed to flush ledger file: {}", ccf::nonstd::strerror(errno)));
         }
       }
 
-      auto committed_file_name = fmt::format(
+      auto committed_file_name = std::format(
         "{}_{}-{}{}",
         file_name_prefix,
         start_idx,
@@ -1114,7 +1130,7 @@ namespace asynchost
 
       if (recovery)
       {
-        committed_file_name = fmt::format(
+        committed_file_name = std::format(
           "{}{}",
           committed_file_name,
           ccf::ledger::ledger_recovery_file_suffix);
@@ -1126,7 +1142,7 @@ namespace asynchost
       }
 
       committed = true;
-      LOG_DEBUG_FMT("Committed ledger file {}", file_name);
+      LOG_DEBUG_FMT("Committed ledger file {}", file_name.string());
 
       // Committed recovery files stay in the list of active files until the
       // ledger is open
@@ -1143,11 +1159,8 @@ namespace asynchost
     // Ledger directories (read-only)
     const std::vector<fs::path> read_ledger_dirs;
 
-    // Guards all mutable ledger state below, and transitively every LedgerFile
-    // reachable from `files`, since LedgerFile is not internally synchronised.
-    // Also guards the on-disk layout of `ledger_dir`: file renames and
-    // removals happen under it, so directory scans under it observe a
-    // consistent set of names.
+    // Serialises mutations, including file renames, and guards access to
+    // LedgerFiles. Canonical chunk discovery reads only the atomics and disk.
     ccf::ds::Mutex state_lock;
 
     // Keep tracks of all ledger files for writing.
@@ -1162,7 +1175,8 @@ namespace asynchost
     size_t last_idx CCF_GUARDED_BY(state_lock) = 0;
     size_t committed_idx CCF_GUARDED_BY(state_lock) = 0;
 
-    size_t end_of_committed_files_idx CCF_GUARDED_BY(state_lock) = 0;
+    std::atomic<size_t> end_of_committed_files_idx = 0;
+    std::atomic<size_t> init_generation = 0;
 
     // Indicates if the ledger has been initialised at a specific idx and
     // may still be replaying existing entries.
@@ -1173,7 +1187,7 @@ namespace asynchost
       std::nullopt;
 
     // Use to remember the index from which replication started
-    size_t init_idx CCF_GUARDED_BY(state_lock) = 0;
+    std::atomic<size_t> init_idx = 0;
 
     // Set during recovery to mark files as temporary until the recovery is
     // complete
@@ -1221,7 +1235,8 @@ namespace asynchost
       // Note: reading recovery chunks from main ledger directory is
       // acceptable and in fact required to complete private recovery.
       std::string ledger_dir_;
-      auto match = get_file_name_with_idx(ledger_dir, idx, true);
+      auto match = get_file_name_with_idx(
+        ledger_dir, idx, LedgerFileFilter::CommittedIncludingRecovery);
       if (match.has_value())
       {
         ledger_dir_ = ledger_dir;
@@ -1230,7 +1245,7 @@ namespace asynchost
       {
         for (auto const& dir : read_ledger_dirs)
         {
-          match = get_file_name_with_idx(dir, idx, false);
+          match = get_file_name_with_idx(dir, idx, LedgerFileFilter::Committed);
           if (match.has_value())
           {
             ledger_dir_ = dir;
@@ -1402,9 +1417,9 @@ namespace asynchost
       }
 
       auto ignored_file_name =
-        fmt::format("{}{}", file_name, ccf::ledger::ledger_ignored_file_suffix);
+        std::format("{}{}", file_name, ccf::ledger::ledger_ignored_file_suffix);
       {
-        ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
           "Ignoring ledger file - rename({} to {})",
           file_name,
           ignored_file_name));
@@ -1421,16 +1436,16 @@ namespace asynchost
         auto start_idx = ccf::ledger::get_start_idx_from_file_name(file_name);
         if (start_idx > idx)
         {
-          ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
-            "Deleting divergent ledger file - remove({})", file_name));
+          ccf::ds::TimeBoundLogger log_if_slow(std::format(
+            "Deleting divergent ledger file - remove({})", file_name.string()));
           if (!fs::remove(ledger_dir / file_name))
           {
             throw std::logic_error(
-              fmt::format("Could not remove file {}", file_name));
+              std::format("Could not remove file {}", file_name.string()));
           }
           LOG_INFO_FMT(
             "Forcing removal of ledger file {} as start idx {} > {}",
-            file_name,
+            file_name.string(),
             start_idx,
             idx);
         }
@@ -1478,17 +1493,15 @@ namespace asynchost
         if (!fs::is_directory(read_dir))
         {
           throw std::logic_error(
-            fmt::format("{} read-only ledger is not a directory", read_dir));
+            std::format("{} read-only ledger is not a directory", read_dir));
         }
 
         for (auto const& f : fs::directory_iterator(read_dir))
         {
-          auto file_name = f.path().filename();
-          auto last_idx_ = ccf::ledger::get_last_idx_from_file_name(file_name);
-          if (
-            !last_idx_.has_value() ||
-            !ccf::ledger::is_ledger_file_name_committed(file_name) ||
-            ccf::ledger::is_ledger_file_name_ignored(file_name))
+          const auto file_name = f.path().filename().string();
+          const auto range =
+            ccf::ledger::get_ledger_committed_range_from_file_name(file_name);
+          if (!range.has_value())
           {
             LOG_DEBUG_FMT(
               "Read-only ledger file {} is ignored as not committed",
@@ -1496,9 +1509,9 @@ namespace asynchost
             continue;
           }
 
-          if (last_idx_.value() > last_idx)
+          if (range->second > last_idx)
           {
-            last_idx = last_idx_.value();
+            last_idx = range->second;
             committed_idx = last_idx;
             end_of_committed_files_idx = last_idx;
           }
@@ -1519,33 +1532,25 @@ namespace asynchost
 
       if (fs::is_directory(ledger_dir))
       {
-        LOG_INFO_FMT("Recovering main ledger directory {}", ledger_dir);
+        LOG_INFO_FMT(
+          "Recovering main ledger directory {}", ledger_dir.string());
 
         // Establish the final committed frontier before admitting mutable
         // files, independently of directory iteration order.
         for (auto const& f : fs::directory_iterator(ledger_dir))
         {
-          auto file_name = f.path().filename();
-          if (
-            ccf::ledger::is_ledger_file_ignored(file_name) ||
-            !ccf::ledger::is_ledger_file_name_committed(file_name))
+          const auto file_name = f.path().filename().string();
+          const auto range =
+            ccf::ledger::get_ledger_committed_range_from_file_name(file_name);
+          if (!range.has_value())
           {
             continue;
           }
 
-          const auto file_end_idx =
-            ccf::ledger::get_last_idx_from_file_name(file_name);
-          if (!file_end_idx.has_value())
+          if (range->second > committed_idx)
           {
-            LOG_FAIL_FMT(
-              "Unexpected file {} in {}: committed but not completed",
-              file_name,
-              ledger_dir);
-          }
-          else if (file_end_idx.value() > committed_idx)
-          {
-            committed_idx = file_end_idx.value();
-            end_of_committed_files_idx = file_end_idx.value();
+            committed_idx = range->second;
+            end_of_committed_files_idx = range->second;
           }
         }
 
@@ -1556,7 +1561,8 @@ namespace asynchost
           if (ccf::ledger::is_ledger_file_ignored(file_name))
           {
             LOG_INFO_FMT(
-              "Ignoring ledger file {} in main ledger directory", file_name);
+              "Ignoring ledger file {} in main ledger directory",
+              file_name.string());
 
             ignore_ledger_file(file_name);
 
@@ -1579,14 +1585,14 @@ namespace asynchost
             {
               // If truncation of corrupted entries removes file, file is not
               // recovered
-              LOG_FAIL_FMT("Removed ledger file {}", file_name);
+              LOG_FAIL_FMT("Removed ledger file {}", file_name.string());
               continue;
             }
           }
           catch (const std::exception& e)
           {
             LOG_FAIL_FMT(
-              "Error reading ledger file {}: {}", file_name, e.what());
+              "Error reading ledger file {}: {}", file_name.string(), e.what());
             // Ignore file if it cannot be recovered.
             ignore_ledger_file(file_name);
             continue;
@@ -1597,7 +1603,7 @@ namespace asynchost
             LOG_INFO_FMT(
               "Ignoring ledger file {} in main ledger directory - already "
               "discovered commit up to {}",
-              file_name,
+              file_name.string(),
               committed_idx);
 
             ledger_file.reset();
@@ -1606,7 +1612,8 @@ namespace asynchost
           }
 
           LOG_DEBUG_FMT(
-            "Recovering file from main ledger directory: {}", file_name);
+            "Recovering file from main ledger directory: {}",
+            file_name.string());
           files.emplace_back(std::move(ledger_file));
         }
 
@@ -1615,7 +1622,7 @@ namespace asynchost
           LOG_INFO_FMT(
             "Main ledger directory {} is empty: no ledger file to "
             "recover",
-            ledger_dir);
+            ledger_dir.string());
 
           // If we had any uncommitted files, we wouldn't be in this path and
           // we'd populate last_idx below. In this branch, we need to ensure
@@ -1627,7 +1634,7 @@ namespace asynchost
 
         LOG_INFO_FMT(
           "Main ledger directory {} contains {} restored (writeable) files",
-          ledger_dir,
+          ledger_dir.string(),
           files.size());
 
         files.sort([](
@@ -1645,12 +1652,14 @@ namespace asynchost
       }
       else
       {
-        ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
-          "Creating ledger directory - create_directory({})", ledger_dir));
+        ccf::ds::TimeBoundLogger log_if_slow(std::format(
+          "Creating ledger directory - create_directory({})",
+          ledger_dir.string()));
         if (!fs::create_directory(ledger_dir))
         {
-          throw std::logic_error(fmt::format(
-            "Error: Could not create ledger directory: {}", ledger_dir));
+          throw std::logic_error(std::format(
+            "Error: Could not create ledger directory: {}",
+            ledger_dir.string()));
         }
       }
 
@@ -1667,11 +1676,17 @@ namespace asynchost
     void init(size_t idx, size_t recovery_start_idx_ = 0)
     {
       ccf::ds::TimeBoundLogger log_if_slow(
-        fmt::format("Initing ledger - seqno={}", idx));
+        std::format("Initing ledger - seqno={}", idx));
 
       ccf::ds::MutexGuard guard(state_lock);
 
+      // Clamp before renaming anything for replay. A scan that sampled the
+      // old boundary must not return a name from the old layout, even if a
+      // subsequent commit advances the boundary back to its previous value.
+      end_of_committed_files_idx =
+        std::min(end_of_committed_files_idx.load(), idx);
       init_idx = idx;
+      ++init_generation;
 
       // Used by backup nodes to initialise the ledger when starting from a
       // non-empty state, i.e. snapshot. It is assumed that idx is included in a
@@ -1682,39 +1697,30 @@ namespace asynchost
       // replayed.
       for (auto const& f : fs::directory_iterator(ledger_dir))
       {
-        auto file_name = f.path().filename();
-        if (
-          ccf::ledger::is_ledger_file_name_committed(file_name) &&
-          (ccf::ledger::get_start_idx_from_file_name(file_name) > idx))
+        const auto file_name = f.path().filename().string();
+        const auto range =
+          ccf::ledger::get_ledger_committed_range_from_file_name(file_name);
+        if (range.has_value() && range->first > idx)
         {
-          auto last_idx_file =
-            ccf::ledger::get_last_idx_from_file_name(file_name);
-          if (!last_idx_file.has_value())
-          {
-            throw std::logic_error(fmt::format(
-              "Committed ledger file {} does not include last idx in file name",
-              file_name));
-          }
-
           LOG_INFO_FMT(
             "Remove committed suffix from ledger file {} after init at {}: "
             "last_idx {}",
             file_name,
             idx,
-            last_idx_file.value());
+            range->second);
 
           {
             ccf::ds::TimeBoundLogger log_rename_if_slow(
-              fmt::format("Removing committed suffix - rename({})", file_name));
+              std::format("Removing committed suffix - rename({})", file_name));
             files::rename(
               ledger_dir / file_name,
               ledger_dir /
                 ccf::ledger::remove_suffix(
-                  file_name.string(),
-                  fmt::format(
+                  file_name,
+                  std::format(
                     "{}{}{}",
                     ccf::ledger::ledger_last_idx_delimiter,
-                    last_idx_file.value(),
+                    range->second,
                     ccf::ledger::ledger_committed_suffix)));
           }
         }
@@ -1728,9 +1734,6 @@ namespace asynchost
       last_idx_on_init = last_idx;
       last_idx = idx;
       committed_idx = idx;
-      // Files renamed above are no longer immutable, so they must not be
-      // classified as committed for concurrent readers.
-      end_of_committed_files_idx = std::min(end_of_committed_files_idx, idx);
       if (recovery_start_idx_ > 0)
       {
         // Do not set recovery idx and create recovery chunks
@@ -1763,10 +1766,13 @@ namespace asynchost
           // Recovery files are kept in the list of active files when committed
           // so that they can be renamed in a stable order when the service is
           // open. Once this is done, they can be removed from the list of
-          // active files.
+          // active files and published as committed files.
           if (f->is_committed())
           {
+            const auto last_idx_in_file = f->get_last_idx();
             it = files.erase(it);
+            end_of_committed_files_idx =
+              std::max(end_of_committed_files_idx.load(), last_idx_in_file);
             continue;
           }
         }
@@ -1793,7 +1799,7 @@ namespace asynchost
     std::optional<LedgerReadResult> read_entry(size_t idx)
     {
       ccf::ds::TimeBoundLogger log_if_slow(
-        fmt::format("Reading ledger entry at {}", idx));
+        std::format("Reading ledger entry at {}", idx));
 
       // Locking is done in read_entries_range
 
@@ -1806,7 +1812,7 @@ namespace asynchost
       std::optional<size_t> max_entries_size = std::nullopt)
     {
       ccf::ds::TimeBoundLogger log_if_slow(
-        fmt::format("Reading ledger entries from {} to {}", from, to));
+        std::format("Reading ledger entries from {} to {}", from, to));
 
       // Locking is done in read_entries_range
 
@@ -1822,7 +1828,7 @@ namespace asynchost
       size_t from, size_t to, size_t max_entries_size)
     {
       ccf::ds::TimeBoundLogger log_if_slow(
-        fmt::format("Reading ledger entries from {} to {}", from, to));
+        std::format("Reading ledger entries from {} to {}", from, to));
 
       return read_entries_range(from, to, false, max_entries_size);
     }
@@ -1835,7 +1841,7 @@ namespace asynchost
       size_t to,
       std::optional<size_t> max_entries_size = std::nullopt)
     {
-      ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
+      ccf::ds::TimeBoundLogger log_if_slow(std::format(
         "Reading committed ledger entries from {} to {}", from, to));
 
       return read_entries_range(
@@ -1844,7 +1850,7 @@ namespace asynchost
 
     size_t write_entry(const uint8_t* data, size_t size, bool committable)
     {
-      ccf::ds::TimeBoundLogger log_if_slow(fmt::format(
+      ccf::ds::TimeBoundLogger log_if_slow(std::format(
         "Writing ledger entry - {} bytes, committable={}", size, committable));
 
       ccf::ds::MutexGuard guard(state_lock);
@@ -1938,7 +1944,7 @@ namespace asynchost
     void truncate(size_t idx, bool recovery_mode = false)
     {
       ccf::ds::TimeBoundLogger log_if_slow(
-        fmt::format("Truncating ledger at {}", idx));
+        std::format("Truncating ledger at {}", idx));
 
       ccf::ds::MutexGuard guard(state_lock);
 
@@ -2023,7 +2029,7 @@ namespace asynchost
     void commit(size_t idx)
     {
       ccf::ds::TimeBoundLogger log_if_slow(
-        fmt::format("Committing ledger entry {}", idx));
+        std::format("Committing ledger entry {}", idx));
 
       ccf::ds::MutexGuard guard(state_lock);
 
@@ -2047,11 +2053,17 @@ namespace asynchost
         // file is committed to the committed index
         const auto last_idx_in_file = (*it)->get_last_idx();
         auto commit_idx = (it == f_to) ? idx : last_idx_in_file;
-        if (
-          (*it)->commit(commit_idx) &&
-          (it != f_to || (idx == last_idx_in_file)))
+        if ((*it)->commit(commit_idx))
         {
           end_of_committed_files_idx = last_idx_in_file;
+        }
+
+        // Release completed chunks even if their source was removed and the
+        // rename failed. Recovery chunks remain active until open().
+        if (
+          commit_idx == last_idx_in_file && (*it)->is_complete() &&
+          !(*it)->is_recovery())
+        {
           it = files.erase(it);
         }
         else
@@ -2063,11 +2075,11 @@ namespace asynchost
       committed_idx = idx;
     }
 
-    [[nodiscard]] bool is_in_committed_file(size_t idx)
+    // Classification is a snapshot of the boundary, not a lock on the file.
+    // Range reads still take state_lock when accessing files and the cache.
+    [[nodiscard]] bool is_in_committed_file(size_t idx) const
     {
-      ccf::ds::MutexGuard guard(state_lock);
-
-      return idx <= end_of_committed_files_idx;
+      return idx <= end_of_committed_files_idx.load();
     }
 
     /**
@@ -2078,31 +2090,43 @@ namespace asynchost
     [[nodiscard]] std::optional<fs::path> committed_ledger_path_with_idx(
       size_t idx)
     {
-      ccf::ds::MutexGuard guard(state_lock);
-
-      if (idx > end_of_committed_files_idx)
+      if (idx == 0)
       {
-        LOG_INFO_FMT(
-          "Index {} is beyond end of committed files at {}, cannot get "
-          "committed ledger path",
-          idx,
-          end_of_committed_files_idx);
         return std::nullopt;
       }
 
-      auto name = get_file_name_with_idx(
-        ledger_dir, idx, false /* do not allow recovery files */);
-
-      if (!name.has_value())
+      while (true)
       {
-        LOG_INFO_FMT(
-          "Could not find committed ledger file for index {} in {}",
-          idx,
-          ledger_dir);
-        return std::nullopt;
-      }
+        const auto generation = init_generation.load();
+        const auto end = end_of_committed_files_idx.load();
+        if (idx > end)
+        {
+          LOG_INFO_FMT(
+            "Index {} is beyond end of committed files at {}, cannot get "
+            "committed ledger path",
+            idx,
+            end);
+          return std::nullopt;
+        }
 
-      return ledger_dir / name.value();
+        auto name =
+          get_file_name_with_idx(ledger_dir, idx, LedgerFileFilter::Committed);
+        if (generation != init_generation.load())
+        {
+          continue;
+        }
+
+        if (!name.has_value())
+        {
+          LOG_INFO_FMT(
+            "Could not find committed ledger file for index {} in {}",
+            idx,
+            ledger_dir.string());
+          return std::nullopt;
+        }
+
+        return ledger_dir / name.value();
+      }
     }
 
     [[nodiscard]] std::optional<ccf::ledger::CommittedLedgerPrefixRange>
@@ -2155,9 +2179,7 @@ namespace asynchost
 
     [[nodiscard]] size_t get_init_idx()
     {
-      ccf::ds::MutexGuard guard(state_lock);
-
-      return init_idx;
+      return init_idx.load();
     }
   };
 }

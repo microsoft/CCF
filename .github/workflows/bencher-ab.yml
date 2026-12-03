@@ -19,29 +19,43 @@ concurrency:
 
 jobs:
   benchmark_pr:
-    name: Benchmark PR
+    name: Benchmark Virtual PR
     runs-on: [gha-vmss-d16av7-ci]
     if: ${{ (github.event.action == 'labeled' && github.event.label.name == 'bench-ab') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'bench-ab')) }}
     env:
+      PLATFORM: virtual
       BRANCH_PERF_ARTIFACT: perf-bench-virtual-pr-${{ github.event.pull_request.number }}
     container:
-      image: mcr.microsoft.com/azurelinux/base/core:3.0
+      image: mcr.microsoft.com/azurelinux/core:4
+      # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       options: --user root
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Setup container dependencies
         run: |
-          gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-          tdnf -y update && tdnf -y install ca-certificates git gh
+          set -ex
+          dnf -y update
+          dnf -y install ca-certificates git
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Install dependencies
         uses: ./.github/actions/install-ci-dependencies
 
+      # Azure Linux 4 does not package the GitHub CLI.
+      - &install_gh
+        name: Install GitHub CLI
+        run: bash scripts/install_gh.sh
+
       - name: Confirm platform
-        run: python3 tests/infra/platform_detection.py virtual
+        run: tests/infra/platform_detection.py virtual
 
       - name: Build and run benchmarks
         run: |
@@ -56,20 +70,21 @@ jobs:
           ./tests.sh -VV -L perf -C perf --no-tests=error
           # Convert microbenchmark output to bencher json
           source env/bin/activate
-          PYTHONPATH=../tests python convert_pico_to_bencher.py
+          PYTHONPATH=../tests ./convert_pico_to_bencher.py
 
       - name: Upload FluentD counts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: fluentd-counts
+          name: fluentd-counts-virtual
           path: build/workspace/*/*_fluentd.json
           if-no-files-found: warn
 
-      - name: Restore recent main perf results
+      - &restore_main
+        name: Restore recent main perf results
         run: |
           set -exo pipefail
-          name="perf-bench-virtual-main"
+          name="perf-bench-${PLATFORM}-main"
           mkdir -p main_perf
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           run_ids=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=${name}&per_page=100" \
@@ -86,7 +101,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - name: Restore recent branch perf results
+      - &restore_branch
+        name: Restore recent branch perf results
         run: |
           set -exo pipefail
           mkdir -p branch_perf
@@ -102,47 +118,104 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - name: Collect branch perf results
+      - &collect_branch
+        name: Collect branch perf results
         run: |
           set -exo pipefail
           jobid="${{ github.run_id }}-${{ github.run_number }}-${{ github.run_attempt }}"
           cp build/bencher.json "branch_perf/${jobid}.json"
           (cd branch_perf && ls -1 | sort -t- -k1,1n -k2,2n -k3,3n | head -n -5 | xargs -r rm -f)
 
-      - name: Upload branch perf results
+      - &upload_branch
+        name: Upload branch perf results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.BRANCH_PERF_ARTIFACT }}
           path: branch_perf
           if-no-files-found: error
 
-      - name: Summarise A/B comparison against main
+      - &summarise
+        name: Summarise A/B comparison against main
         run: |
           set -exo pipefail
-          python3 scripts/perf_compare_radar.py main_perf branch_perf \
+          scripts/perf_compare_radar.py main_perf branch_perf \
             --branch-label "#${{ github.event.pull_request.number }}" \
             | tee benchmark-ab-summary.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload A/B comparison summary
+      - &upload_summary
+        name: Upload A/B comparison summary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: benchmark-ab-summary
+          name: benchmark-ab-summary-${{ env.PLATFORM }}
           path: benchmark-ab-summary.md
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30
+
+  benchmark_snp:
+    name: Benchmark SNP PR
+    runs-on: [gha-aci-genoa-al4]
+    if: ${{ (github.event.action == 'labeled' && github.event.label.name == 'bench-ab') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'bench-ab')) }}
+    env:
+      PLATFORM: snp
+      BRANCH_PERF_ARTIFACT: bench-ab-snp-pr-${{ github.event.pull_request.number }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - *install_gh
+
+      - name: Confirm platform
+        run: tests/infra/platform_detection.py snp genoa
+
+      - name: Build and run benchmarks
+        run: |
+          git config --global --add safe.directory /__w/CCF/CCF
+          mkdir build
+          cd build
+          cmake -GNinja -DWORKER_THREADS=2 ..
+          ninja
+          ./tests.sh -VV -L benchmark -E task_bench --no-tests=error
+          ./tests.sh -VV -L perf -C perf --no-tests=error
+          source env/bin/activate
+          PYTHONPATH=../tests ./convert_pico_to_bencher.py
+
+      - name: Upload FluentD counts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: fluentd-counts-snp
+          path: build/workspace/*/*_fluentd.json
+          if-no-files-found: warn
+
+      - *restore_main
+      - *restore_branch
+      - *collect_branch
+      - *upload_branch
+      - *summarise
+      - *upload_summary
 
   post_summary:
     name: Post performance summary
-    needs: benchmark_pr
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: [benchmark_pr, benchmark_snp]
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository && (needs.benchmark_pr.result != 'skipped' || needs.benchmark_snp.result != 'skipped') }}
     runs-on: ubuntu-26.04
     permissions:
       pull-requests: write
     steps:
-      - name: Download A/B comparison summary
+      - name: Download Virtual A/B comparison summary
+        if: ${{ needs.benchmark_pr.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: benchmark-ab-summary
+          name: benchmark-ab-summary-virtual
+          path: virtual
+
+      - name: Download SNP A/B comparison summary
+        if: ${{ needs.benchmark_snp.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: benchmark-ab-summary-snp
+          path: snp
 
       - name: Create or update PR comment
         shell: bash
@@ -151,7 +224,19 @@ jobs:
           marker="<!-- benchmark-ab-summary -->"
           {
             printf '%s\n\n' "$marker"
-            cat benchmark-ab-summary.md
+            printf '[Benchmark run](%s/%s/actions/runs/%s)\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf '# Virtual\n\n'
+            if [[ "$VIRTUAL_RESULT" == success ]]; then
+              cat virtual/benchmark-ab-summary.md
+            else
+              printf 'Benchmark job: %s\n' "$VIRTUAL_RESULT"
+            fi
+            printf '\n# SNP\n\n'
+            if [[ "$SNP_RESULT" == success ]]; then
+              cat snp/benchmark-ab-summary.md
+            else
+              printf 'Benchmark job: %s\n' "$SNP_RESULT"
+            fi
           } > benchmark-ab-comment.md
           comment_ids=$(gh api --paginate \
             "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
@@ -170,3 +255,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          VIRTUAL_RESULT: ${{ needs.benchmark_pr.result }}
+          SNP_RESULT: ${{ needs.benchmark_snp.result }}

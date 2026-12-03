@@ -1,7 +1,5 @@
 # Copyright (c) Microsoft Corporation. All rights reserved.
 # Licensed under the Apache 2.0 License.
-import time
-from datetime import UTC, datetime
 from http import HTTPStatus
 
 import infra.platform_detection
@@ -10,6 +8,15 @@ from ccf.tx_id import TxID
 
 
 def test_nobuiltins_endpoints(network, args):
+    primary, _ = network.find_nodes()
+    with primary.client() as c:
+        for path in ("/app/tx", "/app/receipt", "/app/receipt/cose"):
+            r = c.get(path)
+            assert r.status_code == HTTPStatus.NOT_FOUND, (path, r)
+            assert r.body.json()["error"]["code"] == "ResourceNotFound", (path, r)
+
+
+def test_native_endpoints(network, args):
     primary, backups = network.find_nodes()
     with primary.client() as c:
         r = c.get("/commit")
@@ -42,22 +49,6 @@ def test_nobuiltins_endpoints(network, args):
         body_j = r.body.json()
         assert body_j["transaction_id"] == f"{tx_id}"
 
-        for i in range(3):
-            if i != 0:
-                time.sleep(1.5)
-            r = c.get("/app/current_time")
-            local_time = datetime.now(UTC)
-            assert r.status_code == HTTPStatus.OK
-            body_j = r.body.json()
-            service_time = datetime.fromisoformat(body_j["timestamp"])
-            diff = (local_time - service_time).total_seconds()
-            # This intends to test that the reported time is "close enough"
-            # to the real current time. This is dependent on the skew between
-            # clocks on this executor and the target node, and the request
-            # latency (including Python IO and parsing). It may need to be
-            # more lenient
-            assert abs(diff) < 1, diff
-
         r = c.get("/app/all_nodes")
         assert r.status_code == HTTPStatus.OK
         body_j = r.body.json()
@@ -69,3 +60,51 @@ def test_nobuiltins_endpoints(network, args):
             assert node_info["quote_format"] == expected_format, node_info[
                 "quote_format"
             ]
+
+
+def test_js_endpoints(network, args):
+    primary, _ = network.find_nodes()
+    bundle = {
+        "metadata": {
+            "endpoints": {
+                "/echo/{message}": {
+                    "get": {
+                        "js_module": "echo.js",
+                        "js_function": "echo",
+                        "authn_policies": ["no_auth"],
+                        "mode": "readonly",
+                    }
+                }
+            }
+        },
+        "modules": [
+            {
+                "name": "echo.js",
+                "module": """
+export function echo(request) {
+    const txId = ccf.consensus.getLastCommittedTxId();
+    return {
+        body: {
+            message: request.params.message,
+            transaction_id: `${txId.view}.${txId.seqno}`,
+        },
+    };
+}
+""",
+            }
+        ],
+    }
+    network.consortium.set_js_app_from_bundle(primary, bundle)
+
+    with primary.client() as c:
+        r = c.get("/app/echo/hello")
+        assert r.status_code == HTTPStatus.OK, r
+        body = r.body.json()
+        assert body["message"] == "hello", body
+        tx_id = TxID.from_str(body["transaction_id"])
+        assert tx_id.view > 0 and tx_id.seqno > 0, tx_id
+
+        for path in ("/app/commit", "/app/api"):
+            r = c.get(path)
+            assert r.status_code == HTTPStatus.NOT_FOUND, (path, r)
+            assert r.body.json()["error"]["code"] == "ResourceNotFound", (path, r)

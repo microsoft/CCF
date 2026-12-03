@@ -1,1 +1,4 @@
-{"action":"StatusCommittedResponseAction","type":"TxStatusReceived","tx_id":[2,10],"status":"CommittedStatus"}
+{"msg":{"fn":"become_leader","st":{"id":"n0","vw":2,"li":0}}}
+{"msg":{"fn":"replicate_entry","st":{"id":"n0"},"vw":2,"sn":1}}
+{"msg":{"fn":"replicate_entry","st":{"id":"n0"},"vw":2,"sn":2}}
+{"msg":{"fn":"tx_status","vw":2,"sn":5,"status":"Invalid"}}

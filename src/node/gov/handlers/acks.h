@@ -10,6 +10,8 @@
 #include "node/internal_tables_access.h"
 #include "node/share_manager.h"
 
+#include <format>
+
 namespace ccf::gov::endpoints
 {
   namespace api
@@ -64,7 +66,7 @@ namespace ccf::gov::endpoints
               ctx.rpc_ctx,
               HTTP_STATUS_NOT_FOUND,
               ccf::errors::ResourceNotFound,
-              fmt::format("No ACK record exists for member {}.", member_id));
+              std::format("No ACK record exists for member {}.", member_id));
             return;
           }
 
@@ -76,7 +78,8 @@ namespace ccf::gov::endpoints
     }
 
     template <typename Ctx>
-    inline void update_state_digest(Ctx& ctx, ApiVersion api_version)
+    inline void update_state_digest(
+      Ctx& ctx, ApiVersion api_version, NetworkState& network)
     {
       switch (api_version)
       {
@@ -111,7 +114,7 @@ namespace ccf::gov::endpoints
               ctx.rpc_ctx,
               HTTP_STATUS_BAD_REQUEST,
               ccf::errors::InvalidAuthenticationInfo,
-              fmt::format(
+              std::format(
                 "Member ID from path parameter ({}) does not match "
                 "member ID from body signature ({}).",
                 member_id,
@@ -130,9 +133,13 @@ namespace ccf::gov::endpoints
             ack = ack_opt.value();
           }
 
-          // Get merkle root state digest from serialised merkle tree
-          auto tree_handle = ctx.tx.template ro<ccf::SerialisedMerkleTree>(
-            Tables::SERIALISED_MERKLE_TREE);
+          // The acknowledged signed prefix is metadata, not this write's
+          // transactional snapshot.
+          auto signed_state =
+            network.tables->create_read_only_tx_at_replicated_state();
+          auto* tree_handle =
+            signed_state.template ro<ccf::SerialisedMerkleTree>(
+              Tables::SERIALISED_MERKLE_TREE);
           auto tree = tree_handle->get();
           if (!tree.has_value())
           {
@@ -193,7 +200,7 @@ namespace ccf::gov::endpoints
               ctx.rpc_ctx,
               HTTP_STATUS_BAD_REQUEST,
               ccf::errors::InvalidAuthenticationInfo,
-              fmt::format(
+              std::format(
                 "Member ID from path parameter ({}) does not match "
                 "member ID from body signature ({}).",
                 member_id,
@@ -211,7 +218,7 @@ namespace ccf::gov::endpoints
               ctx.rpc_ctx,
               HTTP_STATUS_FORBIDDEN,
               ccf::errors::AuthorizationFailed,
-              fmt::format("No ACK record exists for member {}.", member_id));
+              std::format("No ACK record exists for member {}.", member_id));
             return;
           }
 
@@ -239,7 +246,7 @@ namespace ccf::gov::endpoints
               ctx.rpc_ctx,
               HTTP_STATUS_BAD_REQUEST,
               ccf::errors::StateDigestMismatch,
-              fmt::format(
+              std::format(
                 "Submitted state digest is not valid.\n"
                 "Expected\n"
                 " {}\n"
@@ -296,7 +303,7 @@ namespace ccf::gov::endpoints
                 ctx.rpc_ctx,
                 HTTP_STATUS_INTERNAL_SERVER_ERROR,
                 ccf::errors::InternalError,
-                fmt::format("Error activating member: {}", e.what()));
+                std::format("Error activating member: {}", e.what()));
               return;
             }
 
@@ -331,7 +338,7 @@ namespace ccf::gov::endpoints
                     ctx.rpc_ctx,
                     HTTP_STATUS_INTERNAL_SERVER_ERROR,
                     ccf::errors::InternalError,
-                    fmt::format(
+                    std::format(
                       "Error issuing new recovery shares: {}", e.what()));
                   return;
                 }
@@ -349,7 +356,7 @@ namespace ccf::gov::endpoints
 
   inline void init_ack_handlers(
     ccf::BaseEndpointRegistry& registry,
-    NetworkState& /*network*/,
+    NetworkState& network,
     ShareManager& share_manager)
   {
     auto get_state_digest = [](auto& ctx, ApiVersion api_version) {
@@ -365,8 +372,8 @@ namespace ccf::gov::endpoints
       .set_openapi_summary("Get a member's state digest")
       .install();
 
-    auto update_state_digest = [](auto& ctx, ApiVersion api_version) {
-      detail::update_state_digest(ctx, api_version);
+    auto update_state_digest = [&network](auto& ctx, ApiVersion api_version) {
+      detail::update_state_digest(ctx, api_version, network);
     };
     registry
       .make_endpoint(

@@ -1,6 +1,7 @@
 module
 
 import all Init.Control.State
+import Std.Data.HashMap.Basic
 meta import DisasterRecovery.Tests.Initial
 meta import DisasterRecovery.Tests.Network
 

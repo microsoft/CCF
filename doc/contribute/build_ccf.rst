@@ -40,14 +40,16 @@ The most common build switches include:
 
 * **BUILD_TESTS**: Boolean. Build all tests for CCF. Default to ON.
 * **SAN**: Boolean. Build unit tests with Address and Undefined behaviour sanitizers enabled. Default to OFF.
-* **CCF_STACKTRACE_BACKEND**: ``AUTO`` (default), ``STD``, or ``LIBBACKTRACE``. Selects the task exception stacktrace implementation.
 
 Task Stacktraces
 ~~~~~~~~~~~~~~~~
 
-``AUTO`` prefers C++23 ``std::stacktrace`` when the active compiler and standard library can compile and link its required operations, trying the default libraries, ``stdc++exp``, then ``stdc++_libbacktrace``. Otherwise it requires standalone libbacktrace headers and a library. ``STD`` and ``LIBBACKTRACE`` fail configuration if the requested backend is unavailable.
+Task exception stacktraces use C++23 ``std::stacktrace``.
+Configuration checks that the active compiler and standard library can compile and link its required operations, trying the default libraries, ``stdc++exp``, then ``stdc++_libbacktrace``, and fails if none works.
 
-Configuration reports the selected backend and support library. The installed ``ccf_tasks`` target propagates its support-library and dynamic-loader dependencies by link name. Azure Linux 4's standard support archive requires the matching ``libstdc++-devel`` package; Azure Linux 3's fallback requires ``libbacktrace-static``.
+Configuration reports the selected support library.
+The installed ``ccf_tasks`` target propagates its support-library and dynamic-loader dependencies by link name.
+Azure Linux 4's standard support archive requires the matching ``libstdc++-devel`` package.
 
 Run Tests
 ---------
@@ -83,15 +85,12 @@ or if there are no Doxygen changes
 The published documentation tracks ``main``.
 Use `GitHub releases <https://github.com/microsoft/CCF/releases>`_ for release notes and links to the source for a particular release.
 The documentation workflow validates changes targeting ``main`` and publishes only from ``main``.
-To reproduce its build locally from the repository root, activate a Python virtual environment and make sure ``uv``, Doxygen, Node.js and npm, Cargo, and Lean are available.
+To reproduce its build locally from the repository root, activate a Python virtual environment and make sure ``uv``, Doxygen, Node.js and npm, and Cargo are available.
 
 .. code-block:: bash
 
     $ uv pip install -e ./python -r doc/requirements.txt
     $ python -m sphinx --fail-on-warning -b html -d build/doc-doctrees doc build/html/main
-
-HTML builds also build the :ref:`trace viewer <operations/recovery:Trace viewer>`, which needs ``lake``; ``SKIP_TRACE_VIEWER=ON`` skips it.
-See :ref:`architecture/verification:Running locally` for installing Lean and ``lake``.
 
 Rust API documentation
 ~~~~~~~~~~~~~~~~~~~~~~

@@ -1,2 +1,2 @@
-{"action":"RwTxRequestAction","type":"RwTxRequest","tx":0}
-{"action":"RwTxExecuteAction"
+{"msg":{"fn":"become_leader","st":{"id":"n0","vw":2,"li":0}}}
+{"msg":{"fn":"replicate_entry"

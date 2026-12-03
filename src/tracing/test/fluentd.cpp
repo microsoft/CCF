@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the Apache 2.0 License.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
-#include "ccf/node/configuration.h"
+#include "node/configuration.h"
 #include "tracing/logger.h"
 #include "tracing/test/events.h"
 
@@ -19,6 +19,32 @@ namespace request_trace
   inline void write_msgpack(std::vector<uint8_t>&, const EncodingProbe& probe)
   {
     probe.encoded = true;
+  }
+
+  struct ReentrantProbe
+  {
+    int value;
+  };
+
+  inline void write_msgpack(
+    std::vector<uint8_t>& out, const ReentrantProbe& probe)
+  {
+    ccf::tracing::emit("ccf.request", "nested_direct", 99);
+    LOG_INFO_FMT("Nested log during msgpack encoding");
+    ccf::tracing::emit("ccf.filtered", "ignored", true);
+    ccf::msgpack::write_int(out, probe.value);
+  }
+
+  struct ThrowingProbe
+  {
+    size_t grow_bytes = 0;
+  };
+
+  inline void write_msgpack(
+    std::vector<uint8_t>& out, const ThrowingProbe& probe)
+  {
+    out.insert(out.end(), probe.grow_bytes, uint8_t{'a'});
+    throw std::runtime_error("encoding failed");
   }
 }
 
@@ -39,6 +65,10 @@ namespace
   std::atomic<bool> stalled = false;
   std::atomic<size_t> calls = 0;
   std::atomic<size_t> fail_at = 0;
+  std::atomic<size_t> fail_connects = 0;
+  std::atomic<size_t> fail_sends_remaining = 0;
+  std::atomic<size_t> fail_after_sends_per_connection = 0;
+  std::atomic<size_t> send_calls_on_connection = 0;
   std::atomic<size_t> close_calls = 0;
   std::atomic<bool> fail_next_close = false;
   std::atomic<bool> wrong_thread = false;
@@ -77,6 +107,7 @@ namespace
 }
 
 extern "C" ssize_t __real_send(int, const void*, size_t, int);
+extern "C" int __real_connect(int, const sockaddr*, socklen_t);
 extern "C" int __real_close(int);
 extern "C" void* __real__Znwm(size_t);
 
@@ -88,11 +119,30 @@ extern "C" void* __wrap__Znwm(size_t size)
   return __real__Znwm(size);
 }
 
+extern "C" int __wrap_connect(int fd, const sockaddr* addr, socklen_t len)
+{
+  if (fail_connects > 0)
+  {
+    --fail_connects;
+    errno = ECONNREFUSED;
+    return -1;
+  }
+  send_calls_on_connection = 0;
+  return __real_connect(fd, addr, len);
+}
+
 extern "C" ssize_t __wrap_send(int fd, const void* data, size_t size, int flags)
 {
   const auto call = ++calls;
+  const auto conn_call = ++send_calls_on_connection;
   if (call == fail_at)
   {
+    errno = EPIPE;
+    return -1;
+  }
+  if (fail_sends_remaining > 0 && conn_call > fail_after_sends_per_connection)
+  {
+    --fail_sends_remaining;
     errno = EPIPE;
     return -1;
   }
@@ -160,28 +210,91 @@ TEST_CASE("SPSC queue owns records, rejects before allocating and wraps")
   for (size_t failure = 1; failure <= 2; ++failure)
   {
     allocation_failure = allocations + failure;
-    const auto pushed = queue.push(payload);
+    CHECK_THROWS_AS(queue.push(payload), std::bad_alloc);
     allocation_failure = 0;
-    CHECK_FALSE(pushed);
     CHECK(queue.pop() == nullptr);
     REQUIRE(queue.push(payload));
     CHECK(queue.pop() != nullptr);
   }
-  std::vector<uint8_t> large(Queue::MAX_RECORD_SIZE + 1);
-  const auto before = allocations;
-  const auto oversized = queue.push(large);
-  const auto after = allocations;
-  CHECK_FALSE(oversized);
-  CHECK(before == after);
-  large.pop_back();
+  // Records have no size limit of their own.
+  std::vector<uint8_t> large(size_t{2} * 1024 * 1024);
   REQUIRE(queue.push(large));
   auto record = queue.pop();
   REQUIRE(record != nullptr);
-  CHECK(record->size() == Queue::MAX_RECORD_SIZE);
+  CHECK(record->size() == large.size());
   REQUIRE(queue.push({}));
   auto empty = queue.pop();
   REQUIRE(empty != nullptr);
   CHECK(empty->empty());
+}
+
+TEST_CASE("SPSC queue enforces hard byte and record size limits")
+{
+  using Queue = ccf::tracing::SPSCQueue;
+  CHECK_THROWS_AS(Queue(8, 0, 1), std::invalid_argument);
+  CHECK_THROWS_AS(Queue(8, 100, 0), std::invalid_argument);
+  CHECK_THROWS_AS(Queue(8, 100, 50), std::invalid_argument);
+  CHECK_THROWS_AS(Queue(8, 100, 51), std::invalid_argument);
+  // Hard limit 200, max record 90 -> byte_threshold = 200 - 90 + 1 = 111.
+  // Admitted while queued <= 110, so queued + record <= 200.
+  Queue queue(8, 200, 90);
+  std::vector<uint8_t> payload(60);
+  for (size_t round = 0; round < 16; ++round)
+  {
+    // Admitted while queued bytes <= 110 (0, then 60); total 120 <= 200.
+    CHECK(queue.has_space());
+    REQUIRE(queue.push(payload));
+    CHECK(queue.has_space());
+    REQUIRE(queue.push(payload));
+    CHECK_FALSE(queue.has_space());
+    const auto before = allocations;
+    const auto full = queue.push({});
+    const auto after = allocations;
+    CHECK_FALSE(full);
+    CHECK(after == before);
+    CHECK(queue.size() == 2);
+    // 60 bytes remain queued (<= 110), so the next record is admitted again.
+    REQUIRE(queue.pop() != nullptr);
+    CHECK(queue.has_space());
+    REQUIRE(queue.push(payload));
+    CHECK_FALSE(queue.push(payload));
+    for (size_t i = 0; i < 2; ++i)
+      REQUIRE(queue.pop() != nullptr);
+    CHECK(queue.pop() == nullptr);
+  }
+  // Rejected and failed pushes are not charged.
+  allocation_failure = allocations + 1;
+  CHECK_THROWS_AS(queue.push(payload), std::bad_alloc);
+  allocation_failure = 0;
+  std::vector<uint8_t> oversized(91);
+  const auto before_oversized = allocations;
+  CHECK_FALSE(queue.push(oversized));
+  CHECK(allocations == before_oversized);
+  // Worst-case fill: 60 + 50 = 110 queued (still has space), then + 90 = 200.
+  std::vector<uint8_t> fifty(50);
+  std::vector<uint8_t> at_limit(90);
+  REQUIRE(queue.push(payload));
+  REQUIRE(queue.push(fifty));
+  CHECK(queue.has_space());
+  REQUIRE(queue.push(at_limit));
+  CHECK_FALSE(queue.has_space());
+  CHECK_FALSE(queue.push({}));
+  for (size_t i = 0; i < 3; ++i)
+    REQUIRE(queue.pop() != nullptr);
+  // Smallest valid queue: max_bytes = 4, max_record_bytes = 1 -> threshold = 4.
+  Queue tiny(4, 4, 1);
+  std::vector<uint8_t> one_byte(1);
+  std::vector<uint8_t> two_bytes(2);
+  CHECK_FALSE(tiny.push(two_bytes));
+  for (size_t i = 0; i < 4; ++i)
+    REQUIRE(tiny.push(one_byte));
+  CHECK_FALSE(tiny.push(one_byte));
+  for (size_t i = 0; i < 4; ++i)
+    REQUIRE(tiny.pop() != nullptr);
+  // The record count still bounds records too small to reach the byte limit.
+  for (size_t i = 0; i < 8; ++i)
+    REQUIRE(queue.push({}));
+  CHECK_FALSE(queue.push({}));
 }
 
 TEST_CASE("Nested object encoding does not allocate into a reserved buffer")
@@ -199,11 +312,32 @@ TEST_CASE("Trace configuration has no arbitrary producer or capacity ceiling")
 {
   using Sink = ccf::tracing::FluentdSink;
   Sink::Endpoint endpoint{"127.0.0.1", "24224"};
-  endpoint.queue_capacity = size_t{1024} * 1024 + 1;
-  CHECK(Sink::validate(endpoint, 65536) == endpoint.queue_capacity);
+  endpoint.max_queued_records = size_t{1024} * 1024 + 1;
+  CHECK(Sink::validate(endpoint, 65536) == endpoint.max_queued_records);
   CHECK_THROWS_AS(Sink::validate(endpoint, 0), std::invalid_argument);
-  endpoint.queue_capacity = 0;
+  endpoint.max_queued_records = 0;
   CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
+  endpoint.max_queued_records = 1;
+  CHECK_NOTHROW(Sink::validate(endpoint));
+  endpoint.max_queued_bytes = "0";
+  CHECK_THROWS_WITH_AS(
+    Sink::validate(endpoint),
+    "Trace max_queued_bytes must be greater than zero",
+    std::invalid_argument);
+  endpoint.max_queued_bytes = "10MB";
+  endpoint.max_record_bytes = "0";
+  CHECK_THROWS_WITH_AS(
+    Sink::validate(endpoint),
+    "Trace max_record_bytes must be greater than zero",
+    std::invalid_argument);
+  endpoint.max_record_bytes = "5MB";
+  CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
+  endpoint.max_queued_bytes = "2097153B";
+  endpoint.max_record_bytes = "1048576B";
+  CHECK_NOTHROW(Sink::validate(endpoint));
+  endpoint.max_queued_bytes = "10MB";
+  endpoint.max_record_bytes = "1MB";
+  CHECK_NOTHROW(Sink::validate(endpoint));
 }
 
 TEST_CASE("Fluentd settings round-trip through the operator configuration")
@@ -222,7 +356,13 @@ TEST_CASE("Fluentd settings round-trip through the operator configuration")
   REQUIRE(config.observability.fluentd.size() == 2);
   CHECK(config.observability.fluentd[0].host == "127.0.0.1");
   CHECK(config.observability.fluentd[0].port == "24224");
-  CHECK(config.observability.fluentd[0].queue_capacity == 4096);
+  CHECK(config.observability.fluentd[0].max_queued_records == 4096);
+  CHECK(
+    config.observability.fluentd[0].max_queued_bytes.count_bytes() ==
+    size_t{10} * 1024 * 1024);
+  CHECK(
+    config.observability.fluentd[0].max_record_bytes.count_bytes() ==
+    size_t{1} * 1024 * 1024);
   CHECK(
     config.observability.fluentd[0].tag_prefix_allow_list ==
     std::vector<std::string>{"ccf.log"});
@@ -233,13 +373,22 @@ TEST_CASE("Fluentd settings round-trip through the operator configuration")
     config.observability.fluentd[1].delivery ==
     ccf::FluentdConfig::Delivery::UNBUFFERED_NON_BLOCKING);
 
-  config.observability.fluentd[0].queue_capacity = 17;
+  config.observability.fluentd[0].max_queued_records = 17;
+  config.observability.fluentd[0].max_queued_bytes = "4242B";
+  config.observability.fluentd[0].max_record_bytes = "1024B";
   config.observability.fluentd[0].tag_prefix_allow_list = {
     "ccf.cft", "ccf.sho"};
   config.observability.fluentd[1].tag_prefix_allow_list.clear();
   const nlohmann::json roundtrip = config;
   CHECK(
-    roundtrip.at("observability").at("fluentd")[0].at("queue_capacity") == 17);
+    roundtrip.at("observability").at("fluentd")[0].at("max_queued_records") ==
+    17);
+  CHECK(
+    roundtrip.at("observability").at("fluentd")[0].at("max_queued_bytes") ==
+    "4242B");
+  CHECK(
+    roundtrip.at("observability").at("fluentd")[0].at("max_record_bytes") ==
+    "1024B");
   CHECK(
     roundtrip.at("observability")
       .at("fluentd")[0]
@@ -326,6 +475,75 @@ TEST_CASE("SPSC concurrent FIFO records outlive reused slots and the queue")
   }
 }
 
+TEST_CASE("SPSC concurrent byte limit blocks and resumes after draining")
+{
+  CHECK(ccf::tracing::SPSCQueue::byte_threshold_for(5, 2) == 4);
+  CHECK(ccf::tracing::SPSCQueue::byte_threshold_for(4, 2) == 0);
+  CHECK_NOTHROW(ccf::tracing::SPSCQueue(4, 5, 2));
+  CHECK_THROWS_AS(ccf::tracing::SPSCQueue(4, 4, 2), std::invalid_argument);
+
+  // 64 slots leave plenty of slot headroom so backpressure comes solely from
+  // the 110-byte hard limit with 37-byte max record (threshold = 74 bytes =
+  // 2 x 37-byte records).
+  ccf::tracing::SPSCQueue queue(64, 110, 37);
+  constexpr uint64_t count = 10000;
+  const auto deadline =
+    std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  std::atomic<bool> start_draining = false;
+  std::atomic<bool> initial_backpressure_hit = false;
+  std::thread writer([&] {
+    std::array<uint8_t, 37> payload = {};
+    for (uint64_t i = 0; i < count; ++i)
+    {
+      payload.fill(static_cast<uint8_t>(i % 251));
+      std::memcpy(payload.data(), &i, sizeof(i));
+      if (i == 2)
+      {
+        // Queue holds 2 x 37 = 74 bytes while consumer has not started, so
+        // this push must fail on the byte limit before draining begins.
+        const bool pushed = queue.push(payload);
+        initial_backpressure_hit.store(!pushed, std::memory_order_relaxed);
+        start_draining.store(true, std::memory_order_release);
+        if (pushed)
+          continue;
+      }
+      while (!queue.push(payload))
+      {
+        if (std::chrono::steady_clock::now() >= deadline)
+          return;
+        std::this_thread::yield();
+      }
+    }
+  });
+  while (!start_draining.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < deadline)
+  {
+    std::this_thread::yield();
+  }
+  uint64_t expected = 0;
+  while (expected < count && std::chrono::steady_clock::now() < deadline)
+  {
+    auto record = queue.pop();
+    if (record)
+    {
+      REQUIRE(record->size() == 37);
+      uint64_t sequence = 0;
+      std::memcpy(&sequence, record->data(), sizeof(sequence));
+      CHECK(sequence == expected);
+      for (size_t i = sizeof(sequence); i < record->size(); ++i)
+        CHECK((*record)[i] == expected % 251);
+      ++expected;
+    }
+    else
+      std::this_thread::yield();
+  }
+  writer.join();
+  CHECK(initial_backpressure_hit.load(std::memory_order_relaxed));
+  CHECK(expected == count);
+  CHECK(queue.size() == 0);
+  CHECK(queue.pop() == nullptr);
+}
+
 TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
 {
   using Sink = ccf::tracing::FluentdSink;
@@ -349,7 +567,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     Sink::configure(Sink::Endpoint{"127.0.0.1", "42extra"}),
     std::invalid_argument);
   auto invalid = Sink::Endpoint{"127.0.0.1", "24224"};
-  invalid.queue_capacity = 0;
+  invalid.max_queued_records = 0;
   CHECK_THROWS_AS(Sink::configure(invalid), std::invalid_argument);
   const int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
   REQUIRE(listener >= 0);
@@ -360,9 +578,16 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   socklen_t size = sizeof(address);
   REQUIRE(getsockname(listener, (sockaddr*)&address, &size) == 0);
   Sink::Endpoint endpoint{"127.0.0.1", std::to_string(ntohs(address.sin_port))};
-  endpoint.queue_capacity = 3;
+  endpoint.max_queued_records = 3;
+  endpoint.max_queued_bytes = "64KB";
+  endpoint.max_record_bytes = "24KB";
   endpoint.tag_prefix_allow_list = {
-    "ccf.sho", "ccf.request", "ccf.request.child", "ccf.request", "ccf.log"};
+    "ccf.sho",
+    "ccf.request",
+    "ccf.request.child",
+    "ccf.request",
+    "ccf.log",
+    "ccf.shared"};
   const int excluded_listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
   REQUIRE(excluded_listener >= 0);
   address.sin_port = 0;
@@ -371,15 +596,16 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   REQUIRE(listen(excluded_listener, 1) == 0);
   Sink::Endpoint excluded_endpoint{
     "127.0.0.1", std::to_string(ntohs(address.sin_port))};
-  excluded_endpoint.tag_prefix_allow_list = {"ccf.kv", "ccf.unused"};
+  excluded_endpoint.tag_prefix_allow_list = {
+    "ccf.kv", "ccf.unused", "ccf.shared"};
   auto logger = std::make_unique<DropLogger>();
   auto* logs = logger.get();
   ccf::logger::config::loggers().emplace_back(
     std::make_unique<ccf::tracing::FluentdLogger>());
   ccf::logger::config::loggers().push_back(std::move(logger));
-  Sink::configure(std::vector{endpoint, excluded_endpoint}, 2);
+  Sink::configure(std::vector{endpoint, excluded_endpoint}, 3);
   Sink::bind_producer(0);
-  CHECK_THROWS_AS(Sink::bind_producer(2), std::out_of_range);
+  CHECK_THROWS_AS(Sink::bind_producer(3), std::out_of_range);
   const auto waiting = std::chrono::steady_clock::now();
   CHECK_FALSE(Sink::wait_for_connection(std::chrono::milliseconds(150)));
   CHECK(std::chrono::steady_clock::now() - waiting < std::chrono::seconds(1));
@@ -414,6 +640,12 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   REQUIRE_FALSE(encoded);
   CHECK(Sink::dropped_count() == drops_before_filtering);
   CHECK(calls == 0);
+  // Each thread reports its first allocation failure straight to stderr.
+  std::array<int, 2> stderr_pipe = {};
+  REQUIRE(pipe(stderr_pipe.data()) == 0);
+  const int saved_stderr = dup(STDERR_FILENO);
+  REQUIRE(saved_stderr >= 0);
+  REQUIRE(dup2(stderr_pipe[1], STDERR_FILENO) >= 0);
   // Fail the first buffer reserve, then process identity initialization.
   for (size_t failure = 1; failure <= 2; ++failure)
   {
@@ -423,6 +655,17 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     allocation_failure = 0;
     CHECK(Sink::dropped_count() == before + 1);
   }
+  REQUIRE(dup2(saved_stderr, STDERR_FILENO) >= 0);
+  __real_close(saved_stderr);
+  __real_close(stderr_pipe[1]);
+  std::string reported(256, '\0');
+  const auto reported_size =
+    read(stderr_pipe[0], reported.data(), reported.size());
+  __real_close(stderr_pipe[0]);
+  REQUIRE(reported_size >= 0);
+  reported.resize(reported_size);
+  CHECK(
+    reported == "Fluentd exporter is dropping records: allocation failed\n");
   ccf::tracing::emit(
     "ccf.request", "path", "/app/log", "status", 200, "cached", false);
   const auto typed_frame =
@@ -449,7 +692,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   CHECK(
     frame[2]["msg"] ==
     nlohmann::json{{"path", "/app/log"}, {"status", 200}, {"cached", false}});
-  CHECK(frame[2]["m_ts"] == 2);
+  CHECK(frame[2]["m_ts"] == 1);
   CHECK(frame[2]["pid"].is_string());
   CHECK_FALSE(wrong_thread);
 
@@ -521,7 +764,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     CHECK(event[2]["msg"]["h_ts"].get<std::string>().ends_with("Z"));
     const nlohmann::json expected = {
       {"h_ts", event[2]["msg"]["h_ts"]},
-      {"thread_id", fmt::format("{}", line.thread_id)},
+      {"thread_id", std::format("{}", line.thread_id)},
       {"level", ccf::logger::to_string(level)},
       {"tag", "app"},
       {"file", "file.cpp"},
@@ -601,6 +844,53 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     nlohmann::json::from_msgpack(unbound_bytes[1])[2]["msg"]["unbound"] ==
     true);
 
+  const auto drops_before_reentrant = Sink::dropped_count();
+  check_event(
+    [] { request_trace::single(request_trace::ReentrantProbe{42}); },
+    {{"function", "single"}, {"value", 42}});
+  CHECK(Sink::dropped_count() == drops_before_reentrant + 2);
+  CHECK_THROWS_AS(
+    request_trace::single(request_trace::ThrowingProbe{
+      ccf::tracing::MAX_RETAINED_EVENT_BUFFER_CAPACITY + 1024}),
+    std::runtime_error);
+  CHECK(ccf::tracing::event_buffer().capacity() == 0);
+  check_event([] { request_trace::empty(); }, {{"function", "empty"}});
+  CHECK(
+    ccf::tracing::event_buffer().capacity() >=
+    ccf::tracing::INITIAL_EVENT_BUFFER_CAPACITY);
+
+  const std::string large_valid_value(
+    ccf::tracing::MAX_RETAINED_EVENT_BUFFER_CAPACITY + 1024, 'v');
+  request_trace::single(large_valid_value);
+  CHECK(ccf::tracing::event_buffer().capacity() == 0);
+  {
+    std::vector<uint8_t> large_bytes;
+    std::array<uint8_t, 4096> large_chunk;
+    nlohmann::json large_frame;
+    while (large_frame.is_null())
+    {
+      const auto n = recv(peer, large_chunk.data(), large_chunk.size(), 0);
+      REQUIRE(n > 0);
+      large_bytes.insert(
+        large_bytes.end(), large_chunk.begin(), large_chunk.begin() + n);
+      auto decoded = nlohmann::json::from_msgpack(large_bytes, true, false);
+      if (!decoded.is_discarded())
+        large_frame = std::move(decoded);
+    }
+    CHECK(large_frame[2]["msg"]["value"] == large_valid_value);
+  }
+  check_event([] { request_trace::empty(); }, {{"function", "empty"}});
+
+  // Oversized encoded records submitted via emit()/submit() are dropped and
+  // their oversized event_buffer() is released.
+  const std::string oversized_value(
+    endpoint.max_record_bytes.count_bytes(), 'o');
+  const auto before_oversized_emit = Sink::dropped_count();
+  request_trace::single(oversized_value);
+  CHECK(Sink::dropped_count() == before_oversized_emit + 1);
+  CHECK(ccf::tracing::event_buffer().capacity() == 0);
+  check_event([] { request_trace::empty(); }, {{"function", "empty"}});
+
   const std::string large_value(
     ccf::tracing::event_buffer().capacity() + 1, 'x');
   const auto before_encoding_failure = Sink::dropped_count();
@@ -610,12 +900,11 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   CHECK(Sink::dropped_count() == before_encoding_failure + 1);
   check_event([] { request_trace::empty(); }, {{"function", "empty"}});
 
-  const std::string oversized_value(
-    ccf::tracing::SPSCQueue::MAX_RECORD_SIZE, 'x');
-  const auto before_oversized = Sink::dropped_count();
-  request_trace::single(oversized_value);
-  CHECK(Sink::dropped_count() == before_oversized + 1);
+  const auto* stable_data = ccf::tracing::event_buffer().data();
+  const auto stable_capacity = ccf::tracing::event_buffer().capacity();
   check_event([] { request_trace::empty(); }, {{"function", "empty"}});
+  CHECK(ccf::tracing::event_buffer().data() == stable_data);
+  CHECK(ccf::tracing::event_buffer().capacity() == stable_capacity);
 
   std::thread second([&] {
     Sink::bind_producer(1);
@@ -627,6 +916,48 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     recv(peer, received.data(), received.size(), MSG_WAITALL) ==
     static_cast<ssize_t>(received.size()));
   CHECK(received == bytes);
+
+  // Unbound submit() must not hold unbound_producer_mutex while serialising,
+  // so a serializer acquiring an application lock cannot deadlock with another
+  // unbound thread emitting while holding that lock.
+  {
+    std::mutex app_mutex;
+    std::atomic<bool> b_locked = false;
+    std::atomic<bool> in_serialise = false;
+    bool a_pushed = false;
+    bool b_pushed = false;
+    std::thread unbound_b([&] {
+      std::lock_guard<std::mutex> lock(app_mutex);
+      b_locked.store(true, std::memory_order_release);
+      while (!in_serialise.load(std::memory_order_acquire))
+      {
+        std::this_thread::yield();
+      }
+      b_pushed = Sink::enqueue("ccf.request", bytes);
+    });
+    std::thread unbound_a([&] {
+      a_pushed = Sink::submit("ccf.request", [&](std::vector<uint8_t>& out) {
+        in_serialise.store(true, std::memory_order_release);
+        while (!b_locked.load(std::memory_order_acquire))
+        {
+          std::this_thread::yield();
+        }
+        std::lock_guard<std::mutex> lock(app_mutex);
+        out.assign(bytes.begin(), bytes.end());
+      });
+    });
+    unbound_a.join();
+    unbound_b.join();
+    CHECK(a_pushed);
+    CHECK(b_pushed);
+    for (int i = 0; i < 2; ++i)
+    {
+      REQUIRE(
+        recv(peer, received.data(), received.size(), MSG_WAITALL) ==
+        static_cast<ssize_t>(received.size()));
+      CHECK(received == bytes);
+    }
+  }
 
   for (size_t failure = 1; failure <= 2; ++failure)
   {
@@ -646,6 +977,81 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
       static_cast<ssize_t>(received.size()));
     CHECK(received == bytes);
     CHECK(Sink::dropped_count() == drops_before_disconnect);
+    check_event([] { request_trace::empty(); }, {{"function", "empty"}});
+  }
+
+  // Repeated connect() failures during an outage do not consume the pending
+  // record's send-retry budget, and transient send failures below the limit
+  // still deliver the record.
+  {
+    const auto drops_before_outage = Sink::dropped_count();
+    fail_after_sends_per_connection = 0;
+    fail_sends_remaining = Sink::MAX_PENDING_SEND_FAILURES - 1;
+    fail_connects = Sink::MAX_PENDING_SEND_FAILURES + 1;
+    REQUIRE(Sink::enqueue("ccf.request", bytes));
+    for (size_t attempt = 0; attempt < Sink::MAX_PENDING_SEND_FAILURES - 1;
+         ++attempt)
+    {
+      if (attempt > 0)
+      {
+        peer = accept(listener, nullptr, nullptr);
+        REQUIRE(peer >= 0);
+      }
+      CHECK(recv(peer, chunk.data(), chunk.size(), 0) == 0);
+      close(peer);
+    }
+    peer = accept(listener, nullptr, nullptr);
+    REQUIRE(peer >= 0);
+    REQUIRE(
+      recv(peer, received.data(), received.size(), MSG_WAITALL) ==
+      static_cast<ssize_t>(received.size()));
+    CHECK(received == bytes);
+    CHECK(fail_connects == 0);
+    CHECK(fail_sends_remaining == 0);
+    CHECK(Sink::dropped_count() == drops_before_outage);
+    check_event([] { request_trace::empty(); }, {{"function", "empty"}});
+  }
+
+  // Repeated post-connect send failures on the same record (both immediate
+  // and after a partial send) drop that record and unblock queued records.
+  const std::vector<uint8_t> follow_up = {
+    'f', 'o', 'l', 'l', 'o', 'w', '-', 'u', 'p'};
+  for (size_t partial_sends : {size_t{0}, size_t{1}})
+  {
+    const auto drops_before_poison = Sink::dropped_count();
+    send_calls_on_connection = 0;
+    fail_after_sends_per_connection = partial_sends;
+    fail_sends_remaining = Sink::MAX_PENDING_SEND_FAILURES;
+    REQUIRE(Sink::enqueue("ccf.request", bytes));
+    REQUIRE(Sink::enqueue("ccf.request", follow_up));
+    for (size_t attempt = 0; attempt < Sink::MAX_PENDING_SEND_FAILURES;
+         ++attempt)
+    {
+      if (attempt > 0)
+      {
+        peer = accept(listener, nullptr, nullptr);
+        REQUIRE(peer >= 0);
+      }
+      if (partial_sends > 0)
+      {
+        REQUIRE(recv(peer, chunk.data(), 7, MSG_WAITALL) == 7);
+      }
+      CHECK(recv(peer, chunk.data(), chunk.size(), 0) == 0);
+      close(peer);
+    }
+    fail_after_sends_per_connection = 0;
+    peer = accept(listener, nullptr, nullptr);
+    REQUIRE(peer >= 0);
+    std::vector<uint8_t> received_follow_up(follow_up.size());
+    REQUIRE(
+      recv(
+        peer,
+        received_follow_up.data(),
+        received_follow_up.size(),
+        MSG_WAITALL) == static_cast<ssize_t>(received_follow_up.size()));
+    CHECK(received_follow_up == follow_up);
+    CHECK(fail_sends_remaining == 0);
+    CHECK(Sink::dropped_count() == drops_before_poison + 1);
     check_event([] { request_trace::empty(); }, {{"function", "empty"}});
   }
 
@@ -686,13 +1092,58 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   const auto drops_before_bound_log = Sink::dropped_count();
   LOG_INFO_FMT("Bound logs share their producer queue");
   CHECK(Sink::dropped_count() == drops_before_bound_log + 1);
-  std::vector<uint8_t> oversize(ccf::tracing::SPSCQueue::MAX_RECORD_SIZE + 1);
+  // Records for a full queue are dropped before they are formatted or encoded.
+  ccf::tracing::emit(
+    "ccf.request", "probe", request_trace::EncodingProbe{encoded});
+  CHECK_FALSE(encoded);
+  CHECK(Sink::dropped_count() == drops_before_bound_log + 2);
+  {
+    ccf::logger::LogLine line(ccf::LoggerLevel::INFO, "app", "file.cpp", 42);
+    line << "dropped";
+    line.finalize();
+    ccf::tracing::FluentdLogger fluentd;
+    const auto before = allocations;
+    fluentd.write(line);
+    const auto after = allocations;
+    CHECK(after == before);
+    CHECK(Sink::dropped_count() == drops_before_bound_log + 3);
+  }
+  // Partial space: endpoint's queue is full while excluded_endpoint has space.
+  {
+    size_t partial_serialisations = 0;
+    const auto drops_before_partial = Sink::dropped_count();
+    const auto partial =
+      Sink::submit("ccf.shared", [&](std::vector<uint8_t>& out) {
+        ++partial_serialisations;
+        out = {'p', 'a', 'r', 't', 'i', 'a', 'l'};
+      });
+    CHECK_FALSE(partial);
+    CHECK(partial_serialisations == 1);
+    CHECK(Sink::dropped_count() == drops_before_partial + 1);
+  }
+  // A queue with free slots rejects records larger than max_record_bytes
+  // and is full once queued bytes reach the admission threshold.
+  std::thread third([&] {
+    Sink::bind_producer(2);
+    const auto max_record = endpoint.max_record_bytes.count_bytes();
+    const std::vector<uint8_t> oversized(max_record + 1);
+    const auto before_oversized = allocations;
+    CHECK_FALSE(Sink::enqueue("ccf.request", oversized));
+    CHECK(allocations == before_oversized);
+    const std::vector<uint8_t> large(max_record);
+    // 24 KiB + 24 KiB = 48 KiB >= threshold (64 KiB - 24 KiB + 1 = 40 KiB + 1).
+    CHECK(Sink::enqueue("ccf.request", large));
+    CHECK(Sink::enqueue("ccf.request", large));
+    CHECK_FALSE(Sink::enqueue("ccf.request", {}));
+  });
+  third.join();
+  CHECK(Sink::dropped_count() == drops_before_bound_log + 6);
   forbid_allocation = true;
   bool allocation_failed = false;
   try
   {
     for (size_t i = 0; i < Sink::DROP_REPORT_INTERVAL * 2; ++i)
-      Sink::enqueue("ccf.request", oversize);
+      Sink::enqueue("ccf.request", payload);
     for (size_t i = 0; i < 32; ++i)
       Sink::enqueue("ccf.request", payload);
   }
@@ -712,18 +1163,24 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   const auto drops_before_unbound = Sink::dropped_count();
   bool unbound_pushed = false;
   bool unbound_full_pushed = true;
+  bool unbound_reentrant_enqueue = true;
   size_t unbound_allocations = 0;
   std::thread unbound([&] {
-    unbound_pushed = Sink::enqueue("ccf.request", payload);
+    unbound_pushed =
+      Sink::submit("ccf.request", [&](std::vector<uint8_t>& out) {
+        unbound_reentrant_enqueue = Sink::enqueue("ccf.request", payload);
+        out.assign(payload.begin(), payload.end());
+      });
     const auto before = allocations;
     unbound_full_pushed = Sink::enqueue("ccf.request", payload);
     unbound_allocations = allocations - before;
   });
   unbound.join();
   CHECK(unbound_pushed);
+  CHECK_FALSE(unbound_reentrant_enqueue);
   CHECK_FALSE(unbound_full_pushed);
   CHECK(unbound_allocations == 0);
-  CHECK(Sink::dropped_count() == drops_before_unbound + 1);
+  CHECK(Sink::dropped_count() == drops_before_unbound + 2);
   const auto drops_before_shutdown = Sink::dropped_count();
   const auto closes_before_shutdown = close_calls.load();
   fail_next_close = true;
@@ -734,16 +1191,16 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   CHECK(logs->close_errors == 1);
   CHECK_FALSE(Sink::wait_for_connection(std::chrono::seconds(1)));
   CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
-  CHECK(Sink::dropped_count() == drops_before_shutdown + 7);
+  CHECK(Sink::dropped_count() == drops_before_shutdown + 10);
   CHECK(logs->shutdown_reports == 2);
   CHECK(
     logs->shutdown_messages[0] ==
-    fmt::format(
+    std::format(
       "Fluentd exporter shutdown: {} dropped events",
-      drops_before_shutdown + 7));
+      drops_before_shutdown + 9));
   CHECK(
     logs->shutdown_messages[1] ==
-    "Fluentd exporter shutdown: 0 dropped events");
+    "Fluentd exporter shutdown: 1 dropped events");
   Sink::shutdown();
   CHECK(logs->shutdown_reports == 2);
   // Use the empty queue so a full queue cannot mask shutdown rejection.
@@ -754,7 +1211,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
   CHECK_FALSE(shutdown_pushed);
   CHECK(
     allocations_after_shutdown_enqueue == allocations_before_shutdown_enqueue);
-  CHECK(Sink::dropped_count() == drops_before_shutdown + 8);
+  CHECK(Sink::dropped_count() == drops_before_shutdown + 11);
   CHECK(logs->reports == 2);
   CHECK_FALSE(wrong_thread);
   close(peer);

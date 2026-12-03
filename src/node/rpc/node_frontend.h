@@ -10,7 +10,6 @@
 #include "ccf/http_query.h"
 #include "ccf/js/core/context.h"
 #include "ccf/json_handler.h"
-#include "ccf/node/node_configuration_interface.h"
 #include "ccf/node/quote.h"
 #include "ccf/odata_error.h"
 #include "ccf/pal/attestation.h"
@@ -19,11 +18,11 @@
 #include "crypto/certs.h"
 #include "crypto/csr.h"
 #include "ds/files.h"
-#include "ds/std_formatters.h"
 #include "frontend.h"
 #include "node/cose_common.h"
 #include "node/internal_tables_access.h"
 #include "node/network_state.h"
+#include "node/node_configuration_state.h"
 #include "node/rpc/file_serving_handlers.h"
 #include "node/rpc/jwt_management.h"
 #include "node/rpc/no_create_tx_claims_digest.cpp" // NOLINT(bugprone-suspicious-include)
@@ -39,6 +38,7 @@
 #include "snapshots/filenames.h"
 
 #include <chrono>
+#include <format>
 #include <llhttp/llhttp.h>
 #include <stdexcept>
 
@@ -226,7 +226,9 @@ namespace ccf
         tx.ro(network.node_endorsed_certificates);
 
       LOG_DEBUG_FMT(
-        "Check node exists with certificate [{}]", self_signed_node_der);
+        "Check node exists with certificate [<vec[{}]: {:02x}>]",
+        self_signed_node_der.size(),
+        ccf::ds::join(self_signed_node_der, " "));
       auto pk_pem = ccf::crypto::public_key_pem_from_cert(self_signed_node_der);
 
       std::optional<ExistingNodeInfo> existing_node_info = std::nullopt;
@@ -281,7 +283,7 @@ namespace ccf
     std::optional<std::chrono::milliseconds> get_pending_node_timeout()
     {
       const auto node_configuration_subsystem =
-        this->context.get_subsystem<NodeConfigurationInterface>();
+        this->context.get_subsystem<NodeConfigurationStateInterface>();
       if (node_configuration_subsystem == nullptr)
       {
         return std::nullopt;
@@ -309,7 +311,7 @@ namespace ccf
         return make_error(
           HTTP_STATUS_BAD_REQUEST,
           ccf::errors::NodeAlreadyExists,
-          fmt::format(
+          std::format(
             "A node with the same published node address {} already exists "
             "(node id: {}).",
             in.node_info_network.node_to_node_interface.published_address,
@@ -442,8 +444,24 @@ namespace ccf
           service_status,
           endorsed_certificate,
           node_operation.get_cose_signatures_config()};
+        set_join_tls_addresses(tx, *rep.network_info);
       }
       return make_success(rep);
+    }
+
+    void set_join_tls_addresses(
+      ccf::kv::Tx& tx, JoinNetworkNodeToNode::Out::NetworkInfo& info)
+    {
+      auto* nodes = tx.ro(this->network.nodes);
+      nodes->foreach([&info](const NodeId& peer, const NodeInfo& node) {
+        if (
+          node.status == NodeStatus::TRUSTED && node.node_to_node_tls_interface)
+        {
+          info.node_to_node_tls_addresses.emplace(
+            peer, node.node_to_node_tls_interface->published_address);
+        }
+        return true;
+      });
     }
 
     ccf::ds::Mutex jwt_refresh_metrics_lock;
@@ -485,7 +503,7 @@ namespace ccf
       {
         // Covers both keys outside the did:key profile and key types the
         // certificate parser does not support.
-        const std::string payload = fmt::format(
+        const std::string payload = std::format(
           "Node public key cannot be identified in the requested format: {}",
           e.what());
         LOG_INFO_FMT("Join request rejected: {}", payload);
@@ -556,7 +574,7 @@ namespace ccf
 
           args.rpc_ctx->set_response_header(
             http::headers::LOCATION,
-            fmt::format("https://{}/node/join", address.value()));
+            std::format("https://{}/node/join", address.value()));
 
           const std::string payload =
             "Node is not primary; cannot handle write";
@@ -610,6 +628,7 @@ namespace ccf
           LOG_DEBUG_FMT(
             "Join request accepted: {} already marked as TRUSTED",
             existing_node_info->node_id);
+          set_join_tls_addresses(args.tx, *rep.network_info);
           return make_success(rep);
         }
 
@@ -647,7 +666,7 @@ namespace ccf
           return make_success(rep);
         }
 
-        const std::string payload = fmt::format(
+        const std::string payload = std::format(
           "Joining node is not in expected state ({}).", node_status);
         LOG_INFO_FMT("Join request rejected: {}", payload);
         return make_error(
@@ -709,7 +728,7 @@ namespace ccf
         // Make sure that the joiner's snapshot is more recent than this
         // node's snapshot. Otherwise, the joiner may not be given all the
         // ledger secrets required to replay historical transactions.
-        const std::string payload = fmt::format(
+        const std::string payload = std::format(
           "Node requested to join from seqno {} which is older than this "
           "node {} {}. A snapshot at least as recent as {} must "
           "be used instead.",
@@ -824,7 +843,7 @@ namespace ccf
     }
 
     auto get_state(
-      ccf::endpoints::ReadOnlyEndpointContext& args,
+      ccf::endpoints::CommandEndpointContext& /*args*/,
       nlohmann::json&& /*params*/)
     {
       GetState::Out result;
@@ -835,34 +854,44 @@ namespace ccf
       result.last_recovered_seqno = lrs;
       result.startup_seqno = this->node_operation.get_startup_snapshot_seqno();
 
-      // Read last signed seqno from both raw and COSE signature tables
-      auto* signatures = args.tx.ro<Signatures>(Tables::SIGNATURES);
-      auto sig = signatures->get();
-
-      ccf::kv::Version raw_seqno = 0;
-      if (sig.has_value())
+      if (network.tables->is_ready())
       {
-        raw_seqno = sig.value().seqno;
-      }
+        auto signed_state =
+          network.tables->create_read_only_tx_at_replicated_state();
+        auto* signatures = signed_state.ro<Signatures>(Tables::SIGNATURES);
+        auto sig = signatures->get();
 
-      ccf::kv::Version cose_seqno = 0;
-      auto* cose_signatures =
-        args.tx.ro<CoseSignatures>(Tables::COSE_SIGNATURES);
-      auto cose_sig = cose_signatures->get(ccf::IdentityType::CLASSICAL);
-      if (cose_sig.has_value() && !cose_sig->empty())
-      {
-        auto receipt = ccf::cose::decode_ccf_receipt(cose_sig.value(), false);
-        auto txid = ccf::TxID::from_str(receipt.phdr.ccf.txid);
-        if (!txid.has_value())
+        ccf::kv::Version raw_seqno = 0;
+        if (sig.has_value())
         {
-          throw std::logic_error(fmt::format(
-            "Failed to parse txid from COSE signature: {}",
-            receipt.phdr.ccf.txid));
+          raw_seqno = sig.value().seqno;
         }
-        cose_seqno = txid->seqno;
-      }
 
-      result.last_signed_seqno = std::max(raw_seqno, cose_seqno);
+        ccf::kv::Version cose_seqno = 0;
+        auto* cose_signatures =
+          signed_state.ro<CoseSignatures>(Tables::COSE_SIGNATURES);
+        auto cose_sig = cose_signatures->get(ccf::IdentityType::CLASSICAL);
+        if (cose_sig.has_value() && !cose_sig->empty())
+        {
+          auto receipt = ccf::cose::decode_ccf_receipt(cose_sig.value(), false);
+          auto txid = ccf::TxID::from_str(receipt.phdr.ccf.txid);
+          if (!txid.has_value())
+          {
+            throw std::logic_error(std::format(
+              "Failed to parse txid from COSE signature: {}",
+              receipt.phdr.ccf.txid));
+          }
+          cose_seqno = txid->seqno;
+        }
+
+        result.last_signed_seqno = std::max(raw_seqno, cose_seqno);
+      }
+      else
+      {
+        result.last_signed_seqno = std::max(
+          this->node_operation.get_last_recovered_signed_idx(),
+          result.startup_seqno);
+      }
 
       auto node_configuration_subsystem =
         this->context.get_subsystem<NodeConfigurationSubsystem>();
@@ -931,7 +960,7 @@ namespace ccf
       return make_error(
         HTTP_STATUS_INTERNAL_SERVER_ERROR,
         ccf::errors::InternalError,
-        fmt::format("Error code: {}", ccf::api_result_to_str(result)));
+        std::format("Error code: {}", ccf::api_result_to_str(result)));
     }
 
     auto get_quotes(
@@ -1072,7 +1101,7 @@ namespace ccf
           return ccf::make_error(
             HTTP_STATUS_BAD_REQUEST,
             ccf::errors::InvalidQueryParameterValue,
-            fmt::format(
+            std::format(
               "Query parameter '{}' is not a valid node status",
               status_str.value()));
         }
@@ -1122,7 +1151,8 @@ namespace ccf
            is_primary,
            ni.rpc_interfaces,
            ni.node_data,
-           nodes->get_version_of_previous_write(nid).value_or(0)});
+           nodes->get_version_of_previous_write(nid).value_or(0),
+           ni.node_to_node_tls_interface});
         return true;
       });
 
@@ -1155,7 +1185,8 @@ namespace ccf
                false /* is_primary */,
                node->rpc_interfaces,
                node->node_data,
-               nodes->get_version_of_previous_write(node_id).value_or(0)});
+               nodes->get_version_of_previous_write(node_id).value_or(0),
+               node->node_to_node_tls_interface});
           }
           return true;
         });
@@ -1262,7 +1293,8 @@ namespace ccf
         is_primary,
         ni.rpc_interfaces,
         ni.node_data,
-        nodes->get_version_of_previous_write(node_id).value_or(0)});
+        nodes->get_version_of_previous_write(node_id).value_or(0),
+        ni.node_to_node_tls_interface});
     }
 
     auto get_self_node(
@@ -1295,7 +1327,8 @@ namespace ccf
           is_primary,
           ni.rpc_interfaces,
           ni.node_data,
-          nodes->get_version_of_previous_write(node_id).value_or(0)});
+          nodes->get_version_of_previous_write(node_id).value_or(0),
+          ni.node_to_node_tls_interface});
       }
 
       // If the node isn't in its KV yet, fall back to configuration
@@ -1316,7 +1349,8 @@ namespace ccf
         is_primary,
         node_startup_config.network.rpc_interfaces,
         node_configuration_subsystem->get().node_data,
-        0});
+        0,
+        node_startup_config.network.node_to_node_tls_interface});
     }
 
     auto get_primary_node(
@@ -1352,8 +1386,8 @@ namespace ccf
           true,
           ni.rpc_interfaces,
           ni.node_data,
-          nodes->get_version_of_previous_write(primary_id.value())
-            .value_or(0)});
+          nodes->get_version_of_previous_write(primary_id.value()).value_or(0),
+          ni.node_to_node_tls_interface});
       }
 
       return make_error(
@@ -1399,7 +1433,7 @@ namespace ccf
 
         args.rpc_ctx->set_response_header(
           http::headers::LOCATION,
-          fmt::format("https://{}/node/primary", address.value()));
+          std::format("https://{}/node/primary", address.value()));
         args.rpc_ctx->set_response_status(HTTP_STATUS_PERMANENT_REDIRECT);
       }
     }
@@ -1447,7 +1481,7 @@ namespace ccf
           cc.emplace(
             nid.value(),
             ConsensusNodeConfig{
-              fmt::format("{}:{}", ninfo.hostname, ninfo.port)});
+              std::format("{}:{}", ninfo.hostname, ninfo.port)});
         }
         return make_success(cc);
       }
@@ -1551,13 +1585,33 @@ namespace ccf
           "Service is already created.");
       }
 
+      std::optional<ccf::crypto::Sha256Hash> previous_signed_root;
+      if (ctx.tx.ro(network.service)->has())
+      {
+        auto signed_state =
+          network.tables->create_read_only_tx_at_replicated_state();
+        const auto tree =
+          signed_state
+            .ro<ccf::SerialisedMerkleTree>(Tables::SERIALISED_MERKLE_TREE)
+            ->get();
+        if (!tree.has_value())
+        {
+          return make_error(
+            HTTP_STATUS_INTERNAL_SERVER_ERROR,
+            ccf::errors::InternalError,
+            "Previous service has no materialised signed root");
+        }
+        previous_signed_root = ccf::MerkleTreeHistory(tree.value()).get_root();
+      }
+
       InternalTablesAccess::create_service(
         ctx.tx,
         in.service_cert,
         in.pq_service_cert,
         in.create_txid,
         in.service_data,
-        recovering);
+        recovering,
+        previous_signed_root);
 
       if (recovering)
       {
@@ -1742,7 +1796,7 @@ namespace ccf
         return make_error(
           HTTP_STATUS_INTERNAL_SERVER_ERROR,
           ccf::errors::InternalError,
-          fmt::format("{} is not a valid issuer.", parsed.issuer));
+          std::format("{} is not a valid issuer.", parsed.issuer));
       }
       auto& issuer_metadata = issuer_metadata_.value();
 
@@ -1754,7 +1808,7 @@ namespace ccf
         return make_error(
           HTTP_STATUS_INTERNAL_SERVER_ERROR,
           ccf::errors::InternalError,
-          fmt::format("{} does not have auto_refresh enabled.", parsed.issuer));
+          std::format("{} does not have auto_refresh enabled.", parsed.issuer));
       }
 
       if (!set_jwt_public_signing_keys(
@@ -1771,7 +1825,7 @@ namespace ccf
         return make_error(
           HTTP_STATUS_INTERNAL_SERVER_ERROR,
           ccf::errors::InternalError,
-          fmt::format(
+          std::format(
             "Error while storing signing keys for issuer {}.", parsed.issuer));
       }
 
@@ -1883,7 +1937,7 @@ namespace ccf
       openapi_info.description =
         "This API provides public, uncredentialed access to service and node "
         "state.";
-      openapi_info.document_version = "5.0.10";
+      openapi_info.document_version = "5.0.11";
     }
 
     void init_handlers() override
@@ -1929,12 +1983,12 @@ namespace ccf
         .install();
 
       auto get_state = [this](
-                         ccf::endpoints::ReadOnlyEndpointContext& args,
+                         ccf::endpoints::CommandEndpointContext& args,
                          nlohmann::json&& json) {
         return this->get_state(args, std::move(json));
       };
-      make_read_only_endpoint(
-        "/state", HTTP_GET, json_read_only_adapter(get_state), no_auth_required)
+      make_command_endpoint(
+        "/state", HTTP_GET, json_command_adapter(get_state), no_auth_required)
         .set_auto_schema<GetState>()
         .set_redirection_strategy(endpoints::RedirectionStrategy::None)
         .install();

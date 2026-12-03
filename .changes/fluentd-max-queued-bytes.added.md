@@ -1,0 +1,2 @@
+Fluentd sinks now accept `max_queued_bytes` (hard size-string limit on queued encoded record bytes per node thread, default `"10MB"`) and `max_record_bytes` (size-string limit on a single encoded record, default `"1MB"`, must be less than half of `max_queued_bytes`).
+Records for a full queue are now dropped before they are formatted or encoded; see [node configuration](doc/operations/configuration.rst#observability-export).

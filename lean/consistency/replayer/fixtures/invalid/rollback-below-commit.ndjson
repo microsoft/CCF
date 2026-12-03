@@ -1,6 +1,8 @@
-{"action":"RwTxRequestAction","type":"RwTxRequest","tx":0}
-{"action":"RwTxExecuteAction","type":"RwTxExecute","tx":0,"tx_id":[2,10]}
-{"action":"RwTxResponseAction","type":"RwTxResponse","tx":0,"tx_id":[2,10]}
-{"action":"StatusCommittedResponseAction","type":"TxStatusReceived","tx_id":[2,10],"status":"CommittedStatus"}
-{"action":"RwTxRequestAction","type":"RwTxRequest","tx":1}
-{"action":"RwTxExecuteAction","type":"RwTxExecute","tx":1,"tx_id":[3,10]}
+{"msg":{"fn":"become_leader","st":{"id":"n0","vw":2,"li":0}}}
+{"msg":{"fn":"replicate_entry","st":{"id":"n0"},"vw":2,"sn":1}}
+{"msg":{"fn":"replicate_entry","st":{"id":"n0"},"vw":2,"sn":2}}
+{"msg":{"fn":"commit","st":{"id":"n0","vw":2},"idx":2}}
+{"msg":{"fn":"commit","st":{"id":"n1","vw":2},"idx":2}}
+{"msg":{"fn":"replicate_entry","st":{"id":"n0"},"vw":2,"sn":3}}
+{"msg":{"fn":"send_request_vote","st":{"id":"n1"},"pkt":{"tm":3,"cmi":1,"cmt":2}}}
+{"msg":{"fn":"become_leader","st":{"id":"n1","vw":3,"li":1}}}

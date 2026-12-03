@@ -2,20 +2,21 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
+#include "ccf/crypto/mldsa_parameter_set.h"
+#include "ccf/crypto/openssl/openssl_wrappers.h"
+
+#include <initializer_list>
+#include <openssl/core_names.h>
+#include <openssl/obj_mac.h>
 #include <openssl/opensslv.h>
+#include <openssl/params.h>
+#include <optional>
+#include <span>
 #include <stdexcept>
 
-#if OPENSSL_VERSION_PREREQ(3, 5)
-
-#  include "ccf/crypto/mldsa_parameter_set.h"
-#  include "ccf/crypto/openssl/openssl_wrappers.h"
-
-#  include <initializer_list>
-#  include <openssl/core_names.h>
-#  include <openssl/obj_mac.h>
-#  include <openssl/params.h>
-#  include <optional>
-#  include <span>
+#if !OPENSSL_VERSION_PREREQ(3, 5)
+#  error "CCF requires OpenSSL 3.5 or newer"
+#endif
 
 namespace ccf::crypto::mldsa
 {
@@ -116,14 +117,3 @@ namespace ccf::crypto::mldsa
     OpenSSL::CHECK1(EVP_PKEY_CTX_set_params(ctx, params));
   }
 }
-#else // Remove this fallback after dropping AL3 support.
-
-namespace ccf::crypto::mldsa
-{
-  /// Body of every ML-DSA factory on builds without ML-DSA support.
-  [[noreturn]] inline void unsupported()
-  {
-    throw std::runtime_error("ML-DSA requires OpenSSL 3.5 or newer");
-  }
-}
-#endif // OPENSSL_VERSION_PREREQ

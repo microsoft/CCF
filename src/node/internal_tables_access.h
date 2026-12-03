@@ -21,7 +21,6 @@
 #include "ccf/service/tables/virtual_measurements.h"
 #include "consensus/aft/cft_types.h"
 #include "crypto/cose.h"
-#include "crypto/openssl/mldsa_support.h"
 #include "node/history.h"
 #include "node/ledger_secrets.h"
 #include "pal/uvm_endorsements.h"
@@ -32,9 +31,11 @@
 #include "service/tables/signing_identities.h"
 
 #include <algorithm>
+#include <format>
 #include <ostream>
 #include <set>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace ccf
@@ -167,7 +168,7 @@ namespace ccf
           if (!info.has_value())
           {
             throw std::logic_error(
-              fmt::format("Recovery member {} has no member info", mid));
+              std::format("Recovery member {} has no member info", mid));
           }
 
           if (
@@ -199,7 +200,7 @@ namespace ccf
           if (!info.has_value())
           {
             throw std::logic_error(
-              fmt::format("Recovery member {} has no member info", mid));
+              std::format("Recovery member {} has no member info", mid));
           }
 
           if (
@@ -239,7 +240,7 @@ namespace ccf
         {
           if (member_recovery_role != ccf::MemberRecoveryRole::NonParticipant)
           {
-            throw std::logic_error(fmt::format(
+            throw std::logic_error(std::format(
               "Member {} cannot be added as recovery_role has a value set but "
               "no "
               "encryption public key is specified",
@@ -252,12 +253,12 @@ namespace ccf
             member_recovery_role != ccf::MemberRecoveryRole::Participant &&
             member_recovery_role != ccf::MemberRecoveryRole::Owner)
           {
-            throw std::logic_error(fmt::format(
+            throw std::logic_error(std::format(
               "Recovery member {} cannot be added as with recovery role value "
               "of "
               "{}",
               id.value(),
-              member_recovery_role));
+              std::to_underlying(member_recovery_role)));
           }
         }
       }
@@ -297,7 +298,7 @@ namespace ccf
       auto member = member_info->get(member_id);
       if (!member.has_value())
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Member {} cannot be activated as they do not exist", member_id));
       }
 
@@ -321,7 +322,7 @@ namespace ccf
       if (user_cert.has_value())
       {
         throw std::logic_error(
-          fmt::format("Certificate already exists for user {}", id));
+          std::format("Certificate already exists for user {}", id));
       }
 
       user_certs->put(id, new_user.cert);
@@ -333,7 +334,7 @@ namespace ccf
         if (ui.has_value())
         {
           throw std::logic_error(
-            fmt::format("User data already exists for user {}", id));
+            std::format("User data already exists for user {}", id));
         }
 
         user_info->put(id, {new_user.user_data});
@@ -394,7 +395,9 @@ namespace ccf
       const std::optional<ccf::crypto::Pem>& pq_service_cert,
       ccf::TxID create_txid,
       nlohmann::json service_data = nullptr,
-      bool recovering = false)
+      bool recovering = false,
+      std::optional<ccf::crypto::Sha256Hash> previous_signed_root =
+        std::nullopt)
     {
       auto* service = tx.rw<ccf::Service>(Tables::SERVICE);
       const auto prev_service_info = service->get();
@@ -410,13 +413,8 @@ namespace ccf
       }
       const auto signing_identity = signing_identity_from_key(service_key);
 
-      // Builds with ML-DSA always hold a PQ identity, and a service which has
-      // one never loses it
-      const bool prev_service_has_pq_cert =
-        prev_service_info.has_value() && prev_service_info->pq_cert.has_value();
-      const bool pq_identity_required = ccf::crypto::mldsa_supported() ||
-        signing_identities->has(IdentityType::PQ) || prev_service_has_pq_cert;
-      if (pq_identity_required && !pq_service_cert.has_value())
+      // Every node holds a PQ identity for the service it creates.
+      if (!pq_service_cert.has_value())
       {
         throw std::logic_error("An ML-DSA service certificate is required");
       }
@@ -453,27 +451,19 @@ namespace ccf
         prev_service_created_at =
           prev_service_info->current_service_create_txid.value().seqno;
 
+        if (!previous_signed_root.has_value())
+        {
+          throw std::logic_error(
+            "Previous service has no materialised signed root");
+        }
+
         auto* previous_service_identity = tx.wo<ccf::PreviousServiceIdentity>(
           ccf::Tables::PREVIOUS_SERVICE_IDENTITY);
         previous_service_identity->put(prev_service_info->cert);
 
         auto* last_signed_root = tx.wo<ccf::PreviousServiceLastSignedRoot>(
           ccf::Tables::PREVIOUS_SERVICE_LAST_SIGNED_ROOT);
-        auto* tree_handle =
-          tx.ro<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE);
-        if (!tree_handle->has())
-        {
-          throw std::logic_error(
-            "Previous service doesn't have a serialised merkle tree");
-        }
-        auto tree_opt = tree_handle->get();
-        if (!tree_opt.has_value())
-        {
-          throw std::logic_error(
-            "Previous service doesn't have serialised merkle tree value");
-        }
-        ccf::MerkleTreeHistory tree(tree_opt.value());
-        last_signed_root->put(tree.get_root());
+        last_signed_root->put(previous_signed_root.value());
 
         // Record number of recoveries for service. If the value does
         // not exist in the table (i.e. pre 2.x ledger), assume it is the
@@ -616,7 +606,7 @@ namespace ccf
         !signing_identity.has_value() ||
         !is_same_key(signing_identity.value(), endorsement.endorsing_key))
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Endorsing key is not the {} service signing identity",
           identity_type));
       }
@@ -805,25 +795,6 @@ namespace ccf
          service_status.value() == ServiceStatus::WAITING_FOR_RECOVERY_SHARES);
     }
 
-    /// Prevents a downgrade: recovering a ledger whose service has an ML-DSA
-    /// identity on a build without ML-DSA would silently drop that identity.
-    /// @throws std::logic_error in that case
-    static void check_service_identity_supported(ccf::kv::ReadOnlyTx& tx)
-    {
-      if (ccf::crypto::mldsa_supported())
-      {
-        return;
-      }
-      const auto active_service = tx.ro<ccf::Service>(Tables::SERVICE)->get();
-      if (active_service.has_value() && active_service->pq_cert.has_value())
-      {
-        throw std::logic_error(
-          "Cannot recover a ledger whose service has an ML-DSA identity with "
-          "a build without ML-DSA support. Use a build with OpenSSL 3.5 or "
-          "newer to recover this ledger.");
-      }
-    }
-
     static void trust_node(
       ccf::kv::Tx& tx,
       const NodeId& node_id,
@@ -834,12 +805,12 @@ namespace ccf
 
       if (!node_info.has_value())
       {
-        throw std::logic_error(fmt::format("Node {} does not exist", node_id));
+        throw std::logic_error(std::format("Node {} does not exist", node_id));
       }
 
       if (node_info->status == NodeStatus::RETIRED)
       {
-        throw std::logic_error(fmt::format("Node {} is retired", node_id));
+        throw std::logic_error(std::format("Node {} is retired", node_id));
       }
 
       node_info->status = NodeStatus::TRUSTED;
@@ -889,8 +860,9 @@ namespace ccf
         }
         default:
         {
-          throw std::logic_error(fmt::format(
-            "Unexpected quote format {} when trusting node code id", platform));
+          throw std::logic_error(std::format(
+            "Unexpected quote format {} when trusting node code id",
+            std::to_underlying(platform)));
         }
       }
     }
@@ -1006,7 +978,7 @@ namespace ccf
         tav_snp_attestation_report_version(attestation.get()) <
         pal::snp::minimum_attestation_version)
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "SEV-SNP: attestation version {} is not supported. Minimum "
           "supported version is {}",
           tav_snp_attestation_report_version(attestation.get()),
@@ -1023,7 +995,7 @@ namespace ccf
         cpuid.stepping !=
           tav_snp_attestation_report_cpuid_step(attestation.get()))
       {
-        throw std::runtime_error(fmt::format(
+        throw std::runtime_error(std::format(
           "CPU-sourced cpuid does not match attestation cpuid ({} != {}, {}, "
           "{})",
           cpuid.hex_str(),

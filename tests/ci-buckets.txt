@@ -1,4 +1,6 @@
 bucket_a:
+  n2n_tls_test
+  n2n_transport_bridge_test
   tls_groups_test
   lts_compatibility
 
@@ -28,6 +30,10 @@ bucket_c:
   e2e_limits
   e2e_redirects
   tls_stress_test
+
+trace_replay:
+  cft_trace_validation
+  recovery_trace_validation
 
 no_bucket:
   map_bench

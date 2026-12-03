@@ -9,20 +9,27 @@ import sys
 import warnings
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any, TypedDict
+from io import BytesIO
+from math import isnan
+from typing import Any, TypedDict, cast
 
 import cbor2
 import cwt
 import cwt.const
 import cwt.enums
 import cwt.utils
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa
 from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePublicKey
-from cryptography.hazmat.primitives.asymmetric.types import CertificatePublicKeyTypes
+from cryptography.hazmat.primitives.asymmetric.types import (
+    CertificatePublicKeyTypes,
+    PublicKeyTypes,
+)
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     PublicFormat,
+    load_der_public_key,
     load_pem_private_key,
     load_pem_public_key,
 )
@@ -73,6 +80,12 @@ CCF_CONSISTENCY_PROOF_ANCHOR_LABEL = 1
 CCF_CONSISTENCY_PROOF_PATH_LABEL = 2
 CCF_MAX_COMMIT_EVIDENCE_SIZE = 1024
 
+# Pure ML-DSA COSE algorithms, see https://www.rfc-editor.org/rfc/rfc9964.html
+
+COSE_ALG_ML_DSA_44 = -48
+COSE_ALG_ML_DSA_65 = -49
+COSE_ALG_ML_DSA_87 = -50
+
 # Digest algorithm and JSON Web Algorithm name for each supported COSE
 # signature algorithm (RFC 9053, section 2.1).
 _COSE_ALG_HASHES: dict[int, type[hashes.HashAlgorithm]] = {
@@ -85,6 +98,93 @@ _COSE_ALG_NAMES: dict[int, str] = {
     cwt.enums.COSEAlgs.ES384: "ES384",
     cwt.enums.COSEAlgs.ES512: "ES512",
 }
+
+_MAX_CBOR_DEPTH = 400
+_COSE_SIGN1_TAG = cwt.const.COSE_TYPE_TO_TAG[cwt.COSETypes.SIGN1]
+
+# Keep cbor2's semantic tags as tags rather than converting their values.
+_CBOR2_SEMANTIC_TAGS = (
+    *range(6),
+    25,
+    28,
+    29,
+    30,
+    35,
+    36,
+    37,
+    52,
+    54,
+    100,
+    256,
+    258,
+    260,
+    261,
+    1004,
+    43000,
+    55799,
+)
+
+
+def _keep_tag(tag: int):
+    def decode(value: Any, _immutable: bool) -> cbor2.CBORTag:
+        return cbor2.CBORTag(tag, value)
+
+    return decode
+
+
+# Also keep COSE_Sign1 contents mutable instead of cbor2's immutable default.
+_KEEP_TAGS = {tag: _keep_tag(tag) for tag in (*_CBOR2_SEMANTIC_TAGS, _COSE_SIGN1_TAG)}
+
+
+def _contains_nan(value: Any) -> bool:
+    """Return whether value is, or contains, a NaN."""
+    if type(value) is float:
+        return isnan(value)
+    if type(value) is tuple:
+        return any(_contains_nan(item) for item in cast(tuple[Any, ...], value))
+    if isinstance(value, Mapping):
+        items = cast(Mapping[Any, Any], value).items()
+        return any(_contains_nan(k) or _contains_nan(v) for k, v in items)
+    if type(value) is cbor2.CBORTag:
+        return _contains_nan(value.value)
+    return False
+
+
+def _reject_nan_keys(value: Mapping[Any, Any], _immutable: bool) -> Mapping[Any, Any]:
+    """Reject NaN map keys, which cbor2 does not compare as RFC 8949 requires.
+
+    NaNs never compare equal in Python, and cbor2 quiets signaling NaNs when
+    widening half and single precision floats, so the encoded significands
+    needed to detect duplicate NaN keys are unavailable.
+    """
+    if any(_contains_nan(key) for key in value):
+        raise ValueError("NaN map key")
+    return value
+
+
+def decode_cbor(encoded: bytes, *, name: str = "CBOR") -> Any:
+    """Decode one complete CBOR item with a depth limit and preserved tags.
+
+    Duplicate map keys and NaN keys are rejected. name identifies the input
+    in decoding errors.
+    """
+    if type(encoded) is not bytes:
+        raise ValueError("Encoded CBOR data must be bstr")
+    stream = BytesIO(encoded)
+    try:
+        result = cbor2.CBORDecoder(
+            stream,
+            object_hook=_reject_nan_keys,
+            semantic_decoders=_KEEP_TAGS,
+            max_depth=_MAX_CBOR_DEPTH,
+            allow_duplicate_keys=False,
+        ).decode()
+    except cbor2.CBORDecodeError as exc:
+        cause = f" ({exc.__cause__})" if exc.__cause__ else ""
+        raise ValueError(f"Invalid {name}: {exc}{cause}") from exc
+    if stream.read(1):
+        raise ValueError(f"Trailing data after {name}")
+    return result
 
 
 def default_algorithm_for_key(key: CertificatePublicKeyTypes) -> int:
@@ -261,10 +361,83 @@ def verify_cose_sign1_with_cert(
     return cose_ctx.decode_with_headers(cose_sign1, cose_key, detached_payload=payload)
 
 
+def _is_mldsa_key(key: PublicKeyTypes) -> bool:
+    """Return whether key is an ML-DSA public key."""
+    return isinstance(
+        key, (mldsa.MLDSA44PublicKey, mldsa.MLDSA65PublicKey, mldsa.MLDSA87PublicKey)
+    )
+
+
+def verify_cose_sign1_mldsa(
+    spki_der: bytes, cose_sign1: bytes, payload: bytes | None = None
+) -> tuple[dict[str | int, Any], dict[str | int, Any], bytes]:
+    """Verify an ML-DSA (RFC 9964) COSE Sign1 message with a DER public key,
+    and return its headers and payload."""
+    key = load_der_public_key(spki_der)
+    if isinstance(key, mldsa.MLDSA44PublicKey):
+        alg = COSE_ALG_ML_DSA_44
+    elif isinstance(key, mldsa.MLDSA65PublicKey):
+        alg = COSE_ALG_ML_DSA_65
+    elif isinstance(key, mldsa.MLDSA87PublicKey):
+        alg = COSE_ALG_ML_DSA_87
+    else:
+        raise TypeError("Key is not an ML-DSA public key")
+
+    message = decode_cbor(cose_sign1, name="COSE Sign1 CBOR")
+    if type(message) is not cbor2.CBORTag or message.tag != _COSE_SIGN1_TAG:
+        raise ValueError("Message must be a tagged four-element COSE Sign1 message")
+    elements = cast(list[Any], message.value)
+    if type(elements) is not list or len(elements) != 4:
+        raise ValueError("Message must be a tagged four-element COSE Sign1 message")
+    phdr_bytes, uhdr, message_payload, signature = elements
+    if type(phdr_bytes) is not bytes or type(signature) is not bytes:
+        raise ValueError("Protected header and signature must be bstr")
+    protected = cast(
+        dict[str | int, Any], decode_cbor(phdr_bytes, name="protected header CBOR")
+    )
+    if type(protected) is not dict:
+        raise ValueError("Protected header must be a map")
+    unprotected = cast(dict[str | int, Any], uhdr)
+    if type(unprotected) is not dict:
+        raise ValueError("Unprotected header must be a map")
+
+    if protected.get(int(cwt.COSEHeaders.ALG)) != alg:
+        raise ValueError(f"Protected alg must be {alg} for this ML-DSA key")
+    kid = protected.get(
+        int(cwt.COSEHeaders.KID), unprotected.get(int(cwt.COSEHeaders.KID))
+    )
+    expected_kid = hashlib.sha256(
+        key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    ).hexdigest()
+    if kid is not None and kid != expected_kid.encode("ascii"):
+        raise ValueError(f"Message is not signed by the expected key {expected_kid}")
+
+    if payload is None:
+        if type(message_payload) is not bytes:
+            raise ValueError("Payload is detached")
+        payload = message_payload
+    elif message_payload is not None:
+        raise ValueError("Payload must be detached (nil)")
+
+    to_be_signed = cbor2.dumps(["Signature1", phdr_bytes, b"", payload])
+    try:
+        key.verify(signature, to_be_signed)
+    except InvalidSignature as exc:
+        raise ValueError("ML-DSA signature verification failed") from exc
+    return protected, unprotected, payload
+
+
 def verify_cose_sign1_with_key(
     key: bytes, cose_sign1: bytes, payload: bytes | None = None
 ) -> tuple[dict[str | int, Any], dict[str | int, Any], bytes]:
     """Verify a COSE Sign1 message using a PEM public key."""
+    public_key = load_pem_public_key(key)
+    if _is_mldsa_key(public_key):
+        return verify_cose_sign1_mldsa(
+            public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo),
+            cose_sign1,
+            payload,
+        )
     cose_ctx = cwt.COSE.new()
     key_pem = key.decode()
     cose_key = cwt.COSEKey.from_pem(key_pem, kid=key_fingerprint_from_key(key_pem))

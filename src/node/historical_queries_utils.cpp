@@ -7,12 +7,15 @@
 #include "ccf/rpc_context.h"
 #include "ccf/service/tables/service.h"
 #include "consensus/aft/cft_types.h"
+#include "crypto/cose.h"
 #include "kv/kv_types.h"
 #include "node/cose_common.h"
 #include "node/historical_queries.h"
 #include "node/identity.h"
 #include "node/tx_receipt_impl.h"
 #include "service/tables/previous_service_identity.h"
+
+#include <format>
 
 namespace
 {
@@ -230,14 +233,14 @@ namespace ccf
       }
       if (fetching == FetchStatus::Failed)
       {
-        throw std::runtime_error(fmt::format(
+        throw std::runtime_error(std::format(
           "The service identity endorsement for the receipt at seqno {} "
           "cannot be fetched",
           state->transaction_id.seqno));
       }
       if (fetching != FetchStatus::Done && fetching != FetchStatus::Partial)
       {
-        throw std::runtime_error(fmt::format(
+        throw std::runtime_error(std::format(
           "Unexpected endorsements fetching status: expected Done or Partial; "
           "got {}",
           ccf::to_string(fetching)));
@@ -249,12 +252,32 @@ namespace ccf
       if (!cose_endorsements.has_value())
       {
         // Cannot tell whether this seqno was ever endorsed.
-        throw std::runtime_error(fmt::format(
+        throw std::runtime_error(std::format(
           "Cannot determine the service identity endorsement chain "
           "for the receipt at {}",
           state->transaction_id.to_str()));
       }
-      state->receipt->cose_endorsements = cose_endorsements;
+      std::map<IdentityType, CoseEndorsementsChain> chains;
+      chains.emplace(
+        IdentityType::CLASSICAL, std::move(cose_endorsements.value()));
+
+      if (state->receipt->cose_signatures.contains(IdentityType::PQ))
+      {
+        auto pq_endorsements =
+          network_identity_subsystem->get_cose_endorsements_chain_pq(
+            state->transaction_id.seqno);
+        if (pq_endorsements.has_value())
+        {
+          chains.emplace(IdentityType::PQ, std::move(pq_endorsements.value()));
+        }
+        else
+        {
+          LOG_DEBUG_FMT(
+            "No PQ service identity endorsement chain for the receipt at {}",
+            state->transaction_id.to_str());
+        }
+      }
+      state->receipt->cose_endorsements = std::move(chains);
       return true;
     }
 
@@ -269,21 +292,42 @@ namespace ccf
       const auto tx_id = ccf::TxID::from_str(receipt.phdr.ccf.txid);
       if (!tx_id.has_value())
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Failed to convert txid {} to ccf::TxID", receipt.phdr.ccf.txid));
       }
 
-      const auto trusted_key =
-        network_identity_subsystem->get_trusted_identity_for(tx_id->seqno);
-      if (!trusted_key)
+      const bool is_pq_alg =
+        ccf::cose::parameter_set_for_algorithm(receipt.phdr.alg).has_value();
+      ccf::crypto::COSEVerifierUniquePtr verifier = nullptr;
+      if (is_pq_alg)
       {
-        throw std::logic_error(fmt::format(
-          "Verifying receipt for seqno {} failed due to trusted key absence",
-          tx_id->seqno));
+        const auto trusted_key =
+          network_identity_subsystem->get_trusted_identity_for_pq(tx_id->seqno);
+        if (!trusted_key)
+        {
+          throw std::logic_error(std::format(
+            "Verifying receipt for seqno {} failed due to trusted PQ key "
+            "absence",
+            tx_id->seqno));
+        }
+        const auto trusted_key_der = trusted_key->public_key_der();
+        verifier = ccf::crypto::make_cose_verifier_from_key(
+          std::span<const uint8_t>(trusted_key_der));
+      }
+      else
+      {
+        const auto trusted_key =
+          network_identity_subsystem->get_trusted_identity_for(tx_id->seqno);
+        if (!trusted_key)
+        {
+          throw std::logic_error(std::format(
+            "Verifying receipt for seqno {} failed due to trusted key absence",
+            tx_id->seqno));
+        }
+        verifier = ccf::crypto::make_cose_verifier_from_key(
+          trusted_key->public_key_pem());
       }
 
-      const auto verifier =
-        ccf::crypto::make_cose_verifier_from_key(trusted_key->public_key_pem());
       if (!verifier->verify_detached(cose_receipt, receipt.merkle_root))
       {
         throw ccf::cose::COSESignatureValidationError(

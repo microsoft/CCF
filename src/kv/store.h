@@ -16,10 +16,9 @@
 #include "kv_serialiser.h"
 #include "kv_types.h"
 
-#define FMT_HEADER_ONLY
 #include <algorithm>
 #include <atomic>
-#include <fmt/format.h>
+#include <format>
 #include <memory>
 
 namespace ccf::kv
@@ -71,6 +70,9 @@ namespace ccf::kv
     // replacement. Each map records the last store epoch observed by its
     // history, including subsequent writes.
     Version validity_epoch CCF_GUARDED_BY(version_lock) = 0;
+    // Written only under version_lock; atomic so check_rollback_count() can
+    // read it without contending on version_lock.
+    std::atomic<Version> rollback_count = 0;
 
     std::unordered_map<Version, std::tuple<std::unique_ptr<PendingTx>, bool>>
       pending_txs;
@@ -94,6 +96,7 @@ namespace ccf::kv
       last_replicated = 0;
       last_committable = 0;
       validity_epoch = 0;
+      rollback_count = 0;
     }
   };
 
@@ -311,7 +314,7 @@ namespace ccf::kv
         std::min(max_serialised_entry_size, max_allocatable);
       if (max_transaction_size_ > effective_max)
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Configured maximum transaction size {} exceeds the largest "
           "serialisable ledger entry size {}",
           max_transaction_size_,
@@ -393,7 +396,7 @@ namespace ccf::kv
       auto map = std::dynamic_pointer_cast<ccf::kv::untyped::Map>(map_);
       if (map == nullptr)
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Can't add dynamic map - {} is not of expected type",
           map_->get_name()));
       }
@@ -401,7 +404,7 @@ namespace ccf::kv
       const auto map_name = map->get_name();
       if (get_map_unsafe(v, map_name) != nullptr)
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Can't add dynamic map - already have a map named {}", map_name));
       }
 
@@ -429,7 +432,7 @@ namespace ccf::kv
       auto cv = compacted_version();
       if (v < cv)
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Cannot snapshot at version {} which is earlier than last "
           "compacted version {} ",
           v,
@@ -438,7 +441,7 @@ namespace ccf::kv
 
       if (v > current_version())
       {
-        throw std::logic_error(fmt::format(
+        throw std::logic_error(std::format(
           "Cannot snapshot at version {} which is later than current "
           "version {} ",
           v,
@@ -672,7 +675,7 @@ namespace ccf::kv
 
           for (auto r = d.start_map(); r.has_value(); r = d.start_map())
           {
-            const auto map_name = r.value();
+            const auto& map_name = r.value();
 
             std::shared_ptr<ccf::kv::untyped::Map> map = nullptr;
 
@@ -927,10 +930,10 @@ namespace ccf::kv
         if (tx_id.seqno < compacted)
         {
           KV_TRACE(trace_rollback.rejected(tx_id.seqno, term_of_next_version_));
-          throw std::logic_error(fmt::format(
+          throw std::logic_error(std::format(
             "Attempting rollback to {}, earlier than commit version {}",
             tx_id.seqno,
-            compacted));
+            compacted.load()));
         }
 
         // The term should always be updated on rollback() when passed
@@ -973,6 +976,7 @@ namespace ccf::kv
         last_committable = std::min(last_committable, tx_id.seqno);
         unset_flag_unsafe(StoreFlag::SNAPSHOT_AT_NEXT_SIGNATURE);
         rollback_epoch = ++validity_epoch;
+        ++rollback_count;
         pending_txs.clear();
         if (snapshotter)
         {
@@ -1099,7 +1103,7 @@ namespace ccf::kv
 
       for (auto r = d.start_map(); r.has_value(); r = d.start_map())
       {
-        const auto map_name = r.value();
+        const auto& map_name = r.value();
 
         auto map = get_map_internal(v, map_name);
         if (map == nullptr)
@@ -1226,7 +1230,7 @@ namespace ccf::kv
           LOG_DEBUG_FMT(
             "Want to commit for term {} but term is {}",
             txid.view,
-            term_of_next_version);
+            term_of_next_version.load());
 
           return CommitResult::FAIL_NO_REPLICATE;
         }
@@ -1447,6 +1451,11 @@ namespace ccf::kv
       return validity_epoch;
     }
 
+    bool check_rollback_count(Version count) override
+    {
+      return rollback_count.load() == count;
+    }
+
     std::optional<std::tuple<Version, Version>> next_version(
       Term expected_commit_term) override
     {
@@ -1461,7 +1470,7 @@ namespace ccf::kv
           "Refusing to assign a version to a transaction from term {} because "
           "the current term is {}",
           expected_commit_term,
-          term_of_next_version);
+          term_of_next_version.load());
         return std::nullopt;
       }
 
@@ -1513,7 +1522,7 @@ namespace ccf::kv
         const auto target_version = current_version();
         if (source_version > target_version)
         {
-          throw std::runtime_error(fmt::format(
+          throw std::runtime_error(std::format(
             "Invalid call to swap_private_maps. Source is at version {} while "
             "target is at {}",
             source_version,
@@ -1632,19 +1641,46 @@ namespace ccf::kv
       }
     }
 
+    std::pair<Version, Version> materialised_read_state() override
+    {
+      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      // Consensus may compact synchronously in replicate(), before
+      // last_replicated is advanced. Both versions are complete prefixes.
+      return {
+        std::max(last_replicated, compacted.load()), rollback_count.load()};
+    }
+
     ReadOnlyTx create_read_only_tx() override
     {
+      if (is_historical)
+      {
+        return create_read_only_tx_at_replicated_state();
+      }
       return {this};
     }
 
     std::unique_ptr<ReadOnlyTx> create_read_only_tx_ptr() override
     {
+      if (is_historical)
+      {
+        return std::make_unique<ReadOnlyTx>(
+          this, BaseTx::MaterialisedReadOnlyTag{});
+      }
       return std::make_unique<ReadOnlyTx>(this);
     }
 
     TxDiff create_tx_diff() override
     {
+      if (is_historical)
+      {
+        return {this, BaseTx::MaterialisedReadOnlyTag{}};
+      }
       return {this};
+    }
+
+    ReadOnlyTx create_read_only_tx_at_replicated_state()
+    {
+      return {this, BaseTx::MaterialisedReadOnlyTag{}};
     }
 
     CommittableTx create_tx()

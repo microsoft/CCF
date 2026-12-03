@@ -4,43 +4,32 @@
 // CCF
 #include "ccf/js/registry.h"
 
-#include "ccf/app_interface.h"
-#include "ccf/ds/hash.h"
-#include "ccf/ds/logger.h"
-#include "ccf/endpoints/common_auth_policies.h"
-#include "ccf/http_query.h"
-#include "ccf/js/checks.h"
-#include "ccf/json_handler.h"
-#include "ccf/service/tables/modules.h"
-#include "ccf/version.h"
-#include "ds/internal_logger.h"
-
-#include <algorithm>
-#include <charconv>
-#define FMT_HEADER_ONLY
-#include <fmt/format.h>
-
-// Custom Endpoints
 #include "ccf/crypto/sha256.h"
 #include "ccf/ds/hex.h"
-#include "ccf/endpoints/authentication/js.h"
-#include "ccf/endpoints/endpoint.h"
+#include "ccf/ds/logger.h"
+#include "ccf/ds/nonstd.h"
+#include "ccf/ds/openapi.h"
 #include "ccf/historical_queries_adapter.h"
-#include "ccf/js/bundle.h"
+#include "ccf/js/checks.h"
 #include "ccf/js/common_context.h"
-#include "ccf/js/core/context.h"
 #include "ccf/js/core/wrapped_property_enum.h"
 #include "ccf/js/extensions/ccf/consensus.h"
 #include "ccf/js/extensions/ccf/historical.h"
 #include "ccf/js/extensions/ccf/kv.h"
 #include "ccf/js/extensions/ccf/request.h"
 #include "ccf/js/extensions/ccf/rpc.h"
-#include "ccf/js/interpreter_cache_interface.h"
-#include "ds/actors.h"
+#include "ccf/odata_error.h"
+#include "ccf/service/tables/jsengine.h"
+#include "ccf/service/tables/modules.h"
+#include "ccf/version.h"
+#include "ds/internal_logger.h"
 #include "endpoints/rpc_context_impl.h"
+#include "js/authentication.h"
 #include "js/modules/chained_module_loader.h"
 #include "js/modules/kv_bytecode_module_loader.h"
 #include "js/modules/kv_module_loader.h"
+
+#include <algorithm>
 
 namespace ccf::js
 {
@@ -48,7 +37,7 @@ namespace ccf::js
   {
     if (!sv.starts_with("/"))
     {
-      return fmt::format("/{}", sv);
+      return std::format("/{}", sv);
     }
 
     return std::string(sv);
@@ -129,7 +118,7 @@ namespace ccf::js
       if (JS_HasException(ctx) != 0)
       {
         auto [js_reason, js_trace] = ctx.error_message();
-        full_reason = fmt::format("{}: {}", reason, js_reason);
+        full_reason = std::format("{}: {}", reason, js_reason);
         trace = std::move(js_trace);
       }
 
@@ -439,7 +428,8 @@ namespace ccf::js
     }
   }
 
-  void BaseDynamicJSEndpointRegistry::do_execute_request(
+  template <typename Base>
+  void BaseDynamicJSEndpointRegistryT<Base>::do_execute_request(
     const CustomJSEndpoint* endpoint,
     ccf::endpoints::EndpointContext& endpoint_ctx,
     const std::optional<PreExecutionHook>& pre_exec_hook)
@@ -593,7 +583,7 @@ namespace ccf::js
 
         historical_extension_scope.add(
           std::make_shared<ccf::js::extensions::HistoricalExtension>(
-            &context.get_historical_state()));
+            &this->context.get_historical_state()));
 
         if (pre_exec_hook.has_value())
         {
@@ -605,7 +595,7 @@ namespace ccf::js
         if (!module_val.has_value())
         {
           throw std::logic_error(
-            fmt::format("Module '{}' could not be loaded", props.js_module));
+            std::format("Module '{}' could not be loaded", props.js_module));
         }
         auto export_func = ctx.get_exported_function(
           *module_val, props.js_function, props.js_module);
@@ -698,7 +688,8 @@ namespace ccf::js
     }
   }
 
-  void BaseDynamicJSEndpointRegistry::execute_request(
+  template <typename Base>
+  void BaseDynamicJSEndpointRegistryT<Base>::execute_request(
     const CustomJSEndpoint* endpoint,
     ccf::endpoints::EndpointContext& endpoint_ctx)
   {
@@ -706,7 +697,7 @@ namespace ccf::js
     {
       auto is_tx_committed =
         [this](ccf::View view, ccf::SeqNo seqno, std::string& error_reason) {
-          auto* current_consensus = get_consensus();
+          auto* current_consensus = this->get_consensus();
           return ccf::historical::is_tx_committed_v2(
             current_consensus, view, seqno, error_reason);
         };
@@ -733,7 +724,7 @@ namespace ccf::js
           };
           do_execute_request(endpoint, endpoint_ctx, add_historical_globals);
         },
-        context,
+        this->context,
         is_tx_committed)(endpoint_ctx);
     }
     else
@@ -742,18 +733,9 @@ namespace ccf::js
     }
   }
 
-  BaseDynamicJSEndpointRegistry::BaseDynamicJSEndpointRegistry(
-    ccf::AbstractNodeContext& context, const std::string& kv_prefix) :
-    ccf::UserEndpointRegistry(context),
-    registry_managed_prefix(fmt::format("{}.", kv_prefix)),
-    modules_map(fmt::format("{}.modules", kv_prefix)),
-    metadata_map(fmt::format("{}.metadata", kv_prefix)),
-    interpreter_flush_map(fmt::format("{}.interpreter_flush", kv_prefix)),
-    modules_quickjs_version_map(
-      fmt::format("{}.modules_quickjs_version", kv_prefix)),
-    modules_quickjs_bytecode_map(
-      fmt::format("{}.modules_quickjs_bytecode", kv_prefix)),
-    runtime_options_map(fmt::format("{}.runtime_options", kv_prefix))
+  template <typename Base>
+  void BaseDynamicJSEndpointRegistryT<Base>::init_interpreter_cache(
+    ccf::AbstractNodeContext& context)
   {
     interpreter_cache =
       context.get_subsystem<ccf::js::AbstractInterpreterCache>();
@@ -785,8 +767,9 @@ namespace ccf::js
       });
   }
 
-  ccf::ApiResult BaseDynamicJSEndpointRegistry::install_custom_endpoints_v1(
-    ccf::kv::Tx& tx, const ccf::js::Bundle& bundle)
+  template <typename Base>
+  ccf::ApiResult BaseDynamicJSEndpointRegistryT<Base>::
+    install_custom_endpoints_v1(ccf::kv::Tx& tx, const ccf::js::Bundle& bundle)
   {
     try
     {
@@ -846,7 +829,7 @@ namespace ccf::js
         out_buf = JS_WriteObject(jsctx, &out_buf_len, module_val.val, flags);
         if (!out_buf)
         {
-          throw std::runtime_error(fmt::format(
+          throw std::runtime_error(std::format(
             "Unable to serialize bytecode for JS module '{}'", name));
         }
 
@@ -865,7 +848,8 @@ namespace ccf::js
     }
   }
 
-  ccf::ApiResult BaseDynamicJSEndpointRegistry::get_custom_endpoints_v1(
+  template <typename Base>
+  ccf::ApiResult BaseDynamicJSEndpointRegistryT<Base>::get_custom_endpoints_v1(
     ccf::js::Bundle& bundle, ccf::kv::ReadOnlyTx& tx)
   {
     try
@@ -910,7 +894,8 @@ namespace ccf::js
     }
   }
 
-  ccf::ApiResult BaseDynamicJSEndpointRegistry::
+  template <typename Base>
+  ccf::ApiResult BaseDynamicJSEndpointRegistryT<Base>::
     get_custom_endpoint_properties_v1(
       ccf::endpoints::EndpointProperties& properties,
       ccf::kv::ReadOnlyTx& tx,
@@ -938,8 +923,12 @@ namespace ccf::js
     }
   }
 
-  ccf::ApiResult BaseDynamicJSEndpointRegistry::get_custom_endpoint_module_v1(
-    std::string& code, ccf::kv::ReadOnlyTx& tx, const std::string& module_name)
+  template <typename Base>
+  ccf::ApiResult BaseDynamicJSEndpointRegistryT<Base>::
+    get_custom_endpoint_module_v1(
+      std::string& code,
+      ccf::kv::ReadOnlyTx& tx,
+      const std::string& module_name)
   {
     try
     {
@@ -961,7 +950,8 @@ namespace ccf::js
     }
   }
 
-  void BaseDynamicJSEndpointRegistry::set_js_kv_namespace_restriction(
+  template <typename Base>
+  void BaseDynamicJSEndpointRegistryT<Base>::set_js_kv_namespace_restriction(
     const ccf::js::NamespaceRestriction& restriction,
     bool protect_registry_tables)
   {
@@ -972,8 +962,9 @@ namespace ccf::js
     registry_tables_protected = protect_registry_tables;
   }
 
-  std::set<std::string> BaseDynamicJSEndpointRegistry::
-    get_registry_managed_tables() const
+  template <typename Base>
+  std::set<std::string> BaseDynamicJSEndpointRegistryT<
+    Base>::get_registry_managed_tables() const
   {
     return {
       modules_map,
@@ -984,8 +975,9 @@ namespace ccf::js
       runtime_options_map};
   }
 
-  ccf::js::NamespaceRestriction BaseDynamicJSEndpointRegistry::
-    get_effective_namespace_restriction() const
+  template <typename Base>
+  ccf::js::NamespaceRestriction BaseDynamicJSEndpointRegistryT<
+    Base>::get_effective_namespace_restriction() const
   {
     if (!registry_tables_protected)
     {
@@ -1003,7 +995,7 @@ namespace ccf::js
         map_name.starts_with(managed_prefix) ||
         managed_tables.contains(map_name))
       {
-        explanation = fmt::format(
+        explanation = std::format(
           "The {} table is managed by the endpoint registry, so is read-only "
           "in JS.",
           map_name);
@@ -1027,8 +1019,10 @@ namespace ccf::js
     };
   }
 
-  ccf::ApiResult BaseDynamicJSEndpointRegistry::set_js_runtime_options_v1(
-    ccf::kv::Tx& tx, const ccf::JSRuntimeOptions& options)
+  template <typename Base>
+  ccf::ApiResult BaseDynamicJSEndpointRegistryT<Base>::
+    set_js_runtime_options_v1(
+      ccf::kv::Tx& tx, const ccf::JSRuntimeOptions& options)
   {
     try
     {
@@ -1037,12 +1031,15 @@ namespace ccf::js
     }
     catch (const std::exception& e)
     {
+      LOG_FAIL_FMT("{}", e.what());
       return ccf::ApiResult::InternalError;
     }
   }
 
-  ccf::ApiResult BaseDynamicJSEndpointRegistry::get_js_runtime_options_v1(
-    ccf::JSRuntimeOptions& options, ccf::kv::ReadOnlyTx& tx)
+  template <typename Base>
+  ccf::ApiResult BaseDynamicJSEndpointRegistryT<Base>::
+    get_js_runtime_options_v1(
+      ccf::JSRuntimeOptions& options, ccf::kv::ReadOnlyTx& tx)
   {
     try
     {
@@ -1054,12 +1051,14 @@ namespace ccf::js
     }
     catch (const std::exception& e)
     {
+      LOG_FAIL_FMT("{}", e.what());
       return ccf::ApiResult::InternalError;
     }
   }
 
-  ccf::endpoints::EndpointDefinitionPtr BaseDynamicJSEndpointRegistry::
-    find_endpoint(ccf::kv::Tx& tx, ccf::RpcContext& rpc_ctx)
+  template <typename Base>
+  ccf::endpoints::EndpointDefinitionPtr BaseDynamicJSEndpointRegistryT<
+    Base>::find_endpoint(ccf::kv::Tx& tx, ccf::RpcContext& rpc_ctx)
   {
     // Look up the endpoint definition
     // First in the user-defined endpoints, and then fall-back to built-ins
@@ -1076,8 +1075,8 @@ namespace ccf::js
       auto endpoint_def = std::make_shared<CustomJSEndpoint>();
       endpoint_def->dispatch = key;
       endpoint_def->properties = it.value();
-      endpoint_def->full_uri_path =
-        fmt::format("/{}{}", method_prefix, endpoint_def->dispatch.uri_path);
+      endpoint_def->full_uri_path = std::format(
+        "/{}{}", this->method_prefix, endpoint_def->dispatch.uri_path);
       ccf::detail::js_authentication::instantiate_authn_policies(*endpoint_def);
       return endpoint_def;
     }
@@ -1127,8 +1126,8 @@ namespace ccf::js
 
                 auto endpoint = std::make_shared<CustomJSEndpoint>();
                 endpoint->dispatch = other_key;
-                endpoint->full_uri_path = fmt::format(
-                  "/{}{}", method_prefix, endpoint->dispatch.uri_path);
+                endpoint->full_uri_path = std::format(
+                  "/{}{}", this->method_prefix, endpoint->dispatch.uri_path);
                 endpoint->properties = endpoints->get(other_key).value();
                 ccf::detail::js_authentication::instantiate_authn_policies(
                   *endpoint);
@@ -1141,7 +1140,7 @@ namespace ccf::js
 
       if (matches.size() > 1)
       {
-        report_ambiguous_templated_path(key.uri_path, matches);
+        this->report_ambiguous_templated_path(key.uri_path, matches);
       }
       else if (matches.size() == 1)
       {
@@ -1149,14 +1148,14 @@ namespace ccf::js
       }
     }
 
-    return ccf::endpoints::EndpointRegistry::find_endpoint(tx, rpc_ctx);
+    return Base::find_endpoint(tx, rpc_ctx);
   }
 
-  void BaseDynamicJSEndpointRegistry::execute_endpoint(
+  template <typename Base>
+  void BaseDynamicJSEndpointRegistryT<Base>::execute_endpoint(
     ccf::endpoints::EndpointDefinitionPtr e,
     ccf::endpoints::EndpointContext& endpoint_ctx)
   {
-    // Handle endpoint execution
     const auto* endpoint = dynamic_cast<const CustomJSEndpoint*>(e.get());
     if (endpoint != nullptr)
     {
@@ -1164,35 +1163,36 @@ namespace ccf::js
       return;
     }
 
-    ccf::endpoints::EndpointRegistry::execute_endpoint(e, endpoint_ctx);
+    Base::execute_endpoint(e, endpoint_ctx);
   }
 
-  void BaseDynamicJSEndpointRegistry::execute_endpoint_locally_committed(
+  template <typename Base>
+  void BaseDynamicJSEndpointRegistryT<Base>::execute_endpoint_locally_committed(
     ccf::endpoints::EndpointDefinitionPtr e,
     ccf::endpoints::CommandEndpointContext& endpoint_ctx,
     const ccf::TxID& tx_id)
   {
-    const auto* endpoint = dynamic_cast<const CustomJSEndpoint*>(e.get());
-    if (endpoint != nullptr)
+    if (dynamic_cast<const CustomJSEndpoint*>(e.get()) != nullptr)
     {
       ccf::endpoints::default_locally_committed_func(endpoint_ctx, tx_id);
       return;
     }
 
-    ccf::endpoints::EndpointRegistry::execute_endpoint_locally_committed(
-      e, endpoint_ctx, tx_id);
+    Base::execute_endpoint_locally_committed(e, endpoint_ctx, tx_id);
   }
 
   // Since we do our own dispatch (overriding find_endpoint), make sure we
   // describe those operations in the auto-generated OpenAPI
-  void BaseDynamicJSEndpointRegistry::build_api(
+  template <typename Base>
+  void BaseDynamicJSEndpointRegistryT<Base>::build_api(
     nlohmann::json& document, ccf::kv::ReadOnlyTx& tx)
   {
-    ccf::UserEndpointRegistry::build_api(document, tx);
+    Base::build_api(document, tx);
 
     auto* endpoints = tx.ro<ccf::endpoints::EndpointsMap>(metadata_map);
 
-    endpoints->foreach([&document](const auto& key, const auto& properties) {
+    endpoints->foreach([this,
+                        &document](const auto& key, const auto& properties) {
       const auto http_verb = key.verb.get_http_method();
       if (!http_verb.has_value())
       {
@@ -1203,11 +1203,7 @@ namespace ccf::js
       {
         auto& path_op = ds::openapi::path_operation(
           ds::openapi::path(
-            document,
-            fmt::format(
-              "/{}{}",
-              ccf::get_actor_prefix(ccf::ActorsType::users),
-              key.uri_path)),
+            document, std::format("/{}{}", this->method_prefix, key.uri_path)),
           http_verb.value(),
           false);
         if (!properties.openapi.empty())
@@ -1221,13 +1217,13 @@ namespace ccf::js
     });
   }
 
-  std::set<RESTVerb> BaseDynamicJSEndpointRegistry::get_allowed_verbs(
+  template <typename Base>
+  std::set<RESTVerb> BaseDynamicJSEndpointRegistryT<Base>::get_allowed_verbs(
     [[maybe_unused]] ccf::kv::Tx& tx, const ccf::RpcContext& rpc_ctx)
   {
     const auto method = rpc_ctx.get_method();
 
-    std::set<RESTVerb> verbs =
-      ccf::endpoints::EndpointRegistry::get_allowed_verbs(tx, rpc_ctx);
+    auto verbs = Base::get_allowed_verbs(tx, rpc_ctx);
 
     auto* endpoints =
       tx.template ro<ccf::endpoints::EndpointsMap>(metadata_map);
@@ -1256,7 +1252,8 @@ namespace ccf::js
     return verbs;
   }
 
-  ccf::ApiResult DynamicJSEndpointRegistry::check_action_not_replayed_v1(
+  template <typename Base>
+  ccf::ApiResult DynamicJSEndpointRegistryT<Base>::check_action_not_replayed_v1(
     ccf::kv::Tx& tx,
     uint64_t created_at,
     const std::span<const uint8_t> action,
@@ -1264,7 +1261,7 @@ namespace ccf::js
   {
     try
     {
-      const auto created_at_str = fmt::format("{:0>10}", created_at);
+      const auto created_at_str = std::format("{:0>10}", created_at);
       const auto action_digest =
         ccf::crypto::sha256(action.data(), action.size());
 
@@ -1272,7 +1269,7 @@ namespace ccf::js
 
       auto* recent_actions = tx.rw<RecentActions>(recent_actions_map);
       auto key =
-        fmt::format("{}:{}", created_at_str, ds::to_hex(action_digest));
+        std::format("{}:{}", created_at_str, ds::to_hex(action_digest));
 
       if (recent_actions->contains(key))
       {
@@ -1326,7 +1323,8 @@ namespace ccf::js
     }
   }
 
-  ccf::ApiResult DynamicJSEndpointRegistry::record_action_for_audit_v1(
+  template <typename Base>
+  ccf::ApiResult DynamicJSEndpointRegistryT<Base>::record_action_for_audit_v1(
     ccf::kv::Tx& tx,
     ccf::ActionFormat format,
     const std::string& user_id,
@@ -1352,4 +1350,11 @@ namespace ccf::js
       return ApiResult::InternalError;
     }
   }
+
+  template class BaseDynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry>;
+  template class BaseDynamicJSEndpointRegistryT<ccf::CommonEndpointRegistry>;
+  template class BaseDynamicJSEndpointRegistryT<ccf::UserEndpointRegistry>;
+  template class DynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry>;
+  template class DynamicJSEndpointRegistryT<ccf::CommonEndpointRegistry>;
+  template class DynamicJSEndpointRegistryT<ccf::UserEndpointRegistry>;
 }

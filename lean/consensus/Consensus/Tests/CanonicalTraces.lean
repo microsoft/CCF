@@ -233,10 +233,50 @@ private def reconfigureElectAndCommit : IO Unit := do
       s!"reconfigure, elect and commit: node {node} has the wrong term, role or membership"
   check state.network.isEmpty "reconfigure, elect and commit: undelivered messages remain"
 
+private def retiredSingleEntry : IO Unit := do
+  let configuration : Finset NodeID := {0, 1}
+  -- Synthetic state: committing retirement normally clears the primary role.
+  let primary : NodeState :=
+    {
+      initialNodeState configuration 0 with
+        log :=
+          [
+            {
+              term := 2, content := .transaction 0 { configuration := some configuration }
+            },
+            { term := 2, content := .transaction 1 { configuration := some {1} } },
+            { term := 2, content := .signature },
+            { term := 2, content := .transaction 2 { retirementConfirmations := {0} } },
+            { term := 2, content := .signature }
+          ]
+        commitIndex := 5
+        retiredCommittedIndex := some 4
+        sentIndex := fun _ => 4
+    }
+  check (decide (primary.isRetiredCommitted 0)) "synthetic primary must be retired"
+  let start : Model.State :=
+    { nodes := [(0, primary), (1, initialNodeState configuration 1)] }
+  let state ←
+    runTrace "retired single entry" configuration [0, 1] start
+      [.local 0 (.sendEntries 1 5)]
+  match state.network with
+  | [{ source := 0, target := 1, payload := .appendEntriesRequest request }] =>
+      check
+        (request.prevLogIndex == 4
+          && request.entries == [{ term := 2, content := .signature }])
+        "retired primary must send the single remaining entry"
+  | _ => throw (IO.userError "retired primary must send one AppendEntries")
+  check
+    ((Model.transitionSystem configuration [0, 1]).step state
+        (.local 0 (.sendEntries 1 5))
+      |>.isNone)
+    "retired primary must not send a heartbeat"
+
 /-- Runs action traces and checks their ledgers and append-time packet emissions. -/
 def run : IO Unit := do
   clientRequestCommits
   reconfigureElectAndCommit
+  retiredSingleEntry
   IO.println "Canonical action traces passed."
 
 #eval run

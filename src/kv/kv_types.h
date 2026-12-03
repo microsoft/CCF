@@ -8,6 +8,7 @@
 #include "ccf/crypto/mldsa_key_pair.h"
 #include "ccf/crypto/pem.h"
 #include "ccf/ds/hex.h"
+#include "ccf/ds/join.h"
 #include "ccf/ds/json.h"
 #include "ccf/ds/net_address.h"
 #include "ccf/ds/nonstd.h"
@@ -27,6 +28,7 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <format>
 #include <functional>
 #include <limits>
 #include <list>
@@ -64,17 +66,23 @@ namespace ccf::kv
     {
       std::string hostname;
       std::string port;
+      std::optional<std::string> tls_address = std::nullopt;
 
       NodeInfo() = default;
 
-      NodeInfo(std::string hostname_, std::string port_) :
+      NodeInfo(
+        std::string hostname_,
+        std::string port_,
+        std::optional<std::string> tls_address_ = std::nullopt) :
         hostname(std::move(hostname_)),
-        port(std::move(port_))
+        port(std::move(port_)),
+        tls_address(std::move(tls_address_))
       {}
 
       bool operator==(const NodeInfo& other) const
       {
-        return hostname == other.hostname && port == other.port;
+        return hostname == other.hostname && port == other.port &&
+          tls_address == other.tls_address;
       }
     };
 
@@ -88,6 +96,10 @@ namespace ccf::kv
   inline void to_json(nlohmann::json& j, const Configuration::NodeInfo& ni)
   {
     j["address"] = ccf::make_net_address(ni.hostname, ni.port);
+    if (ni.tls_address)
+    {
+      j["tls_address"] = *ni.tls_address;
+    }
   }
 
   inline void from_json(const nlohmann::json& j, Configuration::NodeInfo& ni)
@@ -96,6 +108,9 @@ namespace ccf::kv
     const auto& [h, p] = ccf::split_net_address(addr);
     ni.hostname = h;
     ni.port = p;
+    ni.tls_address = j.contains("tls_address") ?
+      std::make_optional(j.at("tls_address").get<std::string>()) :
+      std::nullopt;
   }
 
   inline std::string schema_name(const Configuration::NodeInfo* /*unused*/)
@@ -112,6 +127,8 @@ namespace ccf::kv
     schema["properties"] = nlohmann::json::object();
     schema["properties"]["address"] = nlohmann::json::object();
     schema["properties"]["address"]["$ref"] = "#/components/schemas/string";
+    schema["properties"]["tls_address"] = {
+      {"$ref", "#/components/schemas/string"}};
   }
 
   enum class LeadershipState : uint8_t
@@ -307,7 +324,7 @@ namespace ccf::kv
     }
     else if (name.starts_with(reserved_category_prefix))
     {
-      throw std::logic_error(fmt::format(
+      throw std::logic_error(std::format(
         "Map name '{}' includes disallowed reserved prefix '{}'",
         name,
         reserved_category_prefix));
@@ -724,7 +741,7 @@ namespace ccf::kv
       const ccf::TxID& tx_id, bool historical_hint = false)
     {
       auto nonce = get_commit_nonce(tx_id, historical_hint);
-      return fmt::format(
+      return std::format(
         "ce:{}.{}:{}", tx_id.view, tx_id.seqno, ccf::ds::to_hex(nonce));
     }
   };
@@ -839,6 +856,7 @@ namespace ccf::kv
     virtual std::tuple<ccf::TxID, Term, Version>
     current_txid_commit_term_and_validity_epoch() = 0;
     virtual Version current_validity_epoch() = 0;
+    virtual std::pair<Version, Version> materialised_read_state() = 0;
 
     virtual Version compacted_version() = 0;
     virtual Term commit_view() = 0;
@@ -867,6 +885,7 @@ namespace ccf::kv
       std::unique_ptr<PendingTx> pending_tx,
       bool globally_committable) = 0;
     virtual bool check_validity_epoch(Version expected_epoch) = 0;
+    virtual bool check_rollback_count(Version count) = 0;
     virtual bool apply_tx_flags(
       Version version,
       Term expected_term,
@@ -927,10 +946,9 @@ namespace ccf::kv
 
 }
 
-FMT_BEGIN_NAMESPACE
-
 template <>
-struct formatter<ccf::kv::Configuration::Nodes>
+// NOLINTNEXTLINE(cert-dcl58-cpp) - Specialization depends on CCF types.
+struct std::formatter<ccf::kv::Configuration::Nodes>
 {
   template <typename ParseContext>
   constexpr auto parse(ParseContext& ctx)
@@ -947,12 +965,12 @@ struct formatter<ccf::kv::Configuration::Nodes>
     {
       node_ids.insert(nid);
     }
-    return fmt::format_to(ctx.out(), "{{{}}}", fmt::join(node_ids, " "));
+    return std::format_to(ctx.out(), "{{{}}}", ccf::ds::join(node_ids, " "));
   }
 };
 
 template <>
-struct formatter<ccf::kv::MembershipState>
+struct std::formatter<ccf::kv::MembershipState>
 {
   template <typename ParseContext>
   constexpr auto parse(ParseContext& ctx)
@@ -965,12 +983,12 @@ struct formatter<ccf::kv::MembershipState>
     -> decltype(ctx.out())
   {
     const auto s = nlohmann::json(state).get<std::string>();
-    return format_to(ctx.out(), "{}", s);
+    return std::format_to(ctx.out(), "{}", s);
   }
 };
 
 template <>
-struct formatter<ccf::kv::LeadershipState>
+struct std::formatter<ccf::kv::LeadershipState>
 {
   template <typename ParseContext>
   constexpr auto parse(ParseContext& ctx)
@@ -983,8 +1001,6 @@ struct formatter<ccf::kv::LeadershipState>
     -> decltype(ctx.out())
   {
     const auto s = nlohmann::json(state).get<std::string>();
-    return format_to(ctx.out(), "{}", s);
+    return std::format_to(ctx.out(), "{}", s);
   }
 };
-
-FMT_END_NAMESPACE

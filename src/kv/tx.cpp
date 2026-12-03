@@ -5,9 +5,13 @@
 
 #include "ds/ccf_assert.h"
 #include "kv/compacted_version_conflict.h"
+#include "kv/internal_table_names.h"
 #include "kv/kv_types.h"
+#include "kv/map_access_denied.h"
 #include "kv/tx_pimpl.h"
 #include "kv/untyped_map.h"
+
+#include <format>
 
 namespace ccf::kv
 {
@@ -22,6 +26,54 @@ namespace ccf::kv
   // not incomplete
   MapChanges::~MapChanges() = default;
 
+  void BaseTx::check_map_access(const std::string& map_name, AccessMode access)
+  {
+    const char* reason = nullptr;
+    switch (pimpl->role)
+    {
+      case PrivateImpl::Role::Ordinary:
+      {
+        if (is_signature_table(map_name))
+        {
+          reason = "Live transactions cannot access signature tables";
+        }
+        break;
+      }
+      case PrivateImpl::Role::Reserved:
+      {
+        if (!is_signature_table(map_name) || access != AccessMode::WriteOnly)
+        {
+          reason =
+            "Reserved transactions may only acquire write-only handles "
+            "to signature tables";
+        }
+        break;
+      }
+      case PrivateImpl::Role::MaterialisedReadOnly:
+      {
+        if (!pimpl->store->check_rollback_count(pimpl->read_rollback_count))
+        {
+          throw CompactedVersionConflict(std::format(
+            "Materialised state for map '{}' was invalidated by rollback",
+            map_name));
+        }
+        if (access != AccessMode::ReadOnly && access != AccessMode::Diff)
+        {
+          reason =
+            "Materialised read transactions may only acquire read-only "
+            "or diff handles";
+        }
+        break;
+      }
+    }
+
+    if (reason != nullptr)
+    {
+      throw MapAccessDenied(
+        std::format("Access to map '{}' denied: {}", map_name, reason));
+    }
+  }
+
   void BaseTx::retain_change_set(
     const std::string& map_name,
     std::unique_ptr<untyped::ChangeSet>&& change_set,
@@ -31,7 +83,7 @@ namespace ccf::kv
     if (it != all_changes.end())
     {
       throw std::logic_error(
-        fmt::format("Re-creating change set for map {}", map_name));
+        std::format("Re-creating change set for map {}", map_name));
     }
     all_changes.emplace_hint(
       it,
@@ -94,15 +146,23 @@ namespace ccf::kv
     if (untyped_map == nullptr)
     {
       throw std::logic_error(
-        fmt::format("Map {} has unexpected type", map_name));
+        std::format("Map {} has unexpected type", map_name));
     }
 
-    return {
-      abstract_map,
-      untyped_map->create_change_set(
-        read_txid->seqno,
-        track_deletes_on_missing_keys,
-        pimpl->read_validity_epoch)};
+    auto change_set = untyped_map->create_change_set(
+      read_txid->seqno,
+      track_deletes_on_missing_keys,
+      pimpl->read_validity_epoch);
+    // Rollback can replace a map between the access check and snapshot capture.
+    if (
+      pimpl->role == PrivateImpl::Role::MaterialisedReadOnly &&
+      !pimpl->store->check_rollback_count(pimpl->read_rollback_count))
+    {
+      throw CompactedVersionConflict(std::format(
+        "Materialised state for map '{}' was invalidated by rollback",
+        map_name));
+    }
+    return {abstract_map, std::move(change_set)};
   }
 
   std::list<AbstractHandle*> BaseTx::get_possible_handles(
@@ -126,9 +186,9 @@ namespace ccf::kv
     if (!read_txid.has_value())
     {
       throw std::logic_error(
-        fmt::format("read_txid should have already been set"));
+        std::format("read_txid should have already been set"));
     }
-    throw CompactedVersionConflict(fmt::format(
+    throw CompactedVersionConflict(std::format(
       "Unable to retrieve state over map {} at {}",
       map_name,
       read_txid->seqno));
@@ -139,6 +199,16 @@ namespace ccf::kv
     pimpl = std::make_unique<PrivateImpl>();
     pimpl->store = store_;
     KV_TRACE(pimpl->trace_attempt.bind(store_));
+  }
+
+  BaseTx::BaseTx(AbstractStore* store_, MaterialisedReadOnlyTag /*tag*/) :
+    BaseTx(store_)
+  {
+    const auto [read_version, read_rollback_count] =
+      pimpl->store->materialised_read_state();
+    pimpl->role = PrivateImpl::Role::MaterialisedReadOnly;
+    pimpl->read_txid = TxID(ccf::VIEW_UNKNOWN, read_version);
+    pimpl->read_rollback_count = read_rollback_count;
   }
 
   // Use default destructor, but instantiate here where PrivateImpl is not

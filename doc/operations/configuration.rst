@@ -49,6 +49,36 @@ This is useful when running CCF in a container, where the configuration file may
 
 .. include:: generated_config.rst
 
+Node-to-Node TLS
+----------------
+
+The optional ``network.node_to_node_tls_interface`` enables mutually authenticated TLS for consensus and forwarded requests.
+It accepts ``bind_address`` and an optional ``published_address`` used by peers when different from the bind address.
+An omitted or zero port in ``published_address`` uses the listener's resolved port while preserving the published hostname.
+For example:
+
+.. code-block:: json
+
+    {
+      "network": {
+        "node_to_node_interface": {"bind_address": "10.0.0.4:8081"},
+        "node_to_node_tls_interface": {"bind_address": "10.0.0.4:8082"},
+        "rpc_interfaces": {}
+      }
+    }
+
+Keep the legacy ``node_to_node_interface`` configured and reachable for mixed networks.
+Restrict network access to both node-to-node ports to the trusted service nodes.
+TLS is selected only when both the local node and the recorded peer endpoint support it, never as a failure-triggered fallback.
+Omitting the TLS interface disables incoming and outgoing N2N TLS on that node.
+When port zero is requested, ``output_files.node_to_node_address_file`` includes the resolved TLS address alongside the legacy address.
+The existing ``node_to_node.max_message_size`` bounds both transports' frames.
+``node_to_node_message_limit`` limits key usage for both transports, counting messages for legacy channels and outgoing encrypted records for TLS.
+The default is 23,726,566; with TLS enabled, values must be between 2 and 23,726,566.
+``client_connection_timeout`` controls the TCP user timeout for both transports and must be at least 1ms.
+With TLS enabled, it must also fit an unsigned 32-bit millisecond value.
+Omitting it retains the two-second default.
+See :doc:`/architecture/node_to_node` for authentication, connection lifetime, and resource limits.
 
 Identity ID Format
 ------------------
@@ -121,11 +151,15 @@ Choose a ``delivery`` policy per collector:
 - ``buffered-best-effort`` (default): retain queued records while the collector is unavailable or cannot accept data.
 - ``unbuffered-non-blocking``: drop queued records when the collector is unavailable or cannot accept data.
 
-Optional ``queue_capacity`` on each array entry defaults to 4096 records per producer thread, shared by that thread's logs and traces.
-Unbound producers share one additional queue of the same capacity.
-Full queues drop new records under either policy; larger queues use more memory.
+Each producer thread has one queue per array entry, shared by that thread's logs and traces.
+Optional ``max_queued_records`` limits the records in each queue and defaults to 4096.
+Optional ``max_queued_bytes`` limits the encoded record bytes in each queue (size string) and defaults to ``"10MB"``.
+Optional ``max_record_bytes`` limits the size of a single encoded record (size string) and defaults to ``"1MB"``.
+All three limits must be greater than zero, and ``max_record_bytes`` must be less than half of ``max_queued_bytes``; the node rejects invalid values at startup.
+Unbound producers share one additional queue with the same limits.
+A queue that has reached either queue limit drops new records under either policy, without formatting or encoding them; encoded records exceeding ``max_record_bytes`` are also dropped; larger limits use more memory.
 
-Both policies retain one in-flight record for retry, but delivery is not guaranteed and retries can produce duplicates.
+Both policies retain one in-flight record for bounded send retries after disconnect, dropping it if repeated sends after reconnecting fail so subsequent records are not blocked; delivery is not guaranteed and retries can produce duplicates.
 Shutdown attempts to drain all collectors for up to two seconds, then drops remaining records; blocked console output can delay shutdown.
 
 

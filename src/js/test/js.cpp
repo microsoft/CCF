@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 License.
 #include "ccf/crypto/ec_key_pair.h"
 #include "ccf/ds/x509_time_fmt.h"
+#include "ccf/endpoints/common_auth_policies.h"
 #include "ccf/js/common_context.h"
 #include "ccf/js/core/wrapped_value.h"
 #include "ccf/js/extensions/ccf/consensus.h"
@@ -18,6 +19,7 @@
 #include "js/extensions/ccf/scoped_cleanse.h"
 #include "js/global_class_ids.h"
 #include "js/interpreter_cache.h"
+#include "js/modules/kv_bytecode_module_loader.h"
 #include "js/permissions_checks.h"
 #include "kv/null_encryptor.h"
 #include "kv/store.h"
@@ -25,13 +27,38 @@
 #include "node/rpc/http_rpc_context.h"
 #include "node/rpc/test/node_stub.h"
 #include "node/tx_receipt_impl.h"
+#include "service/tables/signatures.h"
+
+#include <format>
 
 #define DOCTEST_CONFIG_IMPLEMENT
+#include <algorithm>
 #include <condition_variable>
 #include <doctest/doctest.h>
 #include <future>
+#include <malloc.h>
 #include <mutex>
 #include <random>
+#include <type_traits>
+
+namespace registry_compatibility
+{
+  class BaseRegistry : public ccf::js::BaseDynamicJSEndpointRegistry
+  {
+  public:
+    BaseRegistry(ccf::AbstractNodeContext& context) :
+      BaseDynamicJSEndpointRegistry(context)
+    {}
+  };
+
+  class AuditedRegistry : public ccf::js::DynamicJSEndpointRegistry
+  {
+  public:
+    AuditedRegistry(ccf::AbstractNodeContext& context) :
+      DynamicJSEndpointRegistry(context)
+    {}
+  };
+}
 
 using namespace ccf::js;
 
@@ -507,6 +534,44 @@ TEST_CASE("Check KV Map access")
     }
   }
 
+  for (const auto access :
+       {TxAccess::APP_RO, TxAccess::APP_RW, TxAccess::GOV_RO, TxAccess::GOV_RW})
+  {
+    CAPTURE(access);
+    for (const auto* table :
+         {ccf::Tables::SIGNATURES,
+          ccf::Tables::COSE_SIGNATURES,
+          ccf::Tables::SERIALISED_MERKLE_TREE})
+    {
+      CAPTURE(table);
+      CHECK(check_kv_map_access(access, table) == KVAccessPermissions::ILLEGAL);
+      CHECK(
+        check_kv_map_access(
+          access, table, extensions::kvhelpers::KVSource::CurrentTx) ==
+        KVAccessPermissions::ILLEGAL);
+      CHECK(
+        check_kv_map_access(
+          access, table, extensions::kvhelpers::KVSource::Historical) ==
+        KVAccessPermissions::READ_ONLY);
+    }
+
+    for (const auto* table :
+         {"public:ccf.internal.table",
+          "public:ccf.internal.signatures_other",
+          "public:ccf.internal.signatures.nested",
+          "public:ccf.internal.cose_signatures_other",
+          "public:ccf.internal.tree_other"})
+    {
+      CAPTURE(table);
+      CHECK(
+        check_kv_map_access(access, table) == KVAccessPermissions::READ_ONLY);
+      CHECK(
+        check_kv_map_access(
+          access, table, extensions::kvhelpers::KVSource::Historical) ==
+        KVAccessPermissions::READ_ONLY);
+    }
+  }
+
   {
     INFO("Every permission is described accurately");
     REQUIRE(
@@ -536,7 +601,7 @@ TEST_CASE("Check KV Map access")
       REQUIRE_THROWS_WITH_AS(
         explain_kv_map_access(
           static_cast<KVAccessPermissions>(permission_value), TxAccess::APP_RW),
-        fmt::format("Unexpected KV access permission: {}", permission_value),
+        std::format("Unexpected KV access permission: {}", permission_value),
         std::logic_error);
     }
   }
@@ -547,7 +612,7 @@ bool str_contains(const std::string& s, std::string_view sv)
   const auto b = s.contains(sv);
   if (!b)
   {
-    fmt::print("Didn't find\n {}\nin\n {}\n", sv, s);
+    std::cout << std::format("Didn't find\n {}\nin\n {}\n", sv, s);
   }
   return b;
 }
@@ -573,12 +638,16 @@ using KVMap = ccf::kv::untyped::Map;
 
 // Returns an error message if the JS script throws.
 std::optional<std::string> run_kv_script(
-  ccf::kv::Tx& tx, TxAccess access, const std::string& body)
+  ccf::kv::Tx& tx,
+  TxAccess access,
+  const std::string& body,
+  ccf::js::NamespaceRestriction namespace_restriction = {})
 {
   ccf::js::core::Context ctx(access);
-  ctx.add_extension(std::make_shared<ccf::js::extensions::KvExtension>(&tx));
+  ctx.add_extension(std::make_shared<ccf::js::extensions::KvExtension>(
+    &tx, std::move(namespace_restriction)));
 
-  const auto module = fmt::format("export function run() {{\n{}\n}}", body);
+  const auto module = std::format("export function run() {{\n{}\n}}", body);
   auto func = ctx.get_exported_function(module, "run", "/test/kv_script");
 
   const auto result = ctx.call_with_rt_options(
@@ -629,6 +698,110 @@ TEST_CASE("Interpreter cache without a clearing override")
     cache.clear_cached_interpreters(),
     "Interpreter cache does not support clearing",
     std::logic_error);
+}
+
+TEST_CASE_TEMPLATE(
+  "JS registry instantiations and legacy subclass constructors link",
+  Registry,
+  registry_compatibility::BaseRegistry,
+  registry_compatibility::AuditedRegistry,
+  BaseDynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry>,
+  DynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry>,
+  BaseDynamicJSEndpointRegistryT<ccf::CommonEndpointRegistry>,
+  DynamicJSEndpointRegistryT<ccf::CommonEndpointRegistry>)
+{
+  ccf::AbstractNodeContext context;
+  context.install_subsystem(std::make_shared<ccf::StubNodeStateCache>());
+  context.install_subsystem(std::make_shared<InterpreterCache>(1));
+  if constexpr (std::is_base_of_v<ccf::UserEndpointRegistry, Registry>)
+  {
+    [[maybe_unused]] Registry registry(context);
+  }
+  else
+  {
+    [[maybe_unused]] Registry registry(
+      context, default_js_registry_kv_prefix, "app");
+  }
+}
+
+TEST_CASE("JS registry without built-ins dispatches JS and native endpoints")
+{
+  ccf::AbstractNodeContext context;
+  context.install_subsystem(std::make_shared<ccf::StubNodeStateCache>());
+  context.install_subsystem(std::make_shared<InterpreterCache>(1));
+  const std::string prefix = "custom";
+  DynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry> registry(
+    context, "public:test", prefix);
+  registry.init_handlers();
+  registry
+    .make_endpoint(
+      "/native",
+      HTTP_GET,
+      [](auto& ctx) { ctx.rpc_ctx->set_response_status(HTTP_STATUS_ACCEPTED); },
+      ccf::no_auth_required)
+    .install();
+
+  ccf::kv::Store store;
+  Bundle bundle;
+  auto& properties = bundle.metadata.endpoints["/js/{id}"]["GET"];
+  properties.js_module = "/handler.js";
+  properties.js_function = "handler";
+  properties.mode = ccf::endpoints::Mode::ReadOnly;
+  properties.authn_policies = {"no_auth"};
+  bundle.modules.push_back(
+    {"/handler.js",
+     "export function handler(request) { return {body: request.params.id}; }"});
+  auto tx = store.create_tx();
+  REQUIRE(
+    registry.install_custom_endpoints_v1(tx, bundle) == ccf::ApiResult::OK);
+
+  auto make_rpc_context = [](const std::string& path) {
+    return std::make_shared<http::HttpRpcContext>(
+      std::make_shared<ccf::SessionContext>(0, std::vector<uint8_t>{}),
+      HTTP_GET,
+      path,
+      ccf::http::HeaderMap{},
+      std::vector<uint8_t>{});
+  };
+  for (const auto* path : {"/tx", "/commit", "/receipt", "/api"})
+  {
+    INFO(path);
+    auto rpc_ctx = make_rpc_context(path);
+    CHECK(registry.find_endpoint(tx, *rpc_ctx) == nullptr);
+    CHECK(registry.get_allowed_verbs(tx, *rpc_ctx).empty());
+  }
+
+  for (const auto* path : {"/native", "/js/42"})
+  {
+    auto rpc_ctx = make_rpc_context(path);
+    auto endpoint = registry.find_endpoint(tx, *rpc_ctx);
+    REQUIRE(endpoint != nullptr);
+    CHECK(
+      endpoint->full_uri_path ==
+      (std::string_view(path) == "/native" ? "/custom/native" :
+                                             "/custom/js/{id}"));
+    CHECK(registry.get_allowed_verbs(tx, *rpc_ctx).contains(HTTP_GET));
+    ccf::endpoints::EndpointContext endpoint_ctx(rpc_ctx, tx);
+    registry.execute_endpoint(endpoint, endpoint_ctx);
+    if (std::string_view(path) == "/native")
+    {
+      CHECK(rpc_ctx->get_response_status() == HTTP_STATUS_ACCEPTED);
+    }
+    else
+    {
+      CHECK(rpc_ctx->get_response_status() == HTTP_STATUS_OK);
+      CHECK(rpc_ctx->get_response_body() == std::vector<uint8_t>{'4', '2'});
+    }
+  }
+
+  nlohmann::json document;
+  REQUIRE(
+    registry.generate_openapi_document_v1(
+      tx, "Test", "Registry base selection", "1.0", document) ==
+    ccf::ApiResult::OK);
+  CHECK(document["paths"].contains("/custom/native"));
+  CHECK(document["paths"].contains("/custom/js/{id}"));
+  CHECK_FALSE(document["paths"].contains("/custom/tx"));
 }
 
 TEST_CASE("JS registry namespace restrictions")
@@ -818,7 +991,7 @@ export function write(request) {
         "my_table"})
   {
     check_write(
-      fmt::format("public:custom_endpoints.{}", suffix),
+      std::format("public:custom_endpoints.{}", suffix),
       can_write_default_namespace);
   }
   check_write(
@@ -856,7 +1029,7 @@ TEST_CASE("KV handle permissions")
 
   // Every script below operates on a single key, and refers to tables by these
   // names rather than repeating the string literals
-  const auto js_prelude = fmt::format(
+  const auto js_prelude = std::format(
     R"JS(
 const key = new Uint8Array([107]).buffer;
 const value = new Uint8Array([118]).buffer;
@@ -1129,7 +1302,7 @@ std::optional<std::string> call_validate_constitution(
 
   const auto path = "/path/to/constitution";
 
-  auto module = fmt::format(
+  auto module = std::format(
                   "export function call_validate () {{\n"
                   "  {}\n"
                   "  let constitution = {};\n"
@@ -1538,7 +1711,7 @@ export function call_validate_catching () {
     ccf::js::core::Context ctx(TxAccess::GOV_RO);
     ctx.add_extension(std::make_shared<ccf::js::extensions::GovExtension>());
     const auto module =
-      fmt::format(
+      std::format(
         "export function call_validate () {{\n"
         "  let constitution = {};\n"
         "  return ccf.gov.validateConstitution(constitution);\n"
@@ -1791,17 +1964,606 @@ TEST_CASE("QuickJS rejects arena allocations above a lowered heap limit")
   js_free_rt(rt, allocation);
 }
 
+TEST_CASE("QuickJS commits the maximum length of growable SharedArrayBuffers")
+{
+  // Growing a SharedArrayBuffer only raises its length, so its maximum length
+  // must be allocated, and counted against the heap limit, on construction.
+  ccf::js::core::Context ctx(TxAccess::APP_RW);
+  auto* rt = static_cast<JSRuntime*>(ctx.runtime());
+  constexpr size_t max_length = 1 << 20;
+
+  JSMemoryUsage before;
+  JS_ComputeMemoryUsage(rt, &before);
+
+  const auto script = std::format(
+    R"(
+globalThis.shared = new SharedArrayBuffer(8, {{maxByteLength: {0}}});
+shared.grow({0});
+const view = new Uint8Array(shared);
+view[{0} - 1] = 0x41;
+view[{0} - 1] + view[{0} >> 1];
+)",
+    max_length);
+  JSValue result =
+    JS_Eval(ctx, script.c_str(), script.size(), "grow.js", JS_EVAL_TYPE_GLOBAL);
+  REQUIRE_FALSE(JS_IsException(result));
+  int32_t value = 0;
+  REQUIRE(JS_ToInt32(ctx, &value, result) == 0);
+  CHECK(value == 0x41);
+  JS_FreeValue(ctx, result);
+
+  JSMemoryUsage after;
+  JS_ComputeMemoryUsage(rt, &after);
+  CHECK(after.malloc_size - before.malloc_size >= max_length);
+
+  JS_SetMemoryLimit(rt, after.malloc_size + max_length / 2);
+  const auto over_limit =
+    std::format("new SharedArrayBuffer(8, {{maxByteLength: {}}});", max_length);
+  result = JS_Eval(
+    ctx,
+    over_limit.c_str(),
+    over_limit.size(),
+    "limit.js",
+    JS_EVAL_TYPE_GLOBAL);
+  CHECK(JS_IsException(result));
+  JS_FreeValue(ctx, result);
+  JS_SetMemoryLimit(rt, size_t(-1));
+  JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
+TEST_CASE("QuickJS reports out of memory when compiling above the heap limit")
+{
+  // The compiler does not survive failed allocations, so it must reach the
+  // heap limit only at points where it can stop. Compile under every limit
+  // from too small to sufficient: each attempt must either succeed or fail
+  // with an out of memory error, and must leave the limit in place.
+  const std::string script = R"(
+function sum(values) {
+  let total = 0;
+  for (const value of values) {
+    total += value;
+  }
+  return total;
+}
+class Counter {
+  #count = 0;
+  static label = `counter ${1 + 1}`;
+  get count() { return this.#count; }
+  increment(by = 1) { this.#count += by; return this; }
+}
+const double = (x) => x * 2;
+async function* generate(limit) {
+  for (let i = 0; i < limit; ++i) {
+    try {
+      yield await double(i);
+    } catch (e) {
+      throw new Error(`failed at ${i}`, { cause: e });
+    } finally {
+      sum([i, i]);
+    }
+  }
+}
+const { a, b: [c, ...d], ...e } = { a: 1, b: [2, 3, 4], f: /x+(y|z)*/giu };
+label: for (var i in e) { switch (i) { case "f": break label; default: continue; } }
+)";
+
+  for (const auto eval_type : {JS_EVAL_TYPE_GLOBAL, JS_EVAL_TYPE_MODULE})
+  {
+    INFO("Eval type: ", eval_type);
+    ccf::js::core::Context ctx(TxAccess::APP_RW);
+    auto* rt = static_cast<JSRuntime*>(ctx.runtime());
+
+    size_t failures = 0;
+    bool compiled = false;
+    for (size_t extra = 0; !compiled; extra += 48)
+    {
+      INFO("Extra heap: ", extra);
+      REQUIRE(extra < 16 * 1024 * 1024);
+
+      JSMemoryUsage usage;
+      JS_ComputeMemoryUsage(rt, &usage);
+      const auto limit = usage.malloc_size + static_cast<int64_t>(extra);
+      JS_SetMemoryLimit(rt, limit);
+      JSValue result = JS_Eval(
+        ctx,
+        script.c_str(),
+        script.size(),
+        "limit.js",
+        eval_type | JS_EVAL_FLAG_COMPILE_ONLY);
+      JS_ComputeMemoryUsage(rt, &usage);
+      CHECK(usage.malloc_limit == limit);
+      JS_SetMemoryLimit(rt, size_t(-1));
+
+      if (JS_IsException(result))
+      {
+        ++failures;
+        JSValue exception = JS_GetException(ctx);
+        // If even the error cannot be allocated, QuickJS throws null
+        if (!JS_IsNull(exception))
+        {
+          const char* message = JS_ToCString(ctx, exception);
+          REQUIRE(message != nullptr);
+          CHECK(std::string(message).contains("out of memory"));
+          JS_FreeCString(ctx, message);
+        }
+        JS_FreeValue(ctx, exception);
+      }
+      else
+      {
+        compiled = true;
+      }
+      JS_FreeValue(ctx, result);
+    }
+    CHECK(failures > 100);
+  }
+}
+
+namespace
+{
+  // Enforces the heap limit as the default QuickJS allocator does, and
+  // records the largest heap size reached in the runtime's opaque size_t.
+  void record_peak(JSMallocState* state)
+  {
+    auto* peak = static_cast<size_t*>(state->opaque);
+    *peak = std::max(*peak, state->malloc_size);
+  }
+
+  void* peak_tracking_malloc(JSMallocState* state, size_t size)
+  {
+    if (state->malloc_size + size > state->malloc_limit)
+    {
+      return nullptr;
+    }
+    void* ptr = malloc(size);
+    if (ptr != nullptr)
+    {
+      state->malloc_count++;
+      state->malloc_size += malloc_usable_size(ptr);
+      record_peak(state);
+    }
+    return ptr;
+  }
+
+  void peak_tracking_free(JSMallocState* state, void* ptr)
+  {
+    if (ptr != nullptr)
+    {
+      state->malloc_count--;
+      state->malloc_size -= malloc_usable_size(ptr);
+      free(ptr);
+    }
+  }
+
+  void* peak_tracking_realloc(JSMallocState* state, void* ptr, size_t size)
+  {
+    if (ptr == nullptr)
+    {
+      return size == 0 ? nullptr : peak_tracking_malloc(state, size);
+    }
+    if (size == 0)
+    {
+      peak_tracking_free(state, ptr);
+      return nullptr;
+    }
+    const auto old_size = malloc_usable_size(ptr);
+    if (state->malloc_size + size - old_size > state->malloc_limit)
+    {
+      return nullptr;
+    }
+    void* new_ptr = realloc(ptr, size);
+    if (new_ptr != nullptr)
+    {
+      state->malloc_size += malloc_usable_size(new_ptr) - old_size;
+      record_peak(state);
+    }
+    return new_ptr;
+  }
+
+  const JSMallocFunctions peak_tracking_malloc_functions = {
+    peak_tracking_malloc, peak_tracking_free, peak_tracking_realloc, nullptr};
+}
+
+TEST_CASE("QuickJS bounds heap use when compiling nested arrow functions")
+{
+  // Nested arrow functions with expression bodies all end on the same token,
+  // and each then keeps a copy of its source text. The heap limit is lifted
+  // while compiling, so it must be tested between those copies: otherwise
+  // this script would allocate one copy of its long tail per function.
+  constexpr size_t depth = 200;
+  constexpr size_t tail_size = 256 * 1024;
+  std::string script;
+  for (size_t i = 0; i < depth; ++i)
+  {
+    script += "x=>";
+  }
+  script += "0";
+  for (size_t i = 0; i < tail_size / 2; ++i)
+  {
+    script += "+0";
+  }
+
+  size_t peak = 0;
+  JSRuntime* rt = JS_NewRuntime2(&peak_tracking_malloc_functions, &peak);
+  REQUIRE(rt != nullptr);
+  JSContext* ctx = JS_NewContext(rt);
+  REQUIRE(ctx != nullptr);
+
+  // With no limit, compilation succeeds and needs a copy per function
+  JSValue result = JS_Eval(
+    ctx,
+    script.c_str(),
+    script.size(),
+    "arrows.js",
+    JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+  REQUIRE_FALSE(JS_IsException(result));
+  JS_FreeValue(ctx, result);
+  JS_RunGC(rt);
+
+  JSMemoryUsage usage;
+  JS_ComputeMemoryUsage(rt, &usage);
+  const auto base = static_cast<size_t>(usage.malloc_size);
+  REQUIRE(peak > base + (depth / 2) * tail_size);
+
+  // Enough to parse the script, but only room for a few of the copies
+  const size_t limit = base + 16 * tail_size;
+  JS_SetMemoryLimit(rt, limit);
+  peak = base;
+  result = JS_Eval(
+    ctx,
+    script.c_str(),
+    script.size(),
+    "arrows.js",
+    JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+  JS_SetMemoryLimit(rt, size_t(-1));
+
+  REQUIRE(JS_IsException(result));
+  JSValue exception = JS_GetException(ctx);
+  const char* message = JS_ToCString(ctx, exception);
+  REQUIRE(message != nullptr);
+  CHECK(std::string(message).contains("out of memory"));
+  JS_FreeCString(ctx, message);
+  JS_FreeValue(ctx, exception);
+
+  // At most one further copy is made once the limit is exceeded
+  CHECK(peak > limit);
+  CHECK(peak < limit + 2 * tail_size);
+
+  JS_FreeContext(ctx);
+  JS_FreeRuntime(rt);
+}
+
+TEST_CASE("QuickJS does not resume compiling after exceeding the heap limit")
+{
+  // The parser ignores errors raised while it looks ahead, for instance to
+  // find whether a parameter list contains default values. If the heap limit
+  // is exceeded during such a lookahead, and reporting that error triggers a
+  // garbage collection which frees enough memory, compilation must still
+  // fail rather than continue with an incomplete lookahead. Here it would
+  // miss the default value of 'b', compile 'f' without a separate parameter
+  // scope, and so make f() return "inner".
+  constexpr size_t key_size = 64 * 1024;
+  const std::string script = std::format(
+    "var x = 'outer';"
+    "function f({{\"{}\": a}}, b = () => x) {{ var x = 'inner'; return b(); }}"
+    "f({{}});",
+    std::string(key_size, 'k'));
+  const std::string garbage =
+    "(function() { const cycle = {}; cycle.self = cycle;"
+    " cycle.data = new Uint8Array(4 << 20); })();";
+
+  // Raise the limit until the script compiles. Without the fix, it first
+  // "compiles" at a limit where the lookahead failed.
+  bool compiled = false;
+  size_t failed = 0;
+  for (size_t extra = 0; !compiled; extra += 2048)
+  {
+    INFO("Extra heap: ", extra);
+    REQUIRE(extra < 16 * 1024 * 1024);
+    JSRuntime* rt = JS_NewRuntime();
+    REQUIRE(rt != nullptr);
+    JSContext* ctx = JS_NewContext(rt);
+    REQUIRE(ctx != nullptr);
+
+    // Leave unreachable memory behind, to be collected when the next object
+    // is created: the out of memory error itself
+    JS_SetGCThreshold(rt, size_t(-1));
+    JS_FreeValue(
+      ctx,
+      JS_Eval(
+        ctx,
+        garbage.c_str(),
+        garbage.size(),
+        "garbage.js",
+        JS_EVAL_TYPE_GLOBAL));
+    JSMemoryUsage usage;
+    JS_ComputeMemoryUsage(rt, &usage);
+    JS_SetGCThreshold(rt, 0);
+
+    JS_SetMemoryLimit(rt, usage.malloc_size + extra);
+    JSValue function = JS_Eval(
+      ctx,
+      script.c_str(),
+      script.size(),
+      "lookahead.js",
+      JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    JS_SetMemoryLimit(rt, size_t(-1));
+
+    if (JS_IsException(function))
+    {
+      ++failed;
+      JSValue exception = JS_GetException(ctx);
+      const char* message = JS_ToCString(ctx, exception);
+      REQUIRE(message != nullptr);
+      CHECK(std::string(message).contains("out of memory"));
+      JS_FreeCString(ctx, message);
+      JS_FreeValue(ctx, exception);
+    }
+    else
+    {
+      compiled = true;
+      CHECK_FALSE(JS_HasException(ctx));
+      JSValue result = JS_EvalFunction(ctx, function);
+      const char* value = JS_ToCString(ctx, result);
+      REQUIRE(value != nullptr);
+      CHECK(std::string(value) == "outer");
+      JS_FreeCString(ctx, value);
+      JS_FreeValue(ctx, result);
+    }
+
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+  }
+  CHECK(failed > 0);
+}
+
+namespace
+{
+  JSModuleDef* stub_module_loader(
+    JSContext* ctx, const char* module_name, void* /*opaque*/)
+  {
+    const std::string stub = "export const a = 1;";
+    JSValue module = JS_Eval(
+      ctx,
+      stub.c_str(),
+      stub.size(),
+      module_name,
+      JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(module))
+    {
+      return nullptr;
+    }
+    auto* def = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(module));
+    JS_FreeValue(ctx, module);
+    return def;
+  }
+
+  // Compiles a module in a runtime of its own, resolving any import to a stub
+  // module which exports 'a', and returns its bytecode.
+  std::vector<uint8_t> compile_module_to_bytecode(
+    const std::string& source, const char* module_name)
+  {
+    JSRuntime* rt = JS_NewRuntime();
+    REQUIRE(rt != nullptr);
+    JSContext* ctx = JS_NewContext(rt);
+    REQUIRE(ctx != nullptr);
+    JS_SetModuleLoaderFunc(rt, nullptr, stub_module_loader, nullptr);
+
+    JSValue module = JS_Eval(
+      ctx,
+      source.c_str(),
+      source.size(),
+      module_name,
+      JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    REQUIRE_FALSE(JS_IsException(module));
+    size_t size = 0;
+    uint8_t* buffer = JS_WriteObject(ctx, &size, module, JS_WRITE_OBJ_BYTECODE);
+    REQUIRE(buffer != nullptr);
+    std::vector<uint8_t> bytecode(buffer, buffer + size);
+
+    js_free(ctx, buffer);
+    JS_FreeValue(ctx, module);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    return bytecode;
+  }
+
+  // Loads any module from the bytecode passed as opaque
+  JSModuleDef* bytecode_module_loader(
+    JSContext* ctx, const char* /*module_name*/, void* opaque)
+  {
+    const auto* bytecode = static_cast<const std::vector<uint8_t>*>(opaque);
+    JSValue module = JS_ReadObject(
+      ctx, bytecode->data(), bytecode->size(), JS_READ_OBJ_BYTECODE);
+    if (JS_IsException(module))
+    {
+      return nullptr;
+    }
+    auto* def = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(module));
+    JS_FreeValue(ctx, module);
+    return def;
+  }
+}
+
+TEST_CASE("QuickJS frees a module which could not be read from bytecode")
+{
+  // A module records the size of each of its import and export tables before
+  // allocating it. If reading stops at that allocation, the module must still
+  // be safe to free and to garbage collect. Read under every heap limit from
+  // too small to sufficient, so that each of those allocations fails in turn.
+  constexpr size_t entries = 48;
+  std::string source;
+  for (size_t i = 0; i < entries; ++i)
+  {
+    source += std::format(
+      "import {{a as a{0}}} from 'dep{0}.js'; export const b{0} = a{0};\n", i);
+  }
+  const auto bytecode = compile_module_to_bytecode(source, "tables.js");
+
+  size_t failures = 0;
+  bool loaded = false;
+  for (size_t extra = 0; !loaded; extra += 48)
+  {
+    INFO("Extra heap: ", extra);
+    REQUIRE(extra < 16 * 1024 * 1024);
+    JSRuntime* rt = JS_NewRuntime();
+    REQUIRE(rt != nullptr);
+    JSContext* ctx = JS_NewContext(rt);
+    REQUIRE(ctx != nullptr);
+
+    JSMemoryUsage usage;
+    JS_ComputeMemoryUsage(rt, &usage);
+    JS_SetMemoryLimit(rt, usage.malloc_size + extra);
+    JSValue module = JS_ReadObject(
+      ctx, bytecode.data(), bytecode.size(), JS_READ_OBJ_BYTECODE);
+    JS_SetMemoryLimit(rt, size_t(-1));
+
+    if (JS_IsException(module))
+    {
+      ++failures;
+      JS_FreeValue(ctx, JS_GetException(ctx));
+    }
+    else
+    {
+      loaded = true;
+    }
+    JS_FreeValue(ctx, module);
+
+    // As in an interpreter which is reused after the failure
+    JS_RunGC(rt);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+  }
+  CHECK(failures > 100);
+}
+
+TEST_CASE("QuickJS reloads a module after failing to read it from bytecode")
+{
+  // A module which could not be read must not stay loaded in its context. A
+  // later import of the same name would otherwise use it, incomplete, rather
+  // than ask the loader for it again.
+  auto bytecode = compile_module_to_bytecode(
+    "export const a = 40; export function f() { return 2; }", "dep.js");
+  const std::string importer =
+    "import {a, f} from 'dep.js'; globalThis.result = a + f();";
+
+  size_t failures = 0;
+  bool loaded = false;
+  for (size_t extra = 0; !loaded; extra += 48)
+  {
+    INFO("Extra heap: ", extra);
+    REQUIRE(extra < 16 * 1024 * 1024);
+    JSRuntime* rt = JS_NewRuntime();
+    REQUIRE(rt != nullptr);
+    JSContext* ctx = JS_NewContext(rt);
+    REQUIRE(ctx != nullptr);
+    JS_SetModuleLoaderFunc(rt, nullptr, bytecode_module_loader, &bytecode);
+
+    JSMemoryUsage usage;
+    JS_ComputeMemoryUsage(rt, &usage);
+    JS_SetMemoryLimit(rt, usage.malloc_size + extra);
+    JSValue module = JS_ReadObject(
+      ctx, bytecode.data(), bytecode.size(), JS_READ_OBJ_BYTECODE);
+    JS_SetMemoryLimit(rt, size_t(-1));
+
+    if (JS_IsException(module))
+    {
+      ++failures;
+      JS_FreeValue(ctx, JS_GetException(ctx));
+
+      JSValue promise = JS_Eval(
+        ctx,
+        importer.c_str(),
+        importer.size(),
+        "importer.js",
+        JS_EVAL_TYPE_MODULE);
+      CHECK_FALSE(JS_IsException(promise));
+      JS_FreeValue(ctx, promise);
+
+      JSValue global = JS_GetGlobalObject(ctx);
+      JSValue result = JS_GetPropertyStr(ctx, global, "result");
+      int32_t value = 0;
+      CHECK(JS_ToInt32(ctx, &value, result) == 0);
+      CHECK(value == 42);
+      JS_FreeValue(ctx, result);
+      JS_FreeValue(ctx, global);
+    }
+    else
+    {
+      loaded = true;
+    }
+    JS_FreeValue(ctx, module);
+
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+  }
+  CHECK(failures > 100);
+}
+
+TEST_CASE("QuickJS bytecode cache distinguishes the previous release")
+{
+  REQUIRE(std::string(ccf::quickjs_version) != "2026-06-04");
+
+  ccf::kv::Store store;
+  auto tx = store.create_tx();
+  auto* versions =
+    tx.rw<ccf::ModulesQuickJsVersion>(ccf::Tables::MODULES_QUICKJS_VERSION);
+  auto* bytecode =
+    tx.rw<ccf::ModulesQuickJsBytecode>(ccf::Tables::MODULES_QUICKJS_BYTECODE);
+  ccf::js::core::Context ctx(TxAccess::APP_RW);
+
+  const std::string source = "export const value = 42;";
+  auto module = ctx.eval(
+    source.c_str(),
+    source.size(),
+    "/test.js",
+    JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+  REQUIRE_FALSE(module.is_exception());
+  size_t len = 0;
+  auto* bytes = JS_WriteObject(ctx, &len, module.val, JS_WRITE_OBJ_BYTECODE);
+  REQUIRE(bytes != nullptr);
+  bytecode->put("/test.js", {bytes, bytes + len});
+  js_free(ctx, bytes);
+
+  versions->put("2026-06-04");
+  ccf::js::modules::KvBytecodeModuleLoader old_loader(bytecode, versions);
+  CHECK_FALSE(old_loader.get_module("/test.js", ctx).has_value());
+
+  versions->put(ccf::quickjs_version);
+  ccf::js::modules::KvBytecodeModuleLoader current_loader(bytecode, versions);
+  REQUIRE(current_loader.get_module("/test.js", ctx).has_value());
+}
+
 TEST_CASE("QuickJS handles OOM while constructing a backtrace")
 {
   ccf::js::core::Context ctx(TxAccess::APP_RW);
+  const auto throw_bare_error =
+    [](JSContext* js_ctx, JSValueConst, int, JSValueConst*) -> JSValue {
+    JSValue error = JS_NewError(js_ctx);
+    if (JS_IsException(error))
+    {
+      return error;
+    }
+    JSValue message = JS_NewString(js_ctx, "test");
+    if (JS_IsException(message))
+    {
+      JS_FreeValue(js_ctx, error);
+      return message;
+    }
+    if (JS_SetPropertyStr(js_ctx, error, "message", message) < 0)
+    {
+      JS_FreeValue(js_ctx, error);
+      return JS_EXCEPTION;
+    }
+    return JS_Throw(js_ctx, error);
+  };
+  auto global = ctx.get_global_obj();
+  JSValue thrower = JS_NewCFunction(ctx, throw_bare_error, "throwBareError", 0);
+  REQUIRE_FALSE(JS_IsException(thrower));
+  REQUIRE(JS_SetPropertyStr(ctx, global.val, "throwBareError", thrower) == 1);
   const auto func = ctx.get_exported_function(
     R"(
 export function run() {
-  throw (() => {
-    const error = new Error("test");
-    delete error.stack;
-    return error;
-  })();
+  throwBareError();
 }
 Object.defineProperty(run, "name", {value: "\u1234".repeat(128 * 1024)});
 )",
@@ -1827,6 +2589,144 @@ Object.defineProperty(run, "name", {value: "\u1234".repeat(128 * 1024)});
   REQUIRE(message == "Error: test");
   REQUIRE(trace.has_value());
   REQUIRE(trace->contains("/heap-backtrace.js:"));
+}
+
+TEST_CASE(
+  "QuickJS checks the stack limit when calling built-in iterators directly")
+{
+  // next() on a chain of iterator helpers recurses through the path which calls
+  // built-in iterators directly, so that path must check the stack limit as a
+  // function call does. This chain fits on the native stack, but is far deeper
+  // than a 64 KiB limit allows.
+  ccf::js::core::Context ctx(TxAccess::APP_RO);
+  JS_UpdateStackTop(ctx.runtime());
+  const auto func = ctx.get_exported_function(
+    R"(
+export function run() {
+  let iterator = [1].values();
+  for (let i = 0; i < 2000; i++) {
+    iterator = iterator.drop(0);
+  }
+  return JSON.stringify(iterator.next());
+}
+)",
+    "run",
+    "/iterator-chain.js");
+
+  ccf::JSRuntimeOptions options;
+  options.max_stack_bytes = 64 * 1024;
+  const auto result = ctx.call_with_rt_options(
+    func, {}, options, ccf::js::core::RuntimeLimitsPolicy::NONE);
+  REQUIRE(result.is_exception());
+  REQUIRE(ctx.error_message().first == "InternalError: stack overflow");
+}
+
+TEST_CASE("QuickJS array functions poll for interrupts on array-like objects")
+{
+  // CCF enforces the execution time limit through the interrupt handler, which
+  // QuickJS calls once every 10,000 polls. These functions go through the
+  // missing elements of an array-like object without calling a function, so
+  // their loops must poll, including the loop in which reduce() and
+  // reduceRight() look for a first element when they get no initial value.
+  // The handler is first called when the script starts, so stopping on its
+  // second call stops the loop.
+  const auto stop_on_second_call = [](JSRuntime*, void* opaque) -> int {
+    return ++*static_cast<size_t*>(opaque) >= 2 ? 1 : 0;
+  };
+
+  struct Call
+  {
+    std::string function;
+    std::string arguments;
+  };
+
+  const Call calls[] = {
+    {"every", "() => true"},
+    {"some", "() => false"},
+    {"forEach", "() => {}"},
+    {"map", "(x) => x"},
+    {"filter", "() => true"},
+    {"reduce", "() => 0, 0"},
+    {"reduce", "() => 0"},
+    {"reduceRight", "() => 0, 0"},
+    {"reduceRight", "() => 0"},
+    {"includes", "1"},
+    {"indexOf", "1"},
+    {"lastIndexOf", "1"}};
+
+  for (const auto& call : calls)
+  {
+    INFO("Call: ", call.function, "(", call.arguments, ")");
+    size_t handler_calls = 0;
+    JSRuntime* rt = JS_NewRuntime();
+    REQUIRE(rt != nullptr);
+    JSContext* ctx = JS_NewContext(rt);
+    REQUIRE(ctx != nullptr);
+    JS_SetInterruptHandler(rt, stop_on_second_call, &handler_calls);
+
+    std::string script = "Array.prototype.";
+    script += call.function;
+    script += ".call({ length: 1000000 }, ";
+    script += call.arguments;
+    script += ");";
+    JSValue result = JS_Eval(
+      ctx, script.c_str(), script.size(), "interrupt.js", JS_EVAL_TYPE_GLOBAL);
+    JS_SetInterruptHandler(rt, nullptr, nullptr);
+    CHECK(JS_IsException(result));
+    CHECK(handler_calls == 2);
+    JS_FreeValue(ctx, result);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+  }
+}
+
+TEST_CASE("QuickJS limits the variables that a direct eval can use")
+{
+  // A direct eval gets the variables of its calling function, and of the
+  // functions and modules around it, through indexes stored on 16 bits. So
+  // that it never uses the wrong variables, it throws when these variables
+  // would need more than 65,534 indexes, the limit that QuickJS applies to the
+  // variables of a function. The inner function sees its own parameters and,
+  // through its closure, those of the outer function. Parameters compile
+  // faster than declared variables, and capturing the outer ones is quadratic,
+  // so the outer function has few. Calling the inner function puts its 60,000
+  // parameters on the stack, about 940 KiB of the default 1 MiB stack limit.
+  const auto parameters = [](char prefix, size_t count) {
+    std::string list;
+    for (size_t i = 0; i < count; ++i)
+    {
+      if (i > 0)
+      {
+        list += ",";
+      }
+      list += prefix;
+      list += std::to_string(i);
+    }
+    return list;
+  };
+  const auto evaluate = [&](size_t outer_count, size_t inner_count) {
+    ccf::js::core::Context ctx(TxAccess::APP_RW);
+    const auto script = "(() => { const outer = function (" +
+      parameters('o', outer_count) + ") { return function (" +
+      parameters('v', inner_count) +
+      ") { return eval('[o0, v0].join()'); }; };"
+      "try { return outer('outer')('inner'); }"
+      " catch (e) { return e.name + ': ' + e.message; } })()";
+    JSValue result = JS_Eval(
+      ctx, script.c_str(), script.size(), "eval.js", JS_EVAL_TYPE_GLOBAL);
+    REQUIRE_FALSE(JS_IsException(result));
+    const char* text = JS_ToCString(ctx, result);
+    REQUIRE(text != nullptr);
+    std::string outcome(text);
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, result);
+    return outcome;
+  };
+
+  CHECK(evaluate(5000, 60000) == "outer,inner");
+  const std::string rejection = "SyntaxError: too many closure variables used";
+  CHECK(evaluate(6000, 60000).substr(0, rejection.size()) == rejection);
 }
 
 TEST_CASE("Context::to_str preserves embedded NUL bytes")
@@ -1944,8 +2844,7 @@ export function run() {
     // Same > 512-byte allocation trick as the wrapKey test: a 1032-byte
     // wrapped payload routes through the system malloc so ASAN can see
     // the transfer(0) as a real free and catch the C++ read.
-    // Use valid ciphertext to avoid OpenSSL's heap corruption on failed
-    // AES-KWP unwraps (see #8358); this test targets re-entry, not rejection.
+    // Valid ciphertext keeps this test about re-entry rather than rejection.
     ccf::js::core::Context ctx(TxAccess::APP_RW);
     ctx.add_extension(std::make_shared<ccf::js::extensions::CryptoExtension>());
     const auto script = R"(
@@ -2206,6 +3105,8 @@ namespace
   public:
     size_t tx_creations = 0;
 
+    CountingStore() : ccf::kv::Store(true) {}
+
     std::unique_ptr<ccf::kv::ReadOnlyTx> create_read_only_tx_ptr() override
     {
       ++tx_creations;
@@ -2222,6 +3123,245 @@ namespace
       nullptr,
       ccf::NodeId("test-node"),
       std::nullopt);
+  }
+
+  std::vector<uint8_t> make_test_signature_transaction(ccf::kv::Store& store)
+  {
+    const auto txid = store.next_txid();
+    auto tx = store.create_reserved_tx(txid);
+    tx.wo<ccf::Signatures>(ccf::Tables::SIGNATURES)
+      ->put(ccf::PrimarySignature(ccf::NodeId("test-node"), txid.seqno));
+    tx.wo<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES)
+      ->put(ccf::IdentityType::CLASSICAL, {1, 2, 3});
+    tx.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)
+      ->put({4, 5, 6});
+    auto info = tx.commit_reserved();
+    REQUIRE(info.success == ccf::kv::CommitResult::SUCCESS);
+    return std::move(info.data);
+  }
+
+  constexpr auto signature_table_test_prelude = R"JS(
+const signatureTables = [
+  "public:ccf.internal.signatures",
+  "public:ccf.internal.cose_signatures",
+  "public:ccf.internal.tree"
+];
+const key = new ArrayBuffer(8);
+const value = new Uint8Array([118]).buffer;
+function expectTypeError(operation, ...fragments) {
+  try {
+    operation();
+  } catch (e) {
+    if (!(e instanceof TypeError) ||
+        fragments.some(fragment => !e.message.includes(fragment))) {
+      throw new Error(`Unexpected error: ${e}`);
+    }
+    return;
+  }
+  throw new Error(`Operation was permitted: ${fragments.join(", ")}`);
+}
+function readOperations(donor) {
+  return [
+    ["get", target => donor.get.call(target, key)],
+    ["has", target => donor.has.call(target, key)],
+    ["getVersionOfPreviousWrite",
+     target => donor.getVersionOfPreviousWrite.call(target, key)],
+    ["forEach", target => donor.forEach.call(target, () => {})],
+    ["size", target =>
+      Object.getOwnPropertyDescriptor(donor, "size").get.call(target)]
+  ];
+}
+function writeOperations(donor) {
+  return [
+    ["set", target => donor.set.call(target, key, value)],
+    ["delete", target => donor.delete.call(target, key)],
+    ["clear", target => donor.clear.call(target)]
+  ];
+}
+)JS";
+}
+
+TEST_CASE("Current JS signature table handles deny every operation")
+{
+  NamespaceRestriction namespace_restriction;
+  SUBCASE("Default namespace policy") {}
+  SUBCASE("A namespace callback cannot grant signature table access")
+  {
+    namespace_restriction = [](const std::string&, std::string&) {
+      return KVAccessPermissions::READ_WRITE;
+    };
+  }
+
+  for (const bool populated : {false, true})
+  {
+    CAPTURE(populated);
+    ccf::kv::Store store;
+    store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+    if (populated)
+    {
+      make_test_signature_transaction(store);
+    }
+
+    for (const auto access :
+         {TxAccess::APP_RO,
+          TxAccess::APP_RW,
+          TxAccess::GOV_RO,
+          TxAccess::GOV_RW})
+    {
+      CAPTURE(access);
+      auto tx = store.create_tx();
+      const auto body = std::string(signature_table_test_prelude) + R"JS(
+for (const table of signatureTables) {
+  const handle = ccf.kv[table];
+  for (const [, operation] of [
+    ...readOperations(handle), ...writeOperations(handle)
+  ]) {
+    expectTypeError(() => operation(handle), table, "inaccessible");
+  }
+}
+for (const table of [
+  "public:ccf.internal.table",
+  "public:ccf.internal.signatures_other",
+  "public:ccf.internal.cose_signatures.nested",
+  "public:ccf.internal.tree_other"
+]) {
+  const handle = ccf.kv[table];
+  for (const [, operation] of readOperations(handle)) {
+    operation(handle);
+  }
+  for (const [, operation] of writeOperations(handle)) {
+    expectTypeError(() => operation(handle), table, "read-only");
+  }
+}
+)JS";
+      const auto error = run_kv_script(tx, access, body, namespace_restriction);
+      CHECK_MESSAGE(!error.has_value(), error.value_or(""));
+      for (const auto* table :
+           {ccf::Tables::SIGNATURES,
+            ccf::Tables::COSE_SIGNATURES,
+            ccf::Tables::SERIALISED_MERKLE_TREE})
+      {
+        CHECK(
+          (store.get_map(store.current_version(), table) != nullptr) ==
+          populated);
+      }
+    }
+  }
+}
+
+TEST_CASE("Historical JS signature table handles retain read-only access")
+{
+  bool restricted = false;
+  SUBCASE("Permitted historical reads") {}
+  SUBCASE("Namespace restrictions can deny historical signature reads")
+  {
+    restricted = true;
+  }
+
+  for (const bool populated : {false, true})
+  {
+    CAPTURE(populated);
+    ccf::kv::Store source;
+    source.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+    auto historical_store = std::make_shared<ccf::kv::Store>(true);
+    historical_store->set_encryptor(
+      std::make_shared<ccf::kv::NullTxEncryptor>());
+    if (populated)
+    {
+      const auto data = make_test_signature_transaction(source);
+      REQUIRE(
+        historical_store->deserialize(data)->apply() ==
+        ccf::kv::ApplyResult::PASS_SIGNATURE);
+    }
+
+    auto state = std::make_shared<ccf::historical::State>(
+      historical_store, make_test_receipt(), ccf::TxID{1, 1});
+    for (const auto access :
+         {TxAccess::APP_RO,
+          TxAccess::APP_RW,
+          TxAccess::GOV_RO,
+          TxAccess::GOV_RW})
+    {
+      CAPTURE(access);
+      ccf::js::core::Context ctx(access);
+      auto tx = source.create_tx();
+      ctx.add_extension(std::make_shared<ccf::js::extensions::KvExtension>(
+        &tx, [restricted](const std::string& name, std::string& explanation) {
+          if (restricted && ccf::kv::is_signature_table(name))
+          {
+            explanation = "Restricted test signature table";
+            return KVAccessPermissions::ILLEGAL;
+          }
+          return KVAccessPermissions::READ_WRITE;
+        }));
+      auto historical =
+        std::make_shared<ccf::js::extensions::HistoricalExtension>(nullptr);
+      ctx.add_extension(historical);
+      auto js_state = historical->create_historical_state_object(ctx, state);
+      REQUIRE_FALSE(js_state.is_exception());
+      REQUIRE(ctx.get_global_obj().set("testState", std::move(js_state)) == 1);
+
+      const auto script = std::format(
+                            "const populated = {};\nconst restricted = {};\n",
+                            populated,
+                            restricted) +
+        signature_table_test_prelude + R"JS(
+export function run() {
+  for (const table of signatureTables) {
+    const handle = testState.kv[table];
+    if (restricted) {
+      for (const [name, operation] of [
+        ...readOperations(handle), ...writeOperations(handle)
+      ]) {
+        expectTypeError(
+          () => operation(handle), table, "Restricted test signature table");
+      }
+      continue;
+    }
+    if (handle.size !== (populated ? 1 : 0)) {
+      throw new Error(`Unexpected size for ${table}`);
+    }
+    if (handle.has(key) !== populated ||
+        (handle.get(key) !== undefined) !== populated ||
+        (handle.getVersionOfPreviousWrite(key) !== undefined) !== populated) {
+      throw new Error(`Unexpected singleton lookup for ${table}`);
+    }
+    let seen = 0;
+    handle.forEach((value, entryKey) => {
+      const storedValue = handle.get(entryKey);
+      if (!handle.has(entryKey) || value.byteLength === 0 ||
+          storedValue === undefined ||
+          handle.getVersionOfPreviousWrite(entryKey) !== 1) {
+        throw new Error(`Unreadable historical entry for ${table}`);
+      }
+      const bytes = new Uint8Array(value);
+      const storedBytes = new Uint8Array(storedValue);
+      if (bytes.length !== storedBytes.length ||
+          !bytes.every((byte, i) => byte === storedBytes[i])) {
+        throw new Error(`Mismatched historical value for ${table}`);
+      }
+      seen++;
+    });
+    if (seen !== handle.size) {
+      throw new Error(`Unexpected iteration count for ${table}`);
+    }
+    for (const [, operation] of writeOperations(handle)) {
+      expectTypeError(() => operation(handle), table, "read-only");
+    }
+  }
+}
+)JS";
+      auto func = ctx.get_exported_function(
+        script, "run", "/test/historical-signature-tables.js");
+      const auto result = ctx.call_with_rt_options(
+        func, {}, std::nullopt, ccf::js::core::RuntimeLimitsPolicy::NONE);
+      if (result.is_exception())
+      {
+        const auto [reason, trace] = ctx.error_message();
+        FAIL_CHECK(reason);
+      }
+      CHECK(JS_HasException(ctx) == 0);
+    }
   }
 }
 
@@ -2651,7 +3791,7 @@ namespace
     ccf::js::CommonContext ctx(TxAccess::APP_RW);
     JS_UpdateStackTop(ctx.runtime());
     const auto module =
-      fmt::format("export function handler() {{\n{}\n}}", body);
+      std::format("export function handler() {{\n{}\n}}", body);
     auto handler =
       ctx.get_exported_function(module, "handler", "/test/crypto.js");
     const auto result = ctx.call_with_rt_options(
@@ -3171,6 +4311,35 @@ TEST_CASE("ccf.crypto bindings validate their arguments")
   }
 }
 
+TEST_CASE("ccf.crypto.unwrapKey rejects tampered ciphertext")
+{
+  // An unwrap that fails its integrity check must throw a catchable error and
+  // leave the context usable. crypto_test checks the size of the buffer that
+  // the unwrap passes to OpenSSL.
+  run_crypto_handler(std::string(validation_prelude) + R"JS(
+      const key = new Uint8Array(32).fill(0x42).buffer;
+      const aesKey = ccf.crypto.generateAesKey(256);
+      const rsaKp = ccf.crypto.generateRsaKeyPair(2048);
+      const algorithms = [
+        [{name: "AES-KWP"}, aesKey, aesKey],
+        [{name: "RSA-OAEP-AES-KWP", aesKeySize: 256},
+          ccf.strToBuf(rsaKp.publicKey), ccf.strToBuf(rsaKp.privateKey)],
+      ];
+      for (const [params, wrappingKey, unwrappingKey] of algorithms) {
+        const wrapped = ccf.crypto.wrapKey(key, wrappingKey, params);
+        const tampered = new Uint8Array(wrapped.slice(0));
+        tampered[tampered.length - 1] ^= 1;
+        expectThrows(params.name + " tampered",
+          () => ccf.crypto.unwrapKey(tampered.buffer, unwrappingKey, params),
+          InternalError, "Failed to unwrap key");
+        const unwrapped = new Uint8Array(
+          ccf.crypto.unwrapKey(wrapped, unwrappingKey, params));
+        if (unwrapped.length !== 32 || unwrapped.some((b) => b !== 0x42))
+          throw new Error(params.name + ": unwrap failed after a rejection");
+      }
+    )JS");
+}
+
 TEST_CASE("ccf.crypto key generation with non-default parameters")
 {
   // Success paths of src/js/extensions/ccf/crypto.cpp that no other test
@@ -3208,7 +4377,7 @@ TEST_CASE("ccf.crypto.verifySignature against an X.509 certificate")
     ccf::ds::to_x509_time_string(ccf::nonstd::SystemClock::now() + 24h * 3650);
   auto cert_pem = kp->self_sign("CN=verify test", valid_from, valid_to);
 
-  run_crypto_handler(fmt::format(
+  run_crypto_handler(std::format(
     R"JS(
       const cert = {};
       const privateKey = {};
@@ -3342,12 +4511,12 @@ TEST_CASE("ccf.tcbHexToPolicy")
     auto js_field = [](const char* field, auto opt) {
       if (!opt.has_value())
       {
-        return fmt::format(
+        return std::format(
           "if (\"{}\" in policy) throw new Error(\"unexpected {}\");\n",
           field,
           field);
       }
-      return fmt::format(
+      return std::format(
         "if (policy.{} !== {}) throw new Error(\"bad {}: \" + policy.{});\n",
         field,
         opt.value(),
@@ -3356,7 +4525,7 @@ TEST_CASE("ccf.tcbHexToPolicy")
     };
 
     std::string checks;
-    checks += fmt::format(
+    checks += std::format(
       "if (policy.hexstring !== {}) throw new Error(\"bad hexstring: \" + "
       "policy.hexstring);\n",
       js_string_literal(expected.hexstring.value()));
@@ -3366,7 +4535,7 @@ TEST_CASE("ccf.tcbHexToPolicy")
     checks += js_field("boot_loader", expected.boot_loader);
     checks += js_field("fmc", expected.fmc);
 
-    run_crypto_handler(fmt::format(
+    run_crypto_handler(std::format(
       R"JS(
         const policy = ccf.tcbHexToPolicy("{}", "{}");
         {}

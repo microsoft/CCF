@@ -23,6 +23,7 @@ TRACE_CASES = {
     "KV trace disjoint concurrent commits",
     "KV trace replication failure after apply",
     "KV trace rollback map acquisition",
+    "KV trace rollback during replicate",
 }
 REQUIRED_FUZZ_COVERAGE = {
     "snapshot",

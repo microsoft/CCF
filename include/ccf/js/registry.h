@@ -13,11 +13,11 @@
 #include "ccf/kv/tx.h"
 #include "ccf/tx_id.h"
 
-#include <charconv>
+#include <format>
 #include <set>
 #include <string>
-#define FMT_HEADER_ONLY
-#include <fmt/format.h>
+#include <type_traits>
+#include <utility>
 
 namespace ccf::js
 {
@@ -27,7 +27,7 @@ namespace ccf::js
   struct CustomJSEndpoint : public ccf::endpoints::Endpoint
   {};
 
-  // By subclassing BaseDynamicJSEndpointRegistry, an application gains the
+  // By subclassing BaseDynamicJSEndpointRegistryT, an application gains the
   // ability to execute custom JavaScript endpoints, and exposes the ability to
   // install them via install_custom_endpoints(). The JavaScript code for these
   // endpoints is stored in the internal KV store under a namespace configured
@@ -39,8 +39,16 @@ namespace ccf::js
   // Additional functionality compared to set_js_app:
   // - The KV namespace can be private, to keep the application confidential if
   // desired.
-  class BaseDynamicJSEndpointRegistry : public ccf::UserEndpointRegistry
+  template <typename Base>
+  class BaseDynamicJSEndpointRegistryT : public Base
   {
+    static_assert(
+      std::is_same_v<Base, ccf::BaseEndpointRegistry> ||
+        std::is_same_v<Base, ccf::CommonEndpointRegistry> ||
+        std::is_same_v<Base, ccf::UserEndpointRegistry>,
+      "JS registries support only BaseEndpointRegistry, "
+      "CommonEndpointRegistry, and UserEndpointRegistry as bases");
+
   private:
     std::shared_ptr<ccf::js::AbstractInterpreterCache> interpreter_cache =
       nullptr;
@@ -55,6 +63,8 @@ namespace ccf::js
     get_effective_namespace_restriction() const;
 
     using PreExecutionHook = std::function<void(ccf::js::core::Context&)>;
+
+    void init_interpreter_cache(ccf::AbstractNodeContext& context);
 
     void do_execute_request(
       const CustomJSEndpoint* endpoint,
@@ -81,9 +91,31 @@ namespace ccf::js
       const;
 
   public:
-    BaseDynamicJSEndpointRegistry(
+    using BaseDynamicJSEndpointRegistry = BaseDynamicJSEndpointRegistryT<Base>;
+
+    /**
+     * Base must be ccf::BaseEndpointRegistry, ccf::CommonEndpointRegistry, or
+     * ccf::UserEndpointRegistry. Additional arguments are forwarded to Base's
+     * constructor, followed by context.
+     */
+    template <typename... Args>
+    BaseDynamicJSEndpointRegistryT(
       ccf::AbstractNodeContext& context,
-      const std::string& kv_prefix = default_js_registry_kv_prefix);
+      const std::string& kv_prefix = default_js_registry_kv_prefix,
+      Args&&... args) :
+      Base(std::forward<Args>(args)..., context),
+      registry_managed_prefix(std::format("{}.", kv_prefix)),
+      modules_map(std::format("{}.modules", kv_prefix)),
+      metadata_map(std::format("{}.metadata", kv_prefix)),
+      interpreter_flush_map(std::format("{}.interpreter_flush", kv_prefix)),
+      modules_quickjs_version_map(
+        std::format("{}.modules_quickjs_version", kv_prefix)),
+      modules_quickjs_bytecode_map(
+        std::format("{}.modules_quickjs_bytecode", kv_prefix)),
+      runtime_options_map(std::format("{}.runtime_options", kv_prefix))
+    {
+      init_interpreter_cache(context);
+    }
 
     /**
      * Call this to populate the KV with JS endpoint definitions, so they can
@@ -143,6 +175,7 @@ namespace ccf::js
      */
     ccf::ApiResult get_js_runtime_options_v1(
       ccf::JSRuntimeOptions& options, ccf::kv::ReadOnlyTx& tx);
+
     /// \defgroup Overrides for base EndpointRegistry functions, looking up JS
     /// endpoints before delegating to base implementation.
     ///@{
@@ -172,11 +205,15 @@ namespace ccf::js
     };
   };
 
+  using BaseDynamicJSEndpointRegistry =
+    BaseDynamicJSEndpointRegistryT<ccf::UserEndpointRegistry>;
+
   // Extends BaseDynamicJSEndpointRegistry with methods for making actions
   // auditable and preventing replay. These should be used if apps are not
   // deployed through governance, to ensure that app-modification is safely and
   // clearly tracked in the ledger history
-  class DynamicJSEndpointRegistry : public BaseDynamicJSEndpointRegistry
+  template <typename Base>
+  class DynamicJSEndpointRegistryT : public BaseDynamicJSEndpointRegistryT<Base>
   {
   protected:
     std::string recent_actions_map;
@@ -187,7 +224,7 @@ namespace ccf::js
       const override
     {
       auto tables =
-        BaseDynamicJSEndpointRegistry::get_registry_managed_tables();
+        BaseDynamicJSEndpointRegistryT<Base>::get_registry_managed_tables();
       tables.insert(recent_actions_map);
       tables.insert(audit_input_map);
       tables.insert(audit_info_map);
@@ -195,13 +232,18 @@ namespace ccf::js
     }
 
   public:
-    DynamicJSEndpointRegistry(
+    using DynamicJSEndpointRegistry = DynamicJSEndpointRegistryT<Base>;
+
+    template <typename... Args>
+    DynamicJSEndpointRegistryT(
       ccf::AbstractNodeContext& context,
-      const std::string& kv_prefix = default_js_registry_kv_prefix) :
-      BaseDynamicJSEndpointRegistry(context, kv_prefix),
-      recent_actions_map(fmt::format("{}.recent_actions", kv_prefix)),
-      audit_input_map(fmt::format("{}.audit.input", kv_prefix)),
-      audit_info_map(fmt::format("{}.audit.info", kv_prefix))
+      const std::string& kv_prefix = default_js_registry_kv_prefix,
+      Args&&... args) :
+      BaseDynamicJSEndpointRegistryT<Base>(
+        context, kv_prefix, std::forward<Args>(args)...),
+      recent_actions_map(std::format("{}.recent_actions", kv_prefix)),
+      audit_input_map(std::format("{}.audit.input", kv_prefix)),
+      audit_info_map(std::format("{}.audit.info", kv_prefix))
     {}
 
     /**
@@ -226,4 +268,7 @@ namespace ccf::js
       std::span<const uint8_t> action,
       ccf::InvalidArgsReason& reason);
   };
+
+  using DynamicJSEndpointRegistry =
+    DynamicJSEndpointRegistryT<ccf::UserEndpointRegistry>;
 }
