@@ -48,7 +48,7 @@ Two nested shaded blue bands show the EWMA baseline +/- 1 and +/- 2 standard dev
 Both branch and `main` histories are restored from cumulative perf artifacts, and the orange branch lines progress from the faintest oldest run to the strongest latest run.
 Triggered on PRs that have the label `bench-ab`.
 Runs on the same Virtual and SNP testbeds as [Bencher](#bencher), with separate branch and `main` histories and charts for each platform.
-The PR comment combines the two platform summaries and reports failed jobs without hiding a successful platform's results.
+For same-repository PRs, a comment combines the two platform summaries and reports failed jobs without hiding a successful platform's results.
 
 Includes the same `FluentD` workload as [Bencher](#bencher), with validation counts uploaded separately as `fluentd-counts-virtual` and `fluentd-counts-snp`.
 

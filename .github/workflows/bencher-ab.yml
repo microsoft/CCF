@@ -204,18 +204,14 @@ jobs:
       pull-requests: write
     steps:
       - name: Download Virtual A/B comparison summary
-        id: download_virtual
         if: ${{ needs.benchmark_pr.result == 'success' }}
-        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: benchmark-ab-summary-virtual
           path: virtual
 
       - name: Download SNP A/B comparison summary
-        id: download_snp
         if: ${{ needs.benchmark_snp.result == 'success' }}
-        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: benchmark-ab-summary-snp
@@ -230,18 +226,14 @@ jobs:
             printf '%s\n\n' "$marker"
             printf '[Benchmark run](%s/%s/actions/runs/%s)\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
             printf '## Virtual\n\n'
-            if [[ "$VIRTUAL_DOWNLOAD" == success ]]; then
+            if [[ "$VIRTUAL_RESULT" == success ]]; then
               cat virtual/benchmark-ab-summary.md
-            elif [[ "$VIRTUAL_RESULT" == success ]]; then
-              printf 'Benchmark succeeded; summary unavailable.\n'
             else
               printf 'Benchmark job: %s\n' "$VIRTUAL_RESULT"
             fi
             printf '\n## SNP\n\n'
-            if [[ "$SNP_DOWNLOAD" == success ]]; then
+            if [[ "$SNP_RESULT" == success ]]; then
               cat snp/benchmark-ab-summary.md
-            elif [[ "$SNP_RESULT" == success ]]; then
-              printf 'Benchmark succeeded; summary unavailable.\n'
             else
               printf 'Benchmark job: %s\n' "$SNP_RESULT"
             fi
@@ -265,5 +257,3 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           VIRTUAL_RESULT: ${{ needs.benchmark_pr.result }}
           SNP_RESULT: ${{ needs.benchmark_snp.result }}
-          VIRTUAL_DOWNLOAD: ${{ steps.download_virtual.outcome }}
-          SNP_DOWNLOAD: ${{ steps.download_snp.outcome }}
