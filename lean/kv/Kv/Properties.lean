@@ -154,13 +154,14 @@ theorem apply_atomic_witness
 
 /-! ## Serial snapshot runs and normal-view serializability -/
 
-/-- An attempt's operation log runs serially on its pinned local views to its staged writes. -/
+/-- Every attempt's normal-operation prefix is consistent with its original snapshot
+across all maps, including its own preceding writes. -/
 theorem transaction_snapshot_serial
     : ∀ (w : Model.State) (tid : Nat) (t : Model.Tx) (snap : Snapshot),
         Model.transitionSystem.Reachable w
         → find w.txs tid = some t
         → t.snapshot = some snap
-        → serialRun t.data [] t.normal.log = some t.normal.writes := by
+        → serialRun snap.current.data [] t.normal.log = some t.normal.writes := by
   exact Proofs.Reachable.reachable_transaction_snapshot_serial
 
 /-- Witness: an attempt with a snapshot can have a nonempty log. -/

@@ -6,6 +6,8 @@ module
 public import Kv.Properties.Invariants
 public import CCF.Execution
 
+import Kv.Proofs.Identity
+
 @[expose] public section
 
 namespace Kv.Proofs.Reachable
@@ -72,6 +74,16 @@ private structure TxInvariant (t : Tx) : Prop where
         t.snapshot = some snap → ∃ s : Store, StoreInvariant s ∧ snap.current = s.head
   /-- Each acquired global view has valid provenance. -/
   globals : ∀ map view, find t.globalViews map = some view → GlobalInvariant view
+  /-- The original snapshot reproduces the normal view, before and after lazy acquisitions. -/
+  original
+    : ∀ snap,
+        t.snapshot = some snap
+        → normalRun snap.current.data {} t.normal.log = some t.normal
+  /-- Every acquired map agrees with the attempt's original snapshot. -/
+  maps
+    : ∀ m view,
+        find t.globalViews m = some view
+        → ∃ snap, t.snapshot = some snap ∧ image t.data m = image snap.current.data m
 
 /-- Internal consistency of every live store and attempt. -/
 private structure StateInvariant (w : State) : Prop where
@@ -253,6 +265,23 @@ private theorem find_image (db : Data) (m key : String)
       by_cases hm : name = m <;> by_cases hk : k = key <;>
         simp_all [image, find, Prod.mk.injEq]
 
+private theorem normalStep_images (db original : Data)
+    (n : Normal String String String) (op : NormalOp String String String)
+    (same : image db op.map = image original op.map)
+    : normalStep db n op = normalStep original n op := by
+  cases op with
+  | read a v | previous a v =>
+      have hf := congrArg (fun entries => find entries a.2) same
+      simp only [NormalOp.map, find_image] at hf
+      change find db a = find original a at hf
+      simp only [normalStep, recordOp, observes, valueAt, previousAt, needs, hf]
+      rfl
+  | scan m entries =>
+      simp only [NormalOp.map] at same
+      simp only [normalStep, recordOp, observes, scanAt, needs, same]
+      rfl
+  | write => rfl
+
 private theorem normalStep_pinData (db acquired : Data) (m : String)
     (n : Normal String String String) (op : NormalOp String String String)
     (h : op.map ≠ m)
@@ -354,7 +383,7 @@ private theorem rollback_invariant (s : Store) (valid : StoreInvariant s) (v ter
     cut_global_bound s valid _ within (Nat.le_max_left _ _)⟩
 
 private theorem tx_initial (sid : Nat) : TxInvariant { store := sid } := by
-  refine ⟨rfl, ?_, ?_⟩ <;> simp [find]
+  refine ⟨rfl, ?_, ?_, ?_, ?_⟩ <;> simp [find]
 
 private theorem captureGlobal_invariant (s : Store) (valid : StoreInvariant s)
     (snap : Snapshot) (map : String)
@@ -367,20 +396,29 @@ private theorem captureGlobal_invariant (s : Store) (valid : StoreInvariant s)
 private theorem snapshot_invariant (s : Store) (store : StoreInvariant s) (term : Nat)
     (t : Tx) (valid : TxInvariant t) (fresh : t.snapshot = none)
     : TxInvariant { t with snapshot := some { current := s.head, term } } := by
-  refine ⟨snapshot_normal t valid.normal t.data fresh, ?_, valid.globals⟩
-  intro snap captured
-  cases captured
-  exact ⟨s, store, rfl⟩
+  refine ⟨snapshot_normal t valid.normal t.data fresh, ?_, valid.globals, ?_, ?_⟩
+  · intro snap captured
+    cases captured
+    exact ⟨s, store, rfl⟩
+  · intro snap captured
+    cases captured
+    exact snapshot_normal t valid.normal s.head.data fresh
+  · intro m view found
+    obtain ⟨snap, captured, _⟩ := valid.maps m view found
+    rw [fresh] at captured
+    cases captured
 
 private theorem tx_fields_invariant (t next : Tx) (valid : TxInvariant t)
     (snapshot : next.snapshot = t.snapshot) (data : next.data = t.data)
     (normal : next.normal = t.normal) (globals : next.globalViews = t.globalViews)
     : TxInvariant next := by
-  rcases valid with ⟨hn, hs, hg⟩
+  rcases valid with ⟨hn, hs, hg, ho, hm⟩
   constructor
   · simpa [NormalInvariant, snapshot, data, normal] using hn
   · simpa [snapshot] using hs
   · simpa [globals] using hg
+  · simpa only [snapshot, normal] using ho
+  · simpa only [snapshot, data, globals] using hm
 
 private theorem lookup_set_invariant [DecidableEq K] (P : V → Prop) (xs : Assoc K V)
     (valid : ∀ key value, find xs key = some value → P value)
@@ -615,11 +653,9 @@ private theorem durable_cut_survives_rollback (s : Store) (v term cut : Nat)
     (Nat.le_trans hcut valid.globalBound)]
 
 private theorem transaction_snapshot_serial (t : Tx) (snap : Snapshot)
-    (valid : NormalInvariant t) (hs : t.snapshot = some snap)
-    : serialRun t.data [] t.normal.log = some t.normal.writes := by
-  have hc : normalRun t.data {} t.normal.log = some t.normal := by
-    simpa [NormalInvariant, hs] using valid
-  exact readonly_snapshot_serial t.data t.normal.log t.normal hc
+    (valid : TxInvariant t) (hs : t.snapshot = some snap)
+    : serialRun snap.current.data [] t.normal.log = some t.normal.writes := by
+  exact readonly_snapshot_serial snap.current.data t.normal.log t.normal (valid.original snap hs)
 
 /-- A valid attempt that passes OCC agrees with serial execution on the current head. -/
 private theorem transaction_application_serial (s : Store) (t : Tx) (snap : Snapshot)
@@ -674,10 +710,17 @@ private theorem executable_branch_serializability (s final : Store) (ts : List T
 private theorem record_invariant (t : Tx) (valid : TxInvariant t) (snap : Snapshot)
     (captured : t.snapshot = some snap) (op : NormalOp String String String)
     (observed : observes t.data t.normal.writes op = true)
+    (agreement : normalStep snap.current.data t.normal op = normalStep t.data t.normal op)
     : TxInvariant { t with normal := recordOp t.data t.normal op } := by
-  refine ⟨?_, valid.snapshot, valid.globals⟩
-  exact operation_normal t valid.normal snap _ op captured
-    (by simp [normalStep, observed])
+  have step : normalStep t.data t.normal op = some (recordOp t.data t.normal op) := by
+    simp [normalStep, observed]
+  refine ⟨operation_normal t valid.normal snap _ op captured step,
+    valid.snapshot, valid.globals, ?_, valid.maps⟩
+  intro original same
+  have equal : original = snap := Option.some.inj (same.symm.trans captured)
+  subst original
+  exact normalRun_extend snap.current.data _ _ op (valid.original snap captured)
+    (agreement.trans step)
 
 private theorem clear_invariant (t : Tx) (valid : TxInvariant t) (snap : Snapshot)
     (captured : t.snapshot = some snap) (m : String) (entries : Assoc String String)
@@ -689,35 +732,47 @@ private theorem clear_invariant (t : Tx) (valid : TxInvariant t) (snap : Snapsho
   induction entries generalizing t with
   | nil => exact valid
   | cons entry _rest ih =>
-      exact ih _ (record_invariant t valid snap captured (.write (m, entry.1) none) rfl)
+      exact ih _ (record_invariant t valid snap captured (.write (m, entry.1) none) rfl rfl)
         captured
 
 private theorem operation_invariant (t : Tx) (valid : TxInvariant t) (snap : Snapshot)
     (captured : t.snapshot = some snap) (op : Operation)
+    (acquired : (find t.globalViews op.map).isSome = true)
     : TxInvariant (executeOperation t op).1 := by
+  obtain ⟨view, found⟩ := Option.isSome_iff_exists.mp acquired
+  obtain ⟨original, same, data⟩ := valid.maps op.map view found
+  have equal : original = snap := Option.some.inj (same.symm.trans captured)
+  subst original
+  have agreement (normalOp : NormalOp String String String) (map : normalOp.map = op.map)
+      : normalStep snap.current.data t.normal normalOp = normalStep t.data t.normal normalOp :=
+    normalStep_images _ _ _ _ (by simpa only [map] using data.symm)
   cases op with
   | get m k global =>
       cases global
-      · exact record_invariant t valid snap captured _ (by simp [observes])
+      · exact record_invariant t valid snap captured _ (by simp [observes]) (agreement _ rfl)
       · exact valid
   | has m k global =>
       cases global
-      · exact record_invariant t valid snap captured _ (by simp [observes])
+      · exact record_invariant t valid snap captured _ (by simp [observes]) (agreement _ rfl)
       · exact valid
-  | previous m k => exact record_invariant t valid snap captured _ (by simp [observes])
-  | write m k v => exact record_invariant t valid snap captured _ rfl
+  | previous m k =>
+      exact record_invariant t valid snap captured _ (by simp [observes])
+        (agreement _ rfl)
+  | write m k v => exact record_invariant t valid snap captured _ rfl rfl
   | size m =>
       exact record_invariant t valid snap captured _ (by simp [observes])
+        (agreement _ rfl)
   | scan m =>
       exact record_invariant t valid snap captured _ (by simp [observes])
+        (agreement _ rfl)
   | range m lower upper =>
       dsimp only [executeOperation, Operation.map]
       split
       · exact valid
-      · exact record_invariant t valid snap captured _ (by simp [observes])
+      · exact record_invariant t valid snap captured _ (by simp [observes]) (agreement _ rfl)
   | clear m =>
       exact clear_invariant _
-        (record_invariant t valid snap captured _ (by simp [observes]))
+        (record_invariant t valid snap captured _ (by simp [observes]) (agreement _ rfl))
         snap captured m _
 
 private theorem option_bind_ok {α β : Type} {x : Option α} {f : α → Option β} {b : β}
@@ -748,19 +803,36 @@ private theorem update_store (w : State) (valid : StateInvariant w) (sid : Nat)
   ⟨lookup_set_invariant StoreInvariant w.stores valid.stores sid s holds, valid.txs⟩
 
 private theorem acquired_invariant (s : Store) (store : StoreInvariant s) (t : Tx)
-    (valid : TxInvariant t) (snap : Snapshot) (_captured : t.snapshot = some snap)
+    (valid : TxInvariant t) (snap : Snapshot) (captured : t.snapshot = some snap)
     (m : String) (unused : t.normal.log.all (fun op => op.map != m) = true)
+    (agreement
+      : image (captureGlobal s snap m).current.data m = image snap.current.data m)
     : TxInvariant
         {
           t with
             globalViews := set t.globalViews m (captureGlobal s snap m)
             data := pinData t.data m (captureGlobal s snap m).current.data
         } := by
-  refine ⟨acquisition_normal t valid.normal m _ unused, valid.snapshot, ?_⟩
-  exact lookup_set_invariant GlobalInvariant t.globalViews valid.globals m _
-    (captureGlobal_invariant s store snap m)
+  refine ⟨acquisition_normal t valid.normal m _ unused, valid.snapshot, ?_,
+    valid.original, ?_⟩
+  · exact lookup_set_invariant GlobalInvariant t.globalViews valid.globals m _
+      (captureGlobal_invariant s store snap m)
+  · intro name view found
+    rw [find_set_cases] at found
+    split at found
+    next same =>
+      subst name
+      refine ⟨snap, captured, ?_⟩
+      rw [pinData, image_append, image_filter t.data m (fun name => name != m),
+        image_filter _ m (fun name => name == m)]
+      simpa only [beq_self_eq_true, bne_self_eq_false, Bool.false_eq_true,
+        ite_false, ite_true, List.nil_append] using agreement
+    next different =>
+      obtain ⟨original, hs, data⟩ := valid.maps name view found
+      exact ⟨original, hs, (pinData_other _ _ _ _ (Ne.symm different)).trans data⟩
 
 private theorem execute_invariant (w next : State) (valid : StateInvariant w)
+    (reachable : Model.transitionSystem.Reachable w)
     (a : Action) (output : Output) (accepted : execute w a = some (next, output))
     : StateInvariant next := by
   cases a with
@@ -829,8 +901,16 @@ private theorem execute_invariant (w next : State) (valid : StateInvariant w)
           cases used : t.normal.log.all (fun op => op.map != m) <;>
             simp [used] at condition ⊢
         split at rest
-        · cases rest
-          exact update_tx w valid tid _ (acquired_invariant s inv.1 t inv.2 snap captured m unused)
+        · have available' : available s snap m = true := by
+            have condition : (!refuse && available s snap m) = true := by assumption
+            have pair : (!refuse) = true ∧ available s snap m = true := by
+              simpa only [Bool.and_eq_true] using condition
+            exact pair.2
+          cases rest
+          exact update_tx w valid tid _
+            (acquired_invariant s inv.1 t inv.2 snap captured m unused
+              (Identity.reachable_available_image w sid tid s t snap m reachable found
+                captured available'))
         · cases rest
           exact update_tx w valid tid _ (tx_fields_invariant t _ inv.2 rfl rfl rfl rfl)
   | operation sid tid op =>
@@ -844,8 +924,11 @@ private theorem execute_invariant (w next : State) (valid : StateInvariant w)
           | none => simp [captured] at *
           | some snap => exact ⟨snap, rfl⟩
         obtain ⟨snap, captured⟩ := captured
+        have acquired : (find t.globalViews op.map).isSome = true := by
+          cases h : find t.globalViews op.map <;> simp_all
         cases rest
-        exact update_tx w valid tid _ (operation_invariant t inv.2 snap captured op)
+        exact update_tx w valid tid _
+          (operation_invariant t inv.2 snap captured op acquired)
   | commitBegin sid tid =>
       obtain ⟨⟨s, t⟩, found, rest⟩ := option_bind_ok accepted
       try dsimp only at rest
@@ -909,7 +992,7 @@ private theorem reachable_invariant (w : State)
       obtain ⟨pair, executed, state⟩ := Option.map_eq_some_iff.mp transition
       obtain ⟨nextState, output⟩ := pair
       cases state
-      exact execute_invariant _ _ ih action output executed
+      exact execute_invariant _ _ ih ‹Model.transitionSystem.Reachable w› action output executed
 
 private theorem History.head_cells_bounded (fs : List Frame) (n : Nat)
     (shape : History fs n)
@@ -999,16 +1082,16 @@ theorem reachable_store_data_invariants
         using History.head_cells_bounded s.history s.head.version inv.historyShape
   ⟩
 
-/-- Every model-reachable captured normal program reproduces its staged writes on pinned data. -/
+/-- Every model-reachable normal program reproduces its staged writes on its original snapshot. -/
 theorem reachable_transaction_snapshot_serial
     : ∀ (w : State) (tid : Nat) (t : Tx) (snap : Snapshot),
         Model.transitionSystem.Reachable w
         → find w.txs tid = some t
         → t.snapshot = some snap
-        → serialRun t.data [] t.normal.log = some t.normal.writes := by
+        → serialRun snap.current.data [] t.normal.log = some t.normal.writes := by
   intro w tid t snap reachable found captured
   exact transaction_snapshot_serial t snap
-    ((reachable_invariant w reachable).txs tid t found).normal captured
+    ((reachable_invariant w reachable).txs tid t found) captured
 
 /-- OCC-valid model-reachable programs have an independent serial witness at application. -/
 theorem reachable_transaction_application_serial
