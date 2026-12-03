@@ -77,8 +77,8 @@ if [ ! -f "${VENV_DIR}/bin/activate" ]; then
     fi
 
     if [[ "${CCF_USE_RELEASED_PYTHON_PACKAGE:-0}" == "1" ]]; then
-        echo "Installing latest released ccf package..."
-        uv pip install -q --upgrade --reinstall-package ccf ccf
+        echo "Installing latest published ccf package, including prereleases..."
+        uv pip install -q --upgrade --reinstall-package ccf --prerelease allow ccf
     elif [ -f "${VERSION_FILE}" ]; then
         VERSION=$(<"${VERSION_FILE}")
         VERSION=${VERSION#"ccf-"}
@@ -111,8 +111,8 @@ else
     # shellcheck disable=SC1090
     source "${VENV_DIR}/bin/activate"
     if [[ "${CCF_USE_RELEASED_PYTHON_PACKAGE:-0}" == "1" && -z "$venv_dir_supplied" ]]; then
-        echo "Installing latest released ccf package..."
-        uv pip install -q --upgrade --reinstall-package ccf ccf
+        echo "Installing latest published ccf package, including prereleases..."
+        uv pip install -q --upgrade --reinstall-package ccf --prerelease allow ccf
     fi
     echo "Python environment already setup under ${VENV_DIR}"
 fi

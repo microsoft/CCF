@@ -20,7 +20,7 @@ if [ -n "${PIP_INDEX_URL:-}" ] && [ -z "${UV_INDEX_URL:-}" ]; then
     export UV_INDEX_URL="$PIP_INDEX_URL"
 fi
 if [[ "${CCF_USE_RELEASED_PYTHON_PACKAGE:-0}" == "1" ]]; then
-    uv pip install -q --upgrade --reinstall-package ccf ccf
+    uv pip install -q --upgrade --reinstall-package ccf --prerelease allow ccf
 else
     uv pip install -q -e ../python/
 fi
