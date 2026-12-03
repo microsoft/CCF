@@ -23,6 +23,7 @@
 #include "node/node_state.h"
 #include "node/rpc/node_operation.h"
 
+#include <barrier>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -1000,19 +1001,19 @@ namespace ccf
         target_seqno, recovered_seqno);
     }
 
-    static void publish_startup_progress(
+    static void set_startup_progress(
       NodeState& node_state,
       ccf::kv::Version startup_seqno,
       ::consensus::Index last_recovered_signed_idx)
     {
-      node_state.publish_startup_progress(
-        startup_seqno, last_recovered_signed_idx);
+      node_state.last_recovered_signed_idx.store(last_recovered_signed_idx);
+      node_state.startup_seqno.store(startup_seqno);
     }
 
-    static void publish_last_recovered_signed_idx(
+    static void set_last_recovered_signed_idx(
       NodeState& node_state, ::consensus::Index idx)
     {
-      node_state.publish_last_recovered_signed_idx(idx);
+      node_state.last_recovered_signed_idx.store(idx);
     }
 
     static void publish_private_recovery_progress(
@@ -1356,8 +1357,8 @@ TEST_CASE(
   // Joiner installing a snapshot while NodeState::lock is held.
   network.tables->set_readiness(ccf::kv::StoreReadiness::InstallingSnapshot);
   NodeStateTestPeer::advance_state(node_state, NodeStartupState::pending);
-  NodeStateTestPeer::publish_startup_progress(node_state, 30, 30);
-  NodeStateTestPeer::publish_last_recovered_signed_idx(node_state, 50);
+  NodeStateTestPeer::set_startup_progress(node_state, 30, 30);
+  NodeStateTestPeer::set_last_recovered_signed_idx(node_state, 50);
 
   {
     const auto response =
@@ -1372,8 +1373,8 @@ TEST_CASE(
   // Public ledger recovery advancing last_recovered_signed_idx while locked.
   NodeStateTestPeer::advance_state(
     node_state, NodeStartupState::readingPublicLedger);
-  NodeStateTestPeer::publish_startup_progress(node_state, 60, 60);
-  NodeStateTestPeer::publish_last_recovered_signed_idx(node_state, 75);
+  NodeStateTestPeer::set_startup_progress(node_state, 60, 60);
+  NodeStateTestPeer::set_last_recovered_signed_idx(node_state, 75);
 
   {
     const auto response =
@@ -1433,6 +1434,121 @@ TEST_CASE(
     CHECK_FALSE(out.recovery_target_seqno.has_value());
     CHECK_FALSE(out.last_recovered_seqno.has_value());
   }
+}
+
+TEST_CASE("Concurrent state transitions preserve private recovery publication")
+{
+  NetworkState network;
+  network.tables->set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+
+  NoopRuntimeControl runtime_control;
+  auto ledger_subsystem = std::make_shared<RecordingLedgerSubsystem>();
+  NodeState node_state(
+    nullptr,
+    network,
+    nullptr,
+    ccf::crypto::CurveID::SECP384R1,
+    runtime_control,
+    ledger_subsystem);
+
+  constexpr size_t iterations = 1000;
+  constexpr ccf::kv::Version target_seqno = 120;
+  constexpr ccf::kv::Version initial_recovered_seqno = 60;
+
+  std::atomic<bool> done = false;
+  std::atomic<bool> invariant_violated = false;
+  std::barrier start_barrier(3);
+  std::barrier end_barrier(3);
+
+  std::thread poller([&]() {
+    while (!done.load(std::memory_order_acquire))
+    {
+      const auto [s, rts, lrs] = node_state.state();
+      if (s == NodeStartupState::readingPrivateLedger)
+      {
+        if (
+          !rts.has_value() || !lrs.has_value() || *rts != target_seqno ||
+          *lrs != initial_recovered_seqno)
+        {
+          invariant_violated.store(true, std::memory_order_relaxed);
+        }
+      }
+      else if (rts.has_value() || lrs.has_value())
+      {
+        invariant_violated.store(true, std::memory_order_relaxed);
+      }
+      std::ignore = node_state.get_startup_snapshot_seqno();
+      std::ignore = static_cast<ccf::AbstractNodeState&>(node_state)
+                      .get_last_recovered_signed_idx();
+    }
+  });
+
+  std::thread join_thread([&]() {
+    while (true)
+    {
+      start_barrier.arrive_and_wait();
+      if (done.load(std::memory_order_acquire))
+      {
+        return;
+      }
+      auto guard = NodeStateTestPeer::lock_node_state(node_state);
+      NodeStateTestPeer::advance_state(
+        node_state, NodeStartupState::partOfPublicNetwork);
+      end_barrier.arrive_and_wait();
+    }
+  });
+
+  std::thread commit_thread([&]() {
+    while (true)
+    {
+      start_barrier.arrive_and_wait();
+      if (done.load(std::memory_order_acquire))
+      {
+        return;
+      }
+      size_t spins = 0;
+      while (!node_state.is_part_of_public_network())
+      {
+        if ((++spins & 0x3FFU) == 0)
+        {
+          std::this_thread::yield();
+        }
+      }
+      NodeStateTestPeer::advance_to_reading_private_ledger(
+        node_state, target_seqno, initial_recovered_seqno);
+      end_barrier.arrive_and_wait();
+    }
+  });
+
+  bool lost_private_recovery_state = false;
+  for (size_t i = 0; i < iterations; ++i)
+  {
+    NodeStateTestPeer::advance_state(node_state, NodeStartupState::pending);
+    NodeStateTestPeer::set_startup_progress(node_state, i, i);
+    start_barrier.arrive_and_wait();
+    end_barrier.arrive_and_wait();
+
+    const auto [final_state, final_target, final_recovered] =
+      node_state.state();
+    if (
+      !node_state.is_reading_private_ledger() ||
+      final_state != NodeStartupState::readingPrivateLedger ||
+      final_target != target_seqno ||
+      final_recovered != initial_recovered_seqno)
+    {
+      lost_private_recovery_state = true;
+      break;
+    }
+  }
+
+  done.store(true, std::memory_order_release);
+  start_barrier.arrive_and_wait();
+  join_thread.join();
+  commit_thread.join();
+  poller.join();
+
+  CHECK_FALSE(lost_private_recovery_state);
+  CHECK_FALSE(invariant_violated.load());
 }
 
 TEST_CASE("Pending-node cleanup uses renewed client certificates")

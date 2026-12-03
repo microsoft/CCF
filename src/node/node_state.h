@@ -475,53 +475,45 @@ namespace ccf
     struct PublishedProgress
     {
       NodeStartupState state = NodeStartupState::uninitialized;
-      ccf::kv::Version startup_seqno = 0;
-      ::consensus::Index last_recovered_signed_idx = 0;
       ccf::kv::Version recovery_target_seqno = 0;
       ccf::kv::Version last_recovered_private_seqno = 0;
     };
 
-    // Dedicated leaf mutex for read-only progress fields polled by /node/state
-    // and join/recovery helpers. Never held across snapshot deserialisation,
-    // ledger replay, KV operations, or NodeState::lock acquisition.
+    // Serializes state-machine transitions and progress publication so a
+    // concurrent transition (e.g. join advancing to partOfPublicNetwork vs.
+    // global commit hook starting private recovery) cannot publish an older
+    // state over a newer one. Never acquires NodeState::lock or KV locks.
+    ccf::ds::Mutex state_transition_lock;
+
+    // Dedicated leaf mutex for the coupled state/private-recovery progress
+    // fields polled by /node/state. Never held across snapshot deserialisation,
+    // ledger replay, KV operations, logging, or NodeState::lock acquisition.
     mutable ccf::ds::Mutex progress_lock;
     PublishedProgress published_progress CCF_GUARDED_BY(progress_lock);
 
     void advance_state(NodeStartupState next_state)
     {
+      CCF_ASSERT_FMT(
+        next_state != NodeStartupState::readingPrivateLedger,
+        "Use advance_to_reading_private_ledger() to enter "
+        "readingPrivateLedger");
+      ccf::ds::MutexGuard transition_guard(state_transition_lock);
       sm.advance(next_state);
-      ccf::ds::MutexGuard guard(progress_lock);
+      ccf::ds::MutexGuard progress_guard(progress_lock);
       published_progress.state = next_state;
-      if (next_state != NodeStartupState::readingPrivateLedger)
-      {
-        published_progress.recovery_target_seqno = 0;
-        published_progress.last_recovered_private_seqno = 0;
-      }
+      published_progress.recovery_target_seqno = 0;
+      published_progress.last_recovered_private_seqno = 0;
     }
 
     void advance_to_reading_private_ledger(
       ccf::kv::Version target_seqno, ccf::kv::Version recovered_seqno)
     {
+      ccf::ds::MutexGuard transition_guard(state_transition_lock);
       sm.advance(NodeStartupState::readingPrivateLedger);
-      ccf::ds::MutexGuard guard(progress_lock);
+      ccf::ds::MutexGuard progress_guard(progress_lock);
       published_progress.state = NodeStartupState::readingPrivateLedger;
       published_progress.recovery_target_seqno = target_seqno;
       published_progress.last_recovered_private_seqno = recovered_seqno;
-    }
-
-    void publish_startup_progress(
-      ccf::kv::Version startup_seqno_,
-      ::consensus::Index last_recovered_signed_idx_)
-    {
-      ccf::ds::MutexGuard guard(progress_lock);
-      published_progress.startup_seqno = startup_seqno_;
-      published_progress.last_recovered_signed_idx = last_recovered_signed_idx_;
-    }
-
-    void publish_last_recovered_signed_idx(::consensus::Index idx)
-    {
-      ccf::ds::MutexGuard guard(progress_lock);
-      published_progress.last_recovered_signed_idx = idx;
     }
 
     void publish_private_recovery_progress(ccf::kv::Version recovered_seqno)
@@ -585,7 +577,7 @@ namespace ccf
     ccf::kv::Version recovery_v = 0;
     ccf::crypto::Sha256Hash recovery_root;
     std::vector<ccf::kv::Version> view_history;
-    ::consensus::Index last_recovered_signed_idx = 0;
+    std::atomic<::consensus::Index> last_recovered_signed_idx = 0;
 
     // Dedicated mutex for the two recovery fields below, which are written
     // from KV hooks and read from governance paths which must not take the
@@ -640,7 +632,7 @@ namespace ccf
     bool startup_snapshot_consumed = false;
     // Set to the snapshot seqno when a node starts from one and remembered for
     // the lifetime of the node
-    ccf::kv::Version startup_seqno = 0;
+    std::atomic<ccf::kv::Version> startup_seqno = 0;
 
     ccf::tasks::Task join_periodic_task;
     ccf::tasks::Task snapshot_fetch_task;
@@ -891,10 +883,10 @@ namespace ccf
       LOG_INFO_FMT(
         "Setting startup snapshot seqno to {}", startup_snapshot_info->seqno);
 
-      startup_seqno = startup_snapshot_info->seqno;
-      last_recovered_idx = startup_seqno;
-      last_recovered_signed_idx = last_recovered_idx;
-      publish_startup_progress(startup_seqno, last_recovered_signed_idx);
+      const auto snapshot_seqno = startup_snapshot_info->seqno;
+      last_recovered_idx = snapshot_seqno;
+      last_recovered_signed_idx.store(last_recovered_idx);
+      startup_seqno.store(snapshot_seqno);
 
       if (start_type == StartType::Join)
       {
@@ -1180,9 +1172,8 @@ namespace ccf
 
       if (resp.network_info->public_only)
       {
-        last_recovered_signed_idx =
-          resp.network_info->last_recovered_signed_idx;
-        publish_last_recovered_signed_idx(last_recovered_signed_idx);
+        last_recovered_signed_idx.store(
+          resp.network_info->last_recovered_signed_idx);
         setup_recovery_hook();
         snapshotter->set_snapshot_generation(false);
       }
@@ -1264,7 +1255,7 @@ namespace ccf
         network.tables->current_version(),
         view,
         view_history_,
-        last_recovered_signed_idx);
+        last_recovered_signed_idx.load());
 
       {
         auto snap_tx = network.tables->create_read_only_tx();
@@ -1943,7 +1934,7 @@ namespace ccf
       join_params.node_info_network = config.network;
       join_params.public_encryption_key = node_encrypt_kp->public_key_pem();
       join_params.quote_info = quote_info;
-      join_params.startup_seqno = startup_seqno;
+      join_params.startup_seqno = startup_seqno.load();
       if (config.command.join.fetch_recent_snapshot)
       {
         join_params.join_fetch_count = join_fetch_count;
@@ -2332,15 +2323,14 @@ namespace ccf
           // necessarily start in view 1), it cannot _change_ view before a
           // valid signature.
           const auto view_start_idx =
-            view_history.empty() ? 1 : last_recovered_signed_idx + 1;
+            view_history.empty() ? 1 : last_recovered_signed_idx.load() + 1;
           CCF_ASSERT_FMT(sig_view >= 0, "sig_view is invalid, {}", sig_view);
           for (auto i = view_history.size(); i < static_cast<size_t>(sig_view);
                ++i)
           {
             view_history.push_back(view_start_idx);
           }
-          last_recovered_signed_idx = last_recovered_idx;
-          publish_last_recovered_signed_idx(last_recovered_signed_idx);
+          last_recovered_signed_idx.store(last_recovered_idx);
         }
       }
 
@@ -2377,20 +2367,22 @@ namespace ccf
       auto new_term = last_recovered_term + aft::starting_view_change;
       LOG_INFO_FMT("Setting term on public recovery store to {}", new_term);
 
+      const auto recovered_signed_idx = last_recovered_signed_idx.load();
+
       // Note: KV term must be set before the first Tx is committed
       network.tables->rollback(
-        {last_recovered_term, last_recovered_signed_idx}, new_term);
-      truncate_ledger(last_recovered_signed_idx, true);
-      snapshotter->rollback(last_recovered_signed_idx);
+        {last_recovered_term, recovered_signed_idx}, new_term);
+      truncate_ledger(recovered_signed_idx, true);
+      snapshotter->rollback(recovered_signed_idx);
 
       LOG_INFO_FMT(
         "End of public ledger recovery - Truncating ledger to last signed "
         "TxID: {}.{}",
         last_recovered_term,
-        last_recovered_signed_idx);
+        recovered_signed_idx);
 
       auto tx = network.tables->create_read_only_tx_at_replicated_state();
-      network.ledger_secrets->init(last_recovered_signed_idx + 1);
+      network.ledger_secrets->init(recovered_signed_idx + 1);
 
       // Initialise snapshotter after public recovery
       snapshotter->init_after_public_recovery();
@@ -2533,7 +2525,7 @@ namespace ccf
             "Failed to find sealed recovery data for location ({}) in ledger "
             "at {}",
             name,
-            last_recovered_signed_idx));
+            last_recovered_signed_idx.load()));
         }
 
         {
@@ -2854,7 +2846,7 @@ namespace ccf
           "Startup snapshot at {} was consumed by an earlier private "
           "recovery "
           "attempt. Restart the node to retry recovery.",
-          startup_seqno));
+          startup_seqno.load()));
       }
 
       if (startup_snapshot_info)
@@ -3298,8 +3290,7 @@ namespace ccf
 
     ccf::kv::Version get_startup_snapshot_seqno() override
     {
-      ccf::ds::MutexGuard guard(progress_lock);
-      return published_progress.startup_seqno;
+      return startup_seqno.load();
     }
 
     SessionMetrics get_session_metrics() override
@@ -3472,7 +3463,8 @@ namespace ccf
       create_params.node_info_network = config.network;
       create_params.node_data = startup_inputs.node_data;
       create_params.service_data = startup_inputs.service_data;
-      create_params.create_txid = {create_view, last_recovered_signed_idx + 1};
+      create_params.create_txid = {
+        create_view, last_recovered_signed_idx.load() + 1};
 
       if (config.sealing_recovery.has_value() && snp_tcb_version.has_value())
       {
@@ -3959,8 +3951,7 @@ namespace ccf
       // from. If the primary changes while the network is public-only, the
       // new primary should also know at which version the new ledger secret
       // is applicable from.
-      ccf::ds::MutexGuard guard(progress_lock);
-      return published_progress.last_recovered_signed_idx;
+      return last_recovered_signed_idx.load();
     }
 
     void setup_recovery_hook()
