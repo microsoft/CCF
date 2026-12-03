@@ -204,8 +204,9 @@ jobs:
               --json "${out_dir}/consensus.json.gz"
 
           # 2. consistency: consistency_trace_validation + traced virtual e2e
-          # tests + recorder-backed partitions groups (excluding untraced
-          # ledger/restart groups).
+          # tests + recorder-backed partitions groups (only nodes started inside
+          # consistency_trace.recording(), excluding untraced recovery,
+          # lifecycle, and ledger/restart processes).
           shopt -s nullglob
           consistency_test_prefixes=(
             consistency_trace_validation
@@ -221,9 +222,9 @@ jobs:
           all_consistency_profraws=()
           summary_parts=()
           for prefix in "${consistency_test_prefixes[@]}"; do
-            matched=("${prefix}"-*.profraw)
+            matched=("consistency-${prefix}"-*.profraw)
             if [[ ${#matched[@]} -eq 0 ]]; then
-              echo "::error::No ${prefix}-*.profraw files found"
+              echo "::error::No consistency-${prefix}-*.profraw files found"
               exit 1
             fi
             all_consistency_profraws+=("${matched[@]}")
