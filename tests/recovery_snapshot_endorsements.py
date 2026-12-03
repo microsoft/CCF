@@ -8,6 +8,7 @@ import re
 import shutil
 
 import ccf.ledger
+import ccf.signatures
 import infra.e2e_args
 import infra.logging_app as app
 import infra.network
@@ -216,9 +217,15 @@ def run_recovery_snapshot_endorsements(args):
             ),
         )
 
-        # The final COSE_Sign1 array element is the signature byte string.
+        # Nodes authenticate a snapshot by its CLASSICAL receipt, whose final
+        # COSE_Sign1 array element is the signature byte string.
+        with ccf.ledger.Snapshot(source_snapshot_path) as source_snapshot:
+            classical_receipt = source_snapshot.get_receipts()[
+                ccf.signatures.IdentityType.CLASSICAL
+            ]
+        classical_receipt_offset = source_snapshot_bytes.rindex(classical_receipt)
         invalid_signature = bytearray(source_snapshot_bytes)
-        invalid_signature[-1] ^= 1
+        invalid_signature[classical_receipt_offset + len(classical_receipt) - 1] ^= 1
         with open(
             os.path.join(
                 source_snapshots_dir,

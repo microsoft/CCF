@@ -6,7 +6,7 @@ import functools
 import json
 from collections.abc import Callable, Container, Mapping
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, IntEnum
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
@@ -31,6 +31,13 @@ COSE_SIGNATURE_TX_TABLE_NAME: str = "public:ccf.internal.cose_signatures"
 
 WELL_KNOWN_SINGLETON_TABLE_KEY: bytes = bytes(bytearray(8))
 """Key used by CCF to record entries in single-row KV tables."""
+
+
+class IdentityType(IntEnum):
+    """Cryptographic family of a service signing identity."""
+
+    CLASSICAL = 0
+    PQ = 1
 
 
 # ---------------------------------------------------------------------------

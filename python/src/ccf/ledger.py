@@ -13,6 +13,7 @@ from hashlib import sha256
 from types import TracebackType
 from typing import Any, BinaryIO, Self, overload
 
+import cbor2
 from cryptography.hazmat.backends import default_backend
 from cryptography.x509 import load_pem_x509_certificate
 
@@ -75,6 +76,8 @@ IGNORED_FILE_SUFFIX = ".ignored"
 
 SHA256_DIGEST_SIZE = sha256().digest_size
 ENCODED_COSE_SIGN1_TAG = 0xD2
+CBOR_MAJOR_TYPE_MASK = 0xE0
+CBOR_MAJOR_TYPE_MAP = 0xA0
 
 
 class NodeStatus(Enum):
@@ -1083,15 +1086,17 @@ class Snapshot(Entry):
     """
     Utility used to parse the content of a snapshot file.
 
-    Committed snapshots carry an embedded COSE receipt of their evidence transaction, which is verified against the service identity recorded in the snapshot.
+    Committed snapshots carry embedded COSE receipts of their evidence transaction, one per service signing identity, each of which is verified against the corresponding service identity recorded in the snapshot.
     """
 
     _filename: str
+    _receipts: dict[signatures.IdentityType, bytes]
 
     def __init__(self, filename: str):
         super().__init__(SimpleBuffer.from_file(filename))
         self._filename = filename
         self._file_size = os.path.getsize(filename)
+        self._receipts = {}
 
         if self._file_size == 0:
             raise InvalidSnapshotException(f"{filename} is currently empty")
@@ -1128,20 +1133,73 @@ class Snapshot(Entry):
     def get_len(self) -> int:
         return self._file_size
 
-    def _verify_snapshot_receipt(self, receipt_bytes: bytes, snapshot_digest: bytes):
+    def get_receipts(self) -> dict[signatures.IdentityType, bytes]:
+        """
+        Return the verified COSE receipts of the snapshot evidence transaction, by service signing identity type.
+
+        :return: COSE_Sign1 receipts by identity type, empty for a snapshot which is not committed.
+        """
+        return dict(self._receipts)
+
+    @staticmethod
+    def _parse_snapshot_receipts(
+        receipt_bytes: bytes,
+    ) -> dict[signatures.IdentityType, bytes]:
         if not receipt_bytes:
             raise InvalidSnapshotException("Empty snapshot receipt")
 
-        if receipt_bytes[0] != ENCODED_COSE_SIGN1_TAG:
+        # Snapshots written by 7.x carry a single COSE_Sign1 receipt, of the
+        # CLASSICAL identity
+        if receipt_bytes[0] == ENCODED_COSE_SIGN1_TAG:
+            return {signatures.IdentityType.CLASSICAL: receipt_bytes}
+
+        if receipt_bytes[0] & CBOR_MAJOR_TYPE_MASK != CBOR_MAJOR_TYPE_MAP:
             raise InvalidSnapshotException(
-                "Snapshot receipt is not a COSE_Sign1 receipt"
+                "Snapshot receipt is not a COSE_Sign1 receipt or a map of COSE_Sign1 receipts"
             )
 
-        ccf.receipt.verify_cose(
-            receipt_bytes, self._service_public_key(), snapshot_digest
-        )
+        try:
+            decoded = cbor2.loads(receipt_bytes)
+        except cbor2.CBORDecodeError as exc:
+            raise InvalidSnapshotException(
+                f"Failed to parse snapshot receipts: {exc}"
+            ) from exc
 
-    def _service_public_key(self):
+        receipts: dict[signatures.IdentityType, bytes] = {}
+        for key, receipt in decoded.items():
+            if type(key) is not int or key not in tuple(signatures.IdentityType):
+                raise InvalidSnapshotException(
+                    f"Snapshot receipts have an unknown identity type {key!r}"
+                )
+            if type(receipt) is not bytes:
+                raise InvalidSnapshotException("Snapshot receipts are not byte strings")
+            receipts[signatures.IdentityType(key)] = receipt
+
+        # Also rejects an empty map, a non-deterministic encoding and trailing
+        # bytes
+        if (
+            signatures.IdentityType.CLASSICAL not in receipts
+            or cbor2.dumps(
+                {int(key): receipt for key, receipt in receipts.items()},
+                canonical=True,
+            )
+            != receipt_bytes
+        ):
+            raise InvalidSnapshotException(
+                "Snapshot receipts are not a deterministically encoded map with a CLASSICAL receipt"
+            )
+
+        return receipts
+
+    def _verify_snapshot_receipt(self, receipt_bytes: bytes, snapshot_digest: bytes):
+        receipts = self._parse_snapshot_receipts(receipt_bytes)
+        for identity_type, receipt in receipts.items():
+            ccf.receipt.verify_cose(
+                receipt, self._service_public_key(identity_type), snapshot_digest
+            )
+        self._receipts = receipts
+
+    def _service_public_key(self, identity_type: signatures.IdentityType):
         service_info_table = (
             self.get_public_domain().get_tables().get(SERVICE_INFO_TABLE_NAME)
         )
@@ -1156,10 +1214,15 @@ class Snapshot(Entry):
                 "Snapshot is missing service info for COSE receipt verification"
             )
 
-        service_info_json = json.loads(service_info)
-        cert = load_pem_x509_certificate(
-            service_info_json["cert"].encode("ascii"), default_backend()
+        cert_field = (
+            "cert" if identity_type == signatures.IdentityType.CLASSICAL else "pq_cert"
         )
+        cert_pem = json.loads(service_info).get(cert_field)
+        if cert_pem is None:
+            raise InvalidSnapshotException(
+                f"Snapshot is missing the {identity_type.name} service certificate for COSE receipt verification"
+            )
+        cert = load_pem_x509_certificate(cert_pem.encode("ascii"), default_backend())
         return cert.public_key()
 
 
