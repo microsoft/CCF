@@ -4,7 +4,6 @@
 
 #include "ccf/crypto/sha256_hash.h"
 #include "ccf/kv/abstract_handle.h"
-#include "ccf/kv/map_access.h"
 #include "ccf/tx_id.h"
 
 #include <cstdint>

@@ -16,6 +16,7 @@
 #include "forwarder.h"
 #include "http/http_jwt.h"
 #include "kv/compacted_version_conflict.h"
+#include "kv/map_access_denied.h"
 #include "kv/store.h"
 #include "node/endpoint_context_impl.h"
 #include "node/internal_tables_access.h"
@@ -697,6 +698,14 @@ namespace ccf
           "Command execution conflicted with compaction: {}", e.what());
         return false;
       }
+      catch (const ccf::kv::MapAccessDenied& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_INTERNAL_SERVER_ERROR,
+          ccf::errors::InternalError,
+          e.what());
+      }
       catch (RpcException& e)
       {
         ctx->clear_response_headers();
@@ -1074,6 +1083,16 @@ namespace ccf
           LOG_DEBUG_FMT(
             "Transaction execution conflicted with compaction: {}", e.what());
           continue;
+        }
+        catch (const ccf::kv::MapAccessDenied& e)
+        {
+          ctx->clear_response_headers();
+          ctx->set_error(
+            HTTP_STATUS_INTERNAL_SERVER_ERROR,
+            ccf::errors::InternalError,
+            e.what());
+
+          return;
         }
         catch (RpcException& e)
         {

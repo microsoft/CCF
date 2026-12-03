@@ -132,12 +132,12 @@ Signature Metadata
 ------------------
 
 ``public:ccf.internal.signatures``, ``public:ccf.internal.cose_signatures`` and ``public:ccf.internal.tree`` are inaccessible in live transactions.
-In C++, ``Tx``, ``ReadOnlyTx`` and ``TxDiff`` throw ``ccf::kv::MapAccessDenied`` when acquiring any handle to these tables (``ro``, ``rw``, ``wo`` and ``diff``).
+In C++, acquiring any handle to these tables through ``Tx``, ``ReadOnlyTx`` or ``TxDiff`` (``ro``, ``rw``, ``wo`` or ``diff``) fails the request with an internal framework error.
 In Rust, map operations on these tables return ``BridgeError::AccessDenied``; see :ref:`audit/read_write_restrictions:Signature-Transaction Tables` for JavaScript.
 
 For signature data and proofs, use :ref:`historical state <build_apps/example_cpp:Historical Queries>` or :doc:`receipt APIs </use_apps/rpc_api>` instead.
 Historical KV views and offline ledger parsing remain supported.
-For node progress metadata, use :http:GET:`/node/state`, which is non-transactional and independent of any KV snapshot.
+For node progress metadata, use :http:GET:`/node/state`, which is non-transactional: when the KV store is ready it reads ``last_signed_seqno`` from a pinned replicated view rather than the caller's transaction snapshot, and before readiness it falls back to recovery and startup progress.
 
 Removing a key
 --------------

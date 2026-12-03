@@ -13,6 +13,7 @@
 #include "kv/compacted_version_conflict.h"
 #include "kv/kv_serialiser.h"
 #include "kv/ledger_chunker.h"
+#include "kv/map_access_denied.h"
 #include "kv/null_encryptor.h"
 #include "kv/store.h"
 #include "kv/test/null_tx_history.h"
@@ -4492,11 +4493,20 @@ TEST_CASE("CommittableTx guards")
     auto* handle =
       reserved.wo<MapTypes::UntypedMap>(ccf::Tables::SERIALISED_MERKLE_TREE);
     REQUIRE(handle->get(ccf::SerialisedMerkleTree::create_unit()).has_value());
-    REQUIRE_THROWS_WITH_AS(
-      reserved.commit_reserved(),
-      "Reserved transaction cannot depend on reads from map "
-      "'public:ccf.internal.tree'",
-      ccf::kv::MapAccessDenied);
+    bool denied = false;
+    try
+    {
+      reserved.commit_reserved();
+    }
+    catch (const ccf::kv::MapAccessDenied& e)
+    {
+      denied = true;
+      CHECK(
+        std::string_view(e.what()) ==
+        "Reserved transaction cannot depend on reads from map "
+        "'public:ccf.internal.tree'");
+    }
+    REQUIRE(denied);
     REQUIRE_THROWS_WITH_AS(
       auto _ = reserved.commit_version(),
       "Transaction not yet committed",

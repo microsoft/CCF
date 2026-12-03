@@ -5,10 +5,10 @@
 #include "ccf/endpoints/common_auth_policies.h"
 #include "ccf/http_status.h"
 #include "ccf/kv/map.h"
-#include "ccf/kv/map_access.h"
 #include "ccf/odata_error.h"
 #include "ccf/rust_ffi.h"
 #include "kv/compacted_version_conflict.h"
+#include "kv/map_access_denied.h"
 
 #include <memory>
 #include <optional>

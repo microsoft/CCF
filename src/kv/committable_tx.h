@@ -6,6 +6,7 @@
 #include "ccf/ds/hex.h"
 #include "ccf/kv/tx.h"
 #include "ds/internal_logger.h"
+#include "kv/map_access_denied.h"
 #include "kv/tx_pimpl.h"
 #include "kv_serialiser.h"
 #include "kv_types.h"

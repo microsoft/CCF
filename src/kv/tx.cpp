@@ -7,6 +7,7 @@
 #include "kv/compacted_version_conflict.h"
 #include "kv/internal_table_names.h"
 #include "kv/kv_types.h"
+#include "kv/map_access_denied.h"
 #include "kv/tx_pimpl.h"
 #include "kv/untyped_map.h"
 
