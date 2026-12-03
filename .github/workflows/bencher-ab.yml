@@ -88,19 +88,11 @@ jobs:
           mkdir -p main_perf
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           run_ids=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=${name}&per_page=100" \
-            --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_branch == \"main\" and .workflow_run.id <= ${GITHUB_RUN_ID})] | sort_by(.workflow_run.id, .created_at) | reverse | .[0:20] | .[].workflow_run.id")
+            --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | reverse | .[0:20] | .[].workflow_run.id')
           for run_id in $run_ids; do
             if gh run download "$run_id" --name "$name" --dir main_artifact; then
               find main_artifact -name '*.json' -exec cp {} main_perf/ \;
               break
-            fi
-          done
-          for perf_file in main_perf/*.json; do
-            [[ -e "$perf_file" ]] || continue
-            run_id="${perf_file##*/}"
-            run_id="${run_id%%-*}"
-            if [[ "$run_id" =~ ^[0-9]+$ ]] && (( 10#$run_id > 10#$GITHUB_RUN_ID )); then
-              rm -- "$perf_file"
             fi
           done
           # Select the comparison window here; perf_compare_radar.py uses every
@@ -116,19 +108,11 @@ jobs:
           mkdir -p branch_perf
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           run_ids=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=${BRANCH_PERF_ARTIFACT}&per_page=100" \
-            --jq "[.artifacts[] | select(.expired == false and .workflow_run.id <= ${GITHUB_RUN_ID})] | sort_by(.workflow_run.id, .created_at) | reverse | .[0:20] | .[].workflow_run.id")
+            --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | reverse | .[0:20] | .[].workflow_run.id')
           for run_id in $run_ids; do
             if gh run download "$run_id" --name "$BRANCH_PERF_ARTIFACT" --dir branch_artifact; then
               find branch_artifact -name '*.json' -exec cp {} branch_perf/ \;
               break
-            fi
-          done
-          for perf_file in branch_perf/*.json; do
-            [[ -e "$perf_file" ]] || continue
-            run_id="${perf_file##*/}"
-            run_id="${run_id%%-*}"
-            if [[ "$run_id" =~ ^[0-9]+$ ]] && (( 10#$run_id > 10#$GITHUB_RUN_ID )); then
-              rm -- "$perf_file"
             fi
           done
         env:
@@ -241,15 +225,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          current_head=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha)
-          if [[ "$current_head" != "$PR_HEAD_SHA" ]]; then
-            echo "PR head has changed; leaving the current comment unchanged."
-            exit 0
-          fi
           marker="<!-- benchmark-ab-summary -->"
           {
             printf '%s\n\n' "$marker"
-            printf '<!-- benchmark-ab-run-id: %s -->\n\n' "$GITHUB_RUN_ID"
             printf '[Benchmark run](%s/%s/actions/runs/%s)\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
             printf '## Virtual\n\n'
             if [[ "$VIRTUAL_DOWNLOAD" == success ]]; then
@@ -274,12 +252,6 @@ jobs:
           comment_id=${comment_ids%%$'\n'*}
 
           if [[ -n "$comment_id" ]]; then
-            previous_run_id=$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" --jq .body \
-              | sed -n 's/^<!-- benchmark-ab-run-id: \([0-9]*\) -->$/\1/p' | head -n 1)
-            if [[ -n "$previous_run_id" ]] && (( 10#$previous_run_id > 10#$GITHUB_RUN_ID )); then
-              echo "A newer benchmark run has already updated the comment."
-              exit 0
-            fi
             gh api --method PATCH \
               "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" \
               -F body=@benchmark-ab-comment.md > /dev/null
@@ -291,7 +263,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           VIRTUAL_RESULT: ${{ needs.benchmark_pr.result }}
           SNP_RESULT: ${{ needs.benchmark_snp.result }}
           VIRTUAL_DOWNLOAD: ${{ steps.download_virtual.outcome }}
