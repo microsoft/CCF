@@ -30,6 +30,7 @@ Triggered on every commit on `main`, twice daily on week days, and manually, but
 
 Tests are run on two different testbeds for comparison: gha-vmss-d16av7-ci (Standard_D16ads_v7 VMs with 16 vCPUs and 64 GiB RAM) and gha-aci-genoa-al4 (Azure Container Instances with SEV-SNP).
 The Virtual job runs in an Azure Linux 4 container, while the SNP job runs directly on the `gha-aci-genoa-al4` pool image, which is built from `tests/ci/ccf_caci_ci`.
+It is built with the repository root as the build context, for example `docker build -f tests/ci/ccf_caci_ci .`.
 Azure Linux 4 does not package the GitHub CLI used to restore previous perf artifacts, so both jobs install a pinned, checksum-verified release with `scripts/install_gh.sh`.
 
 The Basic JS workload disables JavaScript execution metrics logging in its deployed benchmark bundle; other applications retain the enabled default.
