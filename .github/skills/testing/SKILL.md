@@ -32,7 +32,6 @@ CMake registers it only when configured with `-DCFT_MODEL_DRIVER=ON`.
 
 The release workflow sets `CCF_USE_RELEASED_PYTHON_PACKAGE=1` and derives `CCF_PYTHON_PACKAGE_MAX_VERSION` from the build's `VERSION_LONG`, normalized to a public Python version.
 With this flag, `tests.sh`, installed-package tests, and sandboxes install the latest published `ccf` package from PyPI no newer than that upper bound, including prereleases, replacing any previously installed editable SDK.
-Older-major SDKs are eligible; there is no lower bound.
 Without this flag, development and normal CI tests retain their editable local SDK installation.
 Installed sandboxes still default to the SDK version matching the installed CCF release.
 An existing caller-supplied `VENV_DIR` is reused without reinstalling packages; `tests.sh` selects the SDK before exporting its environment to child sandboxes.
