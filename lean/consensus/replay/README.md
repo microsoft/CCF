@@ -95,6 +95,10 @@ After the nodes validate alone, `validate` checks them against each other.
 - **Every receive has a send:** the packets that nodes received must be among the packets that their sources traced sending, as a multiset of source, destination and packet. A packet that was sent need not be received. A node's trace can end before its last sends, which other nodes still receive, so with `--lenient` a receive with no send is not an error: the result counts such receives as `unsent`, which is 0 otherwise.
 - **Logs behind signatures align:** nodes that hold the same signature, by index and term, must hold the same entries behind it, back to the signature before: term, signature flag, configuration and retirements. Signature by signature, they so hold the same log up to it. This compares what each node observed whenever its log gained a signature, so it is an error with `--lenient` too. A snapshot's entries are inferred rather than observed, so they are not compared; the signatures the joiner applies afterwards are.
 
+The e2e test infrastructure knows when a capture is not cut short: a node that exits cleanly logs how many events each of its trace sinks dropped, and a killed node logs nothing.
+If every node of a network reports none for the capture's sink, [`network.py`](../../../tests/infra/network.py) ends the capture with a `capture.complete` record, which replay skips like any record of another tag.
+[`cft_trace_validation.py`](../../../tests/cft_trace_validation.py) still replays every capture with `--lenient`, and fails a complete one whose `unsent` is not 0.
+
 Packets are paired by their fields alone: `m_ts` orders one process only and `ts` is subject to clock skew, so replay does not check that a send precedes its receive.
 Nodes do not yet trace the Merkle root that a signature signs, so the alignment check compares the model's entries, not the ledger's.
 
