@@ -77,8 +77,8 @@ Nothing is reconstructed: a trace missing an election or a ledger entry is rejec
 Client reads are not traced, so this does not validate the model's read observations.
 Empty traces, malformed records, and disabled transitions fail with a line-numbered diagnostic and nonzero exit code.
 
-[`tests/infra/consistency_trace.py`](../../tests/infra/consistency_trace.py) records such a trace for the nodes of a test and replays it, when `CCF_LEAN_CONSISTENCY_REPLAYER` names the replayer.
-The trace is written to the test workspace, named after the test, such as `basic_partitions_consistency_trace.ndjson`.
+[`tests/infra/consistency_trace.py`](../../tests/infra/consistency_trace.py) records such a trace for the nodes of a test when `CCF_CONSISTENCY_TRACE` is set or `CCF_LEAN_CONSISTENCY_REPLAYER` names the replayer, and replays it inline when `CCF_LEAN_CONSISTENCY_REPLAYER` is set.
+Each trace is written to the test workspace under a directory named after the test, such as `basic_partitions_consistency_trace/0.ndjson`.
 Nine e2e tests use it (they require the [CCF build prerequisites](../../doc/contribute/build_setup.rst)):
 
 - [`tests/consistency_trace_validation.py`](../../tests/consistency_trace_validation.py) suspends the primary to cause an election while [`tests/tvc.py`](../../tests/tvc.py) writes, and reports the final status of each write.
@@ -97,5 +97,5 @@ cmake --build build --target consistency_trace_validation e2e_forwarding_smoke e
 (cd build && ./tests.sh -VV -C partitions -R '^partitions$' --no-tests=error)
 ```
 
-The [Lean workflow](../../.github/workflows/lean.yml) runs `consistency_trace_validation` with the replayer, and the [CI workflow](../../.github/workflows/ci.yml) does the same for the remaining consistency-traced e2e tests and the partitions tests.
+The [Lean workflow](../../.github/workflows/lean.yml) runs `consistency_trace_validation` with the replayer, and the [CI workflow](../../.github/workflows/ci.yml) records traces for the remaining consistency-traced e2e tests and the partitions tests with `CCF_CONSISTENCY_TRACE=1` and replays them in `Replay e2e traces` via [`tests/consistency_trace_replay.py`](../../tests/consistency_trace_replay.py).
 The [replay fixtures](replayer/fixtures/README.md) check that the replayer accepts valid traces and rejects invalid ones.

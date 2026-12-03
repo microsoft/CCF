@@ -143,16 +143,6 @@ jobs:
       - name: "Install dependencies"
         uses: ./.github/actions/install-ci-dependencies
 
-      - name: "Install Lean"
-        uses: ./.github/actions/install-lean
-
-      - name: "Build Lean consistency trace replayer"
-        run: |
-          set -euo pipefail
-          cd lean/consistency
-          lake build consistency-replay
-        shell: bash
-
       - name: "Confirm running on Virtual"
         run: |
           set -ex
@@ -177,7 +167,7 @@ jobs:
           rm -rf /github/home/.cache
           mkdir -p /github/home/.cache
 
-          export CCF_LEAN_CONSISTENCY_REPLAYER="$GITHUB_WORKSPACE/lean/consistency/.lake/build/bin/consistency-replay"
+          export CCF_CONSISTENCY_TRACE=1
           ./tests.sh --timeout 360 --output-on-failure -L bucket_b
         shell: bash
 
@@ -193,6 +183,7 @@ jobs:
             build/workspace/*/*.ledger.*/*
             build/workspace/*/stack_trace
             build/workspace/*_trace/*.msgpack
+            build/workspace/*_consistency_trace/*.ndjson
             build/workspace/**/openapi_coverage.json
           if-no-files-found: ignore
         if: success() || failure()
@@ -226,13 +217,6 @@ jobs:
       - name: "Install Lean"
         uses: ./.github/actions/install-lean
 
-      - name: "Build Lean consistency trace replayer"
-        run: |
-          set -euo pipefail
-          cd lean/consistency
-          lake build consistency-replay
-        shell: bash
-
       - name: "Build Debug"
         run: |
           set -ex
@@ -251,7 +235,7 @@ jobs:
           rm -rf /github/home/.cache
           mkdir -p /github/home/.cache
 
-          export CCF_LEAN_CONSISTENCY_REPLAYER="$GITHUB_WORKSPACE/lean/consistency/.lake/build/bin/consistency-replay"
+          export CCF_CONSISTENCY_TRACE=1
           ./tests.sh --timeout 360 --output-on-failure -L bucket_c
         shell: bash
 
@@ -259,7 +243,7 @@ jobs:
         run: |
           set -ex
           cd build
-          export CCF_LEAN_CONSISTENCY_REPLAYER="$GITHUB_WORKSPACE/lean/consistency/.lake/build/bin/consistency-replay"
+          export CCF_CONSISTENCY_TRACE=1
           ./tests.sh --timeout 360 --output-on-failure -L partitions -C partitions
         shell: bash
 
@@ -275,8 +259,8 @@ jobs:
             build/workspace/*/*.ledger.*/*
             build/workspace/*/stack_trace
             build/workspace/*_trace/*.msgpack
+            build/workspace/*_consistency_trace/*.ndjson
             build/workspace/**/openapi_coverage.json
-            build/workspace/*_consistency_trace.ndjson
           if-no-files-found: ignore
         if: success() || failure()
 
@@ -389,6 +373,16 @@ jobs:
               hashFiles('lean/lean-toolchain', 'lean/common/**', 'lean/consensus/**')
             }}
 
+      - name: Cache consistency replay
+        id: consistency_replay_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: lean/consistency/.lake/build/bin/consistency-replay
+          key: >-
+            consistency-replay-${{ runner.os }}-${{ runner.arch }}-${{
+              hashFiles('lean/lean-toolchain', 'lean/common/**', 'lean/consistency/**')
+            }}
+
       - name: Cache disaster recovery replay
         id: recovery_replay_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -402,6 +396,7 @@ jobs:
       - name: Install Lean
         if: >-
           steps.consensus_replay_cache.outputs.cache-hit != 'true' ||
+          steps.consistency_replay_cache.outputs.cache-hit != 'true' ||
           steps.recovery_replay_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-lean
 
@@ -411,6 +406,13 @@ jobs:
         run: |
           set -euo pipefail
           lake build --wfail consensus-replay
+
+      - name: Build consistency replay
+        if: steps.consistency_replay_cache.outputs.cache-hit != 'true'
+        working-directory: lean/consistency
+        run: |
+          set -euo pipefail
+          lake build --wfail consistency-replay
 
       - name: Build disaster recovery replay
         if: steps.recovery_replay_cache.outputs.cache-hit != 'true'

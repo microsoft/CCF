@@ -8,8 +8,10 @@ trace is replayed by consistency-replay.
 """
 
 import contextlib
+import itertools
 import json
 import os
+import shutil
 import struct
 import subprocess
 import threading
@@ -28,6 +30,9 @@ MAX_NODES = 64
 # The trace recorded by the current thread, if any: record key to
 # (nanoseconds since the epoch, per-process sequence number, record).
 _recording = threading.local()
+
+_trace_lock = threading.Lock()
+_cleared_trace_folders = set()
 
 
 def tx_status(body, ts=None):
@@ -70,19 +75,43 @@ def _profile_for_consistency(args):
             delattr(args, "llvm_profile_file")
 
 
+def _write_trace(workspace, label, ordered):
+    folder = os.path.join(workspace, f"{label}_consistency_trace")
+    with _trace_lock:
+        if folder not in _cleared_trace_folders:
+            _cleared_trace_folders.add(folder)
+            shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder, exist_ok=True)
+        for index in itertools.count():
+            path = os.path.join(folder, f"{index}.ndjson")
+            try:
+                f = open(path, "x", encoding="ascii")  # noqa: SIM115
+                break
+            except FileExistsError:
+                pass
+    with f:
+        f.writelines(
+            json.dumps({"ts": ts, **record}) + "\n" for ts, _, record in ordered
+        )
+    return path
+
+
 @contextlib.contextmanager
 def recording(args):
-    """Trace the nodes started with args, then replay the trace.
+    """Trace the nodes started with args, and replay inline if requested.
 
-    Does nothing unless CCF_LEAN_CONSISTENCY_REPLAYER names the replayer,
-    except tagging args.llvm_profile_file when LLVM_PROFILE_FILE is set so
+    Records when CCF_CONSISTENCY_TRACE is set or CCF_LEAN_CONSISTENCY_REPLAYER
+    names the replayer, writing <workspace>/<label>_consistency_trace/<n>.ndjson.
+    When CCF_LEAN_CONSISTENCY_REPLAYER is set, also replays the trace inline.
+    Always tags args.llvm_profile_file when LLVM_PROFILE_FILE is set so
     coverage can distinguish consistency-traced nodes from untraced processes
-    in the same test. The body must stop its nodes. The trace is not replayed
-    if the body raises.
+    in the same test. The body must stop its nodes. The trace is not written
+    or replayed if the body raises.
     """
     with _profile_for_consistency(args):
+        tracing = bool(os.getenv("CCF_CONSISTENCY_TRACE"))
         replayer = os.getenv("CCF_LEAN_CONSISTENCY_REPLAYER")
-        if not replayer:
+        if not tracing and not replayer:
             yield
             return
         events = {}
@@ -97,7 +126,6 @@ def recording(args):
                     record,
                 )
 
-        path = os.path.join(args.workspace, f"{args.label}_consistency_trace.ndjson")
         had_observability = hasattr(args, "observability")
         prev_observability = getattr(args, "observability", None)
         try:
@@ -112,11 +140,10 @@ def recording(args):
                 args.observability = prev_observability
             elif hasattr(args, "observability"):
                 delattr(args, "observability")
-            ordered = sorted(events.values(), key=lambda e: e[:2])
-            with open(path, "w", encoding="ascii") as f:
-                f.writelines(
-                    json.dumps({"ts": ts, **record}) + "\n" for ts, _, record in ordered
-                )
+        ordered = sorted(events.values(), key=lambda e: e[:2])
+        path = _write_trace(args.workspace, args.label, ordered)
+        if not replayer:
+            return
         result = subprocess.run(
             [replayer, path], capture_output=True, text=True, check=False
         )
