@@ -569,14 +569,16 @@ namespace ccf::kv
           pimpl->created_maps,
           version,
           track_deletes_on_missing_keys,
-          rollback_count);
+          rollback_count,
+          pimpl->commit_view);
       }
 
       success = c.has_value();
 
       if (!success)
       {
-        if (pimpl->store->check_rollback_count(rollback_count))
+        if (pimpl->store->check_rollback_count(
+              rollback_count, pimpl->commit_view))
         {
           throw std::logic_error("Failed to commit reserved transaction");
         }

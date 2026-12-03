@@ -2234,7 +2234,10 @@ namespace aft
     {
       CFT_DEBUG_FMT("Becoming aware of new term {}", term);
 
-      if (state->current_view != term)
+      const bool term_changed = (state->current_view != term);
+      const bool was_leader =
+        (state->leadership_state.load() == ccf::kv::LeadershipState::Leader);
+      if (term_changed)
       {
         voted_for.reset();
       }
@@ -2242,6 +2245,17 @@ namespace aft
       reset_votes_for_me();
       become_follower();
       is_new_follower = true;
+
+      // Advance the store's commit term and discard any unreplicated local
+      // transactions from the previous term, while preserving the uninitialised
+      // store state before any commit or leadership so become_leader() can
+      // still call initialise_term() at commit_idx == 0.
+      if (term_changed && (was_leader || state->commit_idx > 0))
+      {
+        store->rollback(
+          {get_term_internal(state->last_idx), state->last_idx},
+          state->current_view);
+      }
     }
 
   private:

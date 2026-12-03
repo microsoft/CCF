@@ -4771,6 +4771,92 @@ TEST_CASE("Chunk metadata is not restored by a batch a rollback discarded")
   CHECK(chunker->current_version() == store.current_version());
 }
 
+TEST_CASE(
+  "Same-term rollback during Store::commit does not append to history, "
+  "chunker, or consensus")
+{
+  ccf::kv::Store store;
+  store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+  auto consensus = std::make_shared<ccf::kv::test::PrimaryStubConsensus>();
+  store.set_consensus(consensus);
+  auto chunker = std::make_shared<InspectableChunker>();
+  store.set_chunker(chunker);
+  auto kp = ccf::crypto::make_ec_key_pair();
+  auto history = std::make_shared<ccf::NullTxHistory>(
+    store, ccf::kv::test::PrimaryNodeId, *kp);
+  store.set_history(history);
+
+  constexpr ccf::kv::Term initial_term = 2;
+  store.initialise_term(initial_term);
+  MapTypes::StringString map("public:map");
+
+  {
+    auto tx = store.create_tx();
+    tx.rw(map)->put("key", "initial");
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+
+  const auto baseline_txid = store.current_txid();
+  const auto baseline_replicas = consensus->number_of_replicas();
+  REQUIRE(chunker->current_version() == baseline_txid.seqno);
+  REQUIRE(
+    std::get<0>(history->get_replicated_state_txid_and_root()) ==
+    baseline_txid);
+
+  const auto reserved = store.next_txid();
+  REQUIRE(reserved == ccf::TxID(initial_term, baseline_txid.seqno + 1));
+
+  // Same-term rollback preserves term_of_next_version (like Store::fill_maps),
+  // so Store::commit must guard history, chunker, and replication on
+  // rollback_count as well as term_of_next_version.
+  const auto rc = store.commit(
+    reserved,
+    std::make_unique<RollingBackPendingTx>(
+      reserved, store, map, baseline_txid, initial_term),
+    false);
+
+  CHECK(rc == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
+  CHECK(store.current_txid() == baseline_txid);
+  CHECK(
+    std::get<0>(history->get_replicated_state_txid_and_root()) ==
+    baseline_txid);
+  CHECK(chunker->current_version() == baseline_txid.seqno);
+  CHECK(consensus->number_of_replicas() == baseline_replicas);
+}
+
+TEST_CASE(
+  "ReservedTx created after a term-changing rollback does not mutate maps")
+{
+  ccf::kv::Store store;
+  store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+  constexpr ccf::kv::Term initial_term = 2;
+  store.initialise_term(initial_term);
+
+  MapTypes::StringString map("public:map");
+  {
+    auto tx = store.create_tx();
+    tx.rw(map)->put("key", "initial");
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+
+  const auto baseline_txid = store.current_txid();
+  const auto stale_txid = store.next_txid();
+  REQUIRE(stale_txid == ccf::TxID(initial_term, baseline_txid.seqno + 1));
+
+  // Roll back into a new term before create_reserved_tx() is called, modelling
+  // a delayed MerkleTreeHistoryPendingTx::call() after step-down.
+  store.rollback(baseline_txid, initial_term + 1);
+
+  auto stale_reserved = store.create_reserved_tx(stale_txid);
+  stale_reserved.rw(map)->put("key", "stale_overwrite");
+  const auto info = stale_reserved.commit_reserved();
+  CHECK(info.success == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
+
+  auto ro = store.create_read_only_tx();
+  CHECK(ro.ro(map)->get("key") == "initial");
+  CHECK(store.current_txid() == baseline_txid);
+}
+
 TEST_CASE("A rollback never moves chunk metadata past the store's version")
 {
   ccf::kv::Store store;

@@ -1283,15 +1283,13 @@ namespace ccf::kv
             txid.seqno);
         }
 
+        std::optional<ccf::crypto::Sha256Hash> leaf;
         if (h)
         {
-          h->append_entry(
-            ccf::entry_leaf(
-              *data_shared, commit_evidence_digest_, claims_digest_),
-            replication_view);
+          leaf = ccf::entry_leaf(
+            *data_shared, commit_evidence_digest_, claims_digest_);
         }
 
-        if (chunker)
         {
           std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
           // A rollback can only discard this batch's writes by truncating,
@@ -1300,8 +1298,22 @@ namespace ccf::kv
           // leaves the writes intact, but may still move the term on, which
           // consensus will reject - so both are checked here.
           if (
-            previous_rollback_count == rollback_count &&
-            replication_view == term_of_next_version)
+            previous_rollback_count != rollback_count ||
+            replication_view != term_of_next_version)
+          {
+            LOG_DEBUG_FMT(
+              "Aborting commit of {}.{} after rollback or view change",
+              txid.view,
+              txid.seqno);
+            return CommitResult::FAIL_NO_REPLICATE;
+          }
+
+          if (h)
+          {
+            h->append_entry(*leaf, replication_view);
+          }
+
+          if (chunker)
           {
             chunker->append_entry_size(data_shared->size());
           }
@@ -1413,10 +1425,19 @@ namespace ccf::kv
       maps_lock.unlock();
     }
 
-    bool check_rollback_count(Version count) override
+    bool check_rollback_count(
+      Version count, std::optional<Term> expected_term = std::nullopt) override
     {
       std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
-      return rollback_count == count;
+      if (rollback_count != count)
+      {
+        return false;
+      }
+      if (expected_term.has_value() && term_of_next_version != *expected_term)
+      {
+        return false;
+      }
+      return true;
     }
 
     std::optional<std::tuple<Version, Version>> next_version(
