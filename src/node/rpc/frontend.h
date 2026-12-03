@@ -958,13 +958,15 @@ namespace ccf
           return;
         }
 
+        if (attempts > 0)
+        {
+          // If the endpoint has already been executed, the effects of its
+          // execution should be dropped
+          ctx->reset_response();
+        }
+
         if (!tables.is_ready())
         {
-          if (attempts > 0)
-          {
-            ctx->reset_response();
-          }
-
           if (process_command_without_kv(ctx, endpoint, attempts))
           {
             return;
@@ -984,13 +986,6 @@ namespace ccf
 
         std::unique_ptr<ccf::kv::CommittableTx> tx_p = tables.create_tx_ptr();
         set_root_on_proposals(*ctx, *tx_p, current_history);
-
-        if (attempts > 0)
-        {
-          // If the endpoint has already been executed, the effects of its
-          // execution should be dropped
-          ctx->reset_response();
-        }
 
         ++attempts;
 
