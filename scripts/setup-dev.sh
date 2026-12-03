@@ -40,17 +40,18 @@ retry() {
 }
 
 install_dev_dependencies() {
-    tdnf -y install  \
+    # The compiler toolchain is installed by setup-ci.sh; here we add the
+    # developer-only tools.
+    dnf -y install  \
         clang-tools-extra  \
-        kernel-tools \
-        jq \
-        tar \
-        build-essential
+        kernel-tools  \
+        jq  \
+        tar
 }
 
 install_lts_test_dependencies() {
     # For LTS test to extract binaries from rpms
-    tdnf -y install cpio
+    dnf -y install cpio
 }
 
 install_uv() {

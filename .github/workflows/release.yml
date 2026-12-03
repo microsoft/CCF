@@ -119,7 +119,7 @@ jobs:
         shell: bash
         run: |
           set -ex
-          ./scripts/setup-ci-al4.sh
+          ./scripts/setup-ci.sh
 
       - name: "Build Release"
         shell: bash
