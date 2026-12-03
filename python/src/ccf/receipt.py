@@ -194,7 +194,9 @@ def verify_cose(
     if type(receipt_value) is not list or len(receipt_value) != 4:
         raise ValueError("Receipt must be a tagged four-element COSE Sign1 message")
     phdr_bytes, uhdr, payload, signature = receipt_value
-    phdr = _require_map(decode_cbor(phdr_bytes, name="receipt CBOR"), "Protected header")
+    phdr = _require_map(
+        decode_cbor(phdr_bytes, name="receipt CBOR"), "Protected header"
+    )
     uhdr = _require_map(uhdr, "Unprotected header")
     if payload is not None:
         raise ValueError("Receipt payload must be detached (nil)")
