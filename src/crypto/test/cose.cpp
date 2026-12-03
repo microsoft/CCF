@@ -20,7 +20,6 @@
 #include "crypto/openssl/ec_key_pair.h"
 #include "crypto/openssl/ec_public_key.h"
 #include "crypto/openssl/eddsa_public_key.h"
-#include "crypto/openssl/mldsa_support.h"
 #include "crypto/openssl/rsa_public_key.h"
 #include "crypto/test/cbor_printer.h"
 #include "node/cose_common.h"
@@ -2045,20 +2044,9 @@ TEST_CASE("COSE_Key parsing rejects malformed and unsupported keys")
       std::ignore = COSEKey::from_cbor(encoded), std::invalid_argument);
   }
 
-  // A well-formed AKP key needs ML-DSA to be imported; every FIPS 204 public
-  // key encoding of the right size decodes
+  // Every FIPS 204 public key encoding of the right size decodes
   const auto akp = encode_cose_key_fields(akp_key);
-  if (ccf::crypto::mldsa_supported())
-  {
-    CHECK(COSEKey::from_cbor(akp).kty() == ccf::crypto::COSEKeyType::AKP);
-  }
-  else
-  {
-    CHECK_THROWS_WITH_AS(
-      std::ignore = COSEKey::from_cbor(akp),
-      "Invalid COSE_Key: ML-DSA requires OpenSSL 3.5 or newer",
-      std::invalid_argument);
-  }
+  CHECK(COSEKey::from_cbor(akp).kty() == ccf::crypto::COSEKeyType::AKP);
 }
 
 TEST_CASE("COSE_Key alg restricts verification")

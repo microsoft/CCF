@@ -14,7 +14,6 @@
 #include "crypto/cbor_tags.h"
 #include "crypto/certs.h"
 #include "crypto/cose.h"
-#include "crypto/openssl/mldsa_support.h"
 #include "service/tables/config.h"
 #include "service/tables/signatures.h"
 
@@ -37,29 +36,17 @@ namespace
   // ML-DSA parameter set of the test PQ certificates
   constexpr auto PQ_PARAMETER_SET = ccf::crypto::MLDSAParameterSet::ML_DSA_65;
 
-  // ML-DSA service key, or nullptr as held by a node whose build has no ML-DSA
   ccf::crypto::MLDSAKeyPairPtr make_pq_key()
   {
-    if (!ccf::crypto::mldsa_supported())
-    {
-      return nullptr;
-    }
     return ccf::crypto::make_mldsa_key_pair(PQ_PARAMETER_SET);
   }
 
-  // ML-DSA service certificate, or nullopt as sent by a node whose build has
-  // no ML-DSA
   std::optional<ccf::crypto::Pem> make_pq_cert(
     const std::string& subject_name,
     const std::string& valid_from,
     const std::string& valid_to)
   {
-    const auto pq_key = make_pq_key();
-    if (pq_key == nullptr)
-    {
-      return std::nullopt;
-    }
-    return pq_key->self_sign(subject_name, valid_from, valid_to);
+    return make_pq_key()->self_sign(subject_name, valid_from, valid_to);
   }
 
   struct TestIdentity
@@ -738,53 +725,6 @@ TEST_CASE("Service queries distinguish missing, opening and recovering state")
   }
 }
 
-TEST_CASE("Recovering a service with an ML-DSA identity needs ML-DSA support")
-{
-  ccf::kv::Store store;
-  store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
-  const TestIdentity identity;
-  // Only the presence of the certificate matters, so a classical certificate
-  // stands in for the ML-DSA one on builds that cannot produce it
-  const auto pq_cert = identity.pq_cert.value_or(identity.cert);
-
-  {
-    auto ro = store.create_read_only_tx();
-    CHECK_NOTHROW(InternalTablesAccess::check_service_identity_supported(ro));
-  }
-
-  const auto store_service = [&](const std::optional<ccf::crypto::Pem>& pq) {
-    auto tx = store.create_tx();
-    tx.rw<Service>(Tables::SERVICE)
-      ->put(
-        {.cert = identity.cert, .pq_cert = pq, .status = ServiceStatus::OPEN});
-    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
-  };
-
-  store_service(std::nullopt);
-  {
-    auto ro = store.create_read_only_tx();
-    CHECK_NOTHROW(InternalTablesAccess::check_service_identity_supported(ro));
-  }
-
-  store_service(pq_cert);
-  {
-    auto ro = store.create_read_only_tx();
-    if (ccf::crypto::mldsa_supported())
-    {
-      CHECK_NOTHROW(InternalTablesAccess::check_service_identity_supported(ro));
-    }
-    else
-    {
-      CHECK_THROWS_WITH_AS(
-        InternalTablesAccess::check_service_identity_supported(ro),
-        "Cannot recover a ledger whose service has an ML-DSA identity with a "
-        "build without ML-DSA support. Use a build with OpenSSL 3.5 or newer "
-        "to recover this ledger.",
-        std::logic_error);
-    }
-  }
-}
-
 TEST_CASE("Opening counts active participants separately from owners")
 {
   ccf::kv::Store store;
@@ -1045,7 +985,7 @@ namespace
     }
 
     // Creates and opens the next service. A classical-only service has no PQ
-    // identity, as one opened by a node whose build has no ML-DSA.
+    // identity, as one opened by a release without ML-DSA.
     void open(
       const TestIdentity& identity,
       const TxID& create_txid,
@@ -1110,11 +1050,6 @@ namespace
 
 TEST_CASE("A classical-only service is followed by a PQ self-endorsement")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   ServiceGenerations services;
   const TestIdentity classical_only;
   services.open(classical_only, {2, 1}, true);
@@ -1148,11 +1083,6 @@ TEST_CASE("A classical-only service is followed by a PQ self-endorsement")
 
 TEST_CASE("The PQ chain restarts after a service without a PQ identity")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   ServiceGenerations services;
   const TestIdentity first;
   services.open(first, {2, 1});
@@ -1297,16 +1227,13 @@ TEST_CASE("Endorsements must be signed by the service signing identity")
         "Endorsing key is not the CLASSICAL service signing identity",
         std::logic_error);
     }
-    if (ccf::crypto::mldsa_supported())
+    SUBCASE("Another PQ key")
     {
-      SUBCASE("Another PQ key")
-      {
-        REQUIRE_THROWS_WITH_AS(
-          InternalTablesAccess::endorse_previous_identity(
-            tx, *identity.key, other_identity.pq_key),
-          "Endorsing key is not the PQ service signing identity",
-          std::logic_error);
-      }
+      REQUIRE_THROWS_WITH_AS(
+        InternalTablesAccess::endorse_previous_identity(
+          tx, *identity.key, other_identity.pq_key),
+        "Endorsing key is not the PQ service signing identity",
+        std::logic_error);
       SUBCASE("No PQ key for the PQ signing identity")
       {
         REQUIRE_THROWS_WITH_AS(
@@ -1350,21 +1277,18 @@ TEST_CASE("Endorsements require each published identity to match its cert")
         IdentityType::CLASSICAL,
         expected_signing_identity(other_identity.key->public_key_der()));
     }
-    if (ccf::crypto::mldsa_supported())
+    SUBCASE("PQ, with a PQ key")
     {
-      SUBCASE("PQ, with a PQ key")
-      {
-        signing_identities->put(
-          IdentityType::PQ,
-          expected_pq_signing_identity(other_identity.pq_cert).value());
-      }
-      SUBCASE("PQ, without a PQ key")
-      {
-        signing_identities->put(
-          IdentityType::PQ,
-          expected_pq_signing_identity(other_identity.pq_cert).value());
-        pq_key = nullptr;
-      }
+      signing_identities->put(
+        IdentityType::PQ,
+        expected_pq_signing_identity(other_identity.pq_cert).value());
+    }
+    SUBCASE("PQ, without a PQ key")
+    {
+      signing_identities->put(
+        IdentityType::PQ,
+        expected_pq_signing_identity(other_identity.pq_cert).value());
+      pq_key = nullptr;
     }
     REQUIRE_THROWS_WITH_AS(
       InternalTablesAccess::endorse_previous_identity(
@@ -1943,11 +1867,6 @@ TEST_CASE("Service signing identities round-trip EC keys in every encoding")
 
 TEST_CASE("Service signing identities round-trip every ML-DSA parameter set")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   using ccf::crypto::MLDSAParameterSet;
   const std::vector<std::pair<MLDSAParameterSet, int64_t>> parameter_sets{
     {MLDSAParameterSet::ML_DSA_44, ccf::cose::alg::ML_DSA_44},
@@ -2125,17 +2044,8 @@ TEST_CASE("create_service rejects invalid or missing PQ certificates")
   auto* signing_identities =
     tx.rw<ccf::SigningIdentities>(Tables::SIGNING_IDENTITIES);
 
-  SUBCASE("New services require PQ only on ML-DSA builds")
+  SUBCASE("New services require PQ")
   {
-    if (!ccf::crypto::mldsa_supported())
-    {
-      REQUIRE_NOTHROW(InternalTablesAccess::create_service(
-        tx, identity.cert, std::nullopt, {1, 1}));
-      REQUIRE_FALSE(service->get()->pq_cert.has_value());
-      REQUIRE_FALSE(signing_identities->has(IdentityType::PQ));
-      REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
-      return;
-    }
     REQUIRE_THROWS_WITH_AS(
       InternalTablesAccess::create_service(
         tx, identity.cert, std::nullopt, {1, 1}),
@@ -2337,8 +2247,6 @@ TEST_CASE("PQ signing identity reads never fall back to another source")
 
   SUBCASE("A PQ certificate without a published key is rejected")
   {
-    // Only the presence of the certificate matters here, so any certificate
-    // serves on builds without ML-DSA
     const auto pq_cert = identity.pq_cert.value_or(identity.cert);
     service->put(ServiceInfo{.cert = identity.cert, .pq_cert = pq_cert});
   }
@@ -2372,11 +2280,6 @@ TEST_CASE("PQ signing identity reads never fall back to another source")
 
 TEST_CASE("PQ signing identity reads require the matching ML-DSA COSE_Key")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   ccf::kv::Store store;
   store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
   const TestIdentity identity;
@@ -2463,7 +2366,7 @@ TEST_CASE("PQ signing identity encoding is checked before parsing")
   const TestIdentity identity;
   auto tx = store.create_tx();
   // The encoding check precedes any parsing, so the PQ certificate only needs
-  // to be present and this test does not need ML-DSA support
+  // to be present
   tx.rw<ccf::Service>(Tables::SERVICE)
     ->put(ServiceInfo{.cert = identity.cert, .pq_cert = identity.cert});
   auto* signing_identities =

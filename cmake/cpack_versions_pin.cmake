@@ -1,8 +1,7 @@
 # Copyright (c) Microsoft Corporation. All rights reserved.
 # Licensed under the Apache 2.0 License.
 
-set(OPENSSL_MINIMAL_VERSION "3.3.0")
+set(OPENSSL_MINIMAL_VERSION "3.5.0")
 set(LIBUV_MINIMAL_VERSION "1.34.2")
 set(CURL_MINIMAL_VERSION "7.85.0")
-set(LIBBACKTRACE_MINIMAL_VERSION "13.2.0")
 set(CLANG_MINIMAL_VERSION "18.1.2")

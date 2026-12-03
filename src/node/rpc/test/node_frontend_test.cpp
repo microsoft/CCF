@@ -6,7 +6,6 @@
 #include "ccf/crypto/verifier.h"
 #include "crypto/certs.h"
 #include "crypto/openssl/hash.h"
-#include "crypto/openssl/mldsa_support.h"
 #include "ds/internal_logger.h"
 #include "frontend_test_infra.h"
 #include "kv/null_encryptor.h"
@@ -1045,7 +1044,7 @@ TEST_CASE("Add a node to an opening service")
     JoinNetworkNodeToNode::In join_input;
     join_input.id_format = id_format;
     join_input.public_encryption_key = node_public_encryption_key;
-    join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    join_input.mldsa_supported = true;
     const auto response =
       frontend_process(frontend, join_input, "join", caller);
 
@@ -1059,15 +1058,11 @@ TEST_CASE("Add a node to an opening service")
   auto tx = network.tables->create_tx();
 
   INFO("A service with an ML-DSA identity only admits ML-DSA capable nodes");
-  REQUIRE(
-    network.identity->pq_cert.has_value() == ccf::crypto::mldsa_supported());
-  // Without ML-DSA the service has no such identity, and the main flow below
-  // shows that a joiner declaring no support is then accepted
-  if (ccf::crypto::mldsa_supported())
+  REQUIRE(network.identity->pq_cert.has_value());
   {
     auto pk_der = node_kp->public_key_der();
     const NodeId joiner_node_id = ccf::crypto::Sha256Hash(pk_der).hex_str();
-    // Nodes of this build without ML-DSA, and nodes that predate the field
+    // Nodes that declare no ML-DSA support, and nodes that predate the field
     const std::vector<std::optional<bool>> incapable = {false, std::nullopt};
     for (const auto& declared : incapable)
     {
@@ -1125,7 +1120,7 @@ TEST_CASE("Add a node to an opening service")
     JoinNetworkNodeToNode::In join_input;
     join_input.id_format = id_format;
     join_input.public_encryption_key = node_public_encryption_key;
-    join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    join_input.mldsa_supported = true;
     // Join input does not include CSR (1.x)
     join_input.certificate_signing_request = std::nullopt;
 
@@ -1189,7 +1184,7 @@ TEST_CASE("Add a node to an opening service")
     JoinNetworkNodeToNode::In join_input;
     join_input.id_format = id_format;
     join_input.public_encryption_key = node_public_encryption_key;
-    join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    join_input.mldsa_supported = true;
 
     const auto replacement =
       node_kp->self_sign("CN=Replacement", valid_from, valid_to);
@@ -1222,7 +1217,7 @@ TEST_CASE("Add a node to an opening service")
     // Network node info is empty (same as before)
     JoinNetworkNodeToNode::In join_input;
     join_input.public_encryption_key = node_public_encryption_key;
-    join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    join_input.mldsa_supported = true;
 
     auto http_response =
       frontend_process(frontend, join_input, "join", new_caller);
@@ -1334,7 +1329,7 @@ TEST_CASE("Add a node to an open service")
   JoinNetworkNodeToNode::In join_input;
   join_input.id_format = id_format;
   join_input.public_encryption_key = node_public_encryption_key;
-  join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+  join_input.mldsa_supported = true;
   join_input.certificate_signing_request = node_kp->create_csr("CN=Joiner");
 
   INFO("Add node once service is open");
@@ -1368,7 +1363,7 @@ TEST_CASE("Add a node to an open service")
     // Network node info is empty (same as before)
     JoinNetworkNodeToNode::In other_join_input;
     other_join_input.public_encryption_key = node_public_encryption_key;
-    other_join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    other_join_input.mldsa_supported = true;
 
     auto http_response =
       frontend_process(frontend, other_join_input, "join", new_caller);
@@ -1449,7 +1444,7 @@ TEST_CASE("Add a node to an open service")
     JoinNetworkNodeToNode::In expired_join_input;
     expired_join_input.public_encryption_key =
       ccf::crypto::make_ec_key_pair()->public_key_pem();
-    expired_join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    expired_join_input.mldsa_supported = true;
     expired_join_input.certificate_signing_request =
       expired_node_kp->create_csr("CN=Expired Joiner");
     expired_join_input.node_info_network.node_to_node_interface

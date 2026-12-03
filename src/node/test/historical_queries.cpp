@@ -4240,11 +4240,6 @@ TEST_CASE("COSE receipt descriptions: _v1 are CLASSICAL, _v2 take the type")
 
 TEST_CASE("Historical receipts carry a COSE receipt of each identity type")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   const auto pq_service_kp =
     ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_65);
   auto state = create_and_init_state(true, pq_service_kp);
