@@ -24,6 +24,7 @@
 //   vw  = view                  sn  = seqno
 //   gc  = globally_committable  id  = node_id
 //   ret = retired_node_id       nds = nodes
+//   th  = term_history
 
 namespace aft
 {
@@ -184,6 +185,26 @@ namespace ccf::kv
   }
 }
 
+namespace aft
+{
+  /// The first seqno of each view, as `init_as_backup` takes it.
+  struct TermHistory
+  {
+    const std::vector<Index>& term_history;
+  };
+
+  inline void write_msgpack(
+    std::vector<uint8_t>& out, const TermHistory& history)
+  {
+    ccf::msgpack::write_array_header(
+      out, ccf::msgpack::container_size(history.term_history.size()));
+    for (const auto seqno : history.term_history)
+    {
+      ccf::msgpack::write_msgpack(out, seqno);
+    }
+  }
+}
+
 namespace aft::trace
 {
   constexpr std::string_view cft_trace_tag = "ccf.cft";
@@ -195,7 +216,7 @@ namespace aft::trace
   DECLARE_CFT_EVENT(send_append_entries, st, pkt, to, mi, si);
   DECLARE_CFT_EVENT(recv_append_entries_response, st, pkt, frm, mi, si);
   DECLARE_CFT_EVENT(recv_append_entries, st, pkt, frm);
-  DECLARE_CFT_EVENT(execute_append_entries_sync, st, frm);
+  DECLARE_CFT_EVENT(execute_append_entries_sync, st, frm, vw, sn, gc);
   DECLARE_CFT_EVENT(send_append_entries_response, st, pkt, to);
   DECLARE_CFT_EVENT(send_request_vote, st, pkt, to);
   DECLARE_CFT_EVENT(send_request_vote_response, st, pkt, to);
@@ -212,7 +233,7 @@ namespace aft::trace
   DECLARE_CFT_EVENT(step_down_and_nominate_successor, st, cfg, to);
   DECLARE_CFT_EVENT(replicate_entry, st, vw, sn, gc);
   DECLARE_CFT_EVENT(retired_committed_tx, id, sn, ret);
-  DECLARE_CFT_EVENT(init_as_backup, st, sn, vw);
+  DECLARE_CFT_EVENT(init_as_backup, st, sn, vw, th);
   DECLARE_CFT_EVENT(batch_flush, st);
   DECLARE_CFT_EVENT(replicate, st);
   DECLARE_CFT_EVENT(add_configuration, st, cfg, idx, nds, rid);

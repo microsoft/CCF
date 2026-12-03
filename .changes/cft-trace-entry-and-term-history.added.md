@@ -1,0 +1,2 @@
+The `ccf.cft` consensus trace records defined in [cft_trace_msgpack.h](src/consensus/aft/cft_trace_msgpack.h) carry more of what a node did: `execute_append_entries_sync` now records the view (`vw`), seqno (`sn`) and signature flag (`gc`) of the entry it applied, and `init_as_backup` records the snapshot's term history (`th`), the first seqno of each view.
+`execute_append_entries_sync` is now traced after its entry applies, so an entry which fails to apply no longer traces it.
