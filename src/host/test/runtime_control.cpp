@@ -121,6 +121,55 @@ TEST_CASE("Shutdown signals received before the loop are delivered on the loop")
   uv_run(uv_default_loop(), UV_RUN_NOWAIT);
 }
 
+TEST_CASE("Shutdown signals remain handled after the first delivery")
+{
+  size_t stops = 0;
+  size_t notices = 0;
+  const auto request_node_shutdown = [&]() { ++stops; };
+  const auto notify_node_stopping = [&]() { ++notices; };
+  int signum = SIGTERM;
+  bool ignore_first_sigterm = false;
+
+  SUBCASE("Second SIGTERM requests a stop after an ignored first SIGTERM")
+  {
+    ignore_first_sigterm = true;
+  }
+
+  SUBCASE("Repeated SIGTERM remains handled") {}
+
+  SUBCASE("Repeated SIGHUP remains handled")
+  {
+    signum = SIGHUP;
+  }
+
+  {
+    asynchost::Sigterm sigterm(
+      ignore_first_sigterm, request_node_shutdown, notify_node_stopping);
+    asynchost::Sighup sighup(
+      false, request_node_shutdown, notify_node_stopping);
+
+    REQUIRE(std::raise(signum) == 0);
+    uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+    CHECK(stops == (ignore_first_sigterm ? 0 : 1));
+    CHECK(notices == (ignore_first_sigterm ? 1 : 0));
+
+    REQUIRE(std::raise(signum) == 0);
+    uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+    CHECK(stops == (ignore_first_sigterm ? 1 : 2));
+    CHECK(notices == (ignore_first_sigterm ? 1 : 0));
+
+    if (ignore_first_sigterm)
+    {
+      REQUIRE(std::raise(signum) == 0);
+      uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+      CHECK(stops == 2);
+      CHECK(notices == 1);
+    }
+  }
+  uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+  CHECK(uv_loop_alive(uv_default_loop()) == 0);
+}
+
 TEST_CASE("Shutdown releases pending commit callbacks without invoking them")
 {
   auto callbacks = std::make_shared<ccf::CommitCallbackSubsystem>();
