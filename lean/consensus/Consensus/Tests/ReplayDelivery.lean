@@ -31,11 +31,17 @@ private def appendEntries (request : ReqID) : Envelope :=
         }
   }
 
-private def receive (network : List Envelope) : Except String ReplayState :=
+/-- Node 1 receives the packet of `appendEntries`, tracing that it applied `applied`. -/
+private def receive (network : List Envelope) (applied : List ReqID := [1])
+    : Except String ReplayState :=
   runInstruction header { state := { header.initial with network } }
-    (.action (.receive "0" "1" (Packet.ofMessage (appendEntries 1).payload)) default)
+    (.action
+      (.receive "0" "1" (Packet.ofMessage (appendEntries 1).payload)
+        (applied.map
+          fun request => (1, { term := 2, content := .transaction request {} })))
+      default)
 
-/-- Checks delivery selection among queued envelopes whose rendered packets are equal. -/
+/-- Checks delivery selection by rendered packet and by the entries the receiver applied. -/
 def run : IO Unit := do
   match receive [appendEntries 1, appendEntries 1] with
   | .ok replay =>
@@ -44,10 +50,20 @@ def run : IO Unit := do
           (IO.userError "identical candidates: exactly one occurrence must be delivered")
   | .error error => throw (IO.userError s!"identical candidates: {error}")
   match receive [appendEntries 1, appendEntries 2] with
+  | .ok replay =>
+      unless !replay.state.network.contains (appendEntries 1) do
+        throw (IO.userError "different entries: the applied entry must select the packet")
+  | .error error => throw (IO.userError s!"different entries: {error}")
+  match receive [appendEntries 2] with
   | .error error =>
-      unless error.startsWith "ambiguous delivery" do
-        throw (IO.userError s!"different entries: unexpected error {error}")
-  | .ok _ => throw (IO.userError "different entries: delivery must be ambiguous")
+      unless error.startsWith "no matching packet" do
+        throw (IO.userError s!"entry not sent: unexpected error {error}")
+  | .ok _ => throw (IO.userError "entry not sent: delivery must fail")
+  match receive [appendEntries 1] (applied := []) with
+  | .error error =>
+      unless error.startsWith "the model applied" do
+        throw (IO.userError s!"entry not traced: unexpected error {error}")
+  | .ok _ => throw (IO.userError "entry not traced: delivery must fail")
   IO.println "Replay delivery checks passed."
 
 #eval run

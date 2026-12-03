@@ -59,7 +59,7 @@ Snapshot installation runs its `add_configuration` and `retired_committed_tx` ho
 
 Replay repeatedly runs the next group of some node, with no other group's actions between its actions.
 It runs the enabled group with the earliest `ts`, the wall-clock emission time in nanoseconds that a record may carry; without it `m_ts` stands in, which is the order of execution within a process and otherwise only makes diagnostics reproducible, as counters of different processes are not comparable.
-A group whose first action is a receive waits until a matching packet is queued, and one whose first action is `init_as_backup` waits until some node has committed its prefix; other actions must be enabled when their group runs.
+A group whose first action is a receive waits until a matching packet is queued, and one whose first action is `init_as_backup` waits until some node has committed a signature at the snapshot's seqno, in its view; other actions must be enabled when their group runs.
 Clocks of different hosts therefore only choose among enabled groups, and cannot fail a trace.
 If groups remain but none may run, replay fails, listing first the groups that can never run, such as a receive whose packet is never sent.
 `--schedule` prints the groups in the order they ran, ending with any that failed.
@@ -70,7 +70,13 @@ A tick with no action emits no group, so its snapshot is not compared: the node'
 A trace may so have no group at all.
 
 A receive delivers any queued model envelope from its sender whose rendered packet has exactly the native packet's fields, with equal values.
-It delivers the queued **model payload**, not reconstructing unrecorded native bytes; if matching envelopes differ in payload, for example in AppendEntries entries, which packets omit, replay fails with an ambiguous delivery.
+A packet omits the entries of an AppendEntries, so the receiver's `execute_append_entries_sync` events constrain them: each traces the view, seqno and signature flag of an entry the node applied, and the ledger hooks which follow it trace the entry's retirements and configuration.
+The delivered envelope must carry those entries, and the model must apply exactly those, so a trace fails if a node applies an entry which differs from the one sent, or one more or fewer than the model.
+A transaction's request is named by its seqno, as neither node traces it.
+Replay delivers the queued **model payload**, not reconstructing unrecorded native bytes; if matching envelopes still differ in payload, replay fails with an ambiguous delivery.
+An `init_as_backup` copies the committed prefix of a node, which must agree with what the joiner traces of its snapshot: the term of every entry, from the term history (`th`, the first seqno of each view), and, from the hooks which ran before it, the configuration in force and the retirements.
+A snapshot traces neither a configuration which a later one replaced, nor which of its earlier entries are signatures.
+A term history which is out of order or starts a view after the snapshot fails the trace, as does a hook after the snapshot.
 An envelope that is never delivered stays queued, which models loss, so `drop_pending_to` emits no observation or action.
 After each rule's actions, the envelopes they queued must equal the rule's native sends, as a multiset of target and rendered packet.
 
@@ -82,7 +88,7 @@ After each rule's actions, the envelopes they queued must equal the rule's nativ
 - [`Groups.lean`](../Consensus/Replay/Groups.lean): runs the rules over each node's stream, taking each rule's instructions as a group.
 - [`Interpreter.lean`](../Consensus/Replay/Interpreter.lean): boundary-state field comparisons, packet selection, send checks, group scheduling and model execution.
 - [`ReplayMain.lean`](ReplayMain.lean): single-trace validation CLI.
-- [`ReplayDelivery.lean`](../Consensus/Tests/ReplayDelivery.lean): delivery selection among equal rendered packets.
+- [`ReplayDelivery.lean`](../Consensus/Tests/ReplayDelivery.lean): delivery selection by rendered packet and by the entries the receiver applied.
 - [`cft_scenarios_runner.py`](../../../tests/cft_scenarios_runner.py): existing native scenario runner and capture generation.
 
 See [failure fixtures](fixtures/README.md) for examples and expected diagnostics.

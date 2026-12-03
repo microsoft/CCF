@@ -46,16 +46,16 @@ def Header.initial (header : Header) : Model.State :=
 
 inductive Step where
   | local (node : String) (input : Input)
+  /-- `applied` holds the entries, by index, which the node traced applying from the packet. -/
   | receive (source destination : String) (packet : Packet)
-  /-- Initialize from a node's committed prefix ending at `index` in term `view`. -/
-  | initAsBackup (node : String) (index view : Nat)
+    (applied : List (Nat × Entry) := [])
 
 def Step.name : Step → String
   | .local _ (.append _) => "append"
   | .local _ (.sendEntries ..) => "sendEntries"
   | .local _ (.timeout _) => "timeout"
   | .local _ .nominateSuccessor => "nominateSuccessor"
-  | .local _ (.initAsBackup _) | .initAsBackup .. => "initAsBackup"
+  | .local _ (.initAsBackup _) => "initAsBackup"
   | .receive .. => "receive"
 
 structure ReplayState where
@@ -244,25 +244,46 @@ private def missing (header : Header) (pending : List Envelope)
       | .error error => s!"{error}; {queued}"
       | .ok _ => queued
 
-/-- Deliver any matching queued envelope; loss is non-delivery. -/
+/-- Whether a message has each of the `applied` entries at its index. -/
+private def carries (applied : List (Nat × Entry)) : Model.Node.Message → Bool
+  | .appendEntriesRequest request =>
+      applied.all
+        fun (index, entry) =>
+          request.prevLogIndex < index
+          && request.entries[index - request.prevLogIndex - 1]? == some entry
+  | _ => applied.isEmpty
+
+/--
+Deliver any matching queued envelope which carries the `applied` entries; loss is
+non-delivery.
+-/
 private def selectPacket (replay : ReplayState) (source destination : NodeID)
-    (packet : Packet)
+    (packet : Packet) (applied : List (Nat × Entry))
     : Except String Envelope := do
   let pending := pendingBetween replay source destination
   let some envelope := closest packet pending <|> pending.head?
   | throw s!"no pending packet from '{source}' to '{destination}'"
   checkPacket packet envelope.payload
-  unless pending.all
-          fun other =>
-            !(checkPacket packet other.payload).isOk
-            || other.payload == envelope.payload do
+  let matching :=
+    pending.filter
+      fun other =>
+        (checkPacket packet other.payload).isOk && carries applied other.payload
+  let some envelope := matching.head?
+  | throw
+      s!"no matching packet from '{source}' to '{destination}' carries the entries applied at {applied.map (·.1)}"
+  unless matching.all (·.payload == envelope.payload) do
     throw
       s!"ambiguous delivery from '{source}' to '{destination}': matching packets differ in model payload"
   return envelope
 
-/-- A node whose committed prefix has a signature at `index` in term `view`. -/
-private def initSource (replay : ReplayState) (index view : Nat)
+/--
+A node whose committed prefix has the length of `entries`, the log of a snapshot as its node
+traced it, and ends as it does: at a signature, in the same term.
+-/
+private def initSource (replay : ReplayState) (entries : List Entry)
     : Except String NodeState := do
+  let index := entries.length
+  let view := termAt entries index
   -- Committed prefixes in a reachable state are comparable, so any such node will do.
   let some (_, source) :=
     replay.state.nodes.find?
@@ -272,6 +293,25 @@ private def initSource (replay : ReplayState) (index view : Nat)
         && termAt state.log index == view
   | throw s!"no node has a committed signature at {index} in term {view}"
   return source
+
+/--
+Check a committed prefix against `entries`, the log of a snapshot as its node traced it:
+the term of each entry, the configuration in force and the retirements. A snapshot traces
+neither a configuration which a later one replaced, nor a retirement since removed, nor
+which entries before its last are signatures.
+-/
+private def checkSnapshot (committed entries : List Entry) : Except String Unit := do
+  let configuration (log : List Entry) :=
+    (log.filterMap (·.content.metadata.configuration)).getLast?
+  let retired (log : List Entry) :=
+    log.foldl (· ∪ ·.content.metadata.retirementConfirmations) (∅ : Finset NodeID)
+  unless committed.map Entry.term == entries.map Entry.term do
+    throw
+      s!"term history: observed terms {entries.map Entry.term}, model {committed.map Entry.term}"
+  unless configuration committed == configuration entries do
+    throw "snapshot configuration differs from the model's"
+  unless (retired entries).sort.all (· ∈ retired committed) do
+    throw "snapshot retirement which the model has not confirmed"
 
 /-- Run one model action, recording the envelopes it queues. -/
 private def ReplayState.run (replay : ReplayState) (header : Header)
@@ -304,6 +344,11 @@ def runInstruction (header : Header) (replay : ReplayState) (instruction : Instr
         throw
           s!"model queued {render (Packet.ofMessage envelope.payload)} to '{target}' with no native send"
       return { replay with queued := [] }
+  | .action (step@(.local node (.initAsBackup entries))) _ =>
+      let joiner ← header.nodeId node
+      let committed := (← initSource replay entries).log.take entries.length
+      checkSnapshot committed entries
+      replay.run header (.local joiner (.initAsBackup committed)) step.name
   | .action (step@(.local node input)) _ =>
       let node ← header.nodeId node
       match input with
@@ -323,15 +368,20 @@ def runInstruction (header : Header) (replay : ReplayState) (instruction : Instr
                 throw s!"undeclared model node {destination}"
       | _ => pure ()
       replay.run header (.local node input) step.name
-  | .action (.receive source destination packet) _ =>
-      let source ← header.nodeId source
-      let destination ← header.nodeId destination
-      let envelope ← selectPacket replay source destination packet
-      replay.run header (.deliver envelope) "receive"
-  | .action (step@(.initAsBackup node index view)) _ =>
-      let joiner ← header.nodeId node
-      let source ← initSource replay index view
-      replay.run header (.local joiner (.initAsBackup (source.log.take index))) step.name
+  | .action (.receive source destination packet applied) _ =>
+      let before := (← lookup header replay destination).log
+      let envelope ←
+        selectPacket replay (← header.nodeId source) (← header.nodeId destination) packet
+          applied
+      let next ← replay.run header (.deliver envelope) "receive"
+      -- The model applies the entries after those the node keeps.
+      let after := (← lookup header next destination).log
+      let kept := ((before.zip after).takeWhile fun (a, b) => a == b).length
+      let model := ((after.zipIdx 1).drop kept).map fun (entry, index) => (index, entry)
+      unless model == applied do
+        throw
+          s!"the model applied the entries at {model.map (·.1)}, the node traced applying {applied.map (·.1)}"
+      return next
 
 /--
 Why a step must wait: a receive has no matching queued packet, or an initialization has no
@@ -341,15 +391,15 @@ The reason is built only on demand: a waiting group is retried after every other
 -/
 private def Step.waiting (header : Header) (replay : ReplayState)
     : Step → Except String (Option (Unit → String))
-  | .receive source destination packet => do
+  | .receive source destination packet _ => do
       let source ← header.nodeId source
       let destination ← header.nodeId destination
       let pending := pendingBetween replay source destination
       if pending.any fun envelope => (checkPacket packet envelope.payload).isOk then
         return none
       return some fun _ => missing header pending source destination packet
-  | .initAsBackup _ index view =>
-      match initSource replay index view with
+  | .local _ (.initAsBackup entries) =>
+      match initSource replay entries with
       | .ok _ => return none
       | .error reason => return some fun _ => reason
   | .local .. => pure none
@@ -400,7 +450,7 @@ private def stuck (rest : Array Group) (blocked : Array (Group × (Unit → Stri
       fun (group, reason) =>
         let waiting := s!"node '{group.node}' waits at {reason ()}"
         match group.instructions.find? (· matches .action ..) with
-        | some (.action (.receive source destination packet) _) =>
+        | some (.action (.receive source destination packet _) _) =>
             let sender := rest.filter (·.node == source)
             match sender.findSome? (·.send? destination packet) with
             | none => .inl s!"{waiting}; '{source}' sends no such packet later"

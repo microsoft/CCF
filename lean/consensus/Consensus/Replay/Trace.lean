@@ -139,6 +139,15 @@ msgpack_struct
     globally_committable : Bool := ("gc", readBool)
 
 msgpack_struct
+  /-- An entry of a received AppendEntries, which the node has applied. -/
+  structure ExecuteAppendEntries where
+    state : StateSnapshot := ("st", StateSnapshot.read)
+    from_node_id : String := ("frm", readStr)
+    view : Nat := ("vw", readNat)
+    seqno : Nat := ("sn", readNat)
+    globally_committable : Bool := ("gc", readBool)
+
+msgpack_struct
   structure AddConfiguration where
     state : StateSnapshot := ("st", StateSnapshot.read)
     idx : Option Nat := readNat
@@ -152,10 +161,12 @@ msgpack_struct
     retired_node_id : String := ("ret", readStr)
 
 msgpack_struct
+  /-- `term_history` is the first seqno of each view, from view 1. -/
   structure InitAsBackup where
     state : StateSnapshot := ("st", StateSnapshot.read)
     seqno : Nat := ("sn", readNat)
     view : Nat := ("vw", readNat)
+    term_history : List Nat := ("th", readList readNat)
 
 deriving instance Inhabited for StateOnly
 
@@ -165,6 +176,7 @@ inductive Body where
   | send (event : Send)
   | recv (event : Recv)
   | replicateEntry (event : ReplicateEntry)
+  | executeAppendEntries (event : ExecuteAppendEntries)
   | addConfiguration (event : AddConfiguration)
   | retiredCommittedTx (event : RetiredCommittedTx)
   | initAsBackup (event : InitAsBackup)
@@ -179,6 +191,8 @@ def Body.read (function : String) (n : Nat) : Reader Body :=
   else
     match function with
     | "replicate_entry" => .replicateEntry <$> ReplicateEntry.readFields n
+    | "execute_append_entries_sync" =>
+        .executeAppendEntries <$> ExecuteAppendEntries.readFields n
     | "add_configuration" => .addConfiguration <$> AddConfiguration.readFields n
     | "retired_committed_tx" => .retiredCommittedTx <$> RetiredCommittedTx.readFields n
     | "init_as_backup" => .initAsBackup <$> InitAsBackup.readFields n
@@ -190,6 +204,7 @@ def Body.state : Body → StateSnapshot
   | .send event => event.state
   | .recv event => event.state
   | .replicateEntry event => event.state
+  | .executeAppendEntries event => event.state
   | .addConfiguration event => event.state
   | .initAsBackup event => event.state
   | .retiredCommittedTx event =>
