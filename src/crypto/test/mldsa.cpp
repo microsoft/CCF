@@ -1,10 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the Apache 2.0 License.
 
-#include <openssl/opensslv.h>
-
-static_assert(
-  OPENSSL_VERSION_PREREQ(3, 5), "ML-DSA tests require OpenSSL 3.5 or newer");
+#include "crypto/openssl/mldsa.h"
 
 #include "ccf/crypto/cose_key.h"
 #include "ccf/crypto/cose_verifier.h"
@@ -19,7 +16,6 @@ static_assert(
 #include "crypto/cbor_helpers.h"
 #include "crypto/cbor_tags.h"
 #include "crypto/cose.h"
-#include "crypto/openssl/mldsa.h"
 #include "crypto/openssl/mldsa_key_pair.h"
 #include "crypto/test/mldsa_vectors.h"
 

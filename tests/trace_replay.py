@@ -16,6 +16,12 @@ CHECKS = [
         "e2e-logs",
     ),
     (
+        "consistency_trace_replay",
+        "tests/consistency_trace_replay.py",
+        "lean/consistency/.lake/build/bin/consistency-replay",
+        "e2e-logs",
+    ),
+    (
         "recovery_trace_validation",
         "tests/recovery_trace_validation.py",
         "lean/disaster-recovery/.lake/build/bin/disaster-recovery-replay",

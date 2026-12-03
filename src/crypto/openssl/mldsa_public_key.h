@@ -2,14 +2,10 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
-#include <openssl/opensslv.h>
+#include "ccf/crypto/mldsa_public_key.h"
+#include "ccf/crypto/openssl/openssl_wrappers.h"
 
-#if OPENSSL_VERSION_PREREQ(3, 5)
-
-#  include "ccf/crypto/mldsa_public_key.h"
-#  include "ccf/crypto/openssl/openssl_wrappers.h"
-
-#  include <optional>
+#include <optional>
 
 namespace ccf::crypto
 {
@@ -48,4 +44,3 @@ namespace ccf::crypto
       std::span<const uint8_t> context = {}) override;
   };
 }
-#endif // OPENSSL_VERSION_PREREQ

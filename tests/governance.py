@@ -15,6 +15,8 @@ import e2e_logging
 import governance_api
 import governance_history
 import governance_js
+import infra.clients
+import infra.consistency_trace
 import infra.crypto
 import infra.e2e_args
 import infra.interfaces
@@ -267,80 +269,59 @@ def test_member_data(network, args):
 
 
 @reqs.description("Check /gov/service/members endpoint")
-def test_all_members(network, args):
-    def run_test_all_members(network):
-        primary, _ = network.find_primary()
-        with primary.api_versioned_client(api_version=args.gov_api_version) as c:
-            r = c.get("/gov/service/members")
-            assert r.status_code == http.HTTPStatus.OK.value
-            m_body = r.body.json()["value"]
-            response_members = {m["memberId"]: m for m in m_body}
-
-        network_members = network.get_members()
-        assert len(network_members) == len(response_members)
-
-        for member in network_members:
-            assert member.service_id in response_members
-            response_member = response_members[member.service_id]
-
-            response_cert = response_member["certificate"]
-            assert response_cert == member.cert
-
-            response_status = infra.member.MemberStatus(response_member["status"])
-            assert response_status == member.status
-
-            response_data = response_member.get("memberData")
-            assert response_data == member.member_data
-
-            response_pub_enc_key = response_member.get("publicEncryptionKey")
-            if member.recovery_role != infra.member.RecoveryRole.NonParticipant:
-                enc_pub_key_file = os.path.join(
-                    primary.common_dir, member.member_info["encryption_public_key_file"]
-                )
-                with open(enc_pub_key_file, encoding="utf-8") as enc_pub_key:
-                    recovery_enc_key = enc_pub_key.read()
-                assert response_pub_enc_key == recovery_enc_key
-            else:
-                assert response_pub_enc_key is None
-
-            response_recovery_role = response_member.get("recoveryRole")
-            if member.recovery_role == infra.member.RecoveryRole.Owner:
-                assert response_recovery_role == "Owner"
-            elif member.recovery_role == infra.member.RecoveryRole.Participant:
-                assert response_recovery_role == "Participant"
-            else:
-                assert response_recovery_role == "NonParticipant"
-
-    # Test on current network
-    run_test_all_members(network)
-
-    # Test on mid-recovery network
-    network.save_service_identity(args)
+def check_all_members(network, args):
     primary, _ = network.find_primary()
-    network.stop_all_nodes()
-    current_ledger_dir, committed_ledger_dirs = primary.get_ledger()
-    # NB: Don't try to get snapshots, since there may not be any committed,
-    # and we cannot wait for commit now that the node is stopped
-    recovered_network = infra.network.Network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        existing_network=network,
-    )
-    recovered_network.start_in_recovery(
-        args,
-        ledger_dir=current_ledger_dir,
-        committed_ledger_dirs=committed_ledger_dirs,
-    )
-    run_test_all_members(recovered_network)
-    recovered_network.recover(args)
+    with primary.api_versioned_client(api_version=args.gov_api_version) as c:
+        r = c.get("/gov/service/members")
+        assert r.status_code == http.HTTPStatus.OK.value
+        m_body = r.body.json()["value"]
+        response_members = {m["memberId"]: m for m in m_body}
 
-    return recovered_network
+    network_members = network.get_members()
+    assert len(network_members) == len(response_members)
+
+    for member in network_members:
+        assert member.service_id in response_members
+        response_member = response_members[member.service_id]
+
+        response_cert = response_member["certificate"]
+        assert response_cert == member.cert
+
+        response_status = infra.member.MemberStatus(response_member["status"])
+        assert response_status == member.status
+
+        response_data = response_member.get("memberData")
+        assert response_data == member.member_data
+
+        response_pub_enc_key = response_member.get("publicEncryptionKey")
+        if member.recovery_role != infra.member.RecoveryRole.NonParticipant:
+            enc_pub_key_file = os.path.join(
+                primary.common_dir, member.member_info["encryption_public_key_file"]
+            )
+            with open(enc_pub_key_file, encoding="utf-8") as enc_pub_key:
+                recovery_enc_key = enc_pub_key.read()
+            assert response_pub_enc_key == recovery_enc_key
+        else:
+            assert response_pub_enc_key is None
+
+        response_recovery_role = response_member.get("recoveryRole")
+        if member.recovery_role == infra.member.RecoveryRole.Owner:
+            assert response_recovery_role == "Owner"
+        elif member.recovery_role == infra.member.RecoveryRole.Participant:
+            assert response_recovery_role == "Participant"
+        else:
+            assert response_recovery_role == "NonParticipant"
 
 
 @reqs.description("Test ack state digest updates")
 def test_ack_state_digest_update(network, args):
     for node in network.get_joined_nodes():
+        with node.client() as c:
+            state = c.get("/node/state")
+            assert state.status_code == http.HTTPStatus.OK, state
+            assert infra.clients.CCF_TX_ID_HEADER not in state.headers, state.headers
+            assert state.body.json()["last_signed_seqno"] > 0, state.body.json()
+
         member = network.consortium.get_any_active_member()
         updated = member.update_ack_state_digest(node)
         updated_digest = updated.body.json()
@@ -689,7 +670,7 @@ def gov(args):
     for node in args.nodes:
         node.rpc_interfaces.update(infra.interfaces.make_secondary_interface())
 
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
@@ -698,28 +679,45 @@ def gov(args):
         test_consensus_status(network, args)
         test_member_data(network, args)
         test_ack_state_digest_update(network, args)
+        check_all_members(network, args)
+        network.save_service_identity(args)
+        primary, _ = network.find_primary()
+        network.stop_all_nodes()
+        current_ledger_dir, committed_ledger_dirs = primary.get_ledger()
 
-        # test_all_members stops this network and recovers into a new one, which
-        # the enclosing context manager does not own: it still holds the
-        # original. Stop the recovered network here, or its nodes outlive the
-        # test. That includes the deliberately untrusted nodes added by
-        # test_no_quote and test_node_data, which then sit in a join retry loop
-        # for the rest of the CI job.
-        recovered_network = test_all_members(network, args)
-        try:
-            test_user(recovered_network, args)
-            test_jinja_templates(recovered_network, args)
-            test_no_quote(recovered_network, args)
-            test_node_data(recovered_network, args)
-            test_each_node_cert_renewal(recovered_network, args)
-            test_binding_proposal_to_service_identity(recovered_network, args)
-            test_all_nodes_cert_renewal(recovered_network, args)
-            test_service_cert_renewal(recovered_network, args)
-            test_service_cert_renewal_extended(recovered_network, args)
-            test_pq_service_cert_renewal(recovered_network, args)
-            test_pq_service_cert_renewal_rejected(recovered_network, args)
-        finally:
-            recovered_network.stop_all_nodes(skip_verification=True)
+    # Disaster recovery is outside the consistency model, so the recovered
+    # network runs outside consistency_trace.recording(). Stop it explicitly so
+    # its nodes (including deliberately untrusted nodes from test_no_quote and
+    # test_node_data) do not outlive the test.
+    # NB: Don't try to get snapshots, since there may not be any committed,
+    # and we cannot wait for commit now that the node is stopped.
+    recovered_network = infra.network.Network(
+        args.nodes,
+        args.binary_dir,
+        args.debug_nodes,
+        existing_network=network,
+    )
+    try:
+        recovered_network.start_in_recovery(
+            args,
+            ledger_dir=current_ledger_dir,
+            committed_ledger_dirs=committed_ledger_dirs,
+        )
+        check_all_members(recovered_network, args)
+        recovered_network.recover(args)
+        test_user(recovered_network, args)
+        test_jinja_templates(recovered_network, args)
+        test_no_quote(recovered_network, args)
+        test_node_data(recovered_network, args)
+        test_each_node_cert_renewal(recovered_network, args)
+        test_binding_proposal_to_service_identity(recovered_network, args)
+        test_all_nodes_cert_renewal(recovered_network, args)
+        test_service_cert_renewal(recovered_network, args)
+        test_service_cert_renewal_extended(recovered_network, args)
+        test_pq_service_cert_renewal(recovered_network, args)
+        test_pq_service_cert_renewal_rejected(recovered_network, args)
+    finally:
+        recovered_network.stop_all_nodes(skip_verification=True)
 
 
 # These tests requiring starting up + shutting down a node with specific
@@ -734,7 +732,7 @@ def single_node(args):
         json.dump(start_node_data, ntf)
         ntf.flush()
 
-        with infra.network.network(
+        with infra.consistency_trace.recording(args), infra.network.network(
             args.nodes,
             args.binary_dir,
             args.debug_nodes,
@@ -891,7 +889,7 @@ def single_node(args):
 
 
 def js_gov(args):
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
@@ -919,7 +917,7 @@ def js_gov(args):
 
 
 def gov_replay(args):
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
@@ -929,7 +927,7 @@ def gov_replay(args):
 
 
 def did_key_identities(args):
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         initial_format = getattr(args, "identity_id_format", "sha256")
@@ -1247,40 +1245,40 @@ def did_key_identities(args):
         network.save_service_identity(args)
         network.stop_all_nodes()
         ledger_dir, committed_ledger_dirs = primary.get_ledger()
-        recovery_args = copy.deepcopy(args)
-        recovery_args.label = f"{args.label}_disk_recovery"
-        with infra.network.network(
-            args.nodes,
-            args.binary_dir,
-            args.debug_nodes,
-        ) as recovered:
-            recovered.start_in_recovery(
-                recovery_args,
-                ledger_dir=ledger_dir,
-                committed_ledger_dirs=committed_ledger_dirs,
-                snapshots_dir=snapshots_dir,
-                common_dir=network.common_dir,
-                node_id_format="did:key",
+
+    # Disaster recovery is outside the consistency model.
+    recovery_args = copy.deepcopy(args)
+    recovery_args.label = f"{args.label}_disk_recovery"
+    with infra.network.network(
+        args.nodes,
+        args.binary_dir,
+        args.debug_nodes,
+    ) as recovered:
+        recovered.start_in_recovery(
+            recovery_args,
+            ledger_dir=ledger_dir,
+            committed_ledger_dirs=committed_ledger_dirs,
+            snapshots_dir=snapshots_dir,
+            common_dir=network.common_dir,
+            node_id_format="did:key",
+        )
+        for original in network.consortium.members:
+            restored = recovered.consortium.get_member_by_local_id(original.local_id)
+            assert restored is not None, original.local_id
+            assert restored.service_id == original.service_id
+            assert restored.id_format == original.id_format
+            assert restored.recovery_role == original.recovery_role
+            assert (
+                restored.member_data
+                == members_before_recovery[original.service_id]["memberData"]
             )
-            for original in network.consortium.members:
-                restored = recovered.consortium.get_member_by_local_id(
-                    original.local_id
-                )
-                assert restored is not None, original.local_id
-                assert restored.service_id == original.service_id
-                assert restored.id_format == original.id_format
-                assert restored.recovery_role == original.recovery_role
-                assert (
-                    restored.member_data
-                    == members_before_recovery[original.service_id]["memberData"]
-                )
-                assert restored.status == original.status
-            recovered.recover(recovery_args, via_recovery_owner=True)
-            recovered_primary, _ = recovered.find_primary()
-            assert recovered_primary.node_id.startswith("did:key:z")
-            with recovered_primary.client(replacement_identity) as c:
-                r = c.get("/app/log/private?id=1")
-                assert r.status_code == http.HTTPStatus.UNAUTHORIZED, r
+            assert restored.status == original.status
+        recovered.recover(recovery_args, via_recovery_owner=True)
+        recovered_primary, _ = recovered.find_primary()
+        assert recovered_primary.node_id.startswith("did:key:z")
+        with recovered_primary.client(replacement_identity) as c:
+            r = c.get("/app/log/private?id=1")
+            assert r.status_code == http.HTTPStatus.UNAUTHORIZED, r
 
 
 if __name__ == "__main__":

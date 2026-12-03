@@ -33,6 +33,7 @@ bucket_c:
 
 trace_replay:
   cft_trace_validation
+  consistency_trace_replay
   recovery_trace_validation
 
 no_bucket:

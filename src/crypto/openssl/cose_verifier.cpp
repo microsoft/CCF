@@ -9,6 +9,8 @@
 #include "ccf/crypto/openssl/openssl_wrappers.h"
 #include "crypto/openssl/ec_public_key.h"
 #include "crypto/openssl/eddsa_public_key.h"
+#include "crypto/openssl/mldsa.h"
+#include "crypto/openssl/mldsa_public_key.h"
 #include "crypto/openssl/rsa_public_key.h"
 #include "ds/internal_logger.h"
 
@@ -16,17 +18,11 @@
 #include <crypto/cbor_tags.h>
 #include <crypto/cose.h>
 #include <format>
-#include <openssl/opensslv.h>
 #include <openssl/sha.h>
 #include <optional>
 #include <stdexcept>
 #include <tav/cbor.hpp>
 #include <utility>
-
-#if OPENSSL_VERSION_PREREQ(3, 5)
-#  include "crypto/openssl/mldsa.h"
-#  include "crypto/openssl/mldsa_public_key.h"
-#endif
 
 namespace
 {
@@ -212,14 +208,12 @@ namespace
       }
       default:
       {
-#if OPENSSL_VERSION_PREREQ(3, 5)
         // Dispatch ML-DSA keys by name rather than legacy id.
         if (mldsa::find_parameter_set(key).has_value())
         {
           return COSEKey(
             std::make_shared<MLDSAPublicKey_OpenSSL>(std::move(key)));
         }
-#endif
         throw std::runtime_error("Unsupported COSE public key type");
       }
     }
