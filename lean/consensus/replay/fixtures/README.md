@@ -10,22 +10,23 @@ The [rejected replicate](valid/rejected-replicate.ndjson) control is a `replicat
 The [bootstrap](valid/bootstrap.ndjson) control starts like a real node: a bare tick and a nomination before genesis, then a flush of the genesis entry.
 The [interleaved](valid/interleaved.ndjson) control records the replication history with each node in a process of its own, `ts` in the order of the lines and the joiner's events among the leader's, as clock skew would place them: its initialization inside the leader's signature batch, before the leader commits, its receives before their sends, and a whole receive group, including its own `add_configuration`, between the leader's `add_configuration` and its send.
 
-| Fixture                                                                       | Expected failure                                        |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------- |
-| [Snapshot mismatch](invalid/snapshot-mismatch.ndjson)                         | Observed view differs from the model                    |
-| [Unsupported snapshot field](invalid/unsupported-snapshot-field.ndjson)       | Unknown key in a `st` (state)                           |
-| [Malformed append](invalid/malformed-append.ndjson)                           | Boolean append argument expected                        |
-| [Ungrouped event](invalid/ungrouped-event.ndjson)                             | No reduction rule consumes the event                    |
-| [Disabled append](invalid/disabled-append.ndjson)                             | Append attempted by a non-leader                        |
-| [Missing packet](invalid/missing-packet.ndjson)                               | Vote request with no traced response                    |
-| [Retirement on signature](invalid/retirement-signature.ndjson)                | Retirement follows a signature `replicate_entry`        |
-| [Retirement seqno mismatch](invalid/retirement-seqno-mismatch.ndjson)         | Retirement seqno differs from its `replicate_entry`     |
-| [Retirement node mismatch](invalid/retirement-node-mismatch.ndjson)           | Retirement follows another node's `replicate_entry`     |
-| [Retirement non-adjacent](invalid/retirement-nonadjacent.ndjson)              | An event separates `replicate_entry` and its retirement |
-| [Orphan retirement](invalid/retirement-orphan.ndjson)                         | Retirement without a `replicate_entry`                  |
-| [Bootstrap event](invalid/bootstrap-event.ndjson)                             | Event other than a tick or nomination before genesis    |
-| [Bootstrap flush send](invalid/bootstrap-flush-send.ndjson)                   | Send from the genesis flush, which must send nothing    |
-| [Snapshot term history outside](invalid/snapshot-term-history-outside.ndjson) | Joiner's term history starts a view after the snapshot  |
+| Fixture                                                                         | Expected failure                                                                              |
+| ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| [Snapshot mismatch](invalid/snapshot-mismatch.ndjson)                           | Observed view differs from the model                                                          |
+| [Unsupported snapshot field](invalid/unsupported-snapshot-field.ndjson)         | Unknown key in a `st` (state)                                                                 |
+| [Malformed append](invalid/malformed-append.ndjson)                             | Boolean append argument expected                                                              |
+| [Ungrouped event](invalid/ungrouped-event.ndjson)                               | No reduction rule consumes the event                                                          |
+| [Disabled append](invalid/disabled-append.ndjson)                               | Append attempted by a non-leader                                                              |
+| [Missing packet](invalid/missing-packet.ndjson)                                 | Vote request with no traced response                                                          |
+| [Retirement on signature](invalid/retirement-signature.ndjson)                  | Retirement follows a signature `replicate_entry`                                              |
+| [Retirement seqno mismatch](invalid/retirement-seqno-mismatch.ndjson)           | Retirement seqno differs from its `replicate_entry`                                           |
+| [Retirement node mismatch](invalid/retirement-node-mismatch.ndjson)             | Retirement follows another node's `replicate_entry`                                           |
+| [Retirement non-adjacent](invalid/retirement-nonadjacent.ndjson)                | An event separates `replicate_entry` and its retirement                                       |
+| [Orphan retirement](invalid/retirement-orphan.ndjson)                           | Retirement without a `replicate_entry`                                                        |
+| [Bootstrap event](invalid/bootstrap-event.ndjson)                               | Event other than a tick or nomination before genesis                                          |
+| [Bootstrap flush send](invalid/bootstrap-flush-send.ndjson)                     | Send from the genesis flush, which must send nothing                                          |
+| [Snapshot term history outside](invalid/snapshot-term-history-outside.ndjson)   | Joiner's term history starts a view after the snapshot                                        |
+| [Applied configuration mismatch](invalid/applied-configuration-mismatch.ndjson) | Follower applies another configuration than the leader appended, behind a signature both hold |
 
 From `lean/consensus`, inspect a failure directly (exit status 1 is expected).
 Packing needs Python `msgpack`:
