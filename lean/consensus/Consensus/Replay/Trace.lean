@@ -9,7 +9,8 @@ public section
 
 /-!
 The records of a `ccf.cft` trace, as `src/consensus/aft/cft_trace_msgpack.h` writes them.
-Each is declared with the reader of its MessagePack map: a field is named as its key.
+Each is declared with the reader of its MessagePack map, mapping descriptive Lean field names
+to the compact 2-3 character wire keys defined in `src/consensus/aft/cft_trace_msgpack.h`.
 -/
 
 namespace Consensus.Replay
@@ -18,52 +19,52 @@ open CCF.Msgpack
 
 msgpack_struct!
   /--
-  `msg.state`: the consensus state of the node which emitted the event.
+  `msg.st`: the consensus state of the node which emitted the event.
   A field which the state lacks is not observed.
   -/
   structure StateSnapshot where
-    node_id : String := readStr
-    current_view : Option Nat := readNat
-    last_idx : Option Nat := readNat
-    commit_idx : Option Nat := readNat
-    leadership_state : Option String := readStr
-    membership_state : Option String := readStr
-    committable_indices : Option (List Nat) := readList readNat
-    retirement_phase : Option String := readStr
-    retirement_idx : Option Nat := readNat
-    retirement_committable_idx : Option Nat := readNat
-    retired_committed_idx : Option Nat := readNat
+    node_id : String := ("id", readStr)
+    current_view : Option Nat := ("vw", readNat)
+    last_idx : Option Nat := ("li", readNat)
+    commit_idx : Option Nat := ("ci", readNat)
+    leadership_state : Option String := ("ls", readStr)
+    membership_state : Option String := ("ms", readStr)
+    committable_indices : Option (List Nat) := ("cis", readList readNat)
+    retirement_phase : Option String := ("rp", readStr)
+    retirement_idx : Option Nat := ("ri", readNat)
+    retirement_committable_idx : Option Nat := ("rci", readNat)
+    retired_committed_idx : Option Nat := ("rcd", readNat)
 
 msgpack_struct!
   structure Packet.AppendEntries where
-    term : Nat := readNat
-    prev_idx : Nat := readNat
-    prev_term : Nat := readNat
+    term : Nat := ("tm", readNat)
+    prev_idx : Nat := ("pi", readNat)
+    prev_term : Nat := ("pt", readNat)
     idx : Nat := readNat
-    leader_commit_idx : Nat := readNat
-    term_of_idx : Nat := readNat
-    contains_new_view : Bool := readBool
+    leader_commit_idx : Nat := ("lci", readNat)
+    term_of_idx : Nat := ("toi", readNat)
+    contains_new_view : Bool := ("cnv", readBool)
 
 msgpack_struct!
   structure Packet.AppendEntriesResponse where
-    term : Nat := readNat
-    last_log_idx : Nat := readNat
-    success : String := readStr
+    term : Nat := ("tm", readNat)
+    last_log_idx : Nat := ("lli", readNat)
+    success : String := ("ok", readStr)
 
 msgpack_struct!
   structure Packet.RequestVote where
-    term : Nat := readNat
-    last_committable_idx : Nat := readNat
-    term_of_last_committable_idx : Nat := readNat
+    term : Nat := ("tm", readNat)
+    last_committable_idx : Nat := ("cmi", readNat)
+    term_of_last_committable_idx : Nat := ("cmt", readNat)
 
 msgpack_struct!
   structure Packet.RequestVoteResponse where
-    term : Nat := readNat
-    vote_granted : Bool := readBool
+    term : Nat := ("tm", readNat)
+    vote_granted : Bool := ("vg", readBool)
 
 msgpack_struct!
   structure Packet.ProposeRequestVote where
-    term : Nat := readNat
+    term : Nat := ("tm", readNat)
 
 deriving instance Inhabited for StateSnapshot
 
@@ -115,46 +116,46 @@ def Packet.read : Reader Packet := do
 msgpack_struct
   /-- An event which traces only the state of its node, such as `tick`. -/
   structure StateOnly where
-    state : StateSnapshot := StateSnapshot.read
+    state : StateSnapshot := ("st", StateSnapshot.read)
 
 msgpack_struct
   /-- A `send_*` event. -/
   structure Send where
-    state : StateSnapshot := StateSnapshot.read
-    to_node_id : String := readStr
-    packet : Packet := Packet.read
+    state : StateSnapshot := ("st", StateSnapshot.read)
+    to_node_id : String := ("to", readStr)
+    packet : Packet := ("pkt", Packet.read)
 
 msgpack_struct
   /-- A `recv_*` event. -/
   structure Recv where
-    state : StateSnapshot := StateSnapshot.read
-    from_node_id : String := readStr
-    packet : Packet := Packet.read
+    state : StateSnapshot := ("st", StateSnapshot.read)
+    from_node_id : String := ("frm", readStr)
+    packet : Packet := ("pkt", Packet.read)
 
 msgpack_struct
   structure ReplicateEntry where
-    state : StateSnapshot := StateSnapshot.read
-    seqno : Option Nat := readNat
-    globally_committable : Bool := readBool
+    state : StateSnapshot := ("st", StateSnapshot.read)
+    seqno : Option Nat := ("sn", readNat)
+    globally_committable : Bool := ("gc", readBool)
 
 msgpack_struct
   structure AddConfiguration where
-    state : StateSnapshot := StateSnapshot.read
+    state : StateSnapshot := ("st", StateSnapshot.read)
     idx : Option Nat := readNat
-    nodes : List String := readMapKeys
+    nodes : List String := ("nds", readMapKeys)
 
 msgpack_struct
   /-- Traced by a ledger hook, with the node instead of its state. -/
   structure RetiredCommittedTx where
-    node_id : String := readStr
-    seqno : Nat := readNat
-    retired_node_id : String := readStr
+    node_id : String := ("id", readStr)
+    seqno : Nat := ("sn", readNat)
+    retired_node_id : String := ("ret", readStr)
 
 msgpack_struct
   structure InitAsBackup where
-    state : StateSnapshot := StateSnapshot.read
-    seqno : Nat := readNat
-    view : Nat := readNat
+    state : StateSnapshot := ("st", StateSnapshot.read)
+    seqno : Nat := ("sn", readNat)
+    view : Nat := ("vw", readNat)
 
 deriving instance Inhabited for StateOnly
 
@@ -200,17 +201,17 @@ inductive Msg where
   | event (function : String) (body : Body)
 deriving Inhabited
 
-/-- Read a `msg`: `function` or `cmd` is its first key. -/
+/-- Read a `msg`: `fn` or `cmd` is its first key. -/
 def Msg.read : Reader Msg := do
   let start ← get
   let n ← readMapHeader
   if n == 0 then
-    throw "the first key of a msg must be function or cmd"
-  if ← strIs "function" then
+    throw "the first key of a msg must be fn or cmd"
+  if ← strIs "fn" then
     let function ← readStr
     return .event function (← Body.read function (n - 1))
   unless ← strIs "cmd" do
-    throw "the first key of a msg must be function or cmd"
+    throw "the first key of a msg must be fn or cmd"
   set start
   skip
   return .cmd

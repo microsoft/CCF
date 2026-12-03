@@ -3,6 +3,12 @@ Reproducible Build
 
 This section explains how :term:`Users` can reproduce CCF RPM packages using published build manifests.
 
+.. note::
+
+    CCF 8.x releases are built on Azure Linux 4, which cannot yet pin its package repositories to a snapshot time.
+    They are not currently reproducible, and do not publish the files described below.
+    This procedure applies to CCF 7.x and earlier releases.
+
 Reproducible builds enables our published packages to be independently verified. For each official CCF release `published to GitHub <https://github.com/microsoft/CCF/releases>`_, we provide:
 
 - A ``reproduce.json`` manifest containing the container image, snapshot time, and git commit.

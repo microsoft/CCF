@@ -3,6 +3,7 @@
 import http
 import random
 
+import infra.consistency_trace
 import infra.interfaces
 import infra.net
 import infra.network
@@ -348,7 +349,7 @@ def test_large_messages(network, args):
 
 
 def run(args):
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
@@ -366,7 +367,7 @@ def run_ipv6(args):
         "container --sysctl net.ipv6.conf.*.disable_ipv6=0 (see .github/workflows)"
     )
 
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb, ipv6=True
     ) as network:
         network.start_and_open(args)

@@ -28,10 +28,10 @@ Builds and runs CCF performance tests, both end to end and micro-benchmarks.
 Results are stored as artifacts and summarized in the workflow run against an EWMA baseline with the same half-life for all benchmarks and metrics.
 Triggered on every commit on `main`, twice daily on week days, and manually, but not on PR builds because the setup required to build from forks is complex and fragile in terms of security, and the increase in pool usage would be substantial.
 
-Tests are run on two different testbeds for comparison: gha-vmss-d16av7-ci (Standard_D16ads_v7 VMs with 16 vCPUs and 64 GiB RAM) and gha-aci-genoa (Azure Container Instances with SEV-SNP).
-The Virtual job runs in an Azure Linux 4 container, while the SNP job runs directly on the `gha-aci-genoa` pool image, which is built from `tests/ci/ccf_caci_ci`.
+Tests are run on two different testbeds for comparison: gha-vmss-d16av7-ci (Standard_D16ads_v7 VMs with 16 vCPUs and 64 GiB RAM) and gha-aci-genoa-al4 (Azure Container Instances with SEV-SNP).
+The Virtual job runs in an Azure Linux 4 container, while the SNP job runs directly on the `gha-aci-genoa-al4` pool image, which is built from `tests/ci/ccf_caci_ci`.
 It is built with the repository root as the build context, for example `docker build -f tests/ci/ccf_caci_ci .`.
-Azure Linux 4 does not package the GitHub CLI used to restore previous perf artifacts, so the Virtual job installs a pinned, checksum-verified release with `scripts/install_gh.sh`.
+Azure Linux 4 does not package the GitHub CLI used to restore previous perf artifacts, so both jobs install a pinned, checksum-verified release with `scripts/install_gh.sh`.
 
 The Basic JS workload disables JavaScript execution metrics logging in its deployed benchmark bundle; other applications retain the enabled default.
 
@@ -132,14 +132,20 @@ File: `cross-platform-lts.yml`
 
 # Coverage
 
-Builds CCF with coverage enabled, runs unit, end to end and partition tests, and uploads HTML coverage reports. Triggered on every commit on `main`, twice daily on week days, and manually.
+Builds CCF with coverage enabled, runs unit, end to end and partition tests, and uploads HTML coverage reports.
+Triggered on every commit on `main`, twice daily on week days, and manually.
+The Virtual job runs in an Azure Linux 4 container, and installs the GitHub CLI with `scripts/install_gh.sh` as in [Bencher](#bencher).
 
-A parallel job on `gha-aci-genoa` builds with coverage and runs the same SEV-SNP tests as the ACI SNP Genoa job in `ci.yml`, excluding benchmarks, then uploads their merged coverage profile. Before generating reports, the Virtual job waits for that job and merges its profile into the overall statistics. This does not lengthen the workflow, because the SNP job normally finishes well before the Virtual tests. Profiles only match binaries built with the same compiler and compile options, so the Virtual job also checks that both jobs used the same compiler version. If the SNP job does not succeed, or its compiler differs, the Virtual job fails rather than report statistics without SNP coverage, which also keeps that run out of the coverage trend.
+A parallel job on `gha-aci-genoa-al4` builds with coverage and runs the same SEV-SNP tests as the ACI SNP Genoa job in `ci.yml`, excluding benchmarks, then uploads their merged coverage profile.
+Before generating reports, the Virtual job waits for that job and merges its profile into the overall statistics.
+This does not lengthen the workflow, because the SNP job normally finishes well before the Virtual tests.
+Profiles only match binaries built with the same compiler and compile options, so the Virtual job also checks that both jobs used the same compiler version.
+If the SNP job does not succeed, or its compiler differs, the Virtual job fails rather than report statistics without SNP coverage, which also keeps that run out of the coverage trend.
 
 The Virtual job summary plots line and branch coverage together on a shared percentage axis with endpoint labels, for the previous successful runs on the same branch, recovered from their job logs, followed by the current run. The GitHub API sometimes returns an outdated list of runs, so a list is only used if it includes the current run, and is otherwise requested again. If no up-to-date list is returned, the trend only includes the current run, and the job reports a warning.
 
 File: `coverage.yml`
-3rd party dependencies: elan
+3rd party dependencies: elan, GitHub CLI
 
 # Long Tests
 
@@ -244,6 +250,10 @@ Produces CCF reference release artifacts, excluding the Python package.
 Triggered on tags matching `ccf-[78].*`, and manually with an optional dry run.
 The output of a non-dry-run job is a draft release, which needs to be published manually.
 Publishing triggers the downstream jobs listed below.
+
+The build and package test jobs run in Azure Linux 4 containers.
+The build container is pinned by digest, but its packages are not pinned to a snapshot time, because dnf5 on Azure Linux 4 has no equivalent of `tdnf --snapshottime` yet.
+The release therefore does not test that the RPM is reproducible, and does not publish `reproduce.json` or `start_container_and_reproduce_rpm.sh`.
 
 Python packages are built and published separately by the [OneBranch pipeline](../../.pipelines/README.md), without attestations.
 

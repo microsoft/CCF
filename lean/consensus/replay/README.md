@@ -44,8 +44,8 @@ The Fluentd tag is `ccf.cft`; packet message names are unprefixed, for example `
 
 A trace is a stream of Fluentd Forward MessagePack records `[tag, EventTime|nil, {pid, m_ts, msg}]` from all nodes, in any record order, where `pid` identifies the process that emitted the record.
 Replay skips records whose `tag` is not `ccf.cft` without UTF-8 decoding their payloads, so a capture may hold events of other tags such as `ccf.log`.
-It reads a `ccf.cft` record into the type of its `function`, as [`cft_trace_msgpack.h`](../../../src/consensus/aft/cft_trace_msgpack.h) writes it: `function` is the first key of `msg`, and `msg` the first key of a `packet`.
-Other keys may be in any order; an unknown key is skipped in an event, and rejected in a `state` or a `packet`.
+It reads a `ccf.cft` record into the type of its `fn` (event function name), using the compact 2-3 character wire keys defined in [`cft_trace_msgpack.h`](../../../src/consensus/aft/cft_trace_msgpack.h): `fn` is the first key of `msg`, and `msg` the first key of a `pkt` (packet).
+Other keys may be in any order; an unknown key is skipped in an event, and rejected in a `st` (state) or a `pkt` (packet).
 A record which does not read as its type fails the trace, with `--lenient` too.
 Replay orders each process's records by `m_ts`, a counter that must not repeat within the process and may have gaps because other tags share it.
 It then splits events into one stream per node; a process may trace several nodes, as `cft_driver` does, but each node's records must come from one process.

@@ -48,20 +48,20 @@ replayed as a write, so that it can be reported committed or invalid. A trace mi
 election or an entry is rejected. Consensus events the model does not use are skipped. -/
 private def replayEvent (replay : Replay) (event : Json) : Except String Replay := do
   let model := replay.model
-  let node := event.getObjVal? "state"
-  match ← string event "function" with
+  let node := event.getObjVal? "st"
+  match ← string event "fn" with
   | "send_request_vote" =>
-      let id ← string (← node) "node_id"
-      let packet ← event.getObjVal? "packet"
-      let term ← nat packet "term"
-      let kept ← nat packet "last_committable_idx"
-      let source ← nat packet "term_of_last_committable_idx"
+      let id ← string (← node) "id"
+      let packet ← event.getObjVal? "pkt"
+      let term ← nat packet "tm"
+      let kept ← nat packet "cmi"
+      let source ← nat packet "cmt"
       let votes := replay.votes.filter (·.1 != id)
       return { replay with votes := (id, term, kept, source) :: votes }
   | "become_leader" =>
-      let id ← string (← node) "node_id"
-      let view ← nat (← node) "current_view"
-      let length ← nat (← node) "last_idx"
+      let id ← string (← node) "id"
+      let view ← nat (← node) "vw"
+      let length ← nat (← node) "li"
       let latest := model.branches.length
       unless replay.started do
         unless view == latest && length == 0 do
@@ -79,17 +79,17 @@ private def replayEvent (replay : Replay) (event : Json) : Except String Replay 
       let model ← apply model (.elect view source length)
       return { replay with model }
   | "replicate_entry" =>
-      let view ← nat event "view"
+      let view ← nat event "vw"
       unless replay.started do
         throw "missing initial election"
       let model ← apply model (.request .rw)
       let request := model.history.length
       let model ← apply model (.execute request view)
-      let model ← apply model (.respond request view (← nat event "seqno"))
+      let model ← apply model (.respond request view (← nat event "sn"))
       return { replay with model }
   | "commit" =>
       -- A node's ledger up to its commit point is a prefix of its current view's branch.
-      let view ← nat (← node) "current_view"
+      let view ← nat (← node) "vw"
       let seqno ← nat event "idx"
       unless replay.started && activeBranch model view do
         throw s!"commit in view {view} without a leader"
@@ -98,7 +98,7 @@ private def replayEvent (replay : Replay) (event : Json) : Except String Replay 
       let model ← apply model (.commit (← responseIndex model ⟨entry.view, seqno⟩))
       return { replay with model }
   | "tx_status" =>
-      let index ← responseIndex model ⟨← nat event "view", ← nat event "seqno"⟩
+      let index ← responseIndex model ⟨← nat event "vw", ← nat event "sn"⟩
       let action ←
         match ← string event "status" with
         | "Committed" => pure (Action.commit index)

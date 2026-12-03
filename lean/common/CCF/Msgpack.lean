@@ -267,7 +267,8 @@ def unknownKey : Reader Unit := do
 `msgpack_struct structure T where f : τ := reader ...` declares the structure `T` and
 readers of it from a map with a key per field, in any order: `T.read` reads the map, and
 `T.readFields n` its `n` entries, once its header is read.
-A field is named as its key, and is followed by the reader of its value, not by a default.
+A field is named as its key, unless given as `("key", reader)` to use a different wire key;
+it is followed by the reader of its value, not by a default.
 A field of type `Option τ` may be absent; its `reader` reads a `τ`.
 An unknown key is skipped with its value; `msgpack_struct!` rejects it instead.
 -/
@@ -281,7 +282,13 @@ private meta def structWithReaders
     (doc : Option (Lean.TSyntax `Lean.Parser.Command.docComment)) (name : Lean.Ident)
     (names : Array Lean.Ident) (types readers : Array Lean.Term) (unknown : Lean.Term)
     : Lean.MacroM Lean.Command := do
-  let keys : Array Lean.Term := names.map fun field => Lean.quote (toString field.getId)
+  let (keys, fieldReaders) :=
+    (names.zip readers
+      |>.map
+          fun (field, reader) =>
+            match reader with
+            | `(($k:str, $r)) => (k, r)
+            | r => (Lean.quote (toString field.getId), r)).unzip
   let vars : Array Lean.Term := names.map fun field => ⟨field⟩
   -- Each field is read into an `Option`, which is checked once the map is read.
   let mut loopType : Lean.Term ← `(Reader $name)
@@ -300,7 +307,7 @@ private meta def structWithReaders
     let args := vars.set! index (← `(some value))
     step ←
       `(strIs $(keys[index]!) >>= fun found =>
-          if found then $(readers[index]!) >>= fun value => loop n $args* else $step)
+          if found then $(fieldReaders[index]!) >>= fun value => loop n $args* else $step)
   let nones : Array Lean.Term ← names.mapM fun _ => `(none)
   let readFields := Lean.mkIdentFrom name (name.getId ++ `readFields)
   let read := Lean.mkIdentFrom name (name.getId ++ `read)

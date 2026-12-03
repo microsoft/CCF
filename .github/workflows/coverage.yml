@@ -23,7 +23,10 @@ jobs:
     name: "Coverage Virtual"
     runs-on: [gha-vmss-d16av7-ci]
     container:
-      image: mcr.microsoft.com/azurelinux/base/core:3.0
+      image: mcr.microsoft.com/azurelinux/core:4
+      # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       options: --user root --publish-all --cap-add NET_ADMIN --cap-add NET_RAW --cap-add SYS_PTRACE --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.default.disable_ipv6=0 --sysctl net.ipv6.conf.lo.disable_ipv6=0
 
     steps:
@@ -31,9 +34,8 @@ jobs:
         shell: bash
         run: |
           set -ex
-          gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-          tdnf -y update
-          tdnf -y install ca-certificates git gh
+          dnf -y update
+          dnf -y install ca-certificates git tar zstd
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +43,11 @@ jobs:
 
       - name: "Install dependencies"
         uses: ./.github/actions/install-ci-dependencies
+
+      # Azure Linux 4 does not package the GitHub CLI.
+      - name: "Install GitHub CLI"
+        shell: bash
+        run: bash scripts/install_gh.sh
 
       # cft_driver links the consensus scenarios, which lake builds.
       - name: "Install Lean"
@@ -196,21 +203,27 @@ jobs:
               --no-summary \
               --json "${out_dir}/consensus.json.gz"
 
-          # 2. consistency: consistency_trace_validation + recorder-backed
-          # partitions groups (excluding untraced ledger/restart groups).
+          # 2. consistency: consistency_trace_validation + e2e_logging +
+          # recorder-backed partitions groups (excluding untraced
+          # ledger/restart groups).
           shopt -s nullglob
           consistency_profraws=(consistency_trace_validation-*.profraw)
+          logging_profraws=(e2e_logging-*.profraw)
           partition_profraws=(partitions_consistency_tests-*.profraw)
           if [[ ${#consistency_profraws[@]} -eq 0 ]]; then
             echo "::error::No consistency_trace_validation-*.profraw files found"
+            exit 1
+          fi
+          if [[ ${#logging_profraws[@]} -eq 0 ]]; then
+            echo "::error::No e2e_logging-*.profraw files found"
             exit 1
           fi
           if [[ ${#partition_profraws[@]} -eq 0 ]]; then
             echo "::error::No partitions_consistency_tests-*.profraw files found"
             exit 1
           fi
-          echo "consistency: selected ${#consistency_profraws[@]} consistency_trace_validation and ${#partition_profraws[@]} partitions_consistency_tests .profraw file(s)"
-          printf '%s\n' "${consistency_profraws[@]}" "${partition_profraws[@]}" |
+          echo "consistency: selected ${#consistency_profraws[@]} consistency_trace_validation, ${#logging_profraws[@]} e2e_logging and ${#partition_profraws[@]} partitions_consistency_tests .profraw file(s)"
+          printf '%s\n' "${consistency_profraws[@]}" "${logging_profraws[@]}" "${partition_profraws[@]}" |
             ../scripts/coverage.sh \
               --profiles-file - \
               -o "${tmp_dir}/consistency.profdata" \
@@ -338,7 +351,7 @@ jobs:
   coverage_snp_genoa:
     # Coverage Virtual waits for this job by name, and merges its profile.
     name: "Coverage SNP Genoa"
-    runs-on: [gha-aci-genoa]
+    runs-on: [gha-aci-genoa-al4]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
