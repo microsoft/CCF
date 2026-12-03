@@ -36,13 +36,40 @@ jobs:
     runs-on: ${{ matrix.pool }}
     timeout-minutes: 5
     steps:
+      - name: Diagnose the scratch automount
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Matching /etc/fstab entries:"
+          awk '$1 == "/mnt/storage" || $2 == "/mnt/storage" || $2 == "/mnt/azure_nvme_temp" { print; found=1 }
+               END { if (!found) print "(none)" }' /etc/fstab
+
+          units=(mnt-storage.mount mnt-azure_nvme_temp.automount mnt-azure_nvme_temp.mount)
+          for phase in before after; do
+            echo "Mount units $phase access:"
+            if ! systemctl show --no-pager -p Id -p LoadState -p ActiveState -p SubState -p Result \
+              -p FragmentPath -p SourcePath -p What -p Where -p Requires -p After "${units[@]}"; then
+              echo "systemctl could not show all three units; see their boot journal below."
+            fi
+            if [[ "$phase" == before ]]; then
+              # Traverse the advertised mount to trigger autofs, then compare the two work directories.
+              for path in /mnt/azure_nvme_temp/. /mnt/storage /mnt/azure_nvme_temp/_work "$(dirname "$RUNNER_TEMP")"; do
+                if ! timeout 10s stat -Lc '%n: device=%d inode=%i' "$path"; then
+                  echo "Could not stat $path within 10 seconds."
+                fi
+              done
+            fi
+          done
+          sudo -n journalctl -b --no-pager -n 60 -u "${units[0]}" -u "${units[1]}" -u "${units[2]}"
+
       - name: Measure host disks and runner filesystems
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
           lsblk -o NAME,MAJ:MIN,TYPE,MODEL,SIZE,FSTYPE,MOUNTPOINTS
           docker_root=$(docker info --format '{{.DockerRootDir}}')
-          for path in / /mnt/azure_nvme_temp "$GITHUB_WORKSPACE" "$RUNNER_TEMP" /usr/local/vss-agent/*/_diag "$docker_root" /var/lib/containerd; do
+          for path in / /mnt/storage /mnt/azure_nvme_temp "$GITHUB_WORKSPACE" "$RUNNER_TEMP" /usr/local/vss-agent/*/_diag "$docker_root" /var/lib/containerd; do
             printf '\n%s\n' "$path"
             if [[ ! -e "$path" ]]; then
               echo "Not present"
