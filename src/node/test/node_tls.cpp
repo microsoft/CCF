@@ -55,6 +55,7 @@ namespace
   {
     ccf::crypto::ECKeyPairPtr key = ccf::crypto::make_ec_key_pair();
     ccf::crypto::Pem cert;
+    std::vector<ccf::crypto::Pem> chain;
 
     ccf::NodeId id(
       ccf::IdentityIdFormat format = ccf::IdentityIdFormat::SHA256) const
@@ -84,6 +85,20 @@ namespace
         expired ? 1 : 365,
         key->private_key_pem(),
         cert);
+    }
+
+    // As issued for receipts spanning a recovery: a CA certificate for the
+    // previous service key, signed by this service.
+    ccf::crypto::Pem endorse_historical(const Service& previous) const
+    {
+      return ccf::crypto::create_endorsed_cert(
+        previous.key->public_key_pem(),
+        ccf::crypto::make_unique_verifier(previous.cert)->subject_der(),
+        {},
+        ccf::crypto::make_unique_verifier(cert)->validity_period(),
+        key->private_key_pem(),
+        cert,
+        true /* CA */);
     }
   };
 
@@ -269,6 +284,13 @@ namespace
         ccf::crypto::OpenSSL::Unique_BIO cert_bio(identity->cert);
         ccf::crypto::OpenSSL::Unique_X509 cert(cert_bio, true);
         CHECK1(SSL_CTX_use_certificate(context, cert));
+        for (const auto& pem : identity->chain)
+        {
+          ccf::crypto::OpenSSL::Unique_BIO chain_bio(pem);
+          ccf::crypto::OpenSSL::Unique_X509 chain_cert(chain_bio, true);
+          CHECK1(
+            SSL_CTX_add1_chain_cert(context, static_cast<X509*>(chain_cert)));
+        }
         const auto key_pem = identity->key->private_key_pem();
         ccf::crypto::OpenSSL::Unique_BIO key_bio(key_pem);
         ccf::crypto::OpenSSL::Unique_PKEY key(
@@ -325,6 +347,13 @@ namespace
       size_t written = 0;
       REQUIRE(SSL_write_ex(ssl, data.data(), data.size(), &written) == 1);
       REQUIRE(written == data.size());
+    }
+
+    // For probing a stream the listener may already have rejected.
+    void try_send(const std::vector<uint8_t>& data)
+    {
+      size_t written = 0;
+      (void)SSL_write_ex(ssl, data.data(), data.size(), &written);
     }
 
     bool closed()
@@ -770,6 +799,67 @@ TEST_CASE("NodeTLS enforces mutual authentication and strict ALPN/TLS1.3")
       f.node.port(), f.service, &f.alice, "ccf-consensus/1", TLS1_2_VERSION);
     CHECK_FALSE(peer.connect());
   }
+}
+
+TEST_CASE("NodeTLS rejects historical service endorsements as credentials")
+{
+  // Recovery preserves the service subject but replaces its key.
+  Fixture f;
+  Service previous;
+  const auto endorsement = f.service.endorse_historical(previous);
+  REQUIRE(ccf::crypto::make_unique_verifier(endorsement)
+            ->verify_certificate({&f.service.cert}, {}, true));
+
+  Identity old_node;
+  previous.endorse(old_node);
+  Identity old_service;
+  old_service.key = previous.key;
+  old_service.cert = endorsement;
+
+  TestNodeTLS impostor{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
+  impostor.set_identity(f.service.cert, old_service.key, old_service.cert);
+  impostor.set_handler(f.received);
+  TestNodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
+  sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
+  uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+  LoopRunner loop;
+
+  SUBCASE("historical node without endorsement")
+  {
+    Peer peer(f.node.port(), f.service, &old_node);
+    peer.connect();
+    peer.try_send(
+      frame(old_node.id(), ccf::consensus_msg, consensus_payload()));
+    CHECK(peer.closed());
+  }
+  SUBCASE("historical node chained through historical endorsement")
+  {
+    old_node.chain = {endorsement};
+    Peer peer(f.node.port(), f.service, &old_node);
+    peer.connect();
+    peer.try_send(
+      frame(old_node.id(), ccf::consensus_msg, consensus_payload()));
+    CHECK(peer.closed());
+  }
+  SUBCASE("historical endorsement presented as peer certificate")
+  {
+    Peer peer(f.node.port(), f.service, &old_service);
+    peer.connect();
+    peer.try_send(
+      frame(old_service.id(), ccf::consensus_msg, consensus_payload()));
+    CHECK(peer.closed());
+  }
+  SUBCASE("outgoing to historical endorsement presented as peer certificate")
+  {
+    send_frame(
+      sender,
+      std::format("127.0.0.1:{}", impostor.port()),
+      old_service.id(),
+      ccf::consensus_msg,
+      frame(f.alice.id(), ccf::consensus_msg, consensus_payload()));
+    CHECK_FALSE(f.received->wait(1, 500ms));
+  }
+  CHECK(f.received->snapshot().empty());
 }
 
 TEST_CASE("NodeTLS rejects invalid frames without delivering their payload")

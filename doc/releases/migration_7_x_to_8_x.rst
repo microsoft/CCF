@@ -167,4 +167,16 @@ Nodes that join a service never create one.
   After the recovery that introduces the identity and before the first renewal, install the 8.x default constitution with ``set_constitution``, or port its ``set_pq_service_certificate_validity`` action into the custom constitution.
 - When a service with an ML-DSA identity opens, it endorses the ML-DSA identity of the previous service with its own, as it does for the classical identity (see :ref:`audit/builtin_maps:``previous_service_identity_endorsement```).
   A service whose previous service had no ML-DSA identity, such as the one that introduces it, endorses its own ML-DSA identity, which starts the chain.
-- Nodes fetch and validate the ML-DSA endorsement chain with the classical one, and applications read it and the trusted ML-DSA keys through the ``_pq`` getters of :cpp:class:`ccf::NetworkIdentitySubsystemInterface`.
+- Nodes fetch and validate the ML-DSA endorsement chain with the classical one, and applications read the endorsement chain and trusted keys of either identity type through :cpp:class:`ccf::NetworkIdentitySubsystemInterface`.
+- Each transaction signed by a service with an ML-DSA identity also has an ML-DSA COSE receipt, returned by ``GET /node/receipt/cose`` with ``identity_type=PQ``, which is trusted across recoveries through the chain of ML-DSA endorsements (see :ref:`use_apps/verify_tx:COSE Receipt Verification`).
+  Without ``identity_type`` the endpoint returns the classical receipt, but this default may change in a future release.
+  Clients should set ``identity_type=CLASSICAL`` or ``identity_type=PQ`` explicitly.
+
+Signature-Transaction Tables
+----------------------------
+
+From CCF 8.0, ``public:ccf.internal.signatures``, ``public:ccf.internal.cose_signatures`` and ``public:ccf.internal.tree`` are inaccessible in live transactions across C++, Rust and JavaScript application and governance contexts.
+Use historical KV views, :doc:`receipt APIs </use_apps/rpc_api>` or :doc:`offline ledger parsing </audit/python_library>` instead; see :ref:`audit/read_write_restrictions:Signature-Transaction Tables` and :ref:`build_apps/kv/kv_how_to:Signature Metadata`.
+
+- Custom constitutions based on releases before 7.0.17 that read ``public:ccf.internal.signatures`` or ``public:ccf.internal.cose_signatures`` when adding or resetting a member must remove those reads and use the :ref:`state-digest update and acknowledgement workflow <governance/adding_member:Activating a New Member>`.
+- :http:GET:`/node/state` is now non-transactional: it no longer returns the ``x-ms-ccf-transaction-id`` header, and it is served before the KV store is ready, including during public ledger recovery.

@@ -6,6 +6,7 @@
 #include "ccf/ds/hex.h"
 #include "ccf/kv/tx.h"
 #include "ds/internal_logger.h"
+#include "kv/map_access_denied.h"
 #include "kv/tx_pimpl.h"
 #include "kv_serialiser.h"
 #include "kv_types.h"
@@ -197,6 +198,12 @@ namespace ccf::kv
       const ccf::ClaimsDigest& claims = ccf::empty_claims(),
       WriteSetObserver write_set_observer = nullptr)
     {
+      if (pimpl->role == PrivateImpl::Role::Reserved)
+      {
+        throw std::logic_error(
+          "Reserved transaction must be committed with commit_reserved()");
+      }
+
       if (committed)
       {
         throw std::logic_error("Transaction already committed");
@@ -557,6 +564,7 @@ namespace ccf::kv
       rollback_count(rollback_count_)
     {
       version = reserved_tx_id.seqno;
+      pimpl->role = PrivateImpl::Role::Reserved;
       KV_TRACE(trace::unsupported(pimpl->store, "reserved transaction"));
       pimpl->commit_view = reserved_tx_id.view;
       pimpl->read_txid = TxID(read_term, reserved_tx_id.seqno - 1);
@@ -568,6 +576,21 @@ namespace ccf::kv
       if (committed)
       {
         throw std::logic_error("Transaction already committed");
+      }
+
+      for (const auto& [map_name, changes] : all_changes)
+      {
+        if (
+          changes.changeset->read_version.has_value() ||
+          changes.changeset->read_globally_committed ||
+          !changes.changeset->reads.empty())
+        {
+          const auto message = std::format(
+            "Reserved transaction cannot depend on reads from map '{}'",
+            map_name);
+          LOG_FAIL_FMT("{}", message);
+          throw MapAccessDenied(message);
+        }
       }
 
       // A reserved transaction must fill its version with a ledger entry, so

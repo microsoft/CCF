@@ -191,6 +191,8 @@ namespace ccf::kv::untyped
   std::optional<MapHandle::ValueType> MapHandle::get_globally_committed(
     const MapHandle::KeyType& key)
   {
+    tx_changes.read_globally_committed = true;
+
     // If there is no committed value, return empty.
     auto search = tx_changes.committed.get(key);
     KV_TRACE(trace::operation(
@@ -225,6 +227,8 @@ namespace ccf::kv::untyped
 
   bool MapHandle::has_globally_committed(const MapHandle::KeyType& key)
   {
+    tx_changes.read_globally_committed = true;
+
     const auto* raw = tx_changes.committed.getp(key);
     KV_TRACE(trace::operation(
       tx_changes.trace_metadata,

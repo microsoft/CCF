@@ -13,7 +13,7 @@ import ccf.signatures
 import cwt
 import pytest
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa, utils
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 CLAIM = sha256(b"test claim").digest()
@@ -724,9 +724,9 @@ def _assert_tag_preserved(tag, in_map_key):
     for payload in _TAG_PAYLOADS:
         encoded = header + cbor2.dumps(payload)
         if in_map_key:
-            (value,) = ccf.receipt._decode_receipt_cbor(b"\xa1" + encoded + b"\x00")
+            (value,) = ccf.cose.decode_cbor(b"\xa1" + encoded + b"\x00")
         else:
-            value = ccf.receipt._decode_receipt_cbor(encoded)
+            value = ccf.cose.decode_cbor(encoded)
         assert type(value) is cbor2.CBORTag, (tag, payload, value)
         assert cbor2.dumps(value) == encoded, (tag, payload, value)
 
@@ -738,6 +738,47 @@ def test_decoding_preserves_tags():
         _assert_tag_preserved(tag, in_map_key=False)
 
 
-@pytest.mark.parametrize("tag", ccf.receipt._CBOR2_SEMANTIC_TAGS)
+@pytest.mark.parametrize("tag", ccf.cose._CBOR2_SEMANTIC_TAGS)
 def test_decoding_preserves_tags_in_map_keys(tag):
     _assert_tag_preserved(tag, in_map_key=True)
+
+
+def _mldsa_receipt(key, signer=None, alg=ccf.cose.COSE_ALG_ML_DSA_65, kid=None):
+    spki = key.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    protected = cbor2.dumps(
+        {
+            int(cwt.COSEHeaders.ALG): alg,
+            int(cwt.COSEHeaders.KID): kid or sha256(spki).hexdigest().encode("ascii"),
+            ccf.cose.COSE_PHDR_VDS_LABEL: ccf.cose.COSE_PHDR_VDS_CCF_LEDGER_SHA256,
+        }
+    )
+    signature = (signer or key).sign(
+        cbor2.dumps(["Signature1", protected, b"", LEAF_ROOT])
+    )
+    unprotected = {396: {-1: [cbor2.dumps(PROOF)]}}
+    return cbor2.dumps(cbor2.CBORTag(18, [protected, unprotected, None, signature]))
+
+
+def test_mldsa_receipt(identity):
+    key = mldsa.MLDSA65PrivateKey.generate()
+    other = mldsa.MLDSA65PrivateKey.generate()
+    _verify(_mldsa_receipt(key), key.public_key())
+
+    invalid_signature = ccf.signatures.InvalidRootCoseSignatureException
+    for receipt, public_key, error in (
+        (_mldsa_receipt(key), other.public_key(), ValueError),
+        (_mldsa_receipt(key), identity.public_key(), ValueError),
+        (_signed(identity), key.public_key(), ValueError),
+        (_mldsa_receipt(key, signer=other), key.public_key(), invalid_signature),
+        (
+            _mldsa_receipt(key, alg=ccf.cose.COSE_ALG_ML_DSA_44),
+            key.public_key(),
+            invalid_signature,
+        ),
+    ):
+        with pytest.raises(error):
+            _verify(receipt, public_key)
+    with pytest.raises(ValueError, match="Claim digest mismatch"):
+        _verify(_mldsa_receipt(key), key.public_key(), b"x" * 32)

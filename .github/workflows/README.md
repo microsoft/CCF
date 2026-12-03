@@ -28,9 +28,9 @@ Builds and runs CCF performance tests, both end to end and micro-benchmarks.
 Results are stored as artifacts and summarized in the workflow run against an EWMA baseline with the same half-life for all benchmarks and metrics.
 Triggered on every commit on `main`, twice daily on week days, and manually, but not on PR builds because the setup required to build from forks is complex and fragile in terms of security, and the increase in pool usage would be substantial.
 
-Tests are run on two different testbeds for comparison: gha-vmss-d16av7-ci (Standard_D16ads_v7 VMs with 16 vCPUs and 64 GiB RAM) and gha-aci-genoa (Azure Container Instances with SEV-SNP).
-The Virtual job runs in an Azure Linux 4 container, while the SNP job runs directly on the `gha-aci-genoa` pool image, which is built from `tests/ci/ccf_caci_ci`.
-Azure Linux 4 does not package the GitHub CLI used to restore previous perf artifacts, so the Virtual job installs a pinned, checksum-verified release with `scripts/install_gh.sh`.
+Tests are run on two different testbeds for comparison: gha-vmss-d16av7-ci (Standard_D16ads_v7 VMs with 16 vCPUs and 64 GiB RAM) and gha-aci-genoa-al4 (Azure Container Instances with SEV-SNP).
+The Virtual job runs in an Azure Linux 4 container, while the SNP job runs directly on the `gha-aci-genoa-al4` pool image, which is built from `tests/ci/ccf_caci_ci`.
+Azure Linux 4 does not package the GitHub CLI used to restore previous perf artifacts, so both jobs install a pinned, checksum-verified release with `scripts/install_gh.sh`.
 
 The Basic JS workload disables JavaScript execution metrics logging in its deployed benchmark bundle; other applications retain the enabled default.
 
@@ -47,9 +47,11 @@ Builds and runs CCF performance tests on the PR branch, then renders radar chart
 Two nested shaded blue bands show the EWMA baseline +/- 1 and +/- 2 standard deviations of the latest `main` runs, using the same seven-run half-life as [Bencher](#bencher) for all benchmarks and metrics.
 Both branch and `main` histories are restored from cumulative perf artifacts, and the orange branch lines progress from the faintest oldest run to the strongest latest run.
 Triggered on PRs that have the label `bench-ab`.
-Runs in the same Azure Linux 4 container as the [Bencher](#bencher) Virtual job, so that branch and `main` results are comparable.
+Runs on the same Virtual and SNP testbeds as [Bencher](#bencher), with separate branch and `main` histories and charts for each platform.
+For same-repository PRs, a comment combines the two platform summaries and reports failed jobs without hiding a successful platform's results.
+Otherwise, results are in the workflow job summaries.
 
-Includes the same `FluentD` workload as [Bencher](#bencher), with validation counts uploaded as `fluentd-counts`.
+Includes the same `FluentD` workload as [Bencher](#bencher), with validation counts uploaded separately as `fluentd-counts-virtual` and `fluentd-counts-snp`.
 
 File: `bencher-ab.yml`
 3rd party dependencies: GitHub CLI
@@ -131,14 +133,20 @@ File: `cross-platform-lts.yml`
 
 # Coverage
 
-Builds CCF with coverage enabled, runs unit, end to end and partition tests, and uploads HTML coverage reports. Triggered on every commit on `main`, twice daily on week days, and manually.
+Builds CCF with coverage enabled, runs unit, end to end and partition tests, and uploads HTML coverage reports.
+Triggered on every commit on `main`, twice daily on week days, and manually.
+The Virtual job runs in an Azure Linux 4 container, and installs the GitHub CLI with `scripts/install_gh.sh` as in [Bencher](#bencher).
 
-A parallel job on `gha-aci-genoa` builds with coverage and runs the same SEV-SNP tests as the ACI SNP Genoa job in `ci.yml`, excluding benchmarks, then uploads their merged coverage profile. Before generating reports, the Virtual job waits for that job and merges its profile into the overall statistics. This does not lengthen the workflow, because the SNP job normally finishes well before the Virtual tests. Profiles only match binaries built with the same compiler and compile options, so the Virtual job also checks that both jobs used the same compiler version. If the SNP job does not succeed, or its compiler differs, the Virtual job fails rather than report statistics without SNP coverage, which also keeps that run out of the coverage trend.
+A parallel job on `gha-aci-genoa-al4` builds with coverage and runs the same SEV-SNP tests as the ACI SNP Genoa job in `ci.yml`, excluding benchmarks, then uploads their merged coverage profile.
+Before generating reports, the Virtual job waits for that job and merges its profile into the overall statistics.
+This does not lengthen the workflow, because the SNP job normally finishes well before the Virtual tests.
+Profiles only match binaries built with the same compiler and compile options, so the Virtual job also checks that both jobs used the same compiler version.
+If the SNP job does not succeed, or its compiler differs, the Virtual job fails rather than report statistics without SNP coverage, which also keeps that run out of the coverage trend.
 
 The Virtual job summary plots line and branch coverage together on a shared percentage axis with endpoint labels, for the previous successful runs on the same branch, recovered from their job logs, followed by the current run. The GitHub API sometimes returns an outdated list of runs, so a list is only used if it includes the current run, and is otherwise requested again. If no up-to-date list is returned, the trend only includes the current run, and the job reports a warning.
 
 File: `coverage.yml`
-3rd party dependencies: elan
+3rd party dependencies: elan, GitHub CLI
 
 # Long Tests
 

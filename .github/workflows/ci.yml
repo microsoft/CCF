@@ -240,6 +240,7 @@ jobs:
           rm -rf /github/home/.cache
           mkdir -p /github/home/.cache
 
+          export CCF_LEAN_CONSISTENCY_REPLAYER="$GITHUB_WORKSPACE/lean/consistency/.lake/build/bin/consistency-replay"
           ./tests.sh --timeout 360 --output-on-failure -L bucket_c
         shell: bash
 
@@ -270,7 +271,7 @@ jobs:
 
   aci_snp_genoa:
     name: "ACI SNP Genoa"
-    runs-on: [gha-aci-genoa]
+    runs-on: [gha-aci-genoa-al4]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
