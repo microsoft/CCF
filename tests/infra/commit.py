@@ -5,6 +5,7 @@ import http
 import pprint
 import time
 
+import infra.consistency_trace
 from infra.log_capture import flush_info
 from infra.tx_status import TxStatus
 
@@ -53,11 +54,14 @@ def wait_for_commit(
         assert (
             r.status_code == http.HTTPStatus.OK
         ), f"tx request returned HTTP status {r.status_code}"
-        status = TxStatus(r.body.json()["status"])
+        body = r.body.json()
+        status = TxStatus(body["status"])
         if status == TxStatus.Committed:
+            infra.consistency_trace.tx_status(body)
             flush_info(logs, log_capture, 1)
             return
         elif status == TxStatus.Invalid:
+            infra.consistency_trace.tx_status(body)
             raise RuntimeError(
                 f"Transaction ID {view}.{seqno} is marked invalid and will never be committed"
             )
