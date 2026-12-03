@@ -143,6 +143,16 @@ jobs:
       - name: "Install dependencies"
         uses: ./.github/actions/install-ci-dependencies
 
+      - name: "Install Lean"
+        uses: ./.github/actions/install-lean
+
+      - name: "Build Lean consistency trace replayer"
+        run: |
+          set -euo pipefail
+          cd lean/consistency
+          lake build consistency-replay
+        shell: bash
+
       - name: "Confirm running on Virtual"
         run: |
           set -ex
@@ -167,6 +177,7 @@ jobs:
           rm -rf /github/home/.cache
           mkdir -p /github/home/.cache
 
+          export CCF_LEAN_CONSISTENCY_REPLAYER="$GITHUB_WORKSPACE/lean/consistency/.lake/build/bin/consistency-replay"
           ./tests.sh --timeout 360 --output-on-failure -L bucket_b
         shell: bash
 

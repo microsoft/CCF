@@ -68,6 +68,8 @@ def recording(args):
             )
 
     path = os.path.join(args.workspace, f"{args.label}_consistency_trace.ndjson")
+    had_observability = hasattr(args, "observability")
+    prev_observability = getattr(args, "observability", None)
     try:
         with infra.fluentd.Collector(MAX_NODES, node_event) as collector:
             endpoint = {**collector.endpoint, "tag-prefix-allow-list": ["ccf.cft"]}
@@ -76,6 +78,10 @@ def recording(args):
             yield
     finally:
         _recording.events = None
+        if had_observability:
+            args.observability = prev_observability
+        elif hasattr(args, "observability"):
+            delattr(args, "observability")
         ordered = sorted(events.values(), key=lambda e: e[:2])
         with open(path, "w", encoding="ascii") as f:
             f.writelines(

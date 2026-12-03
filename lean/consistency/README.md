@@ -79,10 +79,11 @@ Empty traces, malformed records, and disabled transitions fail with a line-numbe
 
 [`tests/infra/consistency_trace.py`](../../tests/infra/consistency_trace.py) records such a trace for the nodes of a test and replays it, when `CCF_LEAN_CONSISTENCY_REPLAYER` names the replayer.
 The trace is written to the test workspace, named after the test, such as `basic_partitions_consistency_trace.ndjson`.
-Three e2e tests use it (they require the [CCF build prerequisites](../../doc/contribute/build_setup.rst)):
+Nine e2e tests use it (they require the [CCF build prerequisites](../../doc/contribute/build_setup.rst)):
 
 - [`tests/consistency_trace_validation.py`](../../tests/consistency_trace_validation.py) suspends the primary to cause an election while [`tests/tvc.py`](../../tests/tvc.py) writes, and reports the final status of each write.
 - [`tests/e2e_logging.py`](../../tests/e2e_logging.py) traces each of its networks (including the common-endpoints groups in [`tests/e2e_common_endpoints.py`](../../tests/e2e_common_endpoints.py)), and records client-observed statuses from `wait_for_commit`.
+- [`tests/forwarding.py`](../../tests/forwarding.py), [`tests/limits.py`](../../tests/limits.py), [`tests/e2e_batched.py`](../../tests/e2e_batched.py), [`tests/connections.py`](../../tests/connections.py) (including [`tests/fuzzing.py`](../../tests/fuzzing.py)), [`tests/governance.py`](../../tests/governance.py) (and its helper modules, excluding disaster-recovery networks), and [`tests/schema.py`](../../tests/schema.py) (including [`tests/e2e_tutorial.py`](../../tests/e2e_tutorial.py) and non-recovery networks in [`tests/e2e_operations.py`](../../tests/e2e_operations.py)) trace their networks and record client-observed statuses from `wait_for_commit`.
 - [`tests/partitions_test.py`](../../tests/partitions_test.py) traces each of its networks, and reports the `Invalid` statuses that it checks.
 
 From the repository root:
@@ -91,11 +92,10 @@ From the repository root:
 (cd lean/consistency && lake build --wfail consistency-replay)
 export CCF_LEAN_CONSISTENCY_REPLAYER="$PWD/lean/consistency/.lake/build/bin/consistency-replay"
 cmake -S . -B build -GNinja -DCMAKE_BUILD_TYPE=Debug -DLONG_TESTS=ON
-cmake --build build --target consistency_trace_validation e2e_logging partitions
-(cd build && ./tests.sh -VV -R '^consistency_trace_validation$' --no-tests=error)
-(cd build && ./tests.sh -VV -R '^e2e_logging$' --no-tests=error)
+cmake --build build --target consistency_trace_validation e2e_forwarding_smoke e2e_limits e2e_logging governance_test js_batched_stress_test partitions schema_test tls_stress_test
+(cd build && ./tests.sh -VV -R '^(consistency_trace_validation|e2e_forwarding_smoke|e2e_limits|e2e_logging|governance_test|js_batched_stress_test|schema_test|tls_stress_test)$' --no-tests=error)
 (cd build && ./tests.sh -VV -C partitions -R '^partitions$' --no-tests=error)
 ```
 
-The [Lean workflow](../../.github/workflows/lean.yml) runs `consistency_trace_validation` with the replayer, and the [CI workflow](../../.github/workflows/ci.yml) does the same for `e2e_logging` and the partitions tests.
+The [Lean workflow](../../.github/workflows/lean.yml) runs `consistency_trace_validation` with the replayer, and the [CI workflow](../../.github/workflows/ci.yml) does the same for the remaining consistency-traced e2e tests and the partitions tests.
 The [replay fixtures](replayer/fixtures/README.md) check that the replayer accepts valid traces and rejects invalid ones.
