@@ -137,6 +137,10 @@ namespace ccf
       // N2N identities remain valid after certificate expiry, as for legacy.
       CHECK1(X509_VERIFY_PARAM_set_flags(
         SSL_CTX_get0_param(ctx), X509_V_FLAG_NO_CHECK_TIME));
+      // Nodes are endorsed directly by the current service. Intermediates are
+      // rejected because historical receipt endorsements are CA certificates
+      // for previous service keys, signed by the current service.
+      SSL_CTX_set_verify_depth(ctx, 0);
       SSL_CTX_set_verify(
         ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
       if (incoming)
@@ -164,6 +168,13 @@ namespace ccf
       crypto::OpenSSL::Unique_X509 cert(SSL_get1_peer_certificate(ssl), false);
       if (cert == nullptr)
       {
+        return false;
+      }
+      // Historical service endorsements chain directly to the current service,
+      // so also reject a CA certificate presented as the peer itself.
+      if (X509_check_ca(cert) != 0)
+      {
+        LOG_FAIL_FMT("N2N TLS {}: CA certificate presented as peer", id);
         return false;
       }
       const int length = i2d_X509(cert, nullptr);

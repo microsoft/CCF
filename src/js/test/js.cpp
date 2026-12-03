@@ -2548,6 +2548,144 @@ Object.defineProperty(run, "name", {value: "\u1234".repeat(128 * 1024)});
   REQUIRE(trace->contains("/heap-backtrace.js:"));
 }
 
+TEST_CASE(
+  "QuickJS checks the stack limit when calling built-in iterators directly")
+{
+  // next() on a chain of iterator helpers recurses through the path which calls
+  // built-in iterators directly, so that path must check the stack limit as a
+  // function call does. This chain fits on the native stack, but is far deeper
+  // than a 64 KiB limit allows.
+  ccf::js::core::Context ctx(TxAccess::APP_RO);
+  JS_UpdateStackTop(ctx.runtime());
+  const auto func = ctx.get_exported_function(
+    R"(
+export function run() {
+  let iterator = [1].values();
+  for (let i = 0; i < 2000; i++) {
+    iterator = iterator.drop(0);
+  }
+  return JSON.stringify(iterator.next());
+}
+)",
+    "run",
+    "/iterator-chain.js");
+
+  ccf::JSRuntimeOptions options;
+  options.max_stack_bytes = 64 * 1024;
+  const auto result = ctx.call_with_rt_options(
+    func, {}, options, ccf::js::core::RuntimeLimitsPolicy::NONE);
+  REQUIRE(result.is_exception());
+  REQUIRE(ctx.error_message().first == "InternalError: stack overflow");
+}
+
+TEST_CASE("QuickJS array functions poll for interrupts on array-like objects")
+{
+  // CCF enforces the execution time limit through the interrupt handler, which
+  // QuickJS calls once every 10,000 polls. These functions go through the
+  // missing elements of an array-like object without calling a function, so
+  // their loops must poll, including the loop in which reduce() and
+  // reduceRight() look for a first element when they get no initial value.
+  // The handler is first called when the script starts, so stopping on its
+  // second call stops the loop.
+  const auto stop_on_second_call = [](JSRuntime*, void* opaque) -> int {
+    return ++*static_cast<size_t*>(opaque) >= 2 ? 1 : 0;
+  };
+
+  struct Call
+  {
+    std::string function;
+    std::string arguments;
+  };
+
+  const Call calls[] = {
+    {"every", "() => true"},
+    {"some", "() => false"},
+    {"forEach", "() => {}"},
+    {"map", "(x) => x"},
+    {"filter", "() => true"},
+    {"reduce", "() => 0, 0"},
+    {"reduce", "() => 0"},
+    {"reduceRight", "() => 0, 0"},
+    {"reduceRight", "() => 0"},
+    {"includes", "1"},
+    {"indexOf", "1"},
+    {"lastIndexOf", "1"}};
+
+  for (const auto& call : calls)
+  {
+    INFO("Call: ", call.function, "(", call.arguments, ")");
+    size_t handler_calls = 0;
+    JSRuntime* rt = JS_NewRuntime();
+    REQUIRE(rt != nullptr);
+    JSContext* ctx = JS_NewContext(rt);
+    REQUIRE(ctx != nullptr);
+    JS_SetInterruptHandler(rt, stop_on_second_call, &handler_calls);
+
+    std::string script = "Array.prototype.";
+    script += call.function;
+    script += ".call({ length: 1000000 }, ";
+    script += call.arguments;
+    script += ");";
+    JSValue result = JS_Eval(
+      ctx, script.c_str(), script.size(), "interrupt.js", JS_EVAL_TYPE_GLOBAL);
+    JS_SetInterruptHandler(rt, nullptr, nullptr);
+    CHECK(JS_IsException(result));
+    CHECK(handler_calls == 2);
+    JS_FreeValue(ctx, result);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+  }
+}
+
+TEST_CASE("QuickJS limits the variables that a direct eval can use")
+{
+  // A direct eval gets the variables of its calling function, and of the
+  // functions and modules around it, through indexes stored on 16 bits. So
+  // that it never uses the wrong variables, it throws when these variables
+  // would need more than 65,534 indexes, the limit that QuickJS applies to the
+  // variables of a function. The inner function sees its own parameters and,
+  // through its closure, those of the outer function. Parameters compile
+  // faster than declared variables, and capturing the outer ones is quadratic,
+  // so the outer function has few. Calling the inner function puts its 60,000
+  // parameters on the stack, about 940 KiB of the default 1 MiB stack limit.
+  const auto parameters = [](char prefix, size_t count) {
+    std::string list;
+    for (size_t i = 0; i < count; ++i)
+    {
+      if (i > 0)
+      {
+        list += ",";
+      }
+      list += prefix;
+      list += std::to_string(i);
+    }
+    return list;
+  };
+  const auto evaluate = [&](size_t outer_count, size_t inner_count) {
+    ccf::js::core::Context ctx(TxAccess::APP_RW);
+    const auto script = "(() => { const outer = function (" +
+      parameters('o', outer_count) + ") { return function (" +
+      parameters('v', inner_count) +
+      ") { return eval('[o0, v0].join()'); }; };"
+      "try { return outer('outer')('inner'); }"
+      " catch (e) { return e.name + ': ' + e.message; } })()";
+    JSValue result = JS_Eval(
+      ctx, script.c_str(), script.size(), "eval.js", JS_EVAL_TYPE_GLOBAL);
+    REQUIRE_FALSE(JS_IsException(result));
+    const char* text = JS_ToCString(ctx, result);
+    REQUIRE(text != nullptr);
+    std::string outcome(text);
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, result);
+    return outcome;
+  };
+
+  CHECK(evaluate(5000, 60000) == "outer,inner");
+  const std::string rejection = "SyntaxError: too many closure variables used";
+  CHECK(evaluate(6000, 60000).substr(0, rejection.size()) == rejection);
+}
+
 TEST_CASE("Context::to_str preserves embedded NUL bytes")
 {
   ccf::js::core::Context ctx(TxAccess::APP_RW);

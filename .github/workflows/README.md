@@ -47,9 +47,11 @@ Builds and runs CCF performance tests on the PR branch, then renders radar chart
 Two nested shaded blue bands show the EWMA baseline +/- 1 and +/- 2 standard deviations of the latest `main` runs, using the same seven-run half-life as [Bencher](#bencher) for all benchmarks and metrics.
 Both branch and `main` histories are restored from cumulative perf artifacts, and the orange branch lines progress from the faintest oldest run to the strongest latest run.
 Triggered on PRs that have the label `bench-ab`.
-Runs in the same Azure Linux 4 container as the [Bencher](#bencher) Virtual job, so that branch and `main` results are comparable.
+Runs on the same Virtual and SNP testbeds as [Bencher](#bencher), with separate branch and `main` histories and charts for each platform.
+For same-repository PRs, a comment combines the two platform summaries and reports failed jobs without hiding a successful platform's results.
+Otherwise, results are in the workflow job summaries.
 
-Includes the same `FluentD` workload as [Bencher](#bencher), with validation counts uploaded as `fluentd-counts`.
+Includes the same `FluentD` workload as [Bencher](#bencher), with validation counts uploaded separately as `fluentd-counts-virtual` and `fluentd-counts-snp`.
 
 File: `bencher-ab.yml`
 3rd party dependencies: GitHub CLI

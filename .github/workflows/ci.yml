@@ -240,6 +240,7 @@ jobs:
           rm -rf /github/home/.cache
           mkdir -p /github/home/.cache
 
+          export CCF_LEAN_CONSISTENCY_REPLAYER="$GITHUB_WORKSPACE/lean/consistency/.lake/build/bin/consistency-replay"
           ./tests.sh --timeout 360 --output-on-failure -L bucket_c
         shell: bash
 

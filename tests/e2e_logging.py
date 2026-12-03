@@ -23,6 +23,7 @@ import ccf.receipt
 import e2e_common_endpoints
 import infra.checker
 import infra.clients
+import infra.consistency_trace
 import infra.crypto
 import infra.e2e_args
 import infra.jwt_issuer
@@ -2368,7 +2369,7 @@ def run(args):
             )
 
     txs = app.LoggingTxs("user0")
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes,
         args.binary_dir,
         args.debug_nodes,
@@ -2443,7 +2444,7 @@ def run_multi_bucket_indexing(args):
             f,
         )
 
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes,
         args.binary_dir,
         args.debug_nodes,
@@ -2457,7 +2458,7 @@ def run_multi_bucket_indexing(args):
 
 def run_app_space_js(args):
     txs = app.LoggingTxs("user0")
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes,
         args.binary_dir,
         args.debug_nodes,
@@ -2654,7 +2655,7 @@ def do_main_tests(network, args):
 
 def run_parsing_errors(args):
     txs = app.LoggingTxs("user0")
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes,
         args.binary_dir,
         args.debug_nodes,
