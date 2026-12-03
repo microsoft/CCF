@@ -371,7 +371,7 @@ private def ruleNomination : Reduction Unit := do
     emitAction head "nomination" (.local head.node .nominateSuccessor)
   emitObserveSends head (← extractSends start)
 
-/-- Dropped packets stay queued in the model network, never delivered. -/
+/-- The node drops packets it had yet to send, which no rule observes. -/
 private def ruleDrop : Reduction Unit := do
   let head ← peek
   -- consume

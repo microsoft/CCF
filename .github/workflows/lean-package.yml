@@ -133,17 +133,9 @@ jobs:
             echo "::endgroup::"
           done
 
-      - name: Replay an incomplete CCF consensus trace
+      - name: Check per-node replay of cut and altered captures
         if: inputs.package == 'consensus'
-        run: |
-          set -euo pipefail
-          replay() {
-            scripts/pack-trace.py < "lean/consensus/replay/fixtures/$1" > "$RUNNER_TEMP/trace.msgpack"
-            lean/consensus/.lake/build/bin/consensus-replay --lenient "$RUNNER_TEMP/trace.msgpack"
-          }
-          [ "$(replay valid/replication.ndjson | jq .watermark)" = 1 ]
-          [ "$(replay invalid/missing-packet.ndjson | jq '.watermark < 1')" = true ]
-          if replay invalid/snapshot-mismatch.ndjson; then exit 1; fi
+        run: python3 lean/consensus/replay/check-per-node.py lean/consensus/.lake/build/bin/consensus-replay
 
       - name: Check recovery trace fixtures against their schema
         if: inputs.package == 'disaster-recovery'

@@ -17,28 +17,16 @@ def main (args : List String) : IO UInt32 := do
     let (flags, paths) := args.partition (·.startsWith "--")
     match flags.eraseDups, paths with
     | flags, [path] =>
-        unless flags.all (["--schedule", "--lenient"].contains ·) do
+        unless flags.all (· == "--lenient") do
           IO.eprintln s!"unknown option {flags}"
           return 2
         let lenient := flags.contains "--lenient"
         let records ← readLog path
-        let reduced := do
+        let result := do
           let (streams, declared) ← prepareEvents (← records)
-          reduce streams declared lenient
-        let (result, ran) :=
-          match reduced with
-          | .error error => (Except.error error, #[])
-          | .ok reduced =>
-              let (result, ran) :=
-                (schedule reduced.header reduced.queues lenient).run.run #[]
-              (
-                result.map
-                  fun (result : Result) => (reduced.watermark result.ran, result),
-                ran
-              )
-        if flags.contains "--schedule" then
-          for group in ran do
-            IO.eprintln s!"{group.ts.getD group.m_ts} node '{group.node}' {group.label}"
+          let reduced ← reduce streams declared lenient
+          let result ← validate reduced.header reduced.queues lenient
+          return (reduced.watermark result.ran, result)
         match result with
         | .error error => IO.eprintln s!"{path}: {error}"; return 1
         | .ok (watermark, result) =>
@@ -54,8 +42,7 @@ def main (args : List String) : IO UInt32 := do
             IO.println result.compress
             return 0
     | _, _ =>
-        IO.eprintln "usage: consensus-replay [--schedule] [--lenient] TRACE.msgpack";
-        return 2
+        IO.eprintln "usage: consensus-replay [--lenient] TRACE.msgpack"; return 2
   catch error =>
     IO.eprintln s!"{error}"
     return 1

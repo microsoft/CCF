@@ -103,6 +103,8 @@ def prepareEvents (records : Array Record)
       match body with
       | .retiredCommittedTx event => declared := event.retired_node_id :: declared
       | .addConfiguration event => declared := event.nodes ++ declared
+      | .recv event => declared := event.from_node_id :: declared
+      | .send event => declared := event.to_node_id :: declared
       | _ => pure ()
   let streams :=
     pids.keys.mergeSort.toArray.map fun node => events.filter (·.node == node)

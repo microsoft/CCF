@@ -57,28 +57,42 @@ A native `replicate` event and the entries that follow it, each starting with it
 A `replicate` call rejected at its first entry traces no entries and appends nothing.
 Snapshot installation runs its `add_configuration` and `retired_committed_tx` hooks outside the lock, before the node's `init_as_backup`; the hooks form no group, so the initialization's group starts at `init_as_backup` and groups that fall between them, such as ticks of any node, replay as usual.
 
-Replay repeatedly runs the next group of some node, with no other group's actions between its actions.
-It runs the enabled group with the earliest `ts`, the wall-clock emission time in nanoseconds that a record may carry; without it `m_ts` stands in, which is the order of execution within a process and otherwise only makes diagnostics reproducible, as counters of different processes are not comparable.
-A group whose first action is a receive waits until a matching packet is queued, and one whose first action is `init_as_backup` waits until some node has committed a signature at the snapshot's seqno, in its view; other actions must be enabled when their group runs.
-Clocks of different hosts therefore only choose among enabled groups, and cannot fail a trace.
-If groups remain but none may run, replay fails, listing first the groups that can never run, such as a receive whose packet is never sent.
-`--schedule` prints the groups in the order they ran, ending with any that failed.
-`--lenient` accepts a trace that is incomplete, for example because a node was killed before it sent its last events: a node's groups end before its first event that no rule consumes, and replay ends once no group may run.
-The reported `watermark` is then the least fraction of a node's events that replay consumed; a group that the model disagrees with still fails the trace.
 After bootstrap, each group emits one read-only observation before its model actions, comparing the native group's entry snapshot with the current model state.
 A tick with no action emits no group, so its snapshot is not compared: the node's next group compares the state it starts from.
 A trace may so have no group at all.
 
-A receive delivers any queued model envelope from its sender whose rendered packet has exactly the native packet's fields, with equal values.
-A packet omits the entries of an AppendEntries, so the receiver's `execute_append_entries_sync` events constrain them: each traces the view, seqno and signature flag of an entry the node applied, and the ledger hooks which follow it trace the entry's retirements and configuration.
-The delivered envelope must carry those entries, and the model must apply exactly those, so a trace fails if a node applies an entry which differs from the one sent, or one more or fewer than the model.
-A transaction's request is named by its seqno, as neither node traces it.
-Replay delivers the queued **model payload**, not reconstructing unrecorded native bytes; if matching envelopes still differ in payload, replay fails with an ambiguous delivery.
-An `init_as_backup` copies the committed prefix of a node, which must agree with what the joiner traces of its snapshot: the term of every entry, from the term history (`th`, the first seqno of each view), and, from the hooks which ran before it, the configuration in force and the retirements.
-A snapshot traces neither a configuration which a later one replaced, nor which of its earlier entries are signatures.
-A term history which is out of order or starts a view after the snapshot fails the trace, as does a hook after the snapshot.
-An envelope that is never delivered stays queued, which models loss, so `drop_pending_to` emits no observation or action.
+A receive gives the node the message that its own events describe, whose rendered packet has exactly the native packet's fields, with equal values.
+Nothing is delivered for a `drop_pending_to`, so it emits no observation or action.
 After each rule's actions, the envelopes they queued must equal the rule's native sends, as a multiset of target and rendered packet.
+
+## Per-node validation
+
+Replay validates each node alone, in three steps.
+
+1. **Reduce:** the rules turn one node's events into its groups, up to the first event that no rule reads.
+2. **Validate:** [`validate`](../Consensus/Replay/Interpreter.lean) runs the node's groups on `Node.step` from its initial state, comparing the boundary snapshots and the multiset of sends, up to the first group that does not validate.
+3. **Report:** `watermark` is the minimum over nodes of the fraction of the node's events that are both reduced and validated.
+
+No step reads another node's state, so replay does not show that a packet a node received was ever sent: checking the nodes against each other is left to later work.
+
+`consensus-replay TRACE.msgpack` requires every event to reduce and every group to validate.
+`--lenient` is for a capture that was cut short, which CI may not assume complete.
+Reduction then ends at the first event that no rule reads, whatever the reason, as it did before.
+Validation ends before a node's last group if that group is incomplete: the model sent a packet which the trace does not show.
+A group which contradicts the model, by a snapshot, a disabled action, a send the model did not make or an entry it did not apply, is an error in either mode.
+
+A node's own events give every input of its model:
+
+- **Receive:** votes, responses and empty heartbeats are fully determined by the packet. A packet omits the entries of a nonempty AppendEntries, so they are those the node holds, then those it traced applying: each `execute_append_entries_sync` gives the view, seqno and signature flag of one, and the hooks that follow give its configuration and retirements. An entry the node rejected unread is a placeholder, which the model must not apply.
+- **Join:** `init_as_backup` gives the snapshot's seqno, view and term history, the first seqno of each view, and the hooks before it give the snapshot's configurations and retirements. The node's log is built from these: each entry's term, and the signature that ends it. Which earlier entries were signatures is not traced, and the node does not depend on it.
+
+Replay uses `seqno - 1` as the model's request ID of a transaction, so every node names an entry alike without coordination.
+
+[`check-per-node.py`](check-per-node.py) checks exact watermarks for captures cut short, and that a capture altered elsewhere is an error.
+
+```sh
+python3 replay/check-per-node.py .lake/build/bin/consensus-replay
+```
 
 ## Source and checks
 
@@ -86,9 +100,8 @@ After each rule's actions, the envelopes they queued must equal the rule's nativ
 - [`Input.lean`](../Consensus/Replay/Input.lean): read events, order and split them into per-node streams and collect identities.
 - [`Reduction.lean`](../Consensus/Replay/Reduction.lean): named rules, each reducing one lock hold of a node, explicit boundaries and rule-tagged snapshot checks.
 - [`Groups.lean`](../Consensus/Replay/Groups.lean): runs the rules over each node's stream, taking each rule's instructions as a group.
-- [`Interpreter.lean`](../Consensus/Replay/Interpreter.lean): boundary-state field comparisons, packet selection, send checks, group scheduling and model execution.
+- [`Interpreter.lean`](../Consensus/Replay/Interpreter.lean): instructions and groups, and the validation of each node's groups on the model of that node.
 - [`ReplayMain.lean`](ReplayMain.lean): single-trace validation CLI.
-- [`ReplayDelivery.lean`](../Consensus/Tests/ReplayDelivery.lean): delivery selection by rendered packet and by the entries the receiver applied.
 - [`cft_scenarios_runner.py`](../../../tests/cft_scenarios_runner.py): existing native scenario runner and capture generation.
 
 See [failure fixtures](fixtures/README.md) for examples and expected diagnostics.
