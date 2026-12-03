@@ -263,6 +263,10 @@ def run_nobuiltins(args):
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
+        if args.package == "js_nobuiltins":
+            nobuiltins.test_js_endpoints(network, args)
+        else:
+            nobuiltins.test_native_endpoints(network, args)
         nobuiltins.test_nobuiltins_endpoints(network, args)
 
 
@@ -310,6 +314,16 @@ if __name__ == "__main__":
         run_nobuiltins,
         package="samples/apps/nobuiltins/nobuiltins",
         nodes=infra.e2e_args.min_nodes(cr.args, f=1),
+    )
+
+    cr.add(
+        "js_nobuiltins",
+        run_nobuiltins,
+        package="js_nobuiltins",
+        js_app_bundle=None,
+        nodes=infra.e2e_args.min_nodes(cr.args, f=0),
+        initial_user_count=0,
+        initial_member_count=1,
     )
 
     cr.add(

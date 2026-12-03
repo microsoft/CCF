@@ -13,7 +13,7 @@ The [interleaved](valid/interleaved.ndjson) control records the replication hist
 | Fixture                                                                 | Expected failure                                        |
 | ----------------------------------------------------------------------- | ------------------------------------------------------- |
 | [Snapshot mismatch](invalid/snapshot-mismatch.ndjson)                   | Observed view differs from the model                    |
-| [Unsupported snapshot field](invalid/unsupported-snapshot-field.ndjson) | Unknown key in a `state`                                |
+| [Unsupported snapshot field](invalid/unsupported-snapshot-field.ndjson) | Unknown key in a `st` (state)                           |
 | [Malformed append](invalid/malformed-append.ndjson)                     | Boolean append argument expected                        |
 | [Ungrouped event](invalid/ungrouped-event.ndjson)                       | No reduction rule consumes the event                    |
 | [Disabled append](invalid/disabled-append.ndjson)                       | Append attempted by a non-leader                        |

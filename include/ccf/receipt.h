@@ -9,6 +9,7 @@
 #include "ccf/ds/json.h"
 #include "ccf/ds/openapi.h"
 #include "ccf/entity_id.h"
+#include "ccf/service/identity_type.h"
 
 #include <optional>
 #include <string>
@@ -175,6 +176,13 @@ namespace ccf
     const TxReceiptImpl& receipt);
   std::optional<SerialisedCoseReceipt> describe_cose_receipt_v1(
     const TxReceiptImpl& receipt);
+
+  std::optional<SerialisedCoseEndorsements> describe_cose_endorsements_v2(
+    const TxReceiptImpl& receipt, IdentityType identity_type);
+  std::optional<SerialisedCoseSignature> describe_cose_signature_v2(
+    const TxReceiptImpl& receipt, IdentityType identity_type);
+  std::optional<SerialisedCoseReceipt> describe_cose_receipt_v2(
+    const TxReceiptImpl& receipt, IdentityType identity_type);
 
   // Manual JSON serializers are specified for these types as they are not
   // trivial POD structs

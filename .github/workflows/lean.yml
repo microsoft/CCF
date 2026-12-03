@@ -15,6 +15,11 @@ on:
       - "src/kv/**"
       - "include/ccf/kv/**"
       - "include/ccf/kv/tx.h"
+      - "src/node/recovery_decision_protocol.*"
+      - "src/node/rpc/self_healing_open_handlers.h"
+      - "include/ccf/service/tables/self_healing_open.h"
+      - "src/node/test/recovery_decision_protocol.cpp"
+      - "tests/disaster_recovery_trace_validation.py"
       - "tests/kv_trace_validation*.py"
       - "tests/consistency_trace_validation.py"
       - "tests/infra/consistency_trace.py"
@@ -39,7 +44,9 @@ jobs:
     name: CCF consensus scenario captures
     runs-on: [gha-vmss-d16av7-ci-c]
     container:
-      image: mcr.microsoft.com/azurelinux/base/core:3.0
+      image: mcr.microsoft.com/azurelinux/core:4
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       options: --user root
     defaults:
       run:
@@ -50,13 +57,18 @@ jobs:
       - name: Checkout dependencies
         run: |
           set -euo pipefail
-          gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-          tdnf -y update
-          tdnf -y install ca-certificates git
+          dnf -y update
+          dnf -y install ca-certificates git tar zstd
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Create isolated build directory
+        run: |
+          set -euo pipefail
+          BUILD_DIR=$(mktemp -d "$RUNNER_TEMP/cft-build.XXXXXX")
+          echo "BUILD_DIR=$BUILD_DIR" >> "$GITHUB_ENV"
 
       - name: Install build dependencies
         uses: ./.github/actions/install-ci-dependencies
@@ -71,18 +83,16 @@ jobs:
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          cmake -S . -B "$RUNNER_TEMP/cft-build" -GNinja -DCMAKE_BUILD_TYPE=Debug -DVERBOSE_LOGGING=ON -DCFT_MODEL_DRIVER=ON
-          cmake --build "$RUNNER_TEMP/cft-build" --target cft_driver --parallel "$(( ($(nproc) + 1) >> 1 ))"
-          # RUNNER_TEMP can persist between jobs on reused self-hosted runners; drop files from earlier runs.
-          rm -rf "$RUNNER_TEMP/cft-build/consensus/raw"
+          cmake -S . -B "$BUILD_DIR" -GNinja -DCMAKE_BUILD_TYPE=Debug -DVERBOSE_LOGGING=ON -DCFT_MODEL_DRIVER=ON
+          cmake --build "$BUILD_DIR" --target cft_driver --parallel "$(( ($(nproc) + 1) >> 1 ))"
           uv run --no-project --with msgpack \
-            ctest --test-dir "$RUNNER_TEMP/cft-build" -VV -R "^cft_scenario_test$" --no-tests=error
+            ctest --test-dir "$BUILD_DIR" -VV -R "^cft_scenario_test$" --no-tests=error
 
       - name: Upload CCF consensus traces
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cft-scenario-traces
-          path: ${{ runner.temp }}/cft-build/consensus/raw/*.msgpack
+          path: ${{ env.BUILD_DIR }}/consensus/raw/*.msgpack
           if-no-files-found: error
           retention-days: 1
           overwrite: true
@@ -91,14 +101,16 @@ jobs:
       - name: Run scenarios on the consensus model
         run: |
           set -euo pipefail
-          cmake --build "$RUNNER_TEMP/cft-build" --target cft_model_test --parallel "$(( ($(nproc) + 1) >> 1 ))"
-          ctest --test-dir "$RUNNER_TEMP/cft-build" -VV -R "^cft_model_test$" --no-tests=error
+          cmake --build "$BUILD_DIR" --target cft_model_test --parallel "$(( ($(nproc) + 1) >> 1 ))"
+          ctest --test-dir "$BUILD_DIR" -VV -R "^cft_model_test$" --no-tests=error
 
   kv_traces:
     name: KV trace captures
     runs-on: [gha-vmss-d16av7-ci-c]
     container:
-      image: mcr.microsoft.com/azurelinux/base/core:3.0
+      image: mcr.microsoft.com/azurelinux/core:4
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       options: --user root
     defaults:
       run:
@@ -109,13 +121,18 @@ jobs:
       - name: Checkout dependencies
         run: |
           set -euo pipefail
-          gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-          tdnf -y update
-          tdnf -y install ca-certificates git
+          dnf -y update
+          dnf -y install ca-certificates git tar zstd
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Create isolated build directory
+        run: |
+          set -euo pipefail
+          BUILD_DIR=$(mktemp -d "$RUNNER_TEMP/ccf-kv-build.XXXXXX")
+          echo "BUILD_DIR=$BUILD_DIR" >> "$GITHUB_ENV"
 
       - name: Install build dependencies
         uses: ./.github/actions/install-ci-dependencies
@@ -126,27 +143,25 @@ jobs:
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          cmake -S . -B "$RUNNER_TEMP/ccf-kv-build" -GNinja \
+          cmake -S . -B "$BUILD_DIR" -GNinja \
             -DCMAKE_BUILD_TYPE=Debug -DCCF_KV_TRACING=ON
-          cmake --build "$RUNNER_TEMP/ccf-kv-build" --target kv_test --parallel "$(( ($(nproc) + 1) >> 1 ))"
-          ctest --test-dir "$RUNNER_TEMP/ccf-kv-build" -VV -R "^kv_test$" --no-tests=error
+          cmake --build "$BUILD_DIR" --target kv_test --parallel "$(( ($(nproc) + 1) >> 1 ))"
+          ctest --test-dir "$BUILD_DIR" -VV -R "^kv_test$" --no-tests=error
 
       - name: Generate KV captures
         run: |
           set -euo pipefail
           tests/kv_trace_validation_test.py
-          # RUNNER_TEMP can persist between jobs on reused self-hosted runners; drop files from earlier runs.
-          rm -rf "$RUNNER_TEMP/ccf-kv-build/kv-traces"
           tests/kv_trace_validation.py \
-            --binary "$RUNNER_TEMP/ccf-kv-build/kv_test" --capture-only \
-            --output "$RUNNER_TEMP/ccf-kv-build/kv-traces" --seeds 8 --timeout 900
+            --binary "$BUILD_DIR/kv_test" --capture-only \
+            --output "$BUILD_DIR/kv-traces" --seeds 8 --timeout 900
 
       - name: Upload KV traces
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kv-traces
-          path: ${{ runner.temp }}/ccf-kv-build/kv-traces/*/trace.ndjson
+          path: ${{ env.BUILD_DIR }}/kv-traces/*/trace.ndjson
           if-no-files-found: error
           retention-days: 1
           overwrite: true
@@ -157,8 +172,8 @@ jobs:
         with:
           name: kv-trace-diagnostics
           path: |
-            ${{ runner.temp }}/ccf-kv-build/kv-traces/
-            ${{ runner.temp }}/ccf-kv-build/Testing/
+            ${{ env.BUILD_DIR }}/kv-traces/
+            ${{ env.BUILD_DIR }}/Testing/
           if-no-files-found: error
           retention-days: 1
           overwrite: true
@@ -167,7 +182,9 @@ jobs:
     name: Consistency trace capture and replay
     runs-on: [gha-vmss-d16av7-ci-c]
     container:
-      image: mcr.microsoft.com/azurelinux/base/core:3.0
+      image: mcr.microsoft.com/azurelinux/core:4
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       options: --user root
     defaults:
       run:
@@ -178,9 +195,8 @@ jobs:
       - name: Checkout dependencies
         run: |
           set -euo pipefail
-          gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-          tdnf -y update
-          tdnf -y install ca-certificates git
+          dnf -y update
+          dnf -y install ca-certificates git tar zstd
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -225,6 +241,77 @@ jobs:
           path: |
             build/Testing/
             build/workspace/
+          if-no-files-found: warn
+          retention-days: 1
+          overwrite: true
+
+  disaster_recovery_traces:
+    name: Disaster recovery trace capture and replay
+    runs-on: [gha-vmss-d16av7-ci-c]
+    container:
+      image: mcr.microsoft.com/azurelinux/core:4
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      options: --user root
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout dependencies
+        run: |
+          set -euo pipefail
+          dnf -y update
+          dnf -y install ca-certificates git tar zstd
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Create isolated build directory
+        run: |
+          set -euo pipefail
+          BUILD_DIR=$(mktemp -d "$RUNNER_TEMP/ccf-dr-build.XXXXXX")
+          echo "BUILD_DIR=$BUILD_DIR" >> "$GITHUB_ENV"
+
+      - name: Install build dependencies
+        uses: ./.github/actions/install-ci-dependencies
+        with:
+          cache-python-packages: "false"
+
+      - name: Install Lean
+        uses: ./.github/actions/install-lean
+
+      - name: Build disaster recovery replay
+        working-directory: lean/disaster-recovery
+        run: |
+          set -euo pipefail
+          lake build --wfail disaster-recovery-replay
+
+      - name: Build, capture and replay disaster recovery traces
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cmake -S . -B "$BUILD_DIR" -GNinja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCCF_DISASTER_RECOVERY_TRACE_CHECKER="$GITHUB_WORKSPACE/lean/disaster-recovery/.lake/build/bin/disaster-recovery-replay"
+          cmake --build "$BUILD_DIR" \
+            --target recovery_decision_protocol_test \
+            --parallel "$(( ($(nproc) + 1) >> 1 ))"
+          uv run --no-project --with jsonschema \
+            tests/disaster_recovery_trace_validation.py \
+            --binary "$BUILD_DIR/recovery_decision_protocol_test" \
+            --checker "$GITHUB_WORKSPACE/lean/disaster-recovery/.lake/build/bin/disaster-recovery-replay" \
+            --schema-script "$GITHUB_WORKSPACE/lean/disaster-recovery/replayer/check-schema.py" \
+            --output "$BUILD_DIR/disaster-recovery-traces"
+
+      - name: Upload disaster recovery traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: disaster-recovery-traces
+          path: ${{ env.BUILD_DIR }}/disaster-recovery-traces/
           if-no-files-found: warn
           retention-days: 1
           overwrite: true
@@ -301,6 +388,7 @@ jobs:
         kv_traces,
         kv_replay,
         consistency_traces,
+        disaster_recovery_traces,
       ]
     if: ${{ always() }}
     runs-on: ubuntu-26.04
@@ -326,6 +414,7 @@ jobs:
               "kv_traces",
               "kv_replay",
               "consistency_traces",
+              "disaster_recovery_traces",
           }
           needs = json.loads(os.environ["NEEDS"])
           print(json.dumps(needs, indent=2))

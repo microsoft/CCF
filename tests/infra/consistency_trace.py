@@ -36,9 +36,9 @@ def tx_status(body, ts=None):
     if events is not None:
         view, seqno = body["transaction_id"].split(".")
         msg = {
-            "function": "tx_status",
-            "view": int(view),
-            "seqno": int(seqno),
+            "fn": "tx_status",
+            "vw": int(view),
+            "sn": int(seqno),
             "status": body["status"],
         }
         events[("client", len(events))] = (ts or time.time_ns(), 0, {"msg": msg})
@@ -58,7 +58,7 @@ def recording(args):
     events = {}
 
     def node_event(tag, timestamp, record):
-        if tag == "ccf.cft" and record["msg"]["function"] in FUNCTIONS:
+        if tag == "ccf.cft" and record["msg"]["fn"] in FUNCTIONS:
             seconds, nanos = struct.unpack(">II", timestamp.data)
             # Keyed by origin, as delivery retries can duplicate records.
             events[(record["pid"], record["m_ts"])] = (

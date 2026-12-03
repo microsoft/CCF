@@ -14,7 +14,7 @@ import cwt
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa, utils
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     NoEncryption,
@@ -250,3 +250,42 @@ def test_certificate_free_signing_cli(curve, tmp_path):
     protected, _, verified = verify_with_did_key(did, finished.stdout)
     assert protected[int(cwt.COSEHeaders.KID)] == did.encode("ascii")
     assert verified == payload
+
+
+def test_verify_cose_sign1_mldsa():
+    key = mldsa.MLDSA65PrivateKey.generate()
+    spki = key.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    protected = {1: ccf.cose.COSE_ALG_ML_DSA_65}
+
+    def sign1(headers, detached, protected_bytes=None):
+        phdr = cbor2.dumps(headers) if protected_bytes is None else protected_bytes
+        signature = key.sign(cbor2.dumps(["Signature1", phdr, b"", b"payload"]))
+        payload = None if detached else b"payload"
+        return cbor2.dumps(cbor2.CBORTag(18, [phdr, {}, payload, signature]))
+
+    embedded = sign1(protected, detached=False)
+    detached = sign1(protected, detached=True)
+    verify = ccf.cose.verify_cose_sign1_mldsa
+    assert verify(spki, embedded) == (protected, {}, b"payload")
+    assert verify(spki, detached, b"payload") == (protected, {}, b"payload")
+
+    for message, payload, error in (
+        (detached, None, "detached"),
+        (embedded, b"payload", "must be detached"),
+        (detached, b"other", "verification failed"),
+        (sign1({**protected, 4: b"other"}, False), None, "expected key"),
+        (embedded[:-1], None, "Invalid COSE Sign1 CBOR"),
+        (sign1({}, False, b"\xa1"), None, "Invalid protected header CBOR"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            verify(spki, message, payload)
+
+    ec_spki = (
+        make_private_key(ec.SECP384R1())
+        .public_key()
+        .public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    )
+    with pytest.raises(TypeError):
+        verify(ec_spki, embedded)

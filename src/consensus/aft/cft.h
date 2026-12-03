@@ -868,7 +868,14 @@ namespace aft
     void periodic(std::chrono::milliseconds elapsed) override
     {
       std::unique_lock<ccf::ds::Mutex> guard(state->lock);
-      trace::tick(*state);
+      bool traced_tick = false;
+      auto emit_tick = [&]() {
+        if (!traced_tick)
+        {
+          trace::tick(*state);
+          traced_tick = true;
+        }
+      };
       timeout_elapsed += elapsed;
 
       if (state->leadership_state.load() == ccf::kv::LeadershipState::Leader)
@@ -882,6 +889,11 @@ namespace aft
           // Send newly available entries to all other nodes.
           for (const auto& node : all_other_nodes)
           {
+            if (
+              !is_retired_committed() || node.second.sent_idx < state->last_idx)
+            {
+              emit_tick();
+            }
             send_append_entries(node.first, node.second.sent_idx + 1);
           }
         }
@@ -930,6 +942,7 @@ namespace aft
             "backups in last {}",
             state->node_id,
             election_timeout);
+          emit_tick();
           become_follower();
         }
       }
@@ -1070,7 +1083,7 @@ namespace aft
     {
       const auto prev_idx = start_idx - 1;
 
-      if (is_retired_committed() && start_idx >= end_idx)
+      if (is_retired_committed() && start_idx > end_idx)
       {
         // Continue to replicate, but do not send heartbeats if we know our
         // retirement is committed
@@ -2069,6 +2082,8 @@ namespace aft
         return;
       }
 
+      trace::tick(*state);
+
       state->leadership_state.store(ccf::kv::LeadershipState::PreVoteCandidate);
       leader_id.reset();
 
@@ -2834,6 +2849,8 @@ namespace aft
 
           // An incoming channel may predate this configuration. The host still
           // needs the peer's address to reconnect after that channel closes.
+          channels->associate_node_tls_address(
+            node_info.first, node_info.second.tls_address);
           channels->associate_node_address(
             node_info.first, node_info.second.hostname, node_info.second.port);
 

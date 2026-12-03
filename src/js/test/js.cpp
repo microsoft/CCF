@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 License.
 #include "ccf/crypto/ec_key_pair.h"
 #include "ccf/ds/x509_time_fmt.h"
+#include "ccf/endpoints/common_auth_policies.h"
 #include "ccf/js/common_context.h"
 #include "ccf/js/core/wrapped_value.h"
 #include "ccf/js/extensions/ccf/consensus.h"
@@ -38,6 +39,26 @@
 #include <malloc.h>
 #include <mutex>
 #include <random>
+#include <type_traits>
+
+namespace registry_compatibility
+{
+  class BaseRegistry : public ccf::js::BaseDynamicJSEndpointRegistry
+  {
+  public:
+    BaseRegistry(ccf::AbstractNodeContext& context) :
+      BaseDynamicJSEndpointRegistry(context)
+    {}
+  };
+
+  class AuditedRegistry : public ccf::js::DynamicJSEndpointRegistry
+  {
+  public:
+    AuditedRegistry(ccf::AbstractNodeContext& context) :
+      DynamicJSEndpointRegistry(context)
+    {}
+  };
+}
 
 using namespace ccf::js;
 
@@ -677,6 +698,110 @@ TEST_CASE("Interpreter cache without a clearing override")
     cache.clear_cached_interpreters(),
     "Interpreter cache does not support clearing",
     std::logic_error);
+}
+
+TEST_CASE_TEMPLATE(
+  "JS registry instantiations and legacy subclass constructors link",
+  Registry,
+  registry_compatibility::BaseRegistry,
+  registry_compatibility::AuditedRegistry,
+  BaseDynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry>,
+  DynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry>,
+  BaseDynamicJSEndpointRegistryT<ccf::CommonEndpointRegistry>,
+  DynamicJSEndpointRegistryT<ccf::CommonEndpointRegistry>)
+{
+  ccf::AbstractNodeContext context;
+  context.install_subsystem(std::make_shared<ccf::StubNodeStateCache>());
+  context.install_subsystem(std::make_shared<InterpreterCache>(1));
+  if constexpr (std::is_base_of_v<ccf::UserEndpointRegistry, Registry>)
+  {
+    [[maybe_unused]] Registry registry(context);
+  }
+  else
+  {
+    [[maybe_unused]] Registry registry(
+      context, default_js_registry_kv_prefix, "app");
+  }
+}
+
+TEST_CASE("JS registry without built-ins dispatches JS and native endpoints")
+{
+  ccf::AbstractNodeContext context;
+  context.install_subsystem(std::make_shared<ccf::StubNodeStateCache>());
+  context.install_subsystem(std::make_shared<InterpreterCache>(1));
+  const std::string prefix = "custom";
+  DynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry> registry(
+    context, "public:test", prefix);
+  registry.init_handlers();
+  registry
+    .make_endpoint(
+      "/native",
+      HTTP_GET,
+      [](auto& ctx) { ctx.rpc_ctx->set_response_status(HTTP_STATUS_ACCEPTED); },
+      ccf::no_auth_required)
+    .install();
+
+  ccf::kv::Store store;
+  Bundle bundle;
+  auto& properties = bundle.metadata.endpoints["/js/{id}"]["GET"];
+  properties.js_module = "/handler.js";
+  properties.js_function = "handler";
+  properties.mode = ccf::endpoints::Mode::ReadOnly;
+  properties.authn_policies = {"no_auth"};
+  bundle.modules.push_back(
+    {"/handler.js",
+     "export function handler(request) { return {body: request.params.id}; }"});
+  auto tx = store.create_tx();
+  REQUIRE(
+    registry.install_custom_endpoints_v1(tx, bundle) == ccf::ApiResult::OK);
+
+  auto make_rpc_context = [](const std::string& path) {
+    return std::make_shared<http::HttpRpcContext>(
+      std::make_shared<ccf::SessionContext>(0, std::vector<uint8_t>{}),
+      HTTP_GET,
+      path,
+      ccf::http::HeaderMap{},
+      std::vector<uint8_t>{});
+  };
+  for (const auto* path : {"/tx", "/commit", "/receipt", "/api"})
+  {
+    INFO(path);
+    auto rpc_ctx = make_rpc_context(path);
+    CHECK(registry.find_endpoint(tx, *rpc_ctx) == nullptr);
+    CHECK(registry.get_allowed_verbs(tx, *rpc_ctx).empty());
+  }
+
+  for (const auto* path : {"/native", "/js/42"})
+  {
+    auto rpc_ctx = make_rpc_context(path);
+    auto endpoint = registry.find_endpoint(tx, *rpc_ctx);
+    REQUIRE(endpoint != nullptr);
+    CHECK(
+      endpoint->full_uri_path ==
+      (std::string_view(path) == "/native" ? "/custom/native" :
+                                             "/custom/js/{id}"));
+    CHECK(registry.get_allowed_verbs(tx, *rpc_ctx).contains(HTTP_GET));
+    ccf::endpoints::EndpointContext endpoint_ctx(rpc_ctx, tx);
+    registry.execute_endpoint(endpoint, endpoint_ctx);
+    if (std::string_view(path) == "/native")
+    {
+      CHECK(rpc_ctx->get_response_status() == HTTP_STATUS_ACCEPTED);
+    }
+    else
+    {
+      CHECK(rpc_ctx->get_response_status() == HTTP_STATUS_OK);
+      CHECK(rpc_ctx->get_response_body() == std::vector<uint8_t>{'4', '2'});
+    }
+  }
+
+  nlohmann::json document;
+  REQUIRE(
+    registry.generate_openapi_document_v1(
+      tx, "Test", "Registry base selection", "1.0", document) ==
+    ccf::ApiResult::OK);
+  CHECK(document["paths"].contains("/custom/native"));
+  CHECK(document["paths"].contains("/custom/js/{id}"));
+  CHECK_FALSE(document["paths"].contains("/custom/tx"));
 }
 
 TEST_CASE("JS registry namespace restrictions")

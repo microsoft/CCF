@@ -193,7 +193,7 @@ def sendEntries (caps : Caps) (self : NodeID)
             fun entry =>
               entry.term == termAt state.log endIndex)
           = true
-      /\ (Not (state.isRetiredCommitted self) \/ previousIndex + 1 < endIndex))
+      /\ (Not (state.isRetiredCommitted self) \/ previousIndex + 1 <= endIndex))
   caps.send
     (.appendEntriesRequest (makeAppendEntriesRequest state destination endIndex))
     destination

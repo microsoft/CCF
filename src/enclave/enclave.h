@@ -3,7 +3,6 @@
 #pragma once
 #include "ccf/app_interface.h"
 #include "ccf/js/core/context.h"
-#include "ccf/node/configuration.h"
 #include "ccf/node/start_type.h"
 #include "ccf/node_context.h"
 #include "ccf/node_subsystem_interface.h"
@@ -18,6 +17,7 @@
 #include "kv/ledger_chunker.h"
 #include "node/commit_callback_subsystem.h"
 #include "node/commit_point_subsystem.h"
+#include "node/configuration.h"
 #include "node/historical_queries.h"
 #include "node/network_state.h"
 #include "node/node_inbound_message.h"
@@ -206,6 +206,7 @@ namespace ccf
     {
       request_stop();
       node_transport->set_inbound_handler(nullptr);
+      node_transport->stop_tls();
       rpcsessions->stop(ccf::tls::OpenSSLServer::LoopState::NotRunning);
       // Accepted writes must reach disk before queued tasks are discarded.
       ledger_subsystem->shutdown();
@@ -258,7 +259,14 @@ namespace ccf
           NodeMsgType type,
           const NodeId& from,
           const uint8_t* data,
-          size_t size) { node->recv_node_inbound(type, from, data, size); });
+          size_t size) { node->recv_node_inbound(type, from, data, size); },
+        [this](
+          NodeMsgType type,
+          const NodeId& from,
+          const uint8_t* data,
+          size_t size) {
+          node->recv_node_tls_inbound(type, from, data, size);
+        });
       node_transport->set_inbound_handler(node_ingress);
 
       rpcsessions->update_listening_interface_options(ccf_config_.network);

@@ -269,7 +269,7 @@ namespace ccf::node
       {
         auto node_operation =
           node_context.get_subsystem<AbstractNodeOperation>();
-        auto& self_iamopen_request =
+        const auto& self_iamopen_request =
           node_operation->recovery_decision_protocol().get_iamopen_request(
             args.tx);
 
@@ -295,6 +295,17 @@ namespace ccf::node
           .status = HTTP_STATUS_BAD_REQUEST,
           .code = ccf::errors::InvalidNodeState,
           .msg = "Node is already open, ignoring iamopen request"};
+      }
+
+      if (sm_state.value() == recovery_decision_protocol::StateMachine::JOINING)
+      {
+        LOG_INFO_FMT(
+          "Node is already joining, ignoring IAmOpen from {}",
+          in.info.location.name);
+        return ErrorDetails{
+          .status = HTTP_STATUS_BAD_REQUEST,
+          .code = ccf::errors::InvalidNodeState,
+          .msg = "Node is already joining, ignoring iamopen request"};
       }
 
       LOG_TRACE_FMT(

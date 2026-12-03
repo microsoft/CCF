@@ -96,6 +96,10 @@ namespace http
           std::format("{}", get_content_length());
       }
     }
+
+    // Message stores a non-owning pointer; reject temporary strings to prevent
+    // dangling references.
+    void set_body(const std::string&&, bool = true) = delete;
   };
 
   class Request : public Message

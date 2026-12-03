@@ -23,7 +23,10 @@ jobs:
     name: "Coverage Virtual"
     runs-on: [gha-vmss-d16av7-ci]
     container:
-      image: mcr.microsoft.com/azurelinux/base/core:3.0
+      image: mcr.microsoft.com/azurelinux/core:4
+      # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       options: --user root --publish-all --cap-add NET_ADMIN --cap-add NET_RAW --cap-add SYS_PTRACE --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.default.disable_ipv6=0 --sysctl net.ipv6.conf.lo.disable_ipv6=0
 
     steps:
@@ -31,9 +34,8 @@ jobs:
         shell: bash
         run: |
           set -ex
-          gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-          tdnf -y update
-          tdnf -y install ca-certificates git gh
+          dnf -y update
+          dnf -y install ca-certificates git tar zstd
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +43,11 @@ jobs:
 
       - name: "Install dependencies"
         uses: ./.github/actions/install-ci-dependencies
+
+      # Azure Linux 4 does not package the GitHub CLI.
+      - name: "Install GitHub CLI"
+        shell: bash
+        run: bash scripts/install_gh.sh
 
       # cft_driver links the consensus scenarios, which lake builds.
       - name: "Install Lean"
@@ -61,6 +68,42 @@ jobs:
           set -ex
           cd build
           ./tests.sh --output-on-failure -L unit -j$(nproc --all)
+        shell: bash
+
+      # Run the trace-validated unit test subsets (gated by lean.yml) into
+      # dedicated subdirectories under build/ before the baseline merge so their
+      # exact .profraw files contribute to both coverage.json.gz and the
+      # per-spec exports, keeping every per-spec export a strict subset of the
+      # baseline.
+      - name: "Run trace-validated unit subsets"
+        run: |
+          set -euo pipefail
+          cd build
+
+          profraw_root="${PWD}/trace_validated_profraw"
+          rm -rf "${profraw_root}"
+          mkdir -p \
+            "${profraw_root}/disaster-recovery" \
+            "${profraw_root}/kv"
+
+          CCF_RECOVERY_TRACE=1 \
+            LLVM_PROFILE_FILE="${profraw_root}/disaster-recovery/rdp-%p.profraw" \
+            ./recovery_decision_protocol_test \
+            --test-case="Recovery trace *" \
+            --case-sensitive=true
+
+          LLVM_PROFILE_FILE="${profraw_root}/kv/kv-suite-%p.profraw" \
+            ./kv_test \
+            --test-case="KV trace *" \
+            --test-case-exclude="KV trace concurrent operation fuzzer" \
+            --case-sensitive=true
+          for seed in $(seq 0 7); do
+            CCF_KV_FUZZ_SEED="${seed}" \
+              LLVM_PROFILE_FILE="${profraw_root}/kv/kv-seed-${seed}-%p.profraw" \
+              ./kv_test \
+              --test-case="KV trace concurrent operation fuzzer" \
+              --case-sensitive=true
+          done
         shell: bash
 
       - name: "End to end tests except partition"
@@ -131,7 +174,72 @@ jobs:
             exit 1
           fi
           ../scripts/coverage.sh --html coverage_html \
+            --json coverage.json.gz \
             --add-profile coverage_snp_genoa.profdata | tee coverage_report.txt
+        shell: bash
+
+      # Export per-spec JSON coverage from the trace-validated test subsets
+      # gated by ci.yml and lean.yml, reusing profiles already included in the
+      # baseline coverage.json.gz above.
+      - name: "Generate trace-validated coverage exports"
+        if: steps.coverage_report.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cd build
+
+          out_dir="${PWD}/trace_validated_json"
+          rm -rf "${out_dir}"
+          mkdir -p "${out_dir}"
+
+          tmp_dir=$(mktemp -d "${PWD}/.trace-validated-profdata.XXXXXX")
+          trap 'rm -rf "${tmp_dir}"' EXIT
+
+          # 1. consensus: cft_scenario_test + virtual e2e node processes that
+          # emitted ccf.cft events to workspace/*_trace/*.msgpack captures.
+          env/bin/python3 ../scripts/coverage_cft_profiles.py . |
+            ../scripts/coverage.sh \
+              --profiles-file - \
+              -o "${tmp_dir}/consensus.profdata" \
+              --no-summary \
+              --json "${out_dir}/consensus.json.gz"
+
+          # 2. consistency: consistency_trace_validation + recorder-backed
+          # partitions groups (excluding untraced ledger/restart groups).
+          shopt -s nullglob
+          consistency_profraws=(consistency_trace_validation-*.profraw)
+          partition_profraws=(partitions_consistency_tests-*.profraw)
+          if [[ ${#consistency_profraws[@]} -eq 0 ]]; then
+            echo "::error::No consistency_trace_validation-*.profraw files found"
+            exit 1
+          fi
+          if [[ ${#partition_profraws[@]} -eq 0 ]]; then
+            echo "::error::No partitions_consistency_tests-*.profraw files found"
+            exit 1
+          fi
+          echo "consistency: selected ${#consistency_profraws[@]} consistency_trace_validation and ${#partition_profraws[@]} partitions_consistency_tests .profraw file(s)"
+          printf '%s\n' "${consistency_profraws[@]}" "${partition_profraws[@]}" |
+            ../scripts/coverage.sh \
+              --profiles-file - \
+              -o "${tmp_dir}/consistency.profdata" \
+              --no-summary \
+              --json "${out_dir}/consistency.json.gz"
+
+          # 3. disaster-recovery: virtual Recovery trace * unit test cases +
+          # SNP Genoa recovery-decision-protocol scenarios.
+          ../scripts/coverage.sh \
+            --profraw-dir trace_validated_profraw/disaster-recovery \
+            --add-profile coverage_snp_genoa_dr_trace.profdata \
+            -o "${tmp_dir}/disaster-recovery.profdata" \
+            --no-summary \
+            --json "${out_dir}/disaster-recovery.json.gz"
+
+          # 4. kv: deterministic KV trace * cases + 8 fuzzer seeds (matching
+          # tests/kv_trace_validation.py --seeds 8).
+          ../scripts/coverage.sh \
+            --profraw-dir trace_validated_profraw/kv \
+            -o "${tmp_dir}/kv.profdata" \
+            --no-summary \
+            --json "${out_dir}/kv.json.gz"
         shell: bash
 
       - name: "Restore previous coverage reports"
@@ -202,6 +310,22 @@ jobs:
           if-no-files-found: ignore
         if: success() || failure()
 
+      - name: "Upload JSON coverage export"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-export-json
+          path: build/coverage.json.gz
+          if-no-files-found: ignore
+        if: success() || failure()
+
+      - name: "Upload trace-validated JSON coverage exports"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-trace-validated-json
+          path: build/trace_validated_json/
+          if-no-files-found: ignore
+        if: success() || failure()
+
       - name: "Upload logs"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -221,7 +345,7 @@ jobs:
   coverage_snp_genoa:
     # Coverage Virtual waits for this job by name, and merges its profile.
     name: "Coverage SNP Genoa"
-    runs-on: [gha-aci-genoa]
+    runs-on: [gha-aci-genoa-al4]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -267,9 +391,24 @@ jobs:
 
       - name: "Merge coverage data"
         run: |
-          set -ex
+          set -euo pipefail
           cd build
           ../scripts/coverage.sh --merge-only -o coverage_snp_genoa.profdata
+
+          # Also merge only the SNP recovery-decision-protocol test target
+          # validated by lean/disaster-recovery in CI.
+          shopt -s nullglob
+          dr_profraws=(snp_recovery_decision_protocol_tests-*.profraw)
+          if [[ ${#dr_profraws[@]} -eq 0 ]]; then
+            echo "::error::No snp_recovery_decision_protocol_tests-*.profraw files found"
+            exit 1
+          fi
+          echo "Collected ${#dr_profraws[@]} SNP recovery-decision-protocol .profraw file(s)"
+          printf '%s\n' "${dr_profraws[@]}" |
+            ../scripts/coverage.sh --merge-only \
+              --profiles-file - \
+              -o coverage_snp_genoa_dr_trace.profdata
+
           # Checked by Coverage Virtual, since profiles only match binaries built
           # by the same compiler
           clang++ -dumpversion > coverage_snp_genoa.clang-version
@@ -281,6 +420,7 @@ jobs:
           name: coverage-snp-genoa-profdata
           path: |
             build/coverage_snp_genoa.profdata
+            build/coverage_snp_genoa_dr_trace.profdata
             build/coverage_snp_genoa.clang-version
           if-no-files-found: error
 
