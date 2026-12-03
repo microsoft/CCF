@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   benchmark_pr:
-    name: Benchmark PR
+    name: Benchmark Virtual PR
     runs-on: [gha-vmss-d16av7-ci]
     if: ${{ (github.event.action == 'labeled' && github.event.label.name == 'bench-ab') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'bench-ab')) }}
     env:
@@ -225,13 +225,13 @@ jobs:
           {
             printf '%s\n\n' "$marker"
             printf '[Benchmark run](%s/%s/actions/runs/%s)\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
-            printf '## Virtual\n\n'
+            printf '# Virtual\n\n'
             if [[ "$VIRTUAL_RESULT" == success ]]; then
               cat virtual/benchmark-ab-summary.md
             else
               printf 'Benchmark job: %s\n' "$VIRTUAL_RESULT"
             fi
-            printf '\n## SNP\n\n'
+            printf '\n# SNP\n\n'
             if [[ "$SNP_RESULT" == success ]]; then
               cat snp/benchmark-ab-summary.md
             else

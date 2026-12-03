@@ -49,6 +49,7 @@ Both branch and `main` histories are restored from cumulative perf artifacts, an
 Triggered on PRs that have the label `bench-ab`.
 Runs on the same Virtual and SNP testbeds as [Bencher](#bencher), with separate branch and `main` histories and charts for each platform.
 For same-repository PRs, a comment combines the two platform summaries and reports failed jobs without hiding a successful platform's results.
+Otherwise, results are in the workflow job summaries.
 
 Includes the same `FluentD` workload as [Bencher](#bencher), with validation counts uploaded separately as `fluentd-counts-virtual` and `fluentd-counts-snp`.
 
