@@ -829,7 +829,15 @@ namespace ccf
           fmt::format("No endorsed certificate set to emit signature"));
       }
 
-      auto txid = store.next_txid();
+      // Refused if this node has stopped being primary, or completed
+      // retirement, since the caller checked, so do not sign.
+      auto next_txid = store.next_txid();
+      if (!next_txid.has_value())
+      {
+        LOG_DEBUG_FMT("Not signing because local writes are disabled");
+        return;
+      }
+      const auto txid = next_txid.value();
 
       LOG_DEBUG_FMT("Signed at {} in view: {}", txid.seqno, txid.view);
 
