@@ -1,7 +1,8 @@
 CCF Development Setup
 =====================
 
-CCF is primarily built for and tested on Azure Linux 3. We recommend starting from the latest `azure-linux-3` image in your container or VM.
+CCF is primarily built for and tested on Azure Linux 4.
+We recommend starting from the latest ``mcr.microsoft.com/azurelinux/core:4`` image in your container or VM.
 
 Environment Setup
 -----------------
@@ -36,7 +37,7 @@ Developing in GitHub Codespaces
 
 CCF devcontainer setup works just fine with codespaces. It's recommended to pre-configure for 16-cores one.
 
-To use Copilot through ``copilotd`` in an Azure Linux 4 Codespace, select the :ccf_repo:`Az4 Copilotd SSH configuration <.devcontainer/azurelinux4-copilotd/devcontainer.json>` when creating the Codespace.
+To use Copilot through ``copilotd`` in a Codespace, select the :ccf_repo:`Az4 Copilotd SSH configuration <.devcontainer/azurelinux4-copilotd/devcontainer.json>` when creating the Codespace.
 This configuration also supports SSH access through ``gh codespace ssh``.
 On each start, a single startup hook starts SSH, installs the latest ``copilotd``, and launches the relay in the background.
 The relay restarts if it exits and requires ``GITHUB_TOKEN`` (supplied by Codespaces) or ``COPILOTD_MISSION_CONTROL_TOKEN``.
@@ -64,26 +65,15 @@ How to install docker
 
 .. code-block:: bash
 
-    sudo tdnf install moby-engine moby-cli ca-certificates -y  
+    sudo dnf install moby-engine docker-cli ca-certificates -y  
     sudo systemctl enable docker.service  
     sudo systemctl daemon-reload  
     sudo systemctl start docker.service
 
-How do I install an EXTENDED package
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-There are 2 lists of packages in the official Azure Linux repo - `SPECS <https://github.com/microsoft/azurelinux/tree/3.0/SPECS>`_ and `SPECS-EXTENDED <https://github.com/microsoft/azurelinux/tree/3.0/SPECS-EXTENDED>`_.
-
-The latter are hosted on `packages.microsoft.com <https://packages.microsoft.com/azurelinux/3.0/prod/extended/x86_64/>`_, but to consume them you'll need to manually add the repo. One way to do this is to put the .repo file directly into ``/etc/yum.repos.d``:
-
-.. code-block:: bash
-
-    sudo wget https://packages.microsoft.com/azurelinux/3.0/prod/extended/x86_64/config.repo -O /etc/yum.repos.d/azurelinux-official-extended.repo
-
 Where is perf?
 ~~~~~~~~~~~~~~
 
-In `kernel-tools <https://github.com/microsoft/azurelinux/discussions/6476>`_. If anyone works out how to get ``tdnf repoquery`` to say this, please add it here.
+In the ``perf`` package, which ``dnf repoquery --whatprovides '*/bin/perf'`` reports.
 
 How do I find more information about Azure Linux?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

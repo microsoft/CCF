@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: |
           set -ex
-          ./scripts/setup-dev-al4.sh
+          ./scripts/setup-dev.sh
 
       - name: "Run Checks and Build Debug with clang-tidy"
         run: |
