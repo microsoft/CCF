@@ -626,7 +626,35 @@ namespace ccf
 
       const auto start_time = std::chrono::high_resolution_clock::now();
 
-      process_command_inner(ctx, endpoint, attempts);
+      try
+      {
+        process_command_inner(ctx, endpoint, attempts);
+      }
+      catch (RpcException& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(std::move(e.error));
+      }
+      catch (const ccf::JsonParseError& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.describe());
+      }
+      catch (const nlohmann::json::exception& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.what());
+      }
+      catch (const std::exception& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_INTERNAL_SERVER_ERROR,
+          ccf::errors::InternalError,
+          e.what());
+      }
 
       const auto end_time = std::chrono::high_resolution_clock::now();
 
@@ -661,58 +689,29 @@ namespace ccf
       endpoints::EndpointDefinitionPtr& endpoint,
       size_t& attempts)
     {
-      try
+      endpoint = endpoints.find_endpoint_without_kv(*ctx);
+      if (
+        endpoint == nullptr ||
+        endpoint->execution_mode != endpoints::EndpointExecutionMode::Command ||
+        !endpoint->authn_policies.empty() ||
+        endpoint->properties.forwarding_required !=
+          endpoints::ForwardingRequired::Never)
       {
-        endpoint = endpoints.find_endpoint_without_kv(*ctx);
-        if (
-          endpoint == nullptr ||
-          endpoint->execution_mode !=
-            endpoints::EndpointExecutionMode::Command ||
-          !endpoint->authn_policies.empty() ||
-          endpoint->properties.forwarding_required !=
-            endpoints::ForwardingRequired::Never)
-        {
-          ctx->set_error(
-            HTTP_STATUS_SERVICE_UNAVAILABLE,
-            ccf::errors::FrontendNotOpen,
-            "KV store is not ready.");
-          return;
-        }
+        ctx->set_error(
+          HTTP_STATUS_SERVICE_UNAVAILABLE,
+          ccf::errors::FrontendNotOpen,
+          "KV store is not ready.");
+        return;
+      }
 
-        if (!check_uri_allowed(ctx, endpoint))
-        {
-          return;
-        }
+      if (!check_uri_allowed(ctx, endpoint))
+      {
+        return;
+      }
 
-        ++attempts;
-        endpoints::CommandEndpointContext args(ctx);
-        endpoints.execute_command_endpoint(endpoint, args);
-      }
-      catch (RpcException& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(std::move(e.error));
-      }
-      catch (const ccf::JsonParseError& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(
-          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.describe());
-      }
-      catch (const nlohmann::json::exception& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(
-          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.what());
-      }
-      catch (const std::exception& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(
-          HTTP_STATUS_INTERNAL_SERVER_ERROR,
-          ccf::errors::InternalError,
-          e.what());
-      }
+      ++attempts;
+      endpoints::CommandEndpointContext args(ctx);
+      endpoints.execute_command_endpoint(endpoint, args);
     }
 
     bool check_backpressure(
@@ -1056,29 +1055,6 @@ namespace ccf
             "Transaction execution conflicted with compaction: {}", e.what());
           continue;
         }
-        catch (RpcException& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(std::move(e.error));
-
-          return;
-        }
-        catch (const ccf::JsonParseError& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(
-            HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.describe());
-
-          return;
-        }
-        catch (const nlohmann::json::exception& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(
-            HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.what());
-
-          return;
-        }
         catch (const ccf::kv::MaxTransactionSizeExceeded& e)
         {
           // Thrown before the transaction is applied, so the store is
@@ -1101,16 +1077,6 @@ namespace ccf
           ccf::logger::write_fatal_diagnostic(
             "Failed to serialise committed transaction");
           abort();
-        }
-        catch (const std::exception& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(
-            HTTP_STATUS_INTERNAL_SERVER_ERROR,
-            ccf::errors::InternalError,
-            e.what());
-
-          return;
         }
       } // end of while loop
 
