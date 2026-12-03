@@ -57,7 +57,7 @@ bash "$INSTALL_PREFIX"/bin/install_uv.sh "$PWD"/env/bin
 # shellcheck source=/dev/null
 source env/bin/activate
 if [[ "${CCF_USE_RELEASED_PYTHON_PACKAGE:-0}" == "1" ]]; then
-    uv pip install --upgrade --reinstall-package ccf --prerelease allow ccf
+    uv pip install --upgrade --reinstall-package ccf --prerelease allow "ccf<=${CCF_PYTHON_PACKAGE_MAX_VERSION:?Set the CCF version under test}"
 else
     uv pip install -e ../../../python
 fi

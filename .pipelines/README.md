@@ -28,7 +28,7 @@ The proxy and its package-download destinations must be reachable under OneBranc
 
 This pipeline is the only Python package publisher.
 GitHub Actions no longer builds, attaches, or publishes Python wheels as part of the main CCF release.
-Release-build tests use the latest package already published on PyPI, including prereleases; normal development and CI tests continue to use the local package.
+Release-build tests use the latest package already published on PyPI no newer than the CCF version under test, including prereleases; normal development and CI tests continue to use the local package.
 
 Attestation is disabled for Python packages published to PyPI.
 A GitHub workflow that downloads an already-built wheel cannot establish OneBranch build provenance.
