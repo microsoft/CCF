@@ -6,6 +6,8 @@ module
 public import Consensus.Model
 public import Consensus.Replay.Trace
 
+import Std.Data.HashMap.Basic
+
 public section
 
 namespace Consensus.Replay
@@ -358,12 +360,39 @@ structure Result where
   ran : Array Nat
   actions : Nat
   observations : Nat
+  /-- Receives with no traced send, none unless replay is lenient. -/
+  unsent : Nat
 deriving Repr, BEq
 
 /--
+The signatures which `log` holds after the entries it shares with `before`, each by index and
+term, with the entries behind it, from the signature before. Every node which holds the
+signature must hold these, and so, signature by signature, the same log up to it.
+-/
+private def signatures (before log : List Entry) : List ((Nat × Nat) × List Entry) :=
+  if before == log then
+    []
+  else
+    let shared := ((before.zip log).takeWhile fun (a, b) => a == b).length
+    let indexed := log.zipIdx 1
+    (indexed.filter fun (entry, index) => shared < index && entry.content.isSignature).map
+      fun (entry, index) =>
+        let previous :=
+          (indexed.filter
+            fun (entry, i) => i < index && entry.content.isSignature).getLast?
+        (
+          (index, entry.term),
+          (log.take (index - 1)).drop ((previous.map (·.2)).getD 1 - 1)
+        )
+
+/--
 Validate each node alone: run its groups, in order, on the model of that node from its
-initial state. No node reads another, so this does not show that a received packet was sent.
-If `lenient`, a node stops before a final group which is incomplete.
+initial state. If `lenient`, a node stops before a final group which is incomplete.
+Then check the nodes against each other. Nodes which hold the same signature, by index and
+term, must hold the same entries behind it; a snapshot's entries are inferred, so they are
+not compared. Each receive must have a send of its packet, traced by its source, as a
+multiset; if `lenient`, the source's trace may have ended before the send, so a receive
+without one is counted instead.
 -/
 def validate (header : Header) (queues : Array (Array Group)) (lenient := false)
     : Except String Result := do
@@ -379,6 +408,7 @@ def validate (header : Header) (queues : Array (Array Group)) (lenient := false)
     unless node < header.declared.length do
       throw s!"undeclared model node {node}"
   let mut next := #[]
+  let mut signed : Std.HashMap (Nat × Nat) (String × List Entry) := {}
   for groups in queues do
     let mut ran := 0
     if let some first := groups[0]? then
@@ -388,6 +418,15 @@ def validate (header : Header) (queues : Array (Array Group)) (lenient := false)
       for group in groups do
         match runGroup header replay group with
         | .ok after =>
+            unless group.instructions.any
+                    (· matches .action (.local _ (.initAsBackup _)) _) do
+              for (signature, behind) in signatures replay.state.log after.state.log do
+                match signed[signature]? with
+                | none => signed := signed.insert signature (group.node, behind)
+                | some (other, entries) =>
+                    unless entries == behind do
+                      throw
+                        s!"{group.label}: nodes '{other}' and '{group.node}' hold different entries behind the signature at index {signature.1} of term {signature.2}"
             replay := after
             ran := ran + 1
         | .error (.incomplete reason) =>
@@ -399,7 +438,24 @@ def validate (header : Header) (queues : Array (Array Group)) (lenient := false)
   let instructions :=
     queues.zipIdx.flatMap
       fun (groups, queue) => (groups.extract 0 next[queue]!).flatMap (·.instructions)
+  let mut sent : Std.HashMap (String × String × Packet) Nat := {}
+  for group in queues.flatten do
+    for instruction in group.instructions do
+      if let .observeSends sends _ := instruction then
+        for send in sends do
+          sent :=
+            sent.alter (group.node, send.target, send.packet) fun n => some (n.getD 0 + 1)
+  let mut unsent := 0
+  for instruction in instructions do
+    if let .action (.receive source destination packet _) origin := instruction then
+      let key := (source, destination, packet)
+      if sent.getD key 0 > 0 then
+        sent := sent.modify key (· - 1)
+      else if lenient then
+        unsent := unsent + 1
+      else
+        throw s!"{origin.label}: no node traced sending {render packet} from '{source}'"
   let actions := (instructions.filter (· matches .action ..)).size
-  return { ran := next, actions, observations := instructions.size - actions }
+  return { ran := next, actions, observations := instructions.size - actions, unsent }
 
 end Consensus.Replay

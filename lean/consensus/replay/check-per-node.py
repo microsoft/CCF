@@ -57,14 +57,26 @@ def main(executable):
         later = copy.deepcopy(next(r for r in history if r["m_ts"] == 15))
         later["m_ts"] = 99
 
-        # A node validates alone: the follower's receive needs no send of the leader.
-        assert replay(raw(without(21, 22)))["watermark"] == 1
+        # A node validates alone, but its receive needs a send of the leader, unless
+        # the leader's trace may have ended before it.
+        assert "no node traced sending" in replay(raw(without(21, 22)), error=True)
+        unsent = replay(raw(without(21, 22)), "--lenient")
+        assert (unsent["watermark"], unsent["unsent"]) == (1, 1), unsent
         # It holds the entries of a packet it receives again, so traces applying none.
         again = copy.deepcopy([r for r in history if r["m_ts"] in (23, 27)])
         for record, m_ts in zip(again, (30, 31)):
             record["m_ts"] = m_ts
         again[0]["msg"]["st"].update(li=4, ci=2)
-        assert replay(raw(history, *again))["watermark"] == 1
+        # The leader sent the packet once.
+        replay(raw(history, *again), error=True)
+        assert replay(raw(history, *again), "--lenient")["watermark"] == 1
+        # The follower applies another configuration than the leader appended, behind
+        # the signature which both hold: an error wherever the capture ends.
+        nodes = {"0": {}, "1": {}, "2": {}}
+        for args in [(), ("--lenient",)]:
+            assert "different entries behind the signature at index 4" in replay(
+                raw(altered(25, nds=nodes)), *args, error=True
+            )
 
         # The capture ends before the follower's last send: the group earns no credit.
         replay(raw(without(27)), error=True)

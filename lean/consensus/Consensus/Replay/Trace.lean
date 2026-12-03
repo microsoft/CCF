@@ -69,7 +69,7 @@ msgpack_struct!
 deriving instance Inhabited for StateSnapshot
 
 deriving instance
-  DecidableEq, Repr
+  DecidableEq, Hashable, Repr
 for
   Packet.AppendEntries, Packet.AppendEntriesResponse, Packet.RequestVote, Packet.RequestVoteResponse, Packet.ProposeRequestVote
 
@@ -82,7 +82,7 @@ inductive Packet where
   | requestVoteResponse (packet : Packet.RequestVoteResponse)
   | requestPreVoteResponse (packet : Packet.RequestVoteResponse)
   | proposeRequestVote (packet : Packet.ProposeRequestVote)
-deriving DecidableEq, Repr
+deriving DecidableEq, Hashable, Repr
 
 /-- The packet's `msg`. -/
 def Packet.msg : Packet → String
