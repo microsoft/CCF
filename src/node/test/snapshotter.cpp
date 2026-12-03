@@ -1568,20 +1568,30 @@ TEST_CASE("Snapshot receipt")
     ccf::TxID{2, tree.end_index() + 1}.to_str(),
     root_bytes);
 
+  const auto build_receipts = [&](const ccf::CoseSignatureMap& sigs) {
+    return ccf::build_receipts(
+      sigs,
+      tree.serialise(),
+      evidence_seqno,
+      write_set_digest,
+      commit_evidence,
+      claims_digest);
+  };
+
   INFO("The receipt carries the signature and the proof of the evidence");
-  const auto receipt = ccf::build_and_serialise_receipt(
-    cose_sigs,
-    ccf::IdentityType::CLASSICAL,
-    tree.serialise(),
-    evidence_seqno,
-    write_set_digest,
-    commit_evidence,
-    claims_digest);
-  const auto decoded = ccf::cose::decode_ccf_receipt(receipt, true);
+  const auto receipts = build_receipts(cose_sigs);
+  REQUIRE(receipts.size() == 1);
+  const auto& classical_receipt = receipts.at(ccf::IdentityType::CLASSICAL);
+  const auto decoded = ccf::cose::decode_ccf_receipt(classical_receipt, true);
   REQUIRE(decoded.merkle_root == root_bytes);
   REQUIRE(
     decoded.claims_digest ==
     std::vector<uint8_t>(claims_digest.h.begin(), claims_digest.h.end()));
+
+  INFO("The receipts are a deterministic map keyed by identity type");
+  const auto receipt = ccf::serialise_snapshot_receipts(receipts);
+  REQUIRE(receipt.front() == 0xA1);
+  REQUIRE(ccf::deserialise_snapshot_receipts(receipt) == receipts);
 
   INFO("The receipt verifies under the signing service identity");
   const ccf::SnapshotSegments segments{snapshot_body, receipt};
@@ -1599,27 +1609,149 @@ TEST_CASE("Snapshot receipt")
   REQUIRE_THROWS(
     ccf::verify_snapshot(ccf::SnapshotSegments{other_body, receipt}));
 
+  INFO("A single COSE receipt, as written by 7.x, is accepted");
+  REQUIRE(ccf::deserialise_snapshot_receipts(classical_receipt) == receipts);
+  const ccf::SnapshotSegments legacy_segments{snapshot_body, classical_receipt};
+  REQUIRE_NOTHROW(ccf::verify_snapshot(legacy_segments, service_cert.raw()));
+  REQUIRE_THROWS(ccf::verify_snapshot(legacy_segments, other_cert.raw()));
+
   INFO("Only COSE receipts are accepted");
-  auto invalid_receipt = receipt;
-  invalid_receipt.front() ^= 1;
   REQUIRE_THROWS_WITH_AS(
-    ccf::verify_snapshot(ccf::SnapshotSegments{snapshot_body, invalid_receipt}),
-    "Snapshot receipt is not a COSE_Sign1 receipt",
+    ccf::verify_snapshot(ccf::SnapshotSegments{
+      snapshot_body, std::vector<uint8_t>{'{', '"', 's', '"', ':', '1', '}'}}),
+    "Snapshot receipt is not a COSE_Sign1 receipt or a map of COSE_Sign1 "
+    "receipts",
     std::logic_error);
   REQUIRE_THROWS_WITH_AS(
     ccf::verify_snapshot(ccf::SnapshotSegments{snapshot_body, {}}),
     "Empty snapshot receipt",
     std::logic_error);
 
-  INFO("The receipt requires a signature of the requested identity type");
-  REQUIRE_THROWS(ccf::build_and_serialise_receipt(
-    cose_sigs,
-    ccf::IdentityType::PQ,
-    tree.serialise(),
-    evidence_seqno,
-    write_set_digest,
-    commit_evidence,
-    claims_digest));
+  INFO("Malformed receipt maps are rejected");
+  {
+    // Empty map
+    REQUIRE_THROWS(
+      ccf::deserialise_snapshot_receipts(std::vector<uint8_t>{0xA0}));
+
+    auto trailing = receipt;
+    trailing.push_back(0x00);
+    REQUIRE_THROWS(ccf::deserialise_snapshot_receipts(trailing));
+
+    auto truncated = receipt;
+    truncated.pop_back();
+    REQUIRE_THROWS(ccf::deserialise_snapshot_receipts(truncated));
+
+    // Key 0 (CLASSICAL) replaced by 1 (PQ), 2 (unknown) and "0"
+    for (const uint8_t key : {0x01, 0x02, 0x60})
+    {
+      auto wrong_key = receipt;
+      wrong_key[1] = key;
+      REQUIRE_THROWS(ccf::deserialise_snapshot_receipts(wrong_key));
+    }
+
+    // Non-minimal encoding of key 0
+    auto non_minimal = receipt;
+    non_minimal[1] = 0x18;
+    non_minimal.insert(non_minimal.begin() + 2, 0x00);
+    REQUIRE_THROWS(ccf::deserialise_snapshot_receipts(non_minimal));
+
+    // Receipt embedded as a COSE_Sign1 rather than wrapped in a byte string
+    std::vector<uint8_t> embedded{0xA1, 0x00};
+    embedded.insert(
+      embedded.end(), classical_receipt.begin(), classical_receipt.end());
+    REQUIRE_THROWS(ccf::deserialise_snapshot_receipts(embedded));
+
+    REQUIRE_THROWS(ccf::serialise_snapshot_receipts({}));
+  }
+
+  INFO("The receipts require a CLASSICAL signature");
+  REQUIRE_THROWS(build_receipts({}));
+
+  if (!ccf::crypto::mldsa_supported())
+  {
+    return;
+  }
+
+  INFO("A PQ signature adds a PQ receipt of the same evidence");
+  const auto pq_service_kp =
+    ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_65);
+  const auto sign_pq = [&](const std::vector<uint8_t>& signed_root) {
+    return ccf::cose::sign_ledger(
+      *pq_service_kp,
+      ccf::crypto::kid_from_key(pq_service_kp->public_key_der()),
+      0,
+      "issuer",
+      "subject",
+      ccf::TxID{2, tree.end_index() + 1}.to_str(),
+      signed_root);
+  };
+  auto pq_cose_sigs = cose_sigs;
+  pq_cose_sigs[ccf::IdentityType::PQ] = sign_pq(root_bytes);
+
+  REQUIRE_THROWS(build_receipts(
+    {{ccf::IdentityType::PQ, pq_cose_sigs.at(ccf::IdentityType::PQ)}}));
+
+  const auto pq_receipts = build_receipts(pq_cose_sigs);
+  REQUIRE(pq_receipts.size() == 2);
+  REQUIRE(pq_receipts.at(ccf::IdentityType::CLASSICAL) == classical_receipt);
+  const auto& pq_receipt = pq_receipts.at(ccf::IdentityType::PQ);
+  REQUIRE(
+    ccf::cose::decode_ccf_receipt(pq_receipt, true).merkle_root == root_bytes);
+  REQUIRE(
+    ccf::crypto::make_cose_verifier_from_key(pq_service_kp->public_key_der())
+      ->verify_detached(pq_receipt, root_bytes));
+
+  const auto serialised_pq_receipts =
+    ccf::serialise_snapshot_receipts(pq_receipts);
+  REQUIRE(serialised_pq_receipts.front() == 0xA2);
+  REQUIRE(
+    ccf::deserialise_snapshot_receipts(serialised_pq_receipts) == pq_receipts);
+  const ccf::SnapshotSegments pq_segments{
+    snapshot_body, serialised_pq_receipts};
+  REQUIRE_NOTHROW(ccf::verify_snapshot(pq_segments, service_cert.raw()));
+  REQUIRE_THROWS(ccf::verify_snapshot(pq_segments, other_cert.raw()));
+  REQUIRE_THROWS(ccf::verify_snapshot(
+    ccf::SnapshotSegments{other_body, serialised_pq_receipts}));
+
+  const auto verify_receipts = [&](const ccf::SnapshotReceipts& r) {
+    const auto serialised = ccf::serialise_snapshot_receipts(r);
+    ccf::verify_snapshot(
+      ccf::SnapshotSegments{snapshot_body, serialised}, service_cert.raw());
+  };
+
+  INFO("A PQ receipt alone is rejected");
+  REQUIRE_THROWS(ccf::deserialise_snapshot_receipts(
+    std::vector<uint8_t>{0xA1, 0x01, 0x41, 0x00}));
+  REQUIRE_THROWS(ccf::verify_snapshot(
+    ccf::SnapshotSegments{snapshot_body, pq_receipt}, service_cert.raw()));
+
+  INFO("Receipts filed under the wrong identity type are rejected");
+  REQUIRE_THROWS(verify_receipts(
+    {{ccf::IdentityType::CLASSICAL, classical_receipt},
+     {ccf::IdentityType::PQ, classical_receipt}}));
+  REQUIRE_THROWS(verify_receipts(
+    {{ccf::IdentityType::CLASSICAL, pq_receipt},
+     {ccf::IdentityType::PQ, pq_receipt}}));
+
+  INFO("A PQ receipt of another signed root is rejected");
+  {
+    ccf::MerkleTreeHistory other_tree(tree.serialise());
+    other_tree.append(ccf::crypto::Sha256Hash(std::string("another tx")));
+    const auto other_root = other_tree.get_root();
+    auto other_sigs = cose_sigs;
+    other_sigs[ccf::IdentityType::PQ] =
+      sign_pq({other_root.h.begin(), other_root.h.end()});
+    const auto other_receipts = ccf::build_receipts(
+      other_sigs,
+      other_tree.serialise(),
+      evidence_seqno,
+      write_set_digest,
+      commit_evidence,
+      claims_digest);
+    REQUIRE_THROWS(verify_receipts(
+      {{ccf::IdentityType::CLASSICAL, classical_receipt},
+       {ccf::IdentityType::PQ, other_receipts.at(ccf::IdentityType::PQ)}}));
+  }
 }
 
 int main(int argc, char** argv)
