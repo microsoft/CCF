@@ -26,7 +26,6 @@ open CCF.Parsec (failure validated attempt many_ optional_)
 
 structure ReductionState where
   header : Header
-  nextRequestId : ReqID := 1
   instructions : Array Instruction := #[]
   /-- The node, if its events start by bootstrapping the network. -/
   bootstrap : Option String := none
@@ -132,16 +131,12 @@ private def readAppendContent (head : Event) (seqno : Nat) (signature : Bool)
         some <$> modelMembers config fields.nodes
     | none => pure none
   let retirementConfirmations ← modelMembers head retiredNodes
-  let request := (← get).nextRequestId
-  modify fun s => { s with nextRequestId := request + 1 }
-  return .transaction request { configuration, retirementConfirmations }
+  -- Named by position, so every node names an entry alike; genesis, at index 1, is zero.
+  return .transaction (seqno - 1) { configuration, retirementConfirmations }
 
-/-- One entry of a batch: its replicate event, retirements, configuration and flush. -/
-private def readReplicateEntry (head : Event) : Reduction AppendEntryInput := do
-  let .replicateEntry entry := head.body | mismatch head
-  let some seqno := entry.seqno | liftExcept head (throw "seqno: missing")
-  -- consume
-  event head "replicate_entry"
+/-- The retirements and configuration that the ledger hooks of entry `seqno` trace. -/
+private def readEntryHooks (head : Event) (seqno : Nat)
+    : Reduction (List String × Option (Event × AddConfiguration)) := do
   let retiredNodes ←
     CCF.Parsec.many do
       let retirement ← peek
@@ -157,6 +152,15 @@ private def readReplicateEntry (head : Event) : Reduction AppendEntryInput := do
       let .addConfiguration fields := config.body | mismatch config
       many_ (event head "send_append_entries")
       return (config, fields)
+  return (retiredNodes, config)
+
+/-- One entry of a batch: its replicate event, retirements, configuration and flush. -/
+private def readReplicateEntry (head : Event) : Reduction AppendEntryInput := do
+  let .replicateEntry entry := head.body | mismatch head
+  let some seqno := entry.seqno | liftExcept head (throw "seqno: missing")
+  -- consume
+  event head "replicate_entry"
+  let (retiredNodes, config) ← readEntryHooks head seqno
   let flushes ←
     CCF.Parsec.optionalRule do
       event head "batch_flush"
@@ -202,27 +206,39 @@ private def readReceive (head : Event) (families : List String) : Reduction Step
     (require (families.contains packet.msg) "receive function/packet mismatch")
   return .receive from_node_id head.node packet
 
+/-- An entry of the packet received from `source`, which the node traced applying. -/
+private def readAppliedEntry (head : Event) (source : String)
+    : Reduction (Nat × Entry) := do
+  let next ← peek
+  event head "execute_append_entries_sync"
+  let .executeAppendEntries entry := next.body | mismatch next
+  liftExcept next
+    (require (entry.from_node_id == source) s!"expected an entry from {source}")
+  let (retiredNodes, config) ← readEntryHooks head entry.seqno
+  let content ←
+    readAppendContent next entry.seqno entry.globally_committable config retiredNodes
+  return (entry.seqno, ⟨entry.view, content⟩)
+
 private def ruleRecvAppendEntries : Reduction Unit := do
   let head ← peek
-  let action ← readReceive head ["append_entries"]
+  let .receive source destination packet _ ← readReceive head ["append_entries"]
+  | mismatch head
   -- consume
   let start ← position
   event head "recv_append_entries"
   optional_ (event head "become_follower")
-  many_
-    ((do
-      event head "execute_append_entries_sync"
-      many_ (event head "retired_committed_tx"))
-      <|> (do
-            event head "add_configuration"
-            many_ (event head "send_append_entries"))
-      <|> (do
-            event head "commit"
-            optional_ (nominate head)))
+  let applied ←
+    CCF.Parsec.many
+      ((some <$> readAppliedEntry head source)
+        <|> (do
+              event head "commit"
+              optional_ (nominate head)
+              return none))
   optional_ (event head "send_append_entries_response")
   -- emit
   emitObserve head "recv-append-entries"
-  emitAction head "recv-append-entries" action
+  emitAction head "recv-append-entries"
+    (.receive source destination packet (applied.filterMap id))
   emitObserveSends head (← extractSends start)
 
 private def ruleRecvAppendEntriesResponse : Reduction Unit := do
@@ -362,6 +378,58 @@ private def ruleDrop : Reduction Unit := do
   event head "drop_pending_to"
 
 /--
+The log of a snapshot at `seqno`, as far as its node traces it. `termHistory` is the first seqno
+of each view, which gives each entry its term; the signature ends the log; and the hooks
+which ran before `init` give its configurations and retirements. A hook at `seqno` itself
+is of the state which the signature signs, so it goes on the entry before.
+Which earlier entries were signatures is not traced.
+-/
+private def readSnapshotLog (init : Event) (seqno view : Nat) (termHistory : List Nat)
+    : Reduction (List Entry) := do
+  let hooks ←
+    liftM (m := CCF.Parsec.Parser Event)
+      ((fun input => .success input (input.events.extract 0 input.position))
+        : CCF.Parsec.Parser Event (Array Event))
+  let viewAt (index : Nat) := (termHistory.filter (· ≤ index)).length
+  liftExcept init do
+    require ((termHistory.zip termHistory.tail).all fun (a, b) => a ≤ b)
+      "term history out of order"
+    require (termHistory.all fun start => 1 ≤ start && start ≤ seqno)
+      "term history outside the snapshot"
+    require (viewAt seqno == view) "the term history gives the snapshot another view"
+  let mut updates : Array (Nat × (TransactionMetadata → TransactionMetadata)) := #[]
+  for hook in hooks do
+    let (index, update) ←
+      match hook.body with
+      | .addConfiguration fields => do
+          let nodes ← modelMembers hook fields.nodes
+          pure
+            (
+              fields.idx.getD 0,
+              fun (m : TransactionMetadata) => { m with configuration := some nodes }
+            )
+      | .retiredCommittedTx fields => do
+          let retired ← modelMembers hook [fields.retired_node_id]
+          pure
+            (
+              fields.seqno,
+              fun (m : TransactionMetadata) =>
+                { m with retirementConfirmations := m.retirementConfirmations ∪ retired }
+            )
+      | _ => continue
+    liftExcept hook
+      (require (1 ≤ index && index ≤ seqno && 2 ≤ seqno)
+        s!"hook outside the snapshot at {seqno}")
+    updates := updates.push (min index (seqno - 1), update)
+  if seqno == 0 then return []
+  let mut entries := #[]
+  for index in [1:seqno] do
+    let metadata :=
+      updates.foldl (fun m (at_, update) => if at_ == index then update m else m) {}
+    entries := entries.push ⟨viewAt index, .transaction (index - 1) metadata⟩
+  return (entries.push ⟨view, .signature⟩).toList
+
+/--
 Snapshot installation runs ledger hooks outside the consensus lock, so bare ticks
 may interleave with their events.
 A tick is a lock hold of its own, as is `init_as_backup`, so the hooks emit nothing; the
@@ -387,10 +455,11 @@ private def ruleInitAsBackup : Reduction Unit := do
   let init ← peek
   event head "init_as_backup"
   event head "become_follower"
-  let .initAsBackup { seqno, view, .. } := init.body | mismatch init
+  let .initAsBackup { seqno, view, term_history, .. } := init.body | mismatch init
+  let entries ← readSnapshotLog init seqno view term_history
   -- emit
   emitObserve init "init-as-backup"
-  emitAction init "init-as-backup" (.initAsBackup head.node seqno view)
+  emitAction init "init-as-backup" (.local head.node (.initAsBackup entries))
 
 def ruleStep : Reduction Unit := do
   -- Recv rules

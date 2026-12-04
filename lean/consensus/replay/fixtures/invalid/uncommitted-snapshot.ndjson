@@ -14,5 +14,5 @@
 {"pid":"driver","m_ts":13,"msg":{"fn":"replicate_entry","st":{"id":"0","vw":2,"li":3,"ci":2,"ls":"Leader"},"sn":4,"gc":true}}
 {"pid":"driver","m_ts":14,"msg":{"fn":"add_configuration","st":{"id":"1"},"idx":2,"nds":{"0":{}}}}
 {"pid":"driver","m_ts":15,"msg":{"fn":"tick","st":{"id":"1","vw":0,"li":0,"ci":0,"ls":"None"}}}
-{"pid":"driver","m_ts":16,"msg":{"fn":"init_as_backup","st":{"id":"1","vw":0,"li":0,"ci":0,"ls":"None"},"sn":4,"vw":2}}
+{"pid":"driver","m_ts":16,"msg":{"fn":"init_as_backup","st":{"id":"1","vw":0,"li":0,"ci":0,"ls":"None"},"sn":4,"vw":2,"th":[1,1]}}
 {"pid":"driver","m_ts":17,"msg":{"fn":"become_follower","st":{"id":"1"}}}

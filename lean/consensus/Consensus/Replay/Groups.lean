@@ -70,7 +70,6 @@ def Reduced.watermark (reduced : Reduced) (ran : Array Nat) : Float :=
 
 /--
 Prepare replay identities and reduce each node's events into its queue of groups.
-Request IDs continue across nodes, so they are unique in the trace.
 If `lenient`, a node's groups end before its first event that no rule consumes.
 -/
 def reduce (streams : Array (Array Event)) (declared : List String) (lenient := false)
@@ -79,10 +78,9 @@ def reduce (streams : Array (Array Event)) (declared : List String) (lenient := 
   let mut bootstrap := none
   let mut queues := #[]
   let mut counts := #[]
-  let mut nextRequestId := 1
   for events in streams do
     let ((found, consumed), state) ←
-      (CCF.Parsec.run events ((node lenient).run { header, nextRequestId })).mapError
+      (CCF.Parsec.run events ((node lenient).run { header })).mapError
         fun error =>
           match events.back? with
           | some last =>
@@ -97,7 +95,6 @@ def reduce (streams : Array (Array Event)) (declared : List String) (lenient := 
       bootstrap := some leader
     queues := queues.push found
     counts := counts.push (events.size, consumed)
-    nextRequestId := state.nextRequestId
   let some leader := bootstrap | throw "no node bootstraps the network"
   let header := { header with bootstrap := {← header.nodeId leader} }
   return { header, queues, events := counts }

@@ -560,9 +560,15 @@ private def received (node source : NodeID) (message : Message) (pre : NodeState
           committed node state
             (max state.commitIndex (maxCommittableIndexUpTo state.log limit))
         for entry in request.entries.drop (state.log.length - request.prevLogIndex) do
-          stateEvent "execute_append_entries_sync" node state [("frm", named source)]
           let before := state
           let index := state.log.length + 1
+          stateEvent "execute_append_entries_sync" node state
+            [
+              ("frm", named source),
+              ("vw", .number entry.term),
+              ("sn", .number index),
+              ("gc", .flag entry.content.isSignature)
+            ]
           state := { state with log := state.log ++ [entry] }
           for retired in entry.content.metadata.retirementConfirmations.sort do
             event "retired_committed_tx"
@@ -1053,7 +1059,8 @@ private def addNode (node : NodeID) : IO Unit := do
   let (before, after) := d.state.nodes.partition (·.1 < node)
   driver.set { d with state := { d.state with nodes := before ++ fresh :: after } }
   let events (pre post : NodeState) : IO NodeState := do
-    stateEvent "init_as_backup" node pre [("sn", .number 0), ("vw", .number 0)]
+    stateEvent "init_as_backup" node pre
+      [("sn", .number 0), ("vw", .number 0), ("th", .list [])]
     stateEvent "become_follower" node post [configurations post]
     return post
   unless ← perform (.local node (.initAsBackup [])) events do
