@@ -1,0 +1,116 @@
+{
+  "spec": "consensus",
+  "description": "Whole-function and top-level line-range masks excluding C++ helpers outside lean/consensus (periodic task registration, backpressure, periodic signature disposition, trace-capture helpers, KV local-write role-lock permit accessors, recovery-only remove_deleted_nodes/enable_all_domains/4-arg force_become_primary, external view-history queries, diagnostic status queries, batch-size heuristics, the KV Store/Adaptor bridge, and std::formatter logging boilerplate). src/node/hooks.h is included whole.",
+  "files": {
+    "src/consensus/aft/cft.h": {
+      "exclude": [
+        {
+          "start": 245,
+          "end": 253,
+          "start_anchor": "void register_periodic_tasks(",
+          "end_anchor": "}",
+          "reason": "JobBoard periodic task registration is unmodeled (lean/consensus models no wall clock)"
+        },
+        {
+          "start": 291,
+          "end": 317,
+          "start_anchor": "bool should_apply_backpressure() override",
+          "end_anchor": "}",
+          "reason": "Backpressure checks and periodic signature scheduling (should_apply_backpressure, get_signature_disposition) are unmodeled"
+        },
+        {
+          "start": 341,
+          "end": 365,
+          "start_anchor": "void trace_retired_committed_tx(",
+          "end_anchor": "}",
+          "reason": "Trace-capture helper and KV local-write role-lock permit accessors (trace_retired_committed_tx, acquire_local_write_permit, local_writes_enabled) are unmodeled"
+        },
+        {
+          "start": 402,
+          "end": 436,
+          "start_anchor": "void remove_deleted_nodes(",
+          "end_anchor": "}",
+          "reason": "Disaster-recovery node deletion without retirement and node-identity reuse are out of scope of lean/consensus"
+        },
+        {
+          "start": 472,
+          "end": 478,
+          "start_anchor": "void enable_all_domains() override",
+          "end_anchor": "}",
+          "reason": "Recovery-only public/private security-domain deserialisation toggle is unmodeled"
+        },
+        {
+          "start": 495,
+          "end": 517,
+          "start_anchor": "void force_become_primary(",
+          "end_anchor": "}",
+          "reason": "Disaster-recovery four-argument force_become_primary overload is unmodeled (bootstrap zero-argument overload remains included)"
+        },
+        {
+          "start": 571,
+          "end": 581,
+          "start_anchor": "std::vector<Index> get_view_history(Index idx) override",
+          "end_anchor": "}",
+          "reason": "External RPC/snapshot view-history query accessors are unused by consensus transitions"
+        },
+        {
+          "start": 676,
+          "end": 700,
+          "start_anchor": "ccf::kv::ConsensusDetails get_details() override",
+          "end_anchor": "}",
+          "reason": "Read-only diagnostic/telemetry status snapshot is unmodeled"
+        },
+        {
+          "start": 1038,
+          "end": 1052,
+          "start_anchor": "void update_batch_size()",
+          "end_anchor": "}",
+          "reason": "Byte-size moving-window AppendEntries batching heuristic is unmodeled"
+        },
+        {
+          "start": 1071,
+          "end": 1076,
+          "start_anchor": "bool can_sign_unsafe()",
+          "end_anchor": "}",
+          "reason": "Helper used only by unmodeled get_signature_disposition"
+        },
+        {
+          "start": 2889,
+          "end": 2892,
+          "start_anchor": "const State& get_state_for_trace() const",
+          "end_anchor": "}",
+          "reason": "Trace-capture state accessor is unmodeled"
+        }
+      ]
+    },
+    "src/consensus/aft/impl/state.h": {
+      "exclude": [
+        {
+          "start": 110,
+          "end": 125,
+          "start_anchor": "[[nodiscard]] std::vector<ccf::kv::Version> get_history_until(",
+          "end_anchor": "}",
+          "reason": "External RPC/snapshot view-history slice queries (get_history_until, get_history_since) are unused by consensus transitions"
+        }
+      ]
+    },
+    "src/consensus/aft/cft_types.h": {
+      "exclude": [
+        {
+          "start": 24,
+          "end": 86,
+          "start_anchor": "class Store",
+          "end_anchor": "};",
+          "reason": "KV Store interface and weak-pointer Adaptor bridge are abstracted away by NodeState.log in lean/consensus"
+        },
+        {
+          "start": 267,
+          "end": 321,
+          "start_anchor": "template <>\nstruct std::formatter<aft::CftMsgType>",
+          "end_anchor": "};",
+          "reason": "std::formatter<aft::CftMsgType> logging formatter is unmodeled"
+        }
+      ]
+    }
+  }
+}
