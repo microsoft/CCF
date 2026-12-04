@@ -575,9 +575,9 @@ namespace ccf
 
     std::unique_ptr<StartupSnapshotInfo> startup_snapshot_info = nullptr;
     bool startup_snapshot_fetched = false;
-    std::map<ccf::kv::Version, RawCoseEndorsement>
-      recovery_snapshot_endorsements;
-    std::optional<SnapshotVerificationInfo> joined_snapshot_verification_info =
+    std::vector<CollectedCoseEndorsement> recovery_snapshot_endorsements;
+    bool recovery_snapshot_endorsements_from_scan = false;
+    std::optional<SnapshotVerificationInfo> snapshot_verification_info =
       std::nullopt;
     // Public maps captured when the startup snapshot's public domain is
     // installed, so that private recovery need not deserialise them again
@@ -625,7 +625,7 @@ namespace ccf
     ccf::crypto::Sha256Hash verify_recovery_snapshot_receipt_unsafe(
       std::span<const uint8_t> receipt_bytes,
       ccf::kv::Version snapshot_seqno,
-      std::map<ccf::kv::Version, RawCoseEndorsement>& endorsements)
+      std::vector<CollectedCoseEndorsement>& endorsements)
     {
       if (!startup_inputs.previous_service_identity.has_value())
       {
@@ -685,7 +685,7 @@ namespace ccf
         snapshot_seqno,
         direct_verification_error);
 
-      const auto scan = scan_recovery_snapshot_ledger_files(
+      auto scan = scan_recovery_snapshot_ledger_files(
         config.ledger, network.tables->get_encryptor(), snapshot_seqno);
       const auto target_key = ccf::crypto::public_key_der_from_cert(
         ccf::crypto::cert_pem_to_der(target_identity));
@@ -703,11 +703,7 @@ namespace ccf
       LOG_INFO_FMT(
         "Validated {} recovery snapshot endorsement(s) in memory",
         scan.endorsements.size());
-      for (const auto& collected : scan.endorsements)
-      {
-        endorsements.emplace(
-          collected.write_version, collected.endorsement.endorsement);
-      }
+      endorsements = std::move(scan.endorsements);
       return claims_digest;
     }
 
@@ -736,7 +732,7 @@ namespace ccf
           {
             std::ifstream input(snapshot_path, std::ios::binary);
             const auto receipt_bytes = read_snapshot_receipt(input);
-            std::map<ccf::kv::Version, RawCoseEndorsement> endorsements;
+            std::vector<CollectedCoseEndorsement> endorsements;
             const auto claims_digest = verify_recovery_snapshot_receipt_unsafe(
               receipt_bytes, snapshot_seqno, endorsements);
             auto snapshot_data = files::slurp(snapshot_path, true);
@@ -750,6 +746,8 @@ namespace ccf
             verify_snapshot_seqno(
               segments, network.tables->get_encryptor(), snapshot_seqno);
             recovery_snapshot_endorsements = std::move(endorsements);
+            recovery_snapshot_endorsements_from_scan =
+              !recovery_snapshot_endorsements.empty();
             startup_snapshot_info = std::make_unique<StartupSnapshotInfo>(
               snapshot_seqno, std::move(snapshot_data));
             LOG_INFO_FMT(
@@ -1256,7 +1254,7 @@ namespace ccf
 
       if (resp.network_info->public_only)
       {
-        joined_snapshot_verification_info =
+        snapshot_verification_info =
           std::move(resp.network_info->snapshot_verification_info);
         sm.advance(NodeStartupState::partOfPublicNetwork);
       }
@@ -2290,6 +2288,29 @@ namespace ccf
           network.tables->compact(last_recovered_idx);
           auto tx = network.tables->create_read_only_tx_at_replicated_state();
 
+          // A scan's chain is already authenticated. Otherwise retain
+          // endorsements only once a signature authenticates replayed state.
+          if (!recovery_snapshot_endorsements_from_scan)
+          {
+            auto* endorsements = tx.ro<PreviousServiceIdentityEndorsement>(
+              Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
+            const auto version = endorsements->get_version_of_previous_write(
+              IdentityType::CLASSICAL);
+            if (
+              version.has_value() && *version > startup_seqno &&
+              (recovery_snapshot_endorsements.empty() ||
+               *version > recovery_snapshot_endorsements.back().write_version))
+            {
+              const auto endorsement =
+                endorsements->get(IdentityType::CLASSICAL);
+              if (endorsement.has_value() && !is_self_endorsement(*endorsement))
+              {
+                recovery_snapshot_endorsements.push_back(
+                  {*version, *endorsement});
+              }
+            }
+          }
+
           ccf::kv::Term sig_view = resolve_latest_sig_view(tx);
 
           LOG_DEBUG_FMT(
@@ -2508,6 +2529,14 @@ namespace ccf
           cached_sealed_recovery_data = std::move(sealed_recovery_data);
         }
       }
+
+      if (!startup_inputs.previous_service_identity.has_value())
+      {
+        throw std::logic_error("No previous service identity is configured");
+      }
+      snapshot_verification_info = SnapshotVerificationInfo{
+        ccf::crypto::Pem(*startup_inputs.previous_service_identity),
+        std::move(recovery_snapshot_endorsements)};
 
       setup_consensus(true);
       auto_refresh_jwt_keys();
@@ -3266,23 +3295,7 @@ namespace ccf
     get_recovery_snapshot_verification_info() override
     {
       std::lock_guard<ds::Mutex> guard(lock);
-      if (start_type == StartType::Join)
-      {
-        return joined_snapshot_verification_info;
-      }
-      if (!startup_inputs.previous_service_identity.has_value())
-      {
-        throw std::logic_error("No previous service identity is configured");
-      }
-      SnapshotVerificationInfo info{
-        ccf::crypto::Pem(*startup_inputs.previous_service_identity), {}};
-      for (auto it = recovery_snapshot_endorsements.rbegin();
-           it != recovery_snapshot_endorsements.rend();
-           ++it)
-      {
-        info.endorsements.push_back(it->second);
-      }
-      return info;
+      return snapshot_verification_info;
     }
 
     SessionMetrics get_session_metrics() override
@@ -3881,29 +3894,6 @@ namespace ccf
 
     void setup_basic_hooks()
     {
-      network.tables->set_global_hook(
-        Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT,
-        PreviousServiceIdentityEndorsement::wrap_commit_hook(
-          [this](
-            ccf::kv::Version version,
-            const PreviousServiceIdentityEndorsement::Write& writes) {
-            if (
-              start_type != StartType::Recover ||
-              !sm.check(NodeStartupState::readingPublicLedger) ||
-              version <= startup_seqno)
-            {
-              return;
-            }
-            const auto it = writes.find(IdentityType::CLASSICAL);
-            if (
-              it != writes.end() && it->second.has_value() &&
-              !is_self_endorsement(it->second.value()))
-            {
-              recovery_snapshot_endorsements.insert_or_assign(
-                version, it->second->endorsement);
-            }
-          }));
-
       network.tables->set_map_hook(
         network.secrets.get_name(),
         Secrets::wrap_map_hook(

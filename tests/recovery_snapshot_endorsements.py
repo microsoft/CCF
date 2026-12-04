@@ -292,9 +292,9 @@ def run_recovery_snapshot_endorsements(args):
                 if os.path.basename(path) != snapshot_name:
                     os.remove(path)
 
-            def join(snapshots_dir):
-                node = valid_attempt.create_node()
-                valid_attempt.join_node(
+            def join(network, snapshots_dir):
+                node = network.create_node()
+                network.join_node(
                     node,
                     args.package,
                     args,
@@ -306,13 +306,13 @@ def run_recovery_snapshot_endorsements(args):
                 node.wait_for_node_to_join(timeout=args.ledger_recovery_timeout)
                 assert "using join response endorsements" in _logs(node)
 
-            join(join_snapshots_dir)
-            join(None)
+            join(valid_attempt, join_snapshots_dir)
+            join(valid_attempt, None)
             # An elected public-only joiner must supply the chain too.
             valid_primary.suspend()
             try:
                 valid_attempt.wait_for_new_primary(valid_primary)
-                join(join_snapshots_dir)
+                join(valid_attempt, join_snapshots_dir)
             finally:
                 valid_primary.resume()
 
@@ -341,6 +341,23 @@ def run_recovery_snapshot_endorsements(args):
             assert "Node has now joined the network" not in logs
         finally:
             _stop_incomplete_recovery(valid_attempt)
+
+        ledger_only_attempt = _start_recovery_attempt(
+            second_recovery,
+            second_args,
+            f"{args.label}_ledger_only_chain",
+            current_ledger_dir,
+            committed_ledger_dirs,
+            None,
+            target_identity_file,
+            102,
+        )
+        try:
+            ledger_only_primary, _ = ledger_only_attempt.find_primary()
+            assert "Setting startup snapshot seqno" not in _logs(ledger_only_primary)
+            join(ledger_only_attempt, join_snapshots_dir)
+        finally:
+            _stop_incomplete_recovery(ledger_only_attempt)
 
         incomplete_ledger_dir = os.path.join(
             second_recovery.common_dir, "recovery_snapshot_incomplete_ledger"

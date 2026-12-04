@@ -24,7 +24,23 @@ namespace ccf
   {
     ccf::kv::Version write_version = ccf::kv::NoVersion;
     ccf::CoseEndorsement endorsement;
+
+    bool operator==(const CollectedCoseEndorsement& other) const
+    {
+      return write_version == other.write_version &&
+        endorsement.endorsement == other.endorsement.endorsement &&
+        endorsement.endorsing_key == other.endorsement.endorsing_key &&
+        endorsement.endorsement_epoch_begin ==
+        other.endorsement.endorsement_epoch_begin &&
+        endorsement.endorsement_epoch_end ==
+        other.endorsement.endorsement_epoch_end &&
+        endorsement.previous_version == other.endorsement.previous_version;
+    }
   };
+
+  DECLARE_JSON_TYPE(CollectedCoseEndorsement);
+  DECLARE_JSON_REQUIRED_FIELDS(
+    CollectedCoseEndorsement, write_version, endorsement);
 
   inline std::string format_epoch(const std::optional<ccf::TxID>& epoch_end)
   {

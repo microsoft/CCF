@@ -4,16 +4,16 @@
 
 #include "ccf/crypto/pem.h"
 #include "ccf/ds/json.h"
-#include "ccf/network_identity_interface.h"
+#include "node/rpc/network_identity_chain_helpers.h"
 
 namespace ccf
 {
   struct SnapshotVerificationInfo
   {
     ccf::crypto::Pem trust_anchor;
-    // Newest endorsement first. During public recovery the anchor is the
+    // Oldest endorsement first, as collected by recovery. The anchor is the
     // previous service identity, authenticated to joiners by the join response.
-    CoseEndorsementsChain endorsements;
+    std::vector<CollectedCoseEndorsement> endorsements;
 
     bool operator==(const SnapshotVerificationInfo&) const = default;
   };

@@ -492,7 +492,26 @@ namespace ccf
             in.startup_seqno.value());
           return;
         }
-        verification_info.endorsements = std::move(endorsements.value());
+        auto key = network.identity->get_key_pair()->public_key_der();
+        for (auto& raw : endorsements.value())
+        {
+          const auto endorsed_key = verify_cose_endorsement_signature(raw, key);
+          const auto [from, to] =
+            ccf::crypto::extract_cose_endorsement_validity(raw);
+          const auto begin = ccf::TxID::from_str(from);
+          const auto end = ccf::TxID::from_str(to);
+          if (!begin.has_value() || !end.has_value())
+          {
+            throw std::logic_error("Invalid snapshot endorsement epoch");
+          }
+          verification_info.endorsements.push_back(
+            {ccf::kv::NoVersion,
+             {std::move(raw), key, *begin, *end, std::nullopt}});
+          key = endorsed_key;
+        }
+        std::reverse(
+          verification_info.endorsements.begin(),
+          verification_info.endorsements.end());
       }
       info.snapshot_verification_info = std::move(verification_info);
     }
