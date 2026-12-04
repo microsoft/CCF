@@ -35,6 +35,9 @@ namespace ccf::kv
     std::optional<TxID> read_txid = std::nullopt;
     Version read_rollback_count = 0;
     ccf::View commit_view = ccf::VIEW_UNKNOWN;
+    // Reserved transactions are write-only and validate their reservation on
+    // commit instead of selecting a read snapshot.
+    std::optional<Version> read_validity_epoch = std::nullopt;
 
     std::map<std::string, std::shared_ptr<AbstractMap>> created_maps;
   };

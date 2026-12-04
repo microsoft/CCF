@@ -154,13 +154,14 @@ theorem apply_atomic_witness
 
 /-! ## Serial snapshot runs and normal-view serializability -/
 
-/-- An attempt's operation log runs serially on its pinned local views to its staged writes. -/
+/-- Every attempt's normal-operation prefix is consistent with its original snapshot
+across all maps, including its own preceding writes. -/
 theorem transaction_snapshot_serial
     : ∀ (w : Model.State) (tid : Nat) (t : Model.Tx) (snap : Snapshot),
         Model.transitionSystem.Reachable w
         → find w.txs tid = some t
         → t.snapshot = some snap
-        → serialRun t.data [] t.normal.log = some t.normal.writes := by
+        → serialRun snap.current.data [] t.normal.log = some t.normal.writes := by
   exact Proofs.Reachable.reachable_transaction_snapshot_serial
 
 /-- Witness: an attempt with a snapshot can have a nonempty log. -/
@@ -362,18 +363,20 @@ theorem replay_snapshot_fixed_witness
 
 /-! ## Per-map globally committed views -/
 
-/-- Acquiring a map records its global view and returns the revision versions. -/
+/-- Successful acquisition records its views and preserves the snapshot's map identities. -/
 theorem step_map_capture
     : ∀ (w next : State) (sid tid localVersion globalVersion : Nat) (map : String)
-        (s : Store) (before after : Tx) (snap : Snapshot),
+        (s : Store) (before after : Tx) (snap : Snapshot) (refuse : Bool),
         lookupTx w sid tid = some (s, before)
         → before.snapshot = some snap
-        → execute w (.acquire sid tid map)
+        → execute w (.acquire sid tid map refuse)
           = some (next, .acquired localVersion globalVersion)
         → find next.txs tid = some after
         → find after.globalViews map = some (captureGlobal s snap map)
           ∧ localVersion = (revision (captureLocal s snap map) map).version
-          ∧ globalVersion = (revision (captureGlobal s snap map).frame map).version := by
+          ∧ globalVersion = (revision (captureGlobal s snap map).frame map).version
+          ∧ find (captureLocal s snap map).births map = find snap.current.births map
+          ∧ revision (captureLocal s snap map) map = revision snap.current map := by
   exact Proofs.Safety.step_map_capture
 
 /-- Witness: a map acquisition can be accepted. -/
@@ -386,6 +389,27 @@ theorem step_map_capture_witness
           = some (next, .acquired localVersion globalVersion)
         ∧ find next.txs tid = some after := by
   exact Proofs.Witnesses.step_map_capture_witness
+
+/-- Refusal of a semantically available view requires crossing a truncating rollback. -/
+theorem step_unavailable_requires_rollback
+    : ∀ (w next : State) (sid tid : Nat) (map : String) (s : Store)
+        (t : Tx) (snap : Snapshot) (refuse : Bool),
+        lookupTx w sid tid = some (s, t)
+        → t.snapshot = some snap
+        → available s snap map = true
+        → execute w (.acquire sid tid map refuse) = some (next, .unavailable)
+        → t.crossedRollback = true := by
+  exact Proofs.Safety.step_unavailable_requires_rollback
+
+/-- Witness: an available view can be refused by a rollback-crossing attempt. -/
+theorem step_unavailable_requires_rollback_witness
+    : ∃ (w next : State) (sid tid : Nat) (map : String) (s : Store)
+        (t : Tx) (snap : Snapshot) (refuse : Bool),
+        lookupTx w sid tid = some (s, t)
+        ∧ t.snapshot = some snap
+        ∧ available s snap map = true
+        ∧ execute w (.acquire sid tid map refuse) = some (next, .unavailable) := by
+  exact Proofs.Safety.step_unavailable_requires_rollback_witness
 
 /-- A map's captured local and global views are unchanged by later actions that do not end the attempt. -/
 theorem replay_map_global_fixed
@@ -439,10 +463,10 @@ not end the attempt. -/
 theorem capture_replay_preserves_map
     : ∀ (w captured final : State) (sid tid localVersion globalVersion : Nat)
         (map : String) (s : Store) (before acquired : Tx) (snap : Snapshot)
-        (inputs : List Action),
+        (inputs : List Action) (refuse : Bool),
         lookupTx w sid tid = some (s, before)
         → before.snapshot = some snap
-        → execute w (.acquire sid tid map)
+        → execute w (.acquire sid tid map refuse)
           = some (captured, .acquired localVersion globalVersion)
         → find captured.txs tid = some acquired
         → (∀ a ∈ inputs, AttemptAction tid a)

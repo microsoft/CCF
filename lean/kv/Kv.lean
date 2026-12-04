@@ -4,6 +4,7 @@ public import Kv.Model
 public import Kv.Model.Transitions
 public import Kv.Model.Types
 public import Kv.Proofs.Deadlock
+public import Kv.Proofs.Identity
 public import Kv.Proofs.Reachable
 public import Kv.Proofs.Replay
 public import Kv.Proofs.Witnesses

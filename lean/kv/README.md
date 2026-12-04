@@ -61,7 +61,11 @@ Store and transaction terms drive stale-term rejection.
 Per-map revision and birth stamps carry application identities, so reuse of a rolled-back version cannot restore discarded lineage, including for empty maps.
 
 Maps are acquired lazily, as in C++.
-The first acquisition of a map selects the newest surviving frame at or below the snapshot's read version, or an empty placeholder if the map is absent there, so it may observe a rollback that occurred after the snapshot.
+The first acquisition of a map selects the newest surviving frame at or below the snapshot's read version, or an empty placeholder if the map is absent there.
+Acquisition checks retention and the original snapshot's map birth/revision identities; see `step_map_capture` in [`Properties.lean`](Kv/Properties.lean).
+`Tx.crossedRollback` records a truncating rollback of the attempt's store after snapshot capture.
+After such a rollback, `Action.acquire` permits conservative refusal through `refuse := true`, even when the map's original view survives; see `step_unavailable_requires_rollback` in [`Properties.lean`](Kv/Properties.lean).
+Acquisition failure pins no view and marks the attempt unavailable for successful commit.
 `Tx.globalViews` stores one `GlobalView` per acquired map: the pinned local frame and the globally committed frame.
 Once acquired, neither frame changes for the rest of the attempt, and `Tx.data` combines the pinned local data used by normal observations.
 
@@ -92,7 +96,7 @@ The five claims without premises (`read_your_write`, `read_your_deletion`, `prev
 | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `read_your_write`, `read_your_deletion`, `absent_read`, `staged_noninterference`, `previous_ignores_pending`            | Point-read and overlay semantics                                                                                                                                               |
 | `publish_lookup`, `publication_noninterference`, `publish_unique`, `apply_atomic`                                       | Entire finite multi-map publication and unrelated-key preservation                                                                                                             |
-| `transaction_snapshot_serial`                                                                                           | Every live attempt's normal log runs serially on its pinned local data, including read-only completions                                                                        |
+| `transaction_snapshot_serial`                                                                                           | Every live attempt's normal log runs serially on its original snapshot across all maps, including its own preceding writes and read-only completions                           |
 | `transaction_application_serial`                                                                                        | The same executable application primitive used by replay has an independent sequential transaction witness                                                                     |
 | `executable_branch_serializability`                                                                                     | Every finite branch of executable applications, with compaction interleavings, admits application order as a serial witness, including locally applied `no_replicate` attempts |
 | `replay_segment_serializability`                                                                                        | Actual model execution projects to a selected live store's application-order serial witness; the attempts come from pre-application `Model.lookupTx`                           |
@@ -130,6 +134,7 @@ Snapshot preservation requires no creation/end of the selected attempt during it
 
 The model guarantees are proved for actual `Model.execute` transitions and arbitrary reachable model runs, without trace preconditions or a sequential acceptance oracle.
 The trace decoder, event translation, report comparisons, and recording checks are part of the validation trust boundary, rather than a separately proved trace transition system.
+The adapter translates `map_acquire` using the default acquisition action and `map_unavailable` using `refuse := true`; the model checks refusal eligibility and computes the resulting output and state.
 The canonical model theorems cover normal-view serial projection, history safety, frozen read metadata, and per-map local/global provenance and immutability.
 They do not prove that arbitrary C++ executions refine this model or that the instrumentation is complete; iteration protocol and acquisition-availability checks are not claimed as independently verified C++ algorithms.
 
@@ -236,5 +241,5 @@ The build runs the trace-validation self-tests in `Tests/Replay.lean`, and `chec
 The shared `lake exe check-imports` checks import coverage and layering, as described in the [common package](../common/README.md#architecture-checks).
 
 To check C++ traces against the model, build the replayer and pass it to CMake as described in [Reproducing a run](../../doc/build_apps/kv/semantics.rst).
-In the Lean CI workflow, the `KV trace captures` job builds the instrumented C++ tests and captures traces in Azure Linux 3, while the model job runs these checks and the fixtures in parallel and then replays the captured traces.
+In the Lean CI workflow, the `KV trace captures` job builds the instrumented C++ tests and captures traces in Azure Linux 4, while the model job runs these checks and the fixtures in parallel and then replays the captured traces.
 See the disaster-recovery [Formatting](../disaster-recovery/README.md#formatting) section for the formatting check, and pass `lean/kv` to restrict it to this package.

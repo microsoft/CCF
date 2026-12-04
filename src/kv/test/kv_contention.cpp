@@ -391,7 +391,10 @@ DOCTEST_TEST_CASE(
     for (size_t read_at = 1; read_at < last_write_version; ++read_at)
     {
       auto tx = kv_store.create_tx();
-      tx.set_read_txid({store_commit_term, read_at}, store_commit_term);
+      tx.set_read_txid(
+        {store_commit_term, read_at},
+        store_commit_term,
+        kv_store.current_validity_epoch());
       auto h = tx.ro(map);
 
       auto v = h->get(k);
