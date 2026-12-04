@@ -1,0 +1,1 @@
+The [consensus trace replayer](lean/consensus/replay/README.md#single-node-validation) now supports `--mode=single-node` (with optional `--node=NODE`) to validate nodes independently on `Consensus.Model.Node.step` without modeling the network.

@@ -80,15 +80,31 @@ A term history which is out of order or starts a view after the snapshot fails t
 An envelope that is never delivered stays queued, which models loss, so `drop_pending_to` emits no observation or action.
 After each rule's actions, the envelopes they queued must equal the rule's native sends, as a multiset of target and rendered packet.
 
+## Single-node validation
+
+`consensus-replay --mode=single-node [--node=NODE] TRACE.msgpack` validates each node's events (or only `NODE`'s) alone, without modeling the network or requiring a bootstrap node or other peers in the capture.
+[`reduceNode`](../Consensus/Replay/Groups.lean) reduces a node's stream into its groups, and [`validateNode`](../Consensus/Replay/Interpreter.lean) runs them on `Node.step` from the node's initial state, comparing the boundary snapshots and the multiset of sends.
+Because no other node is read, single-node mode does not show that a received packet was sent or that a snapshot was committed; use `--mode=complete` (the default) for that.
+
+In single-node mode, the node's own events supply every input of its model:
+
+- **Receive:** votes, responses and empty heartbeats come from the packet. For a nonempty AppendEntries, the entries are those the node holds (up to its first of another term), then those it traced applying (`execute_append_entries_sync` and its hooks), with placeholders for any trailing entries the node rejected unread. The model must not apply a placeholder.
+- **Join:** `init_as_backup` builds the node's log from its term history and snapshot hooks.
+
+With `--lenient`, reduction ends at the first event no rule reads, and validation stops before a node's final group if that group is incomplete (the model sent a packet the trace does not show).
+A group that contradicts the model is an error in either mode.
+`--schedule` is not supported with `--mode=single-node`, and `--node` requires `--mode=single-node`.
+
 ## Source and checks
 
 - [`Trace.lean`](../Consensus/Replay/Trace.lean): the types of trace records, each declared with the reader of its MessagePack map.
 - [`Input.lean`](../Consensus/Replay/Input.lean): read events, order and split them into per-node streams and collect identities.
 - [`Reduction.lean`](../Consensus/Replay/Reduction.lean): named rules, each reducing one lock hold of a node, explicit boundaries and rule-tagged snapshot checks.
 - [`Groups.lean`](../Consensus/Replay/Groups.lean): runs the rules over each node's stream, taking each rule's instructions as a group.
-- [`Interpreter.lean`](../Consensus/Replay/Interpreter.lean): boundary-state field comparisons, packet selection, send checks, group scheduling and model execution.
+- [`Interpreter.lean`](../Consensus/Replay/Interpreter.lean): boundary-state field comparisons, packet selection, send checks, complete-mode scheduling and single-node validation.
 - [`ReplayMain.lean`](ReplayMain.lean): single-trace validation CLI.
 - [`ReplayDelivery.lean`](../Consensus/Tests/ReplayDelivery.lean): delivery selection by rendered packet and by the entries the receiver applied.
+- [`check-single-node.py`](check-single-node.py): single-node validation checks on complete, cut and altered captures.
 - [`cft_scenarios_runner.py`](../../../tests/cft_scenarios_runner.py): existing native scenario runner and capture generation.
 
 See [failure fixtures](fixtures/README.md) for examples and expected diagnostics.

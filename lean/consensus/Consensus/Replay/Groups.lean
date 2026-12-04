@@ -36,7 +36,8 @@ private def group : Reduction (Option Group) := do
       start,
       m_ts := head.m_ts,
       ts := head.ts,
-      instructions := state.instructions
+      instructions := state.instructions,
+      final := (← CCF.Parsec.peek).isNone
     }
 
 /--
@@ -68,6 +69,36 @@ def Reduced.watermark (reduced : Reduced) (ran : Array Nat) : Float :=
       min low (consumed.toFloat / total.toFloat))
     1
 
+private def reduceStream (header : Header) (events : Array Event) (lenient : Bool)
+    : Except String ((Array Group × Nat) × Reducer.ReductionState) :=
+  (CCF.Parsec.run events ((node lenient).run { header })).mapError
+    fun error =>
+      match events.back? with
+      | some last =>
+          if error == "unexpected end of input" then
+            s!"{last.record.location}: the events of node '{last.node}' end inside a group"
+          else
+            error
+      | none => error
+
+/--
+Reduce one node's events into its groups. The node need not bootstrap the network; if it
+does, it is its own initial membership.
+-/
+def reduceNode (events : Array Event) (declared : List String) (lenient := false)
+    : Except String Reduced := do
+  let header : Header := { bootstrap := ∅, declared }
+  let ((found, consumed), state) ← reduceStream header events lenient
+  let bootstrap ←
+    match state.bootstrap with
+    | some leader => pure {← header.nodeId leader}
+    | none => pure ∅
+  return {
+    header := { header with bootstrap },
+    queues := #[found],
+    events := #[(events.size, consumed)]
+  }
+
 /--
 Prepare replay identities and reduce each node's events into its queue of groups.
 If `lenient`, a node's groups end before its first event that no rule consumes.
@@ -79,16 +110,7 @@ def reduce (streams : Array (Array Event)) (declared : List String) (lenient := 
   let mut queues := #[]
   let mut counts := #[]
   for events in streams do
-    let ((found, consumed), state) ←
-      (CCF.Parsec.run events ((node lenient).run { header })).mapError
-        fun error =>
-          match events.back? with
-          | some last =>
-              if error == "unexpected end of input" then
-                s!"{last.record.location}: the events of node '{last.node}' end inside a group"
-              else
-                error
-          | none => error
+    let ((found, consumed), state) ← reduceStream header events lenient
     if let some leader := state.bootstrap then
       if let some other := bootstrap then
         throw s!"nodes '{other}' and '{leader}' both bootstrap the network"
