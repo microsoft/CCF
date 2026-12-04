@@ -16,6 +16,7 @@
 #include "forwarder.h"
 #include "http/http_jwt.h"
 #include "kv/compacted_version_conflict.h"
+#include "kv/map_access_denied.h"
 #include "kv/store.h"
 #include "node/endpoint_context_impl.h"
 #include "node/internal_tables_access.h"
@@ -630,6 +631,14 @@ namespace ccf
       {
         process_command_inner(ctx, endpoint, attempts);
       }
+      catch (const ccf::kv::MapAccessDenied& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_INTERNAL_SERVER_ERROR,
+          ccf::errors::InternalError,
+          e.what());
+      }
       catch (RpcException& e)
       {
         ctx->clear_response_headers();
@@ -684,34 +693,49 @@ namespace ccf
       }
     }
 
-    void process_command_without_kv(
+    bool process_command_without_kv(
       std::shared_ptr<ccf::RpcContextImpl> ctx,
       endpoints::EndpointDefinitionPtr& endpoint,
       size_t& attempts)
     {
-      endpoint = endpoints.find_endpoint_without_kv(*ctx);
-      if (
-        endpoint == nullptr ||
-        endpoint->execution_mode != endpoints::EndpointExecutionMode::Command ||
-        !endpoint->authn_policies.empty() ||
-        endpoint->properties.forwarding_required !=
-          endpoints::ForwardingRequired::Never)
+      try
       {
-        ctx->set_error(
-          HTTP_STATUS_SERVICE_UNAVAILABLE,
-          ccf::errors::FrontendNotOpen,
-          "KV store is not ready.");
-        return;
+        endpoint = endpoints.find_endpoint_without_kv(*ctx);
+        if (
+          endpoint == nullptr ||
+          endpoint->execution_mode !=
+            endpoints::EndpointExecutionMode::Command ||
+          !endpoint->authn_policies.empty() ||
+          endpoint->properties.forwarding_required !=
+            endpoints::ForwardingRequired::Never)
+        {
+          ctx->set_error(
+            HTTP_STATUS_SERVICE_UNAVAILABLE,
+            ccf::errors::FrontendNotOpen,
+            "KV store is not ready.");
+          return true;
+        }
+
+        if (!check_uri_allowed(ctx, endpoint))
+        {
+          return true;
+        }
+
+        ++attempts;
+        endpoints::CommandEndpointContext args(ctx);
+        endpoints.execute_command_endpoint(endpoint, args);
+      }
+      catch (const ccf::kv::CompactedVersionConflict& e)
+      {
+        // A command endpoint may observe readiness transition to Ready mid-call
+        // and conflict with a concurrent compaction or rollback. Retry in the
+        // outer loop so the next attempt runs against the current readiness.
+        LOG_DEBUG_FMT(
+          "Command execution conflicted with compaction: {}", e.what());
+        return false;
       }
 
-      if (!check_uri_allowed(ctx, endpoint))
-      {
-        return;
-      }
-
-      ++attempts;
-      endpoints::CommandEndpointContext args(ctx);
-      endpoints.execute_command_endpoint(endpoint, args);
+      return true;
     }
 
     bool check_backpressure(
@@ -937,10 +961,20 @@ namespace ccf
           return;
         }
 
+        if (attempts > 0)
+        {
+          // If the endpoint has already been executed, the effects of its
+          // execution should be dropped
+          ctx->reset_response();
+        }
+
         if (!tables.is_ready())
         {
-          process_command_without_kv(ctx, endpoint, attempts);
-          return;
+          if (process_command_without_kv(ctx, endpoint, attempts))
+          {
+            return;
+          }
+          continue;
         }
 
         // Readiness is published after these pointers. Load them only after
@@ -955,13 +989,6 @@ namespace ccf
 
         std::unique_ptr<ccf::kv::CommittableTx> tx_p = tables.create_tx_ptr();
         set_root_on_proposals(*ctx, *tx_p, current_history);
-
-        if (attempts > 0)
-        {
-          // If the endpoint has already been executed, the effects of its
-          // execution should be dropped
-          ctx->reset_response();
-        }
 
         ++attempts;
 

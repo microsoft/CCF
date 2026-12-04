@@ -136,6 +136,13 @@ jobs:
           cmake -GNinja -DCLIENT_PROTOCOLS_TEST=ON -DCMAKE_BUILD_TYPE=Release ..
           ninja -v | tee build.log
 
+      - name: "Set Python SDK upper bound"
+        shell: bash
+        run: |
+          set -exo pipefail
+          version=$(uv run --no-project --with packaging python scripts/derive_python_version.py --public "$(<build/VERSION_LONG)")
+          echo "CCF_PYTHON_PACKAGE_MAX_VERSION=$version" >> "$GITHUB_ENV"
+
       - name: "Test"
         run: |
           set -ex

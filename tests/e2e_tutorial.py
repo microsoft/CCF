@@ -3,13 +3,14 @@
 import os
 
 import infra.clients
+import infra.consistency_trace
 import infra.e2e_args
 import infra.network
 import infra.proc
 
 
 def run(args):
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         for node in network.nodes:

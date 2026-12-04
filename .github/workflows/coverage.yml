@@ -203,27 +203,35 @@ jobs:
               --no-summary \
               --json "${out_dir}/consensus.json.gz"
 
-          # 2. consistency: consistency_trace_validation + e2e_logging +
-          # recorder-backed partitions groups (excluding untraced
-          # ledger/restart groups).
+          # 2. consistency: consistency_trace_validation + traced virtual e2e
+          # tests + recorder-backed partitions groups (only nodes started inside
+          # consistency_trace.recording(), excluding untraced recovery,
+          # lifecycle, and ledger/restart processes).
           shopt -s nullglob
-          consistency_profraws=(consistency_trace_validation-*.profraw)
-          logging_profraws=(e2e_logging-*.profraw)
-          partition_profraws=(partitions_consistency_tests-*.profraw)
-          if [[ ${#consistency_profraws[@]} -eq 0 ]]; then
-            echo "::error::No consistency_trace_validation-*.profraw files found"
-            exit 1
-          fi
-          if [[ ${#logging_profraws[@]} -eq 0 ]]; then
-            echo "::error::No e2e_logging-*.profraw files found"
-            exit 1
-          fi
-          if [[ ${#partition_profraws[@]} -eq 0 ]]; then
-            echo "::error::No partitions_consistency_tests-*.profraw files found"
-            exit 1
-          fi
-          echo "consistency: selected ${#consistency_profraws[@]} consistency_trace_validation, ${#logging_profraws[@]} e2e_logging and ${#partition_profraws[@]} partitions_consistency_tests .profraw file(s)"
-          printf '%s\n' "${consistency_profraws[@]}" "${logging_profraws[@]}" "${partition_profraws[@]}" |
+          consistency_test_prefixes=(
+            consistency_trace_validation
+            e2e_forwarding_smoke
+            e2e_limits
+            e2e_logging
+            governance_test
+            js_batched_stress_test
+            partitions_consistency_tests
+            schema_test
+            tls_stress_test
+          )
+          all_consistency_profraws=()
+          summary_parts=()
+          for prefix in "${consistency_test_prefixes[@]}"; do
+            matched=("consistency-${prefix}"-*.profraw)
+            if [[ ${#matched[@]} -eq 0 ]]; then
+              echo "::error::No consistency-${prefix}-*.profraw files found"
+              exit 1
+            fi
+            all_consistency_profraws+=("${matched[@]}")
+            summary_parts+=("${#matched[@]} ${prefix}")
+          done
+          echo "consistency: selected $(IFS=', '; echo "${summary_parts[*]}") .profraw file(s)"
+          printf '%s\n' "${all_consistency_profraws[@]}" |
             ../scripts/coverage.sh \
               --profiles-file - \
               -o "${tmp_dir}/consistency.profdata" \

@@ -19,6 +19,11 @@ def main() -> None:
         "tag",
         help="CCF release tag, optionally prefixed with refs/tags/.",
     )
+    parser.add_argument(
+        "--public",
+        action="store_true",
+        help="Discard local version suffixes, for SDK compatibility bounds.",
+    )
     args = parser.parse_args()
 
     tag = args.tag.removeprefix("refs/tags/")
@@ -28,6 +33,9 @@ def main() -> None:
         version = to_python_version(tag)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.public:
+        print(version.public)
+        return
     if version.local is not None:
         parser.error(f"PyPI does not accept local versions: {version}")
     print(version)

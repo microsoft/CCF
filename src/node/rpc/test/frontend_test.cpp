@@ -1595,6 +1595,13 @@ TEST_CASE("Command errors are handled consistently with and without KV")
   std::string expected_code = ccf::errors::InvalidInput;
   std::string expected_message;
 
+  SUBCASE("Map access denied")
+  {
+    fail = []() { throw ccf::kv::MapAccessDenied("Command access denied"); };
+    expected_status = HTTP_STATUS_INTERNAL_SERVER_ERROR;
+    expected_code = ccf::errors::InternalError;
+    expected_message = "Command access denied";
+  }
   SUBCASE("RPC exception")
   {
     fail = []() {
@@ -2230,6 +2237,64 @@ TEST_CASE("Retry endpoint lookup on compaction conflict")
     CHECK(registry.lookup_count == max_attempts);
     CHECK(registry.execution_count == 0);
   }
+}
+
+TEST_CASE("MapAccessDenied bypasses std::exception and fails without retrying")
+{
+  class SignatureProbingRegistry : public ccf::UserEndpointRegistry
+  {
+  public:
+    size_t executions = 0;
+    bool caught_std_exception = false;
+
+    explicit SignatureProbingRegistry(ccf::AbstractNodeContext& context) :
+      ccf::UserEndpointRegistry(context)
+    {}
+
+    void init_handlers() override
+    {
+      ccf::UserEndpointRegistry::init_handlers();
+
+      make_read_only_endpoint(
+        "/probe_signature",
+        HTTP_GET,
+        [this](auto& ctx) {
+          ++executions;
+          try
+          {
+            (void)ctx.tx.template ro<ccf::Signatures>(ccf::Tables::SIGNATURES);
+          }
+          catch (const std::exception&)
+          {
+            caught_std_exception = true;
+            ctx.rpc_ctx->set_response_status(HTTP_STATUS_OK);
+          }
+        },
+        no_auth_required)
+        .install();
+    }
+  };
+
+  NetworkState network;
+  prepare_callers(network);
+  ccf::StubNodeContext context;
+  SignatureProbingRegistry registry(context);
+  RpcFrontend frontend(*network.tables, registry, context);
+  frontend.open();
+
+  auto rpc_ctx = ccf::make_rpc_context(
+    anonymous_session,
+    ::http::Request("/probe_signature", HTTP_GET).build_request());
+  frontend.process(rpc_ctx);
+  CHECK_FALSE(rpc_ctx->response_is_pending);
+  CHECK_FALSE(registry.caught_std_exception);
+  CHECK(registry.executions == 1);
+
+  const auto response = parse_response(rpc_ctx->serialise_response());
+  CHECK(response.status == HTTP_STATUS_INTERNAL_SERVER_ERROR);
+  CHECK(
+    parse_response_body<nlohmann::json>(response)["error"]["code"] ==
+    ccf::errors::InternalError);
 }
 
 class TestCommitHistory : public ccf::NullTxHistory

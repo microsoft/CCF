@@ -3,18 +3,13 @@
 
 #include "ccf/crypto/mldsa_key_pair.h"
 
+#include "crypto/openssl/csr.h"
 #include "crypto/openssl/mldsa.h"
+#include "crypto/openssl/mldsa_key_pair.h"
 
-#include <openssl/opensslv.h>
-
-#if OPENSSL_VERSION_PREREQ(3, 5)
-
-#  include "crypto/openssl/csr.h"
-#  include "crypto/openssl/mldsa_key_pair.h"
-
-#  include <openssl/pem.h>
-#  include <openssl/x509.h>
-#  include <stdexcept>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <stdexcept>
 
 namespace ccf::crypto
 {
@@ -223,35 +218,3 @@ namespace ccf::crypto
     return std::make_shared<MLDSAKeyPair_OpenSSL>(der, expected);
   }
 }
-#else // Remove this fallback after dropping AL3 support.
-
-namespace ccf::crypto
-{
-  MLDSAKeyPairPtr make_mldsa_key_pair(MLDSAParameterSet /*parameter_set*/)
-  {
-    mldsa::unsupported();
-  }
-
-  MLDSAKeyPairPtr make_mldsa_key_pair(const Pem& /*pem*/)
-  {
-    mldsa::unsupported();
-  }
-
-  MLDSAKeyPairPtr make_mldsa_key_pair(std::span<const uint8_t> /*der*/)
-  {
-    mldsa::unsupported();
-  }
-
-  MLDSAKeyPairPtr make_mldsa_key_pair(
-    const Pem& /*pem*/, MLDSAParameterSet /*expected*/)
-  {
-    mldsa::unsupported();
-  }
-
-  MLDSAKeyPairPtr make_mldsa_key_pair(
-    std::span<const uint8_t> /*der*/, MLDSAParameterSet /*expected*/)
-  {
-    mldsa::unsupported();
-  }
-}
-#endif // OPENSSL_VERSION_PREREQ

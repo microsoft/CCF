@@ -14,6 +14,7 @@ import time
 import fuzzing
 import httpx
 import infra.checker
+import infra.consistency_trace
 import infra.e2e_args
 import infra.interfaces
 import infra.network
@@ -71,7 +72,7 @@ def run_unsecured_connection_cap_test(args):
             accepted_endpoints=["/node/version"],
         )
 
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
@@ -132,7 +133,7 @@ def run_removed_quic_tests(args):
             app_protocol="QUIC",
         )
 
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
@@ -171,7 +172,7 @@ def run_connection_caps_tests(args):
     )
     args.ubsan_options = "suppressions=" + str(supp_file)
 
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         check = infra.checker.Checker()
@@ -387,7 +388,7 @@ def run_idle_timeout_tests(args):
         timeout = test_case.get("timeout")
         args.idle_connection_timeout_s = timeout
 
-        with infra.network.network(
+        with infra.consistency_trace.recording(args), infra.network.network(
             args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
         ) as network:
             network.start_and_open(args)
@@ -444,7 +445,7 @@ def node_tcp_socket(node):
 
 # NB: This does rudimentary smoke testing. See fuzzing.py for more thorough test
 def run_node_socket_robustness_tests(args):
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
