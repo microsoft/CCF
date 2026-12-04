@@ -37,7 +37,8 @@ def main (args : List String) : IO UInt32 := do
                   ("watermark", toJson watermark),
                   ("groups", toJson result.ran.sum),
                   ("actions", toJson result.actions),
-                  ("observations", toJson result.observations)
+                  ("observations", toJson result.observations),
+                  ("unsent", toJson result.unsent)
                 ]
             IO.println result.compress
             return 0

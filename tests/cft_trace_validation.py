@@ -9,8 +9,10 @@ usage: cft_trace_validation.py CONSENSUS_REPLAY DIRECTORY...
 A capture may be incomplete, for example if a node was killed, so replay need
 not validate every event. Fails if the model disagrees with a capture, if replay
 validates less than WATERMARK of the events of one of its nodes, or if there is
-no capture to replay. Captures without ccf.cft events, as of a network whose
-first node did not start, are not replayed.
+no capture to replay. The test infrastructure marks a capture complete if every
+node exited having sent all of its events: such a capture also fails if a node
+received a packet which no node traced sending. Captures without ccf.cft
+events, as of a network whose first node did not start, are not replayed.
 """
 
 import concurrent.futures
@@ -24,6 +26,8 @@ import sys
 import msgpack
 
 WATERMARK = 0.9
+# As infra.network.TRACE_COMPLETE, which ends a complete capture.
+COMPLETE = msgpack.packb(["capture.complete", None, {}])
 
 
 def replay(replayer, path):
@@ -35,10 +39,13 @@ def replay(replayer, path):
         text=True,
         check=False,
     )
-    watermark = (
-        json.loads(result.stdout)["watermark"] if result.returncode == 0 else None
-    )
-    return watermark, (result.stdout + result.stderr).strip()
+    output = (result.stdout + result.stderr).strip()
+    if result.returncode != 0:
+        return None, output
+    report = json.loads(result.stdout)
+    if report["unsent"] and path.read_bytes().endswith(COMPLETE):
+        return None, f"{output}: a complete capture has receives with no send"
+    return report["watermark"], output
 
 
 def has_cft_events(path):

@@ -73,7 +73,7 @@ Replay validates each node alone, in three steps.
 2. **Validate:** [`validate`](../Consensus/Replay/Interpreter.lean) runs the node's groups on `Node.step` from its initial state, comparing the boundary snapshots and the multiset of sends, up to the first group that does not validate.
 3. **Report:** `watermark` is the minimum over nodes of the fraction of the node's events that are both reduced and validated.
 
-No step reads another node's state, so replay does not show that a packet a node received was ever sent: checking the nodes against each other is left to later work.
+No step reads another node's state; the [cross-node checks](#cross-node-checks) then compare what the nodes observed.
 
 `consensus-replay TRACE.msgpack` requires every event to reduce and every group to validate.
 `--lenient` is for a capture that was cut short, which CI may not assume complete.
@@ -88,7 +88,21 @@ A node's own events give every input of its model:
 
 Replay uses `seqno - 1` as the model's request ID of a transaction, so every node names an entry alike without coordination.
 
-[`check-per-node.py`](check-per-node.py) checks exact watermarks for captures cut short, and that a capture altered elsewhere is an error.
+## Cross-node checks
+
+After the nodes validate alone, `validate` checks them against each other.
+
+- **Every receive has a send:** the packets that nodes received must be among the packets that their sources traced sending, as a multiset of source, destination and packet. A packet that was sent need not be received. A node's trace can end before its last sends, which other nodes still receive, so with `--lenient` a receive with no send is not an error: the result counts such receives as `unsent`, which is 0 otherwise.
+- **Logs behind signatures align:** nodes that hold the same signature, by index and term, must hold the same entries behind it, back to the signature before: term, signature flag, configuration and retirements. Signature by signature, they so hold the same log up to it. This compares what each node observed whenever its log gained a signature, so it is an error with `--lenient` too. A snapshot's entries are inferred rather than observed, so they are not compared; the signatures the joiner applies afterwards are.
+
+The e2e test infrastructure knows when a capture is not cut short: a node that exits cleanly logs how many events each of its trace sinks dropped, and a killed node logs nothing.
+If every node of a network reports none for the capture's sink, [`network.py`](../../../tests/infra/network.py) ends the capture with a `capture.complete` record, which replay skips like any record of another tag.
+[`cft_trace_validation.py`](../../../tests/cft_trace_validation.py) still replays every capture with `--lenient`, and fails a complete one whose `unsent` is not 0.
+
+Packets are paired by their fields alone: `m_ts` orders one process only and `ts` is subject to clock skew, so replay does not check that a send precedes its receive.
+Nodes do not yet trace the Merkle root that a signature signs, so the alignment check compares the model's entries, not the ledger's.
+
+[`check-per-node.py`](check-per-node.py) checks exact watermarks for captures cut short, that a capture altered elsewhere is an error, and that the cross-node checks reject a receive with no send and logs that differ behind a signature.
 
 ```sh
 python3 replay/check-per-node.py .lake/build/bin/consensus-replay
@@ -100,7 +114,7 @@ python3 replay/check-per-node.py .lake/build/bin/consensus-replay
 - [`Input.lean`](../Consensus/Replay/Input.lean): read events, order and split them into per-node streams and collect identities.
 - [`Reduction.lean`](../Consensus/Replay/Reduction.lean): named rules, each reducing one lock hold of a node, explicit boundaries and rule-tagged snapshot checks.
 - [`Groups.lean`](../Consensus/Replay/Groups.lean): runs the rules over each node's stream, taking each rule's instructions as a group.
-- [`Interpreter.lean`](../Consensus/Replay/Interpreter.lean): instructions and groups, and the validation of each node's groups on the model of that node.
+- [`Interpreter.lean`](../Consensus/Replay/Interpreter.lean): instructions and groups, and the validation of each node's groups on the model of that node, then of the nodes against each other.
 - [`ReplayMain.lean`](ReplayMain.lean): single-trace validation CLI.
 - [`cft_scenarios_runner.py`](../../../tests/cft_scenarios_runner.py): existing native scenario runner and capture generation.
 

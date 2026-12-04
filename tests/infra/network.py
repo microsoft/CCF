@@ -36,6 +36,7 @@ import infra.openapi
 import infra.path
 import infra.proc
 import infra.remote
+import msgpack
 from infra.clients import CCFConnectionException, CCFIOException, flush_info
 from infra.consortium import slurp_file
 from infra.node import CCFVersion
@@ -52,6 +53,21 @@ COMMON_FOLDER = "common"
 _cleared_trace_folders = set()
 # More than any test network configures.
 TRACE_MAX_NODES = 256
+# Ends a capture to which every node sent all of its events.
+TRACE_COMPLETE = msgpack.packb(["capture.complete", None, {}])
+
+
+def _sent_all_events(node):
+    """Whether the node exited cleanly, dropping no event of its last
+    trace sink, which is the capture's. A killed node logs no report."""
+    out, _ = node.get_logs()
+    if out is None or not os.path.isfile(out):
+        return False
+    with open(out, encoding="utf-8", errors="replace") as log:
+        reports = re.findall(
+            r"Fluentd exporter shutdown: (\d+) dropped events", log.read()
+        )
+    return bool(reports) and reports[-1] == "0"
 
 
 class NodeRole(Enum):
@@ -399,6 +415,7 @@ class Network:
                 shutil.rmtree(folder, ignore_errors=True)
             os.makedirs(folder, exist_ok=True)
             self.trace = ExitStack()
+            self.trace_nodes = []
             # Networks that share a label each get a capture.
             for index in itertools.count():
                 self.trace_path = os.path.join(folder, f"{index}.msgpack")
@@ -423,10 +440,12 @@ class Network:
             {**self.trace_endpoint, "tag-prefix-allow-list": [""]}
         )
         node_args["observability"] = observability
+        self.trace_nodes.append(node)
 
     def _finish_trace(self):
         """Stop recording trace events, if started, and keep the capture
-        unless the collector failed."""
+        unless the collector failed, marking it complete if every node sent
+        all of its events."""
         trace, self.trace = self.trace, None
         if trace is None:
             return
@@ -436,6 +455,9 @@ class Network:
             os.remove(self.trace_path)
             LOG.info(f"Discarded trace capture: {error}")
         else:
+            if all(_sent_all_events(node) for node in self.trace_nodes):
+                with open(self.trace_path, "ab") as output:
+                    output.write(TRACE_COMPLETE)
             LOG.info(f"Trace capture in {self.trace_path}")
 
     def _setup_node(
