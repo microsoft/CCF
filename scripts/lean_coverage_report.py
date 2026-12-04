@@ -275,21 +275,32 @@ def _run_gh(args: Sequence[str]) -> str:
     return proc.stdout
 
 
-def _select_latest_report(directory: Path) -> tuple[int, str, str]:
-    """Select the newest complete ``<run_id>-<run_number>.txt`` report."""
+def _select_latest_report(
+    directory: Path,
+    target_run_id: int | None = None,
+) -> tuple[int, str, str]:
+    """Select the requested (or newest) complete ``<run_id>-<run_number>.txt`` report."""
     candidates: list[tuple[int, str, Path]] = []
     for entry in directory.iterdir():
         if not entry.is_file():
             continue
         match = _HISTORY_FILENAME_RE.match(entry.name)
         if match:
-            candidates.append((int(match.group(1)), match.group(2), entry))
+            candidate_run_id = int(match.group(1))
+            if target_run_id is not None and candidate_run_id != target_run_id:
+                continue
+            candidates.append((candidate_run_id, match.group(2), entry))
 
     for run_id, run_number, path in sorted(candidates, reverse=True):
         text = path.read_text(encoding="utf-8", errors="replace")
         if extract_coverage(text) is not None and extract_file_coverage(text):
             return run_id, run_number, text
 
+    if target_run_id is not None:
+        raise RuntimeError(
+            f"No complete llvm-cov report found for run ID {target_run_id} in "
+            "downloaded artifact"
+        )
     raise RuntimeError("No complete llvm-cov report found in downloaded artifact")
 
 
@@ -418,7 +429,7 @@ def fetch_ci_coverage_report(
                     ]
                 )
                 report_run_id, report_run_number, text = _select_latest_report(
-                    Path(tmpdir)
+                    Path(tmpdir), target_run_id=run_id
                 )
                 head_sha = run_head_shas.get(report_run_id)
                 if head_sha is None:
