@@ -4,6 +4,8 @@
 
 import gzip
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -500,6 +502,236 @@ def g : Nat := 1
             with self.assertRaises(FileNotFoundError):
                 lean_coverage_report.main(
                     ["--check-masks", "--mapping", str(mapping_path)]
+                )
+
+    def test_cpp_digit_separators_not_treated_as_char_literals(self) -> None:
+        code = (
+            "void f() { auto n = 1'000; auto h = 0xDEAD'BEEF; "
+            "auto b = 0b1010'0101; auto x = .5'0; "
+            "char u = u8'a'; char c = '}'; }\n"
+            "int after = 1'000; /* block\ncomment */\n"
+        )
+        # Lines 1 and 2 have code; line 3 is inside the block comment.
+        self.assertEqual(lean_coverage_report.count_cpp_loc(code), 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/a").mkdir(parents=True)
+            (root / "lean/alpha").mkdir(parents=True)
+            (root / "src/a/num.h").write_text(code, encoding="utf-8")
+            mask = {
+                "spec": "alpha",
+                "files": {
+                    "src/a/num.h": {
+                        "include": [
+                            {
+                                "start": 1,
+                                "end": 1,
+                                "start_anchor": "void f()",
+                                "end_anchor": "}",
+                                "reason": "digit separators inside balanced range",
+                            }
+                        ]
+                    }
+                },
+            }
+            (root / "lean/alpha/coverage_mask.json").write_text(
+                json.dumps(mask), encoding="utf-8"
+            )
+            loaded = lean_coverage_report.load_spec_mask(root, "alpha", ["src/a/num.h"])
+            self.assertEqual(loaded, {"src/a/num.h": {1}})
+
+    def test_missing_or_empty_end_anchor_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/a").mkdir(parents=True)
+            (root / "lean/alpha").mkdir(parents=True)
+            (root / "src/a/f.h").write_text("void f()\n{\n}\n", encoding="utf-8")
+            mask_path = root / "lean/alpha/coverage_mask.json"
+
+            for bad_entry in [
+                {"start": 1, "end": 3, "start_anchor": "void f()"},
+                {"start": 1, "end": 3, "start_anchor": "void f()", "end_anchor": None},
+                {"start": 1, "end": 3, "start_anchor": "void f()", "end_anchor": ""},
+                {"start": 1, "end": 3, "start_anchor": "void f()", "end_anchor": "   "},
+            ]:
+                mask = {
+                    "spec": "alpha",
+                    "files": {"src/a/f.h": {"exclude": [bad_entry]}},
+                }
+                mask_path.write_text(json.dumps(mask), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    lean_coverage_report.load_spec_mask(root, "alpha", ["src/a/f.h"])
+
+    def test_trace_validated_reconciles_against_baseline_coordinates(self) -> None:
+        # Baseline covers lines 1-2 (in-scope) and 4-5 (excluded), each with a branch.
+        full_payload = {
+            "data": [
+                {
+                    "files": [
+                        {
+                            "filename": "/__w/CCF/src/kv/h.h",
+                            "segments": [
+                                [1, 1, 5, True, True, False],
+                                [3, 1, 0, False, False, False],
+                                [4, 1, 5, True, True, False],
+                                [6, 1, 0, False, False, False],
+                            ],
+                            "branches": [
+                                [1, 5, 1, 10, 4, 1, 0, 0, 4],
+                                [2, 5, 2, 10, 3, 2, 0, 0, 4],
+                                [4, 5, 4, 10, 2, 1, 0, 0, 4],
+                                [5, 5, 5, 10, 1, 1, 0, 0, 4],
+                            ],
+                        }
+                    ]
+                }
+            ]
+        }
+        # Trace-validated export only compiled/emitted lines 1 and 4 (omitting 2 and 5).
+        tv_payload = {
+            "data": [
+                {
+                    "files": [
+                        {
+                            "filename": "/__w/CCF/src/kv/h.h",
+                            "segments": [
+                                [1, 1, 2, True, True, False],
+                                [2, 1, 0, False, False, False],
+                                [4, 1, 2, True, True, False],
+                                [5, 1, 0, False, False, False],
+                            ],
+                            "branches": [
+                                [1, 5, 1, 10, 2, 1, 0, 0, 4],
+                                [4, 5, 4, 10, 2, 1, 0, 0, 4],
+                            ],
+                        }
+                    ]
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/kv").mkdir(parents=True)
+            (root / "lean/kv/Kv").mkdir(parents=True)
+            (root / "src/kv/h.h").write_text(
+                "if (a) {}\nif (b) {}\n\nif (c) {}\nif (d) {}\n", encoding="utf-8"
+            )
+            (root / "lean/kv/Kv/Model.lean").write_text(
+                "def m := 1\n", encoding="utf-8"
+            )
+
+            full_details = lean_coverage_report.parse_llvm_cov_export_json(full_payload)
+            tv_details = {
+                "kv": lean_coverage_report.parse_llvm_cov_export_json(tv_payload)
+            }
+            mappings = [
+                lean_coverage_report.SpecMapping(name="kv", files=["src/kv/h.h"])
+            ]
+            spec_masks = {"kv": {"src/kv/h.h": {1, 2, 3}}}
+
+            per_spec, total, common_loc = lean_coverage_report.compute_metrics(
+                repo_root=root,
+                mappings=mappings,
+                coverage_files=[],
+                spec_masks=spec_masks,
+                detailed_coverage=full_details,
+                trace_validated_coverage=tv_details,
+            )
+            kv = per_spec[0]
+            # Line 1 hit, line 2 absent from tv -> 1/2 = 50% (not 1/1 = 100%).
+            self.assertEqual((kv.tv_lines, kv.tv_missed_lines), (2, 1))
+            # Branch on line 1 (2/2 hit), branch on line 2 absent (0/2 hit) -> 2/4 = 50%.
+            self.assertEqual((kv.tv_branches, kv.tv_missed_branches), (4, 2))
+            self.assertAlmostEqual(kv.tv_line_coverage or 0.0, 50.0, places=2)
+            self.assertAlmostEqual(kv.tv_branch_coverage or 0.0, 50.0, places=2)
+
+            rem_per_spec, rem_total = lean_coverage_report.compute_removed_metrics(
+                repo_root=root,
+                mappings=mappings,
+                coverage_files=[],
+                spec_masks=spec_masks,
+                detailed_coverage=full_details,
+                trace_validated_coverage=tv_details,
+            )
+            self.assertEqual(
+                (rem_per_spec[0].tv_lines, rem_per_spec[0].tv_missed_lines), (2, 1)
+            )
+            self.assertEqual(
+                (rem_per_spec[0].tv_branches, rem_per_spec[0].tv_missed_branches),
+                (4, 2),
+            )
+            self.assertEqual((rem_total.tv_lines, rem_total.tv_missed_lines), (2, 1))
+
+            rendered = lean_coverage_report.render_report(
+                per_spec=per_spec,
+                total=total,
+                common_lean_loc=common_loc,
+                source=lean_coverage_report.ReportSource(
+                    text="", description="test-export"
+                ),
+                per_file=True,
+                coverage_files=[],
+                repo_root=root,
+                markdown=False,
+                spec_masks=spec_masks,
+                detailed_coverage=full_details,
+                trace_validated_coverage=tv_details,
+            )
+            per_file_section = rendered.splitlines()[-1]
+            self.assertIn("src/kv/h.h (masked)", per_file_section)
+            self.assertIn("50.00%", per_file_section)
+
+    def test_verify_run_revision(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(
+                {
+                    "GIT_AUTHOR_NAME": "Test",
+                    "GIT_AUTHOR_EMAIL": "test@example.com",
+                    "GIT_COMMITTER_NAME": "Test",
+                    "GIT_COMMITTER_EMAIL": "test@example.com",
+                    "GIT_CONFIG_GLOBAL": "/dev/null",
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                }
+            )
+            subprocess.run(["git", "init", "-q", str(root)], check=True, env=env)
+            (root / "src").mkdir()
+            (root / "src/mapped.h").write_text("int a = 1;\n", encoding="utf-8")
+            (root / "other.txt").write_text("v1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True, env=env)
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "-q", "-m", "init"],
+                check=True,
+                env=env,
+            )
+            sha1 = subprocess.check_output(
+                ["git", "-C", str(root), "rev-parse", "HEAD"], text=True, env=env
+            ).strip()
+
+            # Matching revision passes.
+            lean_coverage_report.verify_run_revision(root, sha1, ["src/mapped.h"])
+
+            # Unrelated file changes still pass because mapped files match.
+            (root / "other.txt").write_text("v2\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True, env=env)
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "-q", "-m", "unrelated"],
+                check=True,
+                env=env,
+            )
+            lean_coverage_report.verify_run_revision(root, sha1, ["src/mapped.h"])
+
+            # Editing a mapped file fails verification.
+            (root / "src/mapped.h").write_text("int a = 2;\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                lean_coverage_report.verify_run_revision(root, sha1, ["src/mapped.h"])
+
+            # Unknown commit SHA fails verification.
+            with self.assertRaises(RuntimeError):
+                lean_coverage_report.verify_run_revision(
+                    root, "0" * 40, ["src/mapped.h"]
                 )
 
 

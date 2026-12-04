@@ -73,6 +73,25 @@ _WEAK_START_ANCHORS = frozenset(
     }
 )
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _is_cpp_digit_separator(line: str, idx: int) -> bool:
+    """Return True if ``line[idx] == "'"`` is a C++14 numeric digit separator."""
+    if idx <= 0 or idx + 1 >= len(line):
+        return False
+    if line[idx - 1] not in _HEX_DIGITS or line[idx + 1] not in _HEX_DIGITS:
+        return False
+    # Walk back to the start of the current token. Numeric literals begin with
+    # an ASCII digit (or '.' followed by a digit), whereas character-literal
+    # prefixes such as u8'a' start with a letter.
+    j = idx - 1
+    while j > 0 and (line[j - 1].isalnum() or line[j - 1] in "_'."):
+        j -= 1
+    if line[j] == "." and j + 1 < len(line):
+        return line[j + 1].isdigit()
+    return line[j].isdigit()
+
 
 class SpecMapping(NamedTuple):
     name: str
@@ -196,6 +215,7 @@ class ReportSource(NamedTuple):
     description: str
     run_id: int | None = None
     run_number: str | None = None
+    head_sha: str | None = None
     detail_description: str | None = None
     trace_validated_description: str | None = None
 
@@ -378,7 +398,8 @@ def count_cpp_loc(text: str, included_lines: set[int] | None = None) -> int:
 
             if ch == "'":
                 has_code = True
-                in_char = True
+                if not _is_cpp_digit_separator(line, i):
+                    in_char = True
                 i += 1
                 continue
 
@@ -525,6 +546,69 @@ def _select_latest_report(directory: Path) -> tuple[int, str, str]:
     raise RuntimeError("No complete llvm-cov report found in downloaded artifact")
 
 
+def _fetch_run_head_sha(repo: str, run_id: int) -> str | None:
+    raw = _run_gh(["api", f"repos/{repo}/actions/runs/{run_id}"])
+    payload = json.loads(raw)
+    sha = payload.get("head_sha")
+    return str(sha) if isinstance(sha, str) and sha else None
+
+
+def verify_run_revision(
+    repo_root: Path,
+    head_sha: str,
+    mapped_files: Sequence[str],
+) -> None:
+    """Verify that mapped files in ``repo_root`` match the CI run's ``head_sha``."""
+    check = subprocess.run(
+        ["git", "-C", str(repo_root), "cat-file", "-e", f"{head_sha}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check.returncode != 0:
+        raise RuntimeError(
+            f"CI coverage run commit {head_sha[:12]} is not present in the local "
+            "git checkout, so mask alignment cannot be verified. Run 'git fetch' "
+            "or pass --allow-revision-mismatch to proceed anyway."
+        )
+
+    if not mapped_files:
+        return
+
+    diff = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "diff",
+            "--name-only",
+            head_sha,
+            "--",
+            *mapped_files,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if diff.returncode != 0:
+        raise RuntimeError(
+            f"Failed to compare mapped files against CI run commit "
+            f"{head_sha[:12]}: {diff.stderr.strip()}"
+        )
+    changed = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+    if changed:
+        changed_preview = ", ".join(changed[:5])
+        if len(changed) > 5:
+            changed_preview += f", ... (+{len(changed) - 5} more)"
+        raise RuntimeError(
+            f"Mapped source files differ between the current checkout and CI "
+            f"coverage run commit {head_sha[:12]} ({changed_preview}). "
+            "Masks validated against this checkout may not align with the "
+            "downloaded coverage export. Check out that commit, pass a matching "
+            "--run-id, or pass --allow-revision-mismatch to proceed anyway."
+        )
+
+
 def fetch_ci_coverage_report(
     repo: str,
     branch: str,
@@ -534,6 +618,7 @@ def fetch_ci_coverage_report(
     slug = branch.replace("/", "-")
     artifact_name = f"coverage-history-{slug}"
 
+    run_head_shas: dict[int, str] = {}
     if run_id is not None:
         candidate_run_ids = [run_id]
     else:
@@ -554,10 +639,14 @@ def fetch_ci_coverage_report(
         candidate_run_ids = []
         seen_ids: set[int] = set()
         for artifact in artifacts:
-            wf_id = artifact.get("workflow_run", {}).get("id")
+            wf_run = artifact.get("workflow_run", {})
+            wf_id = wf_run.get("id")
             if isinstance(wf_id, int) and wf_id not in seen_ids:
                 seen_ids.add(wf_id)
                 candidate_run_ids.append(wf_id)
+                wf_sha = wf_run.get("head_sha")
+                if isinstance(wf_sha, str) and wf_sha:
+                    run_head_shas[wf_id] = wf_sha
         if not candidate_run_ids:
             raise RuntimeError(
                 f"No non-expired '{artifact_name}' artifacts found for branch "
@@ -584,6 +673,9 @@ def fetch_ci_coverage_report(
                 report_run_id, report_run_number, text = _select_latest_report(
                     Path(tmpdir)
                 )
+                head_sha = run_head_shas.get(report_run_id)
+                if head_sha is None:
+                    head_sha = _fetch_run_head_sha(repo, report_run_id)
                 return ReportSource(
                     text=text,
                     description=(
@@ -592,6 +684,7 @@ def fetch_ci_coverage_report(
                     ),
                     run_id=report_run_id,
                     run_number=report_run_number,
+                    head_sha=head_sha,
                 )
             except RuntimeError as exc:
                 last_error = str(exc)
@@ -728,7 +821,8 @@ def _check_cpp_brace_balance(
                 continue
 
             if ch == "'":
-                in_char = True
+                if not _is_cpp_digit_separator(line, i):
+                    in_char = True
                 i += 1
                 continue
 
@@ -772,7 +866,11 @@ def _expand_mask_ranges(
             mask_path, rel_path, source_lines, start, entry.get("start_anchor")
         )
         end_anchor = entry.get("end_anchor")
-        if end_anchor and end_anchor not in source_lines[end - 1]:
+        if not isinstance(end_anchor, str) or not end_anchor.strip():
+            raise ValueError(
+                f"{mask_path}: {rel_path}:{end} end_anchor must be a non-empty string"
+            )
+        if end_anchor not in source_lines[end - 1]:
             raise ValueError(
                 f"{mask_path}: {rel_path}:{end} end_anchor "
                 f"{end_anchor!r} not found in {source_lines[end - 1]!r}"
@@ -1208,6 +1306,60 @@ def _summarize_detailed(
     return lines, missed_lines, branches, missed_branches, True
 
 
+def _summarize_trace_validated(
+    tv_detail: DetailedFileCoverage,
+    baseline_detail: DetailedFileCoverage | None,
+    included_lines: set[int] | None,
+) -> tuple[int, int, int, int, bool]:
+    """Summarize trace-validated coverage reconciled against baseline coordinates.
+
+    When ``baseline_detail`` is available (for example from the full CI
+    ``llvm-cov`` export), line and branch denominators are taken over the union
+    of baseline and trace-validated coordinates in ``included_lines``. Any
+    baseline coordinate absent from ``tv_detail`` (such as header functions or
+    template instantiations not compiled into the trace-validated binaries) is
+    counted as missed rather than omitted from the denominator.
+    """
+    if baseline_detail is None:
+        return _summarize_detailed(tv_detail, included_lines)
+
+    all_line_nos = set(baseline_detail.lines) | set(tv_detail.lines)
+    lines = missed_lines = 0
+    for line_no in all_line_nos:
+        if included_lines is None or line_no in included_lines:
+            lines += 1
+            if tv_detail.lines.get(line_no, 0) == 0:
+                missed_lines += 1
+
+    if tv_detail.branches is None:
+        return lines, missed_lines, 0, 0, False
+
+    if baseline_detail.branches is None:
+        _, _, branches, missed_branches, branches_ok = _summarize_detailed(
+            tv_detail, included_lines
+        )
+        return lines, missed_lines, branches, missed_branches, branches_ok
+
+    tv_branch_map: dict[tuple[int, int, int, int], tuple[int, int]] = {
+        (br.line, br.col, br.end_line, br.end_col): (br.true_count, br.false_count)
+        for br in tv_detail.branches
+    }
+    all_branch_keys = {
+        (br.line, br.col, br.end_line, br.end_col) for br in baseline_detail.branches
+    } | set(tv_branch_map)
+
+    branches = missed_branches = 0
+    for key in all_branch_keys:
+        if included_lines is None or key[0] in included_lines:
+            branches += 2
+            true_count, false_count = tv_branch_map.get(key, (0, 0))
+            if true_count == 0:
+                missed_branches += 1
+            if false_count == 0:
+                missed_branches += 1
+    return lines, missed_lines, branches, missed_branches, True
+
+
 def _lookup_coverage(
     path: str,
     by_path: dict[str, FileCoverage],
@@ -1339,9 +1491,14 @@ def compute_metrics(
 
             if tv_by_path is not None:
                 tv_detail = _lookup_detailed_coverage(path, tv_by_path)
+                baseline_detail = (
+                    _lookup_detailed_coverage(path, detailed_coverage)
+                    if detailed_coverage is not None
+                    else None
+                )
                 if tv_detail is not None:
-                    tl, tml, tbr, tmbr, tbr_ok = _summarize_detailed(
-                        tv_detail, included
+                    tl, tml, tbr, tmbr, tbr_ok = _summarize_trace_validated(
+                        tv_detail, baseline_detail, included
                     )
                     tv_lines += tl
                     tv_missed_lines += tml
@@ -1509,9 +1666,14 @@ def compute_removed_metrics(
 
             if tv_by_path is not None:
                 tv_detail = _lookup_detailed_coverage(path, tv_by_path)
+                baseline_detail = (
+                    _lookup_detailed_coverage(path, detailed_coverage)
+                    if detailed_coverage is not None
+                    else None
+                )
                 if tv_detail is not None:
-                    tl, tml, tbr, tmbr, tbr_ok = _summarize_detailed(
-                        tv_detail, excluded
+                    tl, tml, tbr, tmbr, tbr_ok = _summarize_trace_validated(
+                        tv_detail, baseline_detail, excluded
                     )
                     tv_lines += tl
                     tv_missed_lines += tml
@@ -1830,9 +1992,14 @@ def render_report(
                 tv_branch_cov = "-"
                 if tv_by_path is not None and present:
                     tv_detail = _lookup_detailed_coverage(path, tv_by_path)
+                    baseline_detail = (
+                        _lookup_detailed_coverage(path, detailed_coverage)
+                        if detailed_coverage is not None
+                        else None
+                    )
                     if tv_detail is not None:
-                        tl, tml, tbr, tmbr, tbr_ok = _summarize_detailed(
-                            tv_detail, included
+                        tl, tml, tbr, tmbr, tbr_ok = _summarize_trace_validated(
+                            tv_detail, baseline_detail, included
                         )
                         tv_line_cov = _format_percentage(_percentage(tl, tml))
                         tv_branch_cov = (
@@ -1957,6 +2124,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Also print a per-file breakdown table.",
     )
     parser.add_argument(
+        "--allow-revision-mismatch",
+        action="store_true",
+        help=(
+            "Allow computing a report even when mapped files in the local "
+            "checkout differ from the CI coverage run's source commit."
+        ),
+    )
+    parser.add_argument(
         "--format",
         choices=("markdown", "text"),
         default="markdown",
@@ -2025,6 +2200,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         coverage_files = []
     else:
         source = fetch_ci_coverage_report(args.repo, args.branch, args.run_id)
+        if source.head_sha is not None:
+            if args.allow_revision_mismatch:
+                try:
+                    verify_run_revision(repo_root, source.head_sha, all_mapped_files)
+                except RuntimeError as exc:
+                    print(f"Warning: {exc}", file=sys.stderr)
+            else:
+                verify_run_revision(repo_root, source.head_sha, all_mapped_files)
         coverage_files = extract_file_coverage(source.text)
 
     if detailed_coverage is None:
