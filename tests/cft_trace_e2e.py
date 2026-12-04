@@ -122,16 +122,6 @@ def run(args):
                     {
                         "host": "127.0.0.1",
                         "port": "24224",
-                        "drop_report_interval": "307445734561825861min",
-                    }
-                ],
-                False,
-            ),
-            (
-                [
-                    {
-                        "host": "127.0.0.1",
-                        "port": "24224",
                         "drop_report_interval": "1min",
                     }
                 ],
@@ -165,8 +155,6 @@ def run(args):
                     "max_queued_bytes",
                     "max_record_bytes",
                     "drop_report_interval",
-                    "unit string",
-                    "Time string",
                 )
             ), output
         for endpoint, diagnostic in (

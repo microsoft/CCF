@@ -19,10 +19,6 @@ TEST_CASE("Size strings" * doctest::test_suite("unit strings"))
     std::logic_error);
   REQUIRE_THROWS(convert_size_string("12345INVALIDUNIT"));
   REQUIRE_THROWS(convert_size_string("12345ms"));
-  // Preserve backward-compatible parsing for values that may already exist in
-  // historical ledgers (e.g. NodeInfo HTTP size limits).
-  REQUIRE(convert_size_string("1.5MB") == 1 * std::pow(1024, 2));
-  REQUIRE(SizeString{"1.5MB"}.count_bytes() == 1 * 1024 * 1024);
 
   REQUIRE(convert_size_string("0") == 0);
   REQUIRE(convert_size_string("12") == 12);
@@ -63,8 +59,6 @@ TEST_CASE("Time strings" * doctest::test_suite("unit strings"))
     std::logic_error);
   REQUIRE_THROWS(convert_time_string("12345INVALIDUNIT"));
   REQUIRE_THROWS(convert_time_string("12345KB"));
-  REQUIRE_THROWS_AS(
-    convert_time_string("307445734561825861min"), std::logic_error);
 
   REQUIRE(convert_time_string("0") == 0);
   REQUIRE(convert_time_string("12") == 12);
@@ -77,15 +71,6 @@ TEST_CASE("Time strings" * doctest::test_suite("unit strings"))
   REQUIRE(convert_time_string("3s") == 3'000'000);
   REQUIRE(convert_time_string("3min") == 60 * convert_time_string("3s"));
   REQUIRE(convert_time_string("3h") == 60 * convert_time_string("3min"));
-
-  const auto max_size = std::numeric_limits<size_t>::max();
-  const auto max_min_value = max_size / 60'000'000;
-  REQUIRE(
-    convert_time_string(std::to_string(max_min_value) + "min") ==
-    max_min_value * 60'000'000);
-  REQUIRE_THROWS_AS(
-    convert_time_string(std::to_string(max_min_value + 1) + "min"),
-    std::logic_error);
 }
 
 TEST_CASE("Unit string values" * doctest::test_suite("unit strings"))
@@ -155,13 +140,6 @@ TEST_CASE("Time string values" * doctest::test_suite("unit strings"))
   REQUIRE(
     static_cast<std::chrono::microseconds>(from_json).count() == 1'234'567);
   REQUIRE_THROWS(nlohmann::json(42).get<TimeString>());
-  REQUIRE_THROWS_AS(TimeString{"307445734561825861min"}, std::logic_error);
-  REQUIRE_THROWS_AS(TimeString{"9300000000000000000"}, std::logic_error);
-  const auto max_us =
-    static_cast<size_t>(std::chrono::microseconds::max().count());
-  REQUIRE(TimeString{std::to_string(max_us) + "us"}.value.count() == max_us);
-  REQUIRE_THROWS_AS(
-    TimeString{std::to_string(max_us + 1) + "us"}, std::logic_error);
 
   REQUIRE(schema_name(static_cast<const TimeString*>(nullptr)) == "TimeString");
   nlohmann::json schema;

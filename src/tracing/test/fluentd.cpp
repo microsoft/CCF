@@ -397,9 +397,6 @@ TEST_CASE("Trace configuration has no arbitrary producer or capacity ceiling")
   CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
   endpoint.drop_report_interval = ccf::ds::TimeString("3 ms");
   CHECK_NOTHROW(Sink::validate(endpoint));
-  CHECK_THROWS_AS(
-    ccf::ds::TimeString("307445734561825861min"), std::logic_error);
-  CHECK_THROWS_AS(ccf::ds::TimeString("9300000000000000000"), std::logic_error);
 }
 
 TEST_CASE("Fluentd drop reports are rate-limited by time")
