@@ -1,7 +1,7 @@
 # Lean Specification to Implementation Coverage Mapping
 
 This document defines the mapping between CCF's four formal specifications under `lean/` and the C++ implementation source files that realize them, together with what each specification's `coverage_mask.json` includes and excludes.
-[`scripts/lean_coverage_report.py`](../scripts/lean_coverage_report.py) parses this document together with each specification's anchor-validated `lean/<spec>/coverage_mask.json` file to compute C++ code LoC, Lean specification LoC, and CI line/branch coverage over the modeled sections, alongside matching whole-file, removed-region, and trace-validated metrics from `llvm-cov` JSON exports.
+[`scripts/lean_coverage_report.py`](../scripts/lean_coverage_report.py) parses this document together with each specification's anchor-validated `lean/<spec>/coverage_mask.json` file to compute C++ code LoC, Lean specification LoC, and CI line/branch coverage over the modeled sections, alongside matching whole-file and trace-validated metrics from `llvm-cov` JSON exports.
 
 Two packages under `lean/` are support libraries rather than protocol specifications and have no C++ implementation mapping:
 
@@ -47,7 +47,7 @@ The following kinds of C++ code are excluded uniformly across all four specifica
 - **Total CI test coverage vs trace-validated coverage**: Total columns measure how thoroughly CCF's full CI test suite (`coverage.yml`, artifact `coverage-export-json`) exercises the mapped C++ regions, whereas Trace-validated columns (artifact `coverage-trace-validated-json`) measure only the subset of CI tests whose execution traces are checked against each specification's Lean model.
 - **No C++ refinement proof**: code LoC, CI coverage, trace replay, and Lean proofs over abstract models provide complementary assurance rather than a machine-checked C++ refinement proof.
 - **Service-level vs component-level mapping**: `lean/consistency` specifies an external client-visible contract whose guarantees depend on consensus and KV code accounted under `lean/consensus` and `lean/kv` to keep rows disjoint; its current replayer validates writes and status reports, not client reads.
-- **Uniform `llvm-cov export` branch deduplication**: kept, whole-file unmasked, and removed-region metrics are all computed from the same `llvm-cov` JSON export, which deduplicates branches per source coordinate across C++ template instantiations (taking the maximum hit count per outcome).
+- **Uniform `llvm-cov export` branch deduplication**: masked and whole-file unmasked metrics are both computed from the same `llvm-cov` JSON export, which deduplicates branches per source coordinate across C++ template instantiations (taking the maximum hit count per outcome).
 - **Declaration-only headers**: companion headers with zero instrumented lines contribute to Code LoC (balancing Lean type/message declarations) and contribute `0/0` to line/branch denominators.
 
 ## Validating masks and computing reports
@@ -61,7 +61,7 @@ When modifying any mapped C++ file, run the validator locally and update shifted
 To compute live Total and Trace-validated coverage tables against the latest `main` Coverage workflow run (or a specific `--run-id`, or local `--export-json` / `--trace-validated-dir` exports):
 
 ```bash
-./scripts/lean_coverage_report.py --show-removed
+./scripts/lean_coverage_report.py
 ./scripts/lean_coverage_report.py --no-masks
 ./scripts/lean_coverage_report.py --per-file
 ```
