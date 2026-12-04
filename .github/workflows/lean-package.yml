@@ -145,6 +145,10 @@ jobs:
           [ "$(replay invalid/missing-packet.ndjson | jq '.watermark < 1')" = true ]
           if replay invalid/snapshot-mismatch.ndjson; then exit 1; fi
 
+      - name: Check single-node CCF consensus replay
+        if: inputs.package == 'consensus'
+        run: python3 lean/consensus/replay/check-single-node.py lean/consensus/.lake/build/bin/consensus-replay
+
       - name: Check recovery trace fixtures against their schema
         if: inputs.package == 'disaster-recovery'
         run: |
