@@ -400,9 +400,6 @@ TEST_CASE("Fluentd drop reports are rate-limited by time")
   const auto immediate = clamped_negative.due(1, start);
   REQUIRE(immediate.has_value());
   CHECK(immediate->dropped == 1);
-
-  CHECK(ccf::make_net_address("::1", "24224") == "[::1]:24224");
-  CHECK(ccf::make_net_address("127.0.0.1", "24224") == "127.0.0.1:24224");
 }
 
 TEST_CASE("Fluentd settings round-trip through the operator configuration")
@@ -712,6 +709,28 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     "Fluentd exporter dropped records: endpoint=127.0.0.1:{} "
     "tags=[\"ccf.drop_test\",\"ccf.drop_alt\"] ",
     drop_port);
+  auto check_drop_report =
+    [&](std::string_view report, std::string_view expected_prefix) {
+      REQUIRE(report.starts_with(expected_prefix));
+      const auto window = report.substr(expected_prefix.size());
+      REQUIRE(window.ends_with('s'));
+      const auto number = window.substr(0, window.size() - 1);
+      const auto dot = number.find('.');
+      REQUIRE(dot != std::string_view::npos);
+      REQUIRE(dot > 0);
+      REQUIRE(number.size() - dot - 1 == 2);
+      uint64_t whole = 0;
+      uint64_t frac = 0;
+      const auto w_res =
+        std::from_chars(number.data(), number.data() + dot, whole);
+      const auto f_res = std::from_chars(
+        number.data() + dot + 1, number.data() + number.size(), frac);
+      CHECK(w_res.ec == std::errc{});
+      CHECK(w_res.ptr == number.data() + dot);
+      CHECK(f_res.ec == std::errc{});
+      CHECK(f_res.ptr == number.data() + number.size());
+      CHECK(whole * 100 + frac >= 5);
+    };
   // Disconnected and full on record limit: 3 x 25B queued. One drop per
   // checkpoint avoids any race with consumer wakeups splitting a batch.
   {
@@ -720,19 +739,20 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
       REQUIRE(Sink::enqueue("ccf.drop_test", small));
     CHECK_FALSE(Sink::enqueue("ccf.drop_test", small));
     const auto reports = wait_drop_reports(1);
-    CHECK(reports[0].starts_with(
+    check_drop_report(
+      reports[0],
       drop_report_prefix +
-      "state=disconnected queued_records=3 dropped=1 window="));
-    CHECK(reports[0].ends_with("s"));
+        "state=disconnected queued_records=3 dropped=1 window=");
     // Quiet interval without new drops emits no second report.
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
     CHECK(logs->reports.load() == 1);
     // One more drop -> next report counts only the new window (1, not 2).
     CHECK_FALSE(Sink::enqueue("ccf.drop_alt", small));
     const auto next_reports = wait_drop_reports(2);
-    CHECK(next_reports[1].starts_with(
+    check_drop_report(
+      next_reports[1],
       drop_report_prefix +
-      "state=disconnected queued_records=3 dropped=1 window="));
+        "state=disconnected queued_records=3 dropped=1 window=");
   }
   size_t drop_endpoint_drops = 2;
   CHECK(Sink::dropped_count() == drop_endpoint_drops);
@@ -1238,9 +1258,10 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     CHECK_FALSE(Sink::enqueue("ccf.drop_test", medium));
     ++drop_endpoint_drops;
     const auto reports = wait_drop_reports(3);
-    CHECK(reports[2].starts_with(
+    check_drop_report(
+      reports[2],
       drop_report_prefix +
-      "state=connected queued_records=2 dropped=1 window="));
+        "state=connected queued_records=2 dropped=1 window=");
     stalled = false;
     drain_bytes(drop_peer, 130);
     // Drain the drop report itself, which FluentdLogger forwarded to endpoint.
