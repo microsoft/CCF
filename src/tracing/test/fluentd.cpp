@@ -430,27 +430,6 @@ TEST_CASE("Fluentd drop reports are rate-limited by time")
   REQUIRE(immediate.has_value());
   CHECK(immediate->dropped == 1);
 
-  CHECK(Reporter::format_duration(-5ms) == "0us");
-  CHECK(Reporter::format_duration(0us) == "0us");
-  CHECK(Reporter::format_duration(500us) == "500us");
-  CHECK(Reporter::format_duration(1500us) == "1.5ms");
-  CHECK(Reporter::format_duration(50ms) == "50ms");
-  CHECK(Reporter::format_duration(1500ms) == "1.5s");
-  CHECK(Reporter::format_duration(1999ms) == "1.999s");
-  CHECK(Reporter::format_duration(60s) == "60s");
-  CHECK(Reporter::format_duration(60s + 43ms) == "60.043s");
-  CHECK(Reporter::format_duration(60s + 43ms + 219us) == "60.043219s");
-  CHECK(Sink::format_tags({}) == "[]");
-  CHECK(Sink::format_tags({""}) == "[\"\"]");
-  CHECK(Sink::format_tags({"\"\""}) == "[\"\\\"\\\"\"]");
-  CHECK(
-    Sink::format_tags({"ccf.log", "ccf.cft"}) == "[\"ccf.log\",\"ccf.cft\"]");
-  CHECK(Sink::format_tags({"ccf.log,ccf.cft"}) == "[\"ccf.log,ccf.cft\"]");
-  CHECK(Sink::format_tags({"a\nb\rc\td\\e"}) == "[\"a\\nb\\rc\\td\\\\e\"]");
-  CHECK(
-    nlohmann::json::parse(
-      Sink::format_tags({"", "\"\"", "a,b", "a\nb", "a b"})) ==
-    nlohmann::json::array({"", "\"\"", "a,b", "a\nb", "a b"}));
   CHECK(ccf::make_net_address("::1", "24224") == "[::1]:24224");
   CHECK(ccf::make_net_address("127.0.0.1", "24224") == "127.0.0.1:24224");
 }
@@ -775,6 +754,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
       drop_report_prefix +
       "state=disconnected queued_records=3/12 queued_bytes=75/800 dropped=1 "
       "window="));
+    CHECK(reports[0].ends_with("s"));
     // Quiet interval without new drops emits no second report.
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
     CHECK(logs->reports.load() == 1);

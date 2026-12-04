@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <netdb.h>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <poll.h>
 #include <span>
@@ -116,109 +117,7 @@ namespace ccf::tracing
         last_report = now;
         return report;
       }
-
-      static std::string format_duration(
-        std::chrono::steady_clock::duration duration)
-      {
-        const auto us = std::max<int64_t>(
-          0,
-          std::chrono::duration_cast<std::chrono::microseconds>(duration)
-            .count());
-        auto format_scaled =
-          [](int64_t value, int64_t scale, int width, const char* unit) {
-            const auto whole = value / scale;
-            const auto frac = value % scale;
-            if (frac == 0)
-            {
-              return std::format("{}{}", whole, unit);
-            }
-            auto frac_str = std::format("{:0{}}", frac, width);
-            while (!frac_str.empty() && frac_str.back() == '0')
-            {
-              frac_str.pop_back();
-            }
-            return std::format("{}.{}{}", whole, frac_str, unit);
-          };
-        if (us >= 1'000'000)
-        {
-          return format_scaled(us, 1'000'000, 6, "s");
-        }
-        if (us >= 1'000)
-        {
-          return format_scaled(us, 1'000, 3, "ms");
-        }
-        return std::format("{}us", us);
-      }
     };
-
-    static std::string format_tags(const std::vector<std::string>& tags)
-    {
-      std::string formatted = "[";
-      for (size_t i = 0; i < tags.size(); ++i)
-      {
-        if (i != 0)
-        {
-          formatted += ',';
-        }
-        formatted += '"';
-        for (const unsigned char ch : tags[i])
-        {
-          switch (ch)
-          {
-            case '"':
-            {
-              formatted += "\\\"";
-              break;
-            }
-            case '\\':
-            {
-              formatted += "\\\\";
-              break;
-            }
-            case '\b':
-            {
-              formatted += "\\b";
-              break;
-            }
-            case '\f':
-            {
-              formatted += "\\f";
-              break;
-            }
-            case '\n':
-            {
-              formatted += "\\n";
-              break;
-            }
-            case '\r':
-            {
-              formatted += "\\r";
-              break;
-            }
-            case '\t':
-            {
-              formatted += "\\t";
-              break;
-            }
-            default:
-            {
-              if (ch < 0x20 || ch == 0x7f)
-              {
-                formatted += std::format("\\u{:04x}", ch);
-              }
-              else
-              {
-                formatted += static_cast<char>(ch);
-              }
-              break;
-            }
-          }
-        }
-        formatted += '"';
-      }
-      formatted += ']';
-      return formatted;
-    }
 
     static size_t validate(const Endpoint& endpoint, size_t producers = 1)
     {
@@ -375,7 +274,8 @@ namespace ccf::tracing
       Transport(const Endpoint& endpoint, size_t producers, size_t size) :
         tag_prefix_allow_list(endpoint.tag_prefix_allow_list),
         name(ccf::make_net_address(endpoint.host, endpoint.port)),
-        tags(format_tags(endpoint.tag_prefix_allow_list)),
+        tags(nlohmann::json(endpoint.tag_prefix_allow_list)
+               .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)),
         delivery(endpoint.delivery),
         drop_reporter(
           std::chrono::microseconds(endpoint.drop_report_interval),
@@ -482,7 +382,7 @@ namespace ccf::tracing
         }
         LOG_FAIL_FMT(
           "Fluentd exporter dropped records: endpoint={} tags={} state={} "
-          "queued_records={}/{} queued_bytes={}/{} dropped={} window={}",
+          "queued_records={}/{} queued_bytes={}/{} dropped={} window={:.2f}s",
           name,
           tags,
           is_connected ? "connected" : "disconnected",
@@ -491,7 +391,7 @@ namespace ccf::tracing
           queued_bytes,
           total_max_bytes,
           report->dropped,
-          DropReporter::format_duration(report->window));
+          std::chrono::duration<double>(report->window).count());
       }
 
       void disconnect() CCF_REQUIRES(mutex)
