@@ -1,0 +1,1 @@
+The [consensus trace replayer](lean/consensus/replay/README.md#per-node-validation) now validates each node on its own events alone, replacing the global scheduler and its `--schedule` diagnostic, and reports the least fraction of any node's events that validated.
