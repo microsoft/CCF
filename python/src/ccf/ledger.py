@@ -5,7 +5,6 @@ import json
 import os
 import re
 import struct
-import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum, Flag, IntEnum, auto
@@ -20,35 +19,6 @@ import ccf.receipt
 from ccf import signatures
 from ccf.merkletree import MerkleTree
 from ccf.tx_id import TxID
-
-# Names that used to live in ``ccf.ledger`` and now live in ``ccf.signatures``.
-# Accessing them through ``ccf.ledger`` emits a DeprecationWarning; import
-# directly from ``ccf.signatures`` instead.
-_DEPRECATED_SIGNATURE_REEXPORTS = frozenset(
-    {
-        "COSE_SIGNATURE_TX_TABLE_NAME",
-        "InvalidRootCoseSignatureException",
-        "InvalidRootException",
-        "InvalidRootSignatureException",
-        "SIGNATURE_TX_TABLE_NAME",
-        "UntrustedNodeException",
-        "WELL_KNOWN_SINGLETON_TABLE_KEY",
-        "spki_from_cert",
-    }
-)
-
-
-def __getattr__(name: str):
-    if name in _DEPRECATED_SIGNATURE_REEXPORTS:
-        warnings.warn(
-            f"ccf.ledger.{name} is deprecated; "
-            f"import {name} from ccf.signatures instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return getattr(signatures, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
 
 GCM_SIZE_TAG = 16
 GCM_SIZE_IV = 12
