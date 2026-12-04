@@ -259,6 +259,33 @@ namespace ccf::kv
         }
       }
 #endif
+      const auto force_ledger_chunk =
+        tx_flag_enabled(TxFlag::LEDGER_CHUNK_AT_NEXT_SIGNATURE);
+      const auto snapshot_at_next_signature =
+        tx_flag_enabled(TxFlag::SNAPSHOT_AT_NEXT_SIGNATURE);
+
+      // Held from before any write is applied until the Store flags have been
+      // applied, so that consensus cannot discard local state in between.
+      // Read-only transactions that do not request a snapshot do not need it,
+      // and can commit on any node.
+      LocalWritePermit permit;
+      if (has_writes() || snapshot_at_next_signature)
+      {
+        permit = pimpl->store->acquire_local_write_permit();
+      }
+
+      if (snapshot_at_next_signature && !permit.allows_writes())
+      {
+        // A snapshot can only be requested on a node that will emit the next
+        // signature. A transaction which writes is refused anyway, when it is
+        // allocated a version.
+        LOG_TRACE_FMT(
+          "Could not request a snapshot because this node does not accept "
+          "local writes");
+        KV_TRACE(trace_commit.result("no_replicate", 0));
+        return CommitResult::FAIL_NO_REPLICATE;
+      }
+
       {
         MapSetLockGuard map_set_guard(*pimpl->store, maps_created);
 #ifdef CCF_KV_TRACING
@@ -268,7 +295,8 @@ namespace ccf::kv
         c = apply_changes(
           all_changes,
           [&]() {
-            auto resolution = pimpl->store->next_version(pimpl->commit_view);
+            auto resolution =
+              pimpl->store->next_version(pimpl->commit_view, permit);
             commit_term_changed = !resolution.has_value();
             if (!resolution.has_value())
             {
@@ -307,11 +335,6 @@ namespace ccf::kv
       committed = true;
       version = c.value();
 
-      const auto force_ledger_chunk =
-        tx_flag_enabled(TxFlag::LEDGER_CHUNK_AT_NEXT_SIGNATURE);
-      const auto snapshot_at_next_signature =
-        tx_flag_enabled(TxFlag::SNAPSHOT_AT_NEXT_SIGNATURE);
-
       if (version == NoVersion)
       {
         // Read-only transaction. It has no version to attach a ledger chunk
@@ -348,6 +371,10 @@ namespace ccf::kv
           return CommitResult::FAIL_NO_REPLICATE;
         }
       }
+
+      // Store::commit() acquires its own permit, and the write set observer
+      // may call into the Store, so this must not be held past here.
+      permit.release();
 
       // From here, we have received a unique commit version and made
       // modifications to our local kv. If we fail in any way, we cannot
@@ -548,6 +575,18 @@ namespace ccf::kv
       if (!has_writes())
       {
         throw std::logic_error("Reserved transaction cannot be empty");
+      }
+
+      // A reserved transaction must be committed from inside Store::commit,
+      // whose permit keeps this stable and whose view check rejects a TxID
+      // reserved in an earlier term before this is called. Its TxID may have
+      // been reserved before a step-down, so it must not write the follower's
+      // maps.
+      if (!pimpl->store->local_writes_enabled())
+      {
+        committed = true;
+        return {
+          CommitResult::FAIL_NO_REPLICATE, {}, ccf::empty_claims(), {}, {}};
       }
 
       std::vector<ConsensusHookPtr> hooks;

@@ -1787,7 +1787,7 @@ TEST_CASE("Historical receipts preserve the transaction view across signatures")
   auto state = create_and_init_state();
   auto& store = *state.kv_store;
   const auto emit_signature = [&]() {
-    const auto txid = store.next_txid();
+    const auto txid = store.next_txid().value();
     auto history = store.get_history();
     auto cert = std::make_shared<const ccf::crypto::Pem>(
       state.node_kp->self_sign("CN=Test node", valid_from, valid_to));

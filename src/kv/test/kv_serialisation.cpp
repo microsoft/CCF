@@ -719,7 +719,7 @@ TEST_CASE(
   kv_store.set_max_transaction_size(1);
 
   MapTypes::StringString map("public:signature");
-  auto tx = kv_store.create_reserved_tx(kv_store.next_txid());
+  auto tx = kv_store.create_reserved_tx(kv_store.next_txid().value());
   tx.rw(map)->put("signature", std::string(512, 'A'));
 
   const auto [result, data, claims, commit_evidence, hooks] =
@@ -1263,7 +1263,7 @@ TEST_CASE_TEMPLATE(
 
     MapType map2("public:map");
 
-    auto tx = kv_store.create_reserved_tx(kv_store.next_txid());
+    auto tx = kv_store.create_reserved_tx(kv_store.next_txid().value());
     auto handle = tx.rw(map);
     handle->put(k1, v1);
     handle->put(k2, v2);

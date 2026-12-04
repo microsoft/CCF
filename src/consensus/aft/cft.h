@@ -20,10 +20,12 @@
 #include "tasks/periodic_task_owner.h"
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <list>
 #include <map>
 #include <random>
+#include <shared_mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -167,6 +169,29 @@ namespace aft
     // When this is set, only public domain is deserialised when receiving
     // append entries
     bool public_only = false;
+
+    // Whether this has set the Store's term, which can only be initialised
+    // once, and must later be updated by rollback.
+    bool store_term_initialised = false;
+
+    // Fences local writers (CommittableTx::commit(), Store::next_txid() and
+    // Store::commit()) against this node's role changing. Local writers hold
+    // it shared, through a permit, while they apply writes to the KV, and
+    // again, through a separate permit, while they publish them to the history.
+    // update_local_writes() takes it exclusively, under state->lock. Lock
+    // order: commit_lock -> state->lock -> role_rwlock -> maps_lock ->
+    // version_lock -> history lock. It must never be held across a call that
+    // takes state->lock, such as replicate(), nor acquired recursively.
+    ccf::ds::SharedMutex role_rwlock;
+    // std::shared_mutex may prefer readers, so a steady stream of local
+    // writers could starve update_local_writes(), which waits for role_rwlock
+    // while holding state->lock. It sets this before it waits, and local
+    // writers which see it are refused without taking role_rwlock, so it only
+    // waits for writers which checked the flag before it was set.
+    std::atomic<bool> role_change_pending = false;
+    // Whether local writes are accepted. Only modified by
+    // update_local_writes(), with role_rwlock held exclusively.
+    std::atomic<bool> local_writes_open = false;
 
     // Randomness
     std::uniform_int_distribution<int> distrib;
@@ -319,6 +344,22 @@ namespace aft
         trace::retired_committed_tx(
           state->node_id.value(), seqno, node_id.value());
       }
+    }
+
+    ccf::kv::LocalWritePermit acquire_local_write_permit() override
+    {
+      if (role_change_pending.load())
+      {
+        return {};
+      }
+      std::shared_lock<ccf::ds::SharedMutex> guard(role_rwlock);
+      const auto writable = local_writes_open.load();
+      return {std::move(guard), writable};
+    }
+
+    bool local_writes_enabled() override
+    {
+      return local_writes_open.load();
     }
 
     void set_retired_committed(
@@ -646,9 +687,12 @@ namespace aft
 
       if (state->leadership_state.load() != ccf::kv::LeadershipState::Leader)
       {
+        // Local writes were closed, and the speculative local state these
+        // entries belong to discarded, when this node stopped being leader.
+        // Entries from before a later re-election are refused by the term
+        // check below, as every candidacy increments the view.
         CFT_DEBUG_FMT(
           "Failed to replicate {} items: not leader", entries.size());
-        rollback(state->last_idx);
         return false;
       }
 
@@ -667,7 +711,6 @@ namespace aft
         CFT_DEBUG_FMT(
           "Failed to replicate {} items: node retirement is complete",
           entries.size());
-        rollback(state->last_idx);
         return false;
       }
 
@@ -2013,6 +2056,47 @@ namespace aft
       }
     }
 
+    // Only a primary whose retirement is not complete accepts local writes.
+    // Brings local_writes_open in line with that, waiting for local writers
+    // holding a permit to release it. When local writes stop, discards the
+    // speculative local state they wrote beyond last_idx (the end of Aft's
+    // log, committed or not), which no further
+    // local writer can add to. Must be called with state->lock held, and not
+    // under any Store lock other than commit_lock.
+    void update_local_writes()
+    {
+      const auto writable =
+        state->leadership_state.load() == ccf::kv::LeadershipState::Leader &&
+        !is_retired_committed();
+      if (writable == local_writes_open.load())
+      {
+        return;
+      }
+
+      role_change_pending.store(true);
+      {
+        std::unique_lock<ccf::ds::SharedMutex> guard(role_rwlock);
+        local_writes_open.store(writable);
+      }
+      role_change_pending.store(false);
+
+      if (!writable)
+      {
+        rollback(state->last_idx);
+      }
+    }
+
+    // Every change of leadership state goes through here, so that local
+    // writes follow it. The one exception is completing retirement, which
+    // runs under the Store's locks, and so is followed up by Aft's commit().
+    // Any other transition made under the Store's locks must likewise leave
+    // calling update_local_writes() until those locks are released.
+    void set_leadership_state(ccf::kv::LeadershipState leadership_state)
+    {
+      state->leadership_state.store(leadership_state);
+      update_local_writes();
+    }
+
     void become_pre_vote_candidate()
     {
       if (configurations.empty())
@@ -2023,7 +2107,7 @@ namespace aft
         return;
       }
 
-      state->leadership_state.store(ccf::kv::LeadershipState::PreVoteCandidate);
+      set_leadership_state(ccf::kv::LeadershipState::PreVoteCandidate);
       leader_id.reset();
 
       reset_votes_for_me();
@@ -2061,12 +2145,14 @@ namespace aft
         return;
       }
 
-      state->leadership_state.store(ccf::kv::LeadershipState::Candidate);
+      // The view moves on first, so that if this closes local writes,
+      // discarding local state moves the Store to the new view too.
+      state->current_view++;
+      set_leadership_state(ccf::kv::LeadershipState::Candidate);
       leader_id.reset();
 
       voted_for = state->node_id;
       reset_votes_for_me();
-      state->current_view++;
 
       restart_election_timeout();
       reset_last_ack_timeouts();
@@ -2106,15 +2192,24 @@ namespace aft
       {
         rollback(election_index);
       }
-      else
+      else if (!store_term_initialised)
       {
         // but we still want the KV to know which term we're in
         store->initialise_term(state->current_view);
+        store_term_initialised = true;
+      }
+      else
+      {
+        // The KV's term was already set, by an earlier election or rollback,
+        // so this only updates its term; nothing is past last_idx to discard.
+        rollback(state->last_idx);
       }
 
-      state->leadership_state.store(ccf::kv::LeadershipState::Leader);
       leader_id = state->node_id;
       should_sign = true;
+      // The KV is now in this term, and holds no speculative state from an
+      // earlier one, so local writes can start.
+      set_leadership_state(ccf::kv::LeadershipState::Leader);
 
       using namespace std::chrono_literals;
       timeout_elapsed = 0ms;
@@ -2156,7 +2251,7 @@ namespace aft
       restart_election_timeout();
       reset_last_ack_timeouts();
 
-      state->leadership_state.store(ccf::kv::LeadershipState::Follower);
+      set_leadership_state(ccf::kv::LeadershipState::Follower);
       CFT_INFO_FMT(
         "Becoming follower {}: {}.{}",
         state->node_id,
@@ -2275,6 +2370,8 @@ namespace aft
         nominate_successor_unsafe();
 
         leader_id.reset();
+        // This runs under the Store's locks, from compaction, so it must not
+        // wait for local writers. commit() stops them once compaction is done.
         state->leadership_state.store(ccf::kv::LeadershipState::None);
       }
 
@@ -2547,6 +2644,11 @@ namespace aft
 
       CFT_DEBUG_FMT("Compacting...");
       store->compact(idx);
+      // Compaction may have run the hook that completes this node's
+      // retirement, which cannot itself stop local writes because it runs
+      // under the Store's locks. state->lock is still held, so nothing
+      // published since can have been replicated, and this discards it.
+      update_local_writes();
       ledger->commit(idx);
 
       if (commit_observer != nullptr)
@@ -2629,6 +2731,7 @@ namespace aft
       }
 
       store->rollback({get_term_internal(idx), idx}, state->current_view);
+      store_term_initialised = true;
 
       CFT_DEBUG_FMT("Setting term in store to: {}", state->current_view);
       ledger->truncate(idx);

@@ -2592,7 +2592,7 @@ TEST_CASE("Deserialising from other Store")
 
   MapTypes::NumString public_map("public:public");
   MapTypes::NumString private_map("private");
-  auto tx1 = store.create_reserved_tx(store.next_txid());
+  auto tx1 = store.create_reserved_tx(store.next_txid().value());
   auto handle1 = tx1.rw(public_map);
   auto handle2 = tx1.rw(private_map);
   handle1->put(42, "aardvark");
@@ -2796,7 +2796,7 @@ TEST_CASE("Deserialise return status")
   store.set_history(history);
 
   {
-    auto tx = store.create_reserved_tx(store.next_txid());
+    auto tx = store.create_reserved_tx(store.next_txid().value());
     auto data_handle = tx.rw(data);
     data_handle->put(42, 42);
     auto [success_, data_, claims_digest, commit_evidence_digest, hooks] =
@@ -2811,7 +2811,7 @@ TEST_CASE("Deserialise return status")
   }
 
   {
-    auto tx = store.create_reserved_tx(store.next_txid());
+    auto tx = store.create_reserved_tx(store.next_txid().value());
     auto sig_handle = tx.rw(signatures);
     auto tree_handle = tx.rw(serialised_tree);
     ccf::PrimarySignature sigv(ccf::kv::test::PrimaryNodeId, 2);
@@ -2830,7 +2830,7 @@ TEST_CASE("Deserialise return status")
 
   INFO("Signature transactions with additional contents should fail");
   {
-    auto tx = store.create_reserved_tx(store.next_txid());
+    auto tx = store.create_reserved_tx(store.next_txid().value());
     auto sig_handle = tx.rw(signatures);
     auto data_handle = tx.rw(data);
     ccf::PrimarySignature sigv(ccf::kv::test::PrimaryNodeId, 2);
@@ -3879,7 +3879,7 @@ TEST_CASE("CommittableTx guards")
 
     const auto baseline_txid = kv_store.current_txid();
 
-    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid());
+    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid().value());
     reserved.rw(map)->put("k", "from_reserved");
 
     // Roll the store back, invalidating the rollback_count that `reserved`
@@ -3902,7 +3902,7 @@ TEST_CASE("CommittableTx guards")
     ccf::kv::Store kv_store;
     kv_store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
 
-    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid());
+    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid().value());
     REQUIRE_THROWS_WITH_AS(
       reserved.commit_reserved(),
       "Reserved transaction cannot be empty",
@@ -3914,7 +3914,7 @@ TEST_CASE("CommittableTx guards")
     ccf::kv::Store kv_store;
     kv_store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
 
-    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid());
+    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid().value());
     reserved.rw(map)->put("k", "v");
     REQUIRE(
       reserved.commit_reserved().success == ccf::kv::CommitResult::SUCCESS);
@@ -3964,7 +3964,7 @@ TEST_CASE("CommittableTx guards")
 
     // Such a transaction would otherwise succeed with an empty ledger entry,
     // leaving nothing at its reserved version
-    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid());
+    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid().value());
     REQUIRE(reserved.rw(map)->get("k") == "v");
     REQUIRE_THROWS_WITH_AS(
       reserved.commit_reserved(),
@@ -4168,8 +4168,8 @@ TEST_CASE("Stale-view writes which took their version early are rejected")
         if (reuse_versions)
         {
           // New reservations must not make the old-view transaction valid.
-          REQUIRE(store.next_txid() == ccf::TxID(new_term, 3));
-          REQUIRE(store.next_txid() == ccf::TxID(new_term, 4));
+          REQUIRE(store.next_txid().value() == ccf::TxID(new_term, 3));
+          REQUIRE(store.next_txid().value() == ccf::TxID(new_term, 4));
         }
       };
 
@@ -4636,7 +4636,7 @@ TEST_CASE("Reserved transaction map creation is serialised with lookups")
     // committing it adds to the Store's map set. Nothing else here may take
     // maps_lock, or it would order the write against the readers and hide the
     // race being reproduced.
-    auto tx = store.create_reserved_tx(store.next_txid());
+    auto tx = store.create_reserved_tx(store.next_txid().value());
     tx.rw<MapTypes::StringString>(fmt::format("public:reserved_{}", i))
       ->put("k", "v");
     const auto [result, data, claims, commit_evidence, hooks] =
@@ -4741,7 +4741,7 @@ TEST_CASE("Chunk metadata is not restored by a batch a rollback discarded")
     "A batch whose writes are discarded by a rollback must not leave chunk "
     "metadata behind");
   {
-    const auto reserved = store.next_txid();
+    const auto reserved = store.next_txid().value();
     REQUIRE(reserved.seqno == baseline_txid.seqno + 1);
 
     // The rollback target is below the reserved version, so it truncates and
@@ -5243,7 +5243,7 @@ TEST_CASE("Ledger entry chunk request")
     INFO(
       "Add a signature transaction which triggers chunk via entry header flag");
     {
-      auto txid = store.next_txid();
+      auto txid = store.next_txid().value();
       auto tx = store.create_reserved_tx(txid);
       auto sig_handle = tx.rw(signatures);
       auto tree_handle = tx.rw(serialised_tree);
@@ -5314,7 +5314,7 @@ TEST_CASE("Ledger entry chunk request")
 
     INFO("Add a signature that triggers a snapshot");
     {
-      auto txid = store.next_txid();
+      auto txid = store.next_txid().value();
       auto tx = store.create_reserved_tx(txid);
 
       // The store must know that we need a new ledger chunk at this version
