@@ -29,6 +29,8 @@ namespace ccf
     // record limit and max_record_bytes caps each encoded record.
     ccf::ds::SizeString max_queued_bytes = {"10MB"};
     ccf::ds::SizeString max_record_bytes = {"1MB"};
+    // Minimum time between reports of records dropped by this sink.
+    ccf::ds::TimeString drop_report_interval = {"1min"};
 
     bool operator==(const FluentdConfig&) const = default;
   };
