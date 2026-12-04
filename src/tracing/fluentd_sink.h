@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -149,32 +148,6 @@ namespace ccf::tracing
         throw std::invalid_argument(
           "Fluentd drop_report_interval must be greater than zero");
       }
-      {
-        const std::string_view raw = endpoint.drop_report_interval.str;
-        const auto* unit_begin = raw.data() + raw.size();
-        while (unit_begin > raw.data() &&
-               std::isalpha(static_cast<unsigned char>(*(unit_begin - 1))) != 0)
-        {
-          --unit_begin;
-        }
-        std::string_view digits(
-          raw.data(), static_cast<size_t>(unit_begin - raw.data()));
-        while (!digits.empty() && digits.back() == ' ')
-        {
-          digits.remove_suffix(1);
-        }
-        size_t parsed = 0;
-        const auto* digits_end = digits.data() + digits.size();
-        const auto digits_res =
-          std::from_chars(digits.data(), digits_end, parsed);
-        if (
-          digits.empty() || digits_res.ec != std::errc{} ||
-          digits_res.ptr != digits_end)
-        {
-          throw std::invalid_argument(
-            "Fluentd drop_report_interval must be a positive duration");
-        }
-      }
       unsigned port = 0;
       const auto* end = endpoint.port.data() + endpoint.port.size();
       auto result = std::from_chars(endpoint.port.data(), end, port);
@@ -230,15 +203,10 @@ namespace ccf::tracing
         }
       };
 
-      const std::vector<std::string> tag_prefix_allow_list;
-      const std::string name;
-      const std::string tags;
+      const Endpoint config;
       sockaddr_storage address = {};
       socklen_t address_size = 0;
-      Endpoint::Delivery delivery;
       std::vector<std::unique_ptr<SPSCQueue>> queues;
-      uint64_t total_max_records = 0;
-      uint64_t total_max_bytes = 0;
       std::atomic<uint64_t> dropped = 0;
       ccf::ds::Mutex mutex;
       // Producers observe shutdown without taking the transport mutex.
@@ -258,25 +226,12 @@ namespace ccf::tracing
       QueueReader reader CCF_GUARDED_BY(mutex);
       bool finished CCF_GUARDED_BY(mutex) = false;
 
-      static uint64_t saturating_mul(uint64_t a, uint64_t b)
-      {
-        if (a != 0 && b > std::numeric_limits<uint64_t>::max() / a)
-        {
-          return std::numeric_limits<uint64_t>::max();
-        }
-        return a * b;
-      }
-
       Transport(const Endpoint& endpoint, size_t producers) :
         Transport(endpoint, producers, validate(endpoint, producers))
       {}
 
       Transport(const Endpoint& endpoint, size_t producers, size_t size) :
-        tag_prefix_allow_list(endpoint.tag_prefix_allow_list),
-        name(ccf::make_net_address(endpoint.host, endpoint.port)),
-        tags(nlohmann::json(endpoint.tag_prefix_allow_list)
-               .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)),
-        delivery(endpoint.delivery),
+        config(endpoint),
         drop_reporter(
           std::chrono::microseconds(endpoint.drop_report_interval),
           std::chrono::steady_clock::now()),
@@ -307,15 +262,13 @@ namespace ccf::tracing
         // Unbound producers share one queue, under unbound_producer_mutex.
         queues.push_back(
           std::make_unique<SPSCQueue>(size, max_bytes, max_record));
-        total_max_records = saturating_mul(queues.size(), size);
-        total_max_bytes = saturating_mul(queues.size(), max_bytes);
       }
 
       [[nodiscard]] bool accepts(std::string_view tag) const
       {
         return std::any_of(
-          tag_prefix_allow_list.begin(),
-          tag_prefix_allow_list.end(),
+          config.tag_prefix_allow_list.begin(),
+          config.tag_prefix_allow_list.end(),
           [tag](const auto& prefix) { return tag.starts_with(prefix); });
       }
 
@@ -326,7 +279,7 @@ namespace ccf::tracing
       {
         return !stopping.load(std::memory_order_relaxed) &&
           ((connected && !pending) ||
-           delivery == Endpoint::Delivery::UNBUFFERED_NON_BLOCKING);
+           config.delivery == Endpoint::Delivery::UNBUFFERED_NON_BLOCKING);
       }
 
       // Waiting to connect, for a blocked send, or to finish shutting down.
@@ -372,24 +325,19 @@ namespace ccf::tracing
         {
           return;
         }
-        uint64_t queued_records = 0;
-        uint64_t queued_bytes = 0;
+        size_t queued_records = 0;
         for (const auto& queue : queues)
         {
-          const auto queue_usage = queue->usage();
-          queued_records += queue_usage.records;
-          queued_bytes += queue_usage.bytes;
+          queued_records += queue->size();
         }
         LOG_FAIL_FMT(
           "Fluentd exporter dropped records: endpoint={} tags={} state={} "
-          "queued_records={}/{} queued_bytes={}/{} dropped={} window={:.2f}s",
-          name,
-          tags,
+          "queued_records={} dropped={} window={:.2f}s",
+          ccf::make_net_address(config.host, config.port),
+          nlohmann::json(config.tag_prefix_allow_list)
+            .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace),
           is_connected ? "connected" : "disconnected",
           queued_records,
-          total_max_records,
-          queued_bytes,
-          total_max_bytes,
           report->dropped,
           std::chrono::duration<double>(report->window).count());
       }
@@ -593,7 +541,7 @@ namespace ccf::tracing
           const auto sent = send_turn();
           progress = sent.progress;
           if (
-            delivery == Endpoint::Delivery::UNBUFFERED_NON_BLOCKING &&
+            config.delivery == Endpoint::Delivery::UNBUFFERED_NON_BLOCKING &&
             sent.blocked)
           {
             progress |= discard_queued();
@@ -669,6 +617,8 @@ namespace ccf::tracing
               poll |= t->needs_polling();
               is_connected = t->connected;
             }
+            // Skip once finished so shutdown does not emit a spurious report
+            // after finish_if_done() disconnects and accounts for leftovers.
             if (!transport_finished)
             {
               t->report_drops(is_connected);

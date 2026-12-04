@@ -270,19 +270,10 @@ TEST_CASE("SPSC queue enforces hard byte and record size limits")
   for (size_t round = 0; round < 16; ++round)
   {
     // Admitted while queued bytes <= 110 (0, then 60); total 120 <= 200.
-    auto usage = queue.usage();
-    CHECK(usage.records == 0);
-    CHECK(usage.bytes == 0);
     CHECK(queue.has_space());
     REQUIRE(queue.push(payload));
-    usage = queue.usage();
-    CHECK(usage.records == 1);
-    CHECK(usage.bytes == 60);
     CHECK(queue.has_space());
     REQUIRE(queue.push(payload));
-    usage = queue.usage();
-    CHECK(usage.records == 2);
-    CHECK(usage.bytes == 120);
     CHECK_FALSE(queue.has_space());
     const auto before = allocations;
     const auto full = queue.push({});
@@ -290,37 +281,23 @@ TEST_CASE("SPSC queue enforces hard byte and record size limits")
     CHECK_FALSE(full);
     CHECK(after == before);
     CHECK(queue.size() == 2);
-    usage = queue.usage();
-    CHECK(usage.records == 2);
-    CHECK(usage.bytes == 120);
     // 60 bytes remain queued (<= 110), so the next record is admitted again.
     REQUIRE(queue.pop() != nullptr);
-    usage = queue.usage();
-    CHECK(usage.records == 1);
-    CHECK(usage.bytes == 60);
     CHECK(queue.has_space());
     REQUIRE(queue.push(payload));
-    usage = queue.usage();
-    CHECK(usage.records == 2);
-    CHECK(usage.bytes == 120);
     CHECK_FALSE(queue.push(payload));
     for (size_t i = 0; i < 2; ++i)
       REQUIRE(queue.pop() != nullptr);
-    usage = queue.usage();
-    CHECK(usage.records == 0);
-    CHECK(usage.bytes == 0);
     CHECK(queue.pop() == nullptr);
   }
   // Rejected and failed pushes are not charged.
   allocation_failure = allocations + 1;
   CHECK_THROWS_AS(queue.push(payload), std::bad_alloc);
   allocation_failure = 0;
-  CHECK(queue.usage().bytes == 0);
   std::vector<uint8_t> oversized(91);
   const auto before_oversized = allocations;
   CHECK_FALSE(queue.push(oversized));
   CHECK(allocations == before_oversized);
-  CHECK(queue.usage().bytes == 0);
   // Worst-case fill: 60 + 50 = 110 queued (still has space), then + 90 = 200.
   std::vector<uint8_t> fifty(50);
   std::vector<uint8_t> at_limit(90);
@@ -391,12 +368,6 @@ TEST_CASE("Trace configuration has no arbitrary producer or capacity ceiling")
   CHECK_NOTHROW(Sink::validate(endpoint));
   endpoint.drop_report_interval = ccf::ds::TimeString("0s");
   CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
-  endpoint.drop_report_interval = ccf::ds::TimeString("1m30s");
-  CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
-  endpoint.drop_report_interval = ccf::ds::TimeString("1.5s");
-  CHECK_THROWS_AS(Sink::validate(endpoint), std::invalid_argument);
-  endpoint.drop_report_interval = ccf::ds::TimeString("3 ms");
-  CHECK_NOTHROW(Sink::validate(endpoint));
 }
 
 TEST_CASE("Fluentd drop reports are rate-limited by time")
@@ -741,8 +712,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     "Fluentd exporter dropped records: endpoint=127.0.0.1:{} "
     "tags=[\"ccf.drop_test\",\"ccf.drop_alt\"] ",
     drop_port);
-  // Disconnected and full on record limit: 3 x 25B queued across 4 queues
-  // (3 bound + 1 unbound -> max 12 records / 800 bytes). One drop per
+  // Disconnected and full on record limit: 3 x 25B queued. One drop per
   // checkpoint avoids any race with consumer wakeups splitting a batch.
   {
     const std::vector<uint8_t> small(25, 'a');
@@ -752,8 +722,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     const auto reports = wait_drop_reports(1);
     CHECK(reports[0].starts_with(
       drop_report_prefix +
-      "state=disconnected queued_records=3/12 queued_bytes=75/800 dropped=1 "
-      "window="));
+      "state=disconnected queued_records=3 dropped=1 window="));
     CHECK(reports[0].ends_with("s"));
     // Quiet interval without new drops emits no second report.
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -763,8 +732,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     const auto next_reports = wait_drop_reports(2);
     CHECK(next_reports[1].starts_with(
       drop_report_prefix +
-      "state=disconnected queued_records=3/12 queued_bytes=75/800 dropped=1 "
-      "window="));
+      "state=disconnected queued_records=3 dropped=1 window="));
   }
   size_t drop_endpoint_drops = 2;
   CHECK(Sink::dropped_count() == drop_endpoint_drops);
@@ -1272,8 +1240,7 @@ TEST_CASE("SPSC export: framing, producer isolation, drops and shutdown")
     const auto reports = wait_drop_reports(3);
     CHECK(reports[2].starts_with(
       drop_report_prefix +
-      "state=connected queued_records=2/12 queued_bytes=120/800 dropped=1 "
-      "window="));
+      "state=connected queued_records=2 dropped=1 window="));
     stalled = false;
     drain_bytes(drop_peer, 130);
     // Drain the drop report itself, which FluentdLogger forwarded to endpoint.

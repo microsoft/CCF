@@ -112,16 +112,6 @@ def run(args):
                     {
                         "host": "127.0.0.1",
                         "port": "24224",
-                        "drop_report_interval": "1m30s",
-                    }
-                ],
-                False,
-            ),
-            (
-                [
-                    {
-                        "host": "127.0.0.1",
-                        "port": "24224",
                         "drop_report_interval": "1min",
                     }
                 ],
