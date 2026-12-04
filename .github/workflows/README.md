@@ -30,6 +30,7 @@ Triggered on every commit on `main`, twice daily on week days, and manually, but
 
 Tests are run on two different testbeds for comparison: gha-vmss-d16av7-ci (Standard_D16ads_v7 VMs with 16 vCPUs and 64 GiB RAM) and gha-aci-genoa-al4 (Azure Container Instances with SEV-SNP).
 The Virtual job runs in an Azure Linux 4 container, while the SNP job runs directly on the `gha-aci-genoa-al4` pool image, which is built from `tests/ci/ccf_caci_ci`.
+It is built with the repository root as the build context, for example `docker build -f tests/ci/ccf_caci_ci .`.
 Azure Linux 4 does not package the GitHub CLI used to restore previous perf artifacts, so both jobs install a pinned, checksum-verified release with `scripts/install_gh.sh`.
 
 The Basic JS workload disables JavaScript execution metrics logging in its deployed benchmark bundle; other applications retain the enabled default.
@@ -79,10 +80,12 @@ So is recovery from the ledger and snapshots of 7.x, in the `long` runs of the s
 The Virtual A, B, and C jobs target `gha-vmss-d16av7-ci`, `gha-vmss-d16av7-ci-b`, and `gha-vmss-d16av7-ci-c`, respectively, to distribute demand across the regional pools.
 
 End to end tests record each network's trace events, of every tag, and upload the capture with their logs.
+The Virtual B and C jobs also run with `CCF_CONSISTENCY_TRACE=1`, record consistency traces for each traced network, and upload them with their logs.
 The SNP Genoa job also runs with `CCF_RECOVERY_TRACE=1`, records a recovery trace manifest for each recovery decision protocol scenario, and uploads the manifests with its node logs.
 The `Replay e2e traces` job runs after the Virtual and SNP Genoa jobs complete (unless the workflow is cancelled), builds or restores the cached Lean replayers, and invokes `tests/trace_replay.py` to validate both sets of logs.
 It replays the `ccf.cft` events of every capture from the Virtual logs against the consensus model with `tests/cft_trace_validation.py`.
 A capture may be incomplete, for example if a test killed a node, so consensus replay runs with `--lenient` and fails if the model disagrees with a capture, if replay consumes less than 90% of the events of one of a capture's nodes, or if there is no capture.
+It replays the consistency traces from the Virtual logs against the consistency model with `tests/consistency_trace_replay.py`, failing if replay rejects a trace or if no trace is found.
 It replays the recovery decision protocol node logs referenced by each manifest in the SNP Genoa logs against the disaster recovery model with `tests/recovery_trace_validation.py`, failing if any manifest is invalid, if replay rejects a scenario, or if no manifest is found.
 
 File: `ci.yml`
@@ -258,7 +261,9 @@ The release therefore does not test that the RPM is reproducible, and does not p
 
 Python packages are built and published separately by the [OneBranch pipeline](../../.pipelines/README.md), without attestations.
 
-Release-build tests, installed-package tests, and the recovery benchmark use the latest released `ccf` Python package from PyPI. The release job sets `CCF_USE_RELEASED_PYTHON_PACKAGE=1`; normal development and CI tests continue to use the local package.
+Release-build tests, installed-package tests, and the recovery benchmark use the latest published `ccf` Python package from PyPI no newer than the CCF version under test, including prereleases.
+Older-major SDKs are eligible, but newer SDKs are not.
+The release job sets `CCF_USE_RELEASED_PYTHON_PACKAGE=1`; normal development and CI tests continue to use the local package.
 
 File: `release.yml`
 3rd party dependencies: None

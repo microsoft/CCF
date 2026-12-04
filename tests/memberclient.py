@@ -4,6 +4,7 @@ import http
 import re
 
 import infra.clients
+import infra.consistency_trace
 import infra.consortium
 import infra.e2e_args
 import infra.network
@@ -241,7 +242,7 @@ def test_governance(network, args):
 
 
 def run(args):
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)

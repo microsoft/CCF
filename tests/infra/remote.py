@@ -548,8 +548,11 @@ class CCFRemote:
         env["ASAN_OPTIONS"] = os.environ.get("ASAN_OPTIONS", "")
         env["ASAN_SYMBOLIZER_PATH"] = os.environ.get("ASAN_SYMBOLIZER_PATH", "")
         env["TSAN_SYMBOLIZER_PATH"] = os.environ.get("TSAN_SYMBOLIZER_PATH", "")
-        if "LLVM_PROFILE_FILE" in os.environ:
-            env["LLVM_PROFILE_FILE"] = os.environ["LLVM_PROFILE_FILE"]
+        llvm_profile_file = kwargs.get("llvm_profile_file") or os.environ.get(
+            "LLVM_PROFILE_FILE"
+        )
+        if llvm_profile_file:
+            env["LLVM_PROFILE_FILE"] = llvm_profile_file
         if "CCF_RECOVERY_TRACE" in os.environ:
             env["CCF_RECOVERY_TRACE"] = os.environ["CCF_RECOVERY_TRACE"]
 
