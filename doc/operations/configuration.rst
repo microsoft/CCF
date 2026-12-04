@@ -159,9 +159,9 @@ All three limits must be greater than zero, and ``max_record_bytes`` must be les
 Unbound producers share one additional queue with the same limits.
 A queue that has reached either queue limit drops new records under either policy, without formatting or encoding them; encoded records exceeding ``max_record_bytes`` are also dropped; larger limits use more memory.
 
-Optional ``drop_report_interval`` on each array entry is a positive integer duration with an optional unit (``us``, ``ms``, ``s``, ``min``, or ``h``; bare numbers are microseconds; default ``1min``).
-Each collector logs at most one failure-level ``key=value`` message per interval (``Fluentd exporter dropped records: endpoint=... tags=[...] state=... queued_records=N/M queued_bytes=N/M dropped=N window=...``), where the denominators sum limits across all provisioned queues for that collector and ``dropped`` counts drops in the elapsed ``window``.
-No report is logged while no records are dropped; shutdown does not force a final interval report (though a report that falls due during the drain can still be logged) and instead logs each collector's total dropped count.
+Optional ``drop_report_interval`` (time string, default ``1min``) sets the minimum time between drop reports per collector and must be greater than zero.
+When drops occur, each collector logs at most one failure-level ``key=value`` report per interval (``Fluentd exporter dropped records: endpoint=... tags=[...] state=... queued_records=N/M queued_bytes=N/M dropped=N window=...``), summing queue usage and limits across all provisioned queues for that collector with ``dropped`` covering the elapsed ``window``.
+Shutdown does not force a final interval report (though one falling due during drain can still log) and instead logs each collector's total dropped count.
 
 Both policies retain one in-flight record for bounded send retries after disconnect, dropping it if repeated sends after reconnecting fail so subsequent records are not blocked; delivery is not guaranteed and retries can produce duplicates.
 Shutdown attempts to drain all collectors for up to two seconds, then drops remaining records; blocked console output can delay shutdown.

@@ -63,7 +63,7 @@
               "drop_report_interval": {
                 "type": "string",
                 "default": "1min",
-                "description": "Minimum time between node log reports of records this sink dropped (positive integer with optional unit: us, ms, s, min, or h; bare numbers are microseconds). Each report logs the endpoint, tag prefixes, connection state, queued record and byte usage across all provisioned queues for this sink, drops in the elapsed window, and window length. Nothing is reported while no records are dropped",
+                "description": "Minimum time (time string) between drop reports for this sink. Must be greater than zero. See :ref:`observability_export` for report format and behaviour",
                 "examples": ["1min", "1h"]
               }
             },
