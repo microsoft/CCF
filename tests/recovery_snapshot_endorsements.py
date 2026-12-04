@@ -281,6 +281,64 @@ def run_recovery_snapshot_endorsements(args):
             _assert_node_snapshot_unchanged(
                 valid_primary, snapshot_name, snapshot_digest
             )
+
+            # Keep only the valid candidate for joins and snapshot downloads.
+            join_snapshots_dir = os.path.join(
+                valid_attempt.common_dir, "join_snapshot_endorsements"
+            )
+            os.makedirs(join_snapshots_dir)
+            shutil.copy(source_snapshot_path, join_snapshots_dir)
+            for path in valid_primary.get_snapshots():
+                if os.path.basename(path) != snapshot_name:
+                    os.remove(path)
+
+            def join(snapshots_dir):
+                node = valid_attempt.create_node()
+                valid_attempt.join_node(
+                    node,
+                    args.package,
+                    args,
+                    recovery=True,
+                    copy_ledger=False,
+                    from_snapshot=snapshots_dir is not None,
+                    snapshots_dir=snapshots_dir,
+                )
+                node.wait_for_node_to_join(timeout=args.ledger_recovery_timeout)
+                assert "using join response endorsements" in _logs(node)
+
+            join(join_snapshots_dir)
+            join(None)
+            # An elected public-only joiner must supply the chain too.
+            valid_primary.suspend()
+            try:
+                valid_attempt.wait_for_new_primary(valid_primary)
+                join(join_snapshots_dir)
+            finally:
+                valid_primary.resume()
+
+            corrupt_snapshots_dir = os.path.join(
+                valid_attempt.common_dir, "join_snapshot_invalid_signature"
+            )
+            os.makedirs(corrupt_snapshots_dir)
+            with open(os.path.join(corrupt_snapshots_dir, snapshot_name), "wb") as f:
+                f.write(invalid_signature)
+            invalid_joiner = valid_attempt.create_node()
+            valid_attempt.setup_join_node(
+                invalid_joiner,
+                args.package,
+                args,
+                recovery=True,
+                copy_ledger=False,
+                from_snapshot=True,
+                snapshots_dir=corrupt_snapshots_dir,
+            )
+            invalid_joiner.complete_join()
+            assert invalid_joiner.remote.check_done(
+                timeout=args.ledger_recovery_timeout
+            )
+            logs = _logs(invalid_joiner)
+            assert "Failed to verify startup snapshot" in logs
+            assert "Node has now joined the network" not in logs
         finally:
             _stop_incomplete_recovery(valid_attempt)
 

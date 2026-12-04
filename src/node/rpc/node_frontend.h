@@ -445,8 +445,56 @@ namespace ccf
           endorsed_certificate,
           node_operation.get_cose_signatures_config()};
         set_join_tls_addresses(tx, *rep.network_info);
+        set_join_snapshot_verification_info(tx, in, *rep.network_info);
       }
       return make_success(rep);
+    }
+
+    void set_join_snapshot_verification_info(
+      ccf::kv::Tx& tx,
+      const JoinNetworkNodeToNode::In& in,
+      JoinNetworkNodeToNode::Out::NetworkInfo& info)
+    {
+      if (info.public_only)
+      {
+        info.snapshot_verification_info =
+          node_operation.get_recovery_snapshot_verification_info();
+        return;
+      }
+
+      SnapshotVerificationInfo verification_info{network.identity->cert, {}};
+      const auto service = tx.ro(network.service)->get();
+      if (
+        in.startup_seqno.has_value() && in.startup_seqno.value() != 0 &&
+        service.has_value() &&
+        service->current_service_create_txid.has_value() &&
+        in.startup_seqno.value() < service->current_service_create_txid->seqno)
+      {
+        auto identity_subsystem =
+          context.get_subsystem<NetworkIdentitySubsystemInterface>();
+        if (
+          identity_subsystem == nullptr ||
+          identity_subsystem->endorsements_fetching_status() ==
+            FetchStatus::Retry)
+        {
+          LOG_INFO_FMT(
+            "Snapshot endorsement chain is not yet available for joining "
+            "node at {}",
+            in.startup_seqno.value());
+          return;
+        }
+        auto endorsements = identity_subsystem->get_cose_endorsements_chain(
+          in.startup_seqno.value());
+        if (!endorsements.has_value())
+        {
+          LOG_INFO_FMT(
+            "Snapshot endorsement chain does not cover joining node at {}",
+            in.startup_seqno.value());
+          return;
+        }
+        verification_info.endorsements = std::move(endorsements.value());
+      }
+      info.snapshot_verification_info = std::move(verification_info);
     }
 
     void set_join_tls_addresses(
@@ -629,6 +677,7 @@ namespace ccf
             "Join request accepted: {} already marked as TRUSTED",
             existing_node_info->node_id);
           set_join_tls_addresses(args.tx, *rep.network_info);
+          set_join_snapshot_verification_info(args.tx, in, *rep.network_info);
           return make_success(rep);
         }
 

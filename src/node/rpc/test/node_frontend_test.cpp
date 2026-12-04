@@ -739,6 +739,12 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
       return 0;
     }
 
+    std::optional<SnapshotVerificationInfo>
+    get_recovery_snapshot_verification_info() override
+    {
+      return std::nullopt;
+    }
+
     SessionMetrics get_session_metrics() override
     {
       return {};

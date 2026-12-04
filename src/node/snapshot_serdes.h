@@ -14,6 +14,7 @@
 #include "node/cose_common.h"
 #include "node/history.h"
 #include "node/rpc/network_identity_chain_helpers.h"
+#include "node/snapshot_verification_info.h"
 
 #include <format>
 #include <istream>
@@ -345,6 +346,58 @@ namespace ccf
           "signed the snapshot");
       }
       LOG_DEBUG_FMT("Previous service identity matches snapshot signer");
+    }
+  }
+
+  static void verify_snapshot(
+    const SnapshotSegments& segments,
+    const SnapshotVerificationInfo& verification_info,
+    ccf::kv::Version snapshot_seqno)
+  {
+    const auto receipt = decode_and_verify_cose_snapshot_receipt(segments);
+    auto key = ccf::crypto::public_key_der_from_cert(
+      ccf::crypto::cert_pem_to_der(verification_info.trust_anchor));
+    auto snapshot_signer_key = key;
+    std::optional<ccf::TxID> newer_begin;
+    for (const auto& endorsement : verification_info.endorsements)
+    {
+      auto endorsed_key = verify_cose_endorsement_signature(endorsement, key);
+      const auto [from, to] =
+        ccf::crypto::extract_cose_endorsement_validity(endorsement);
+      const auto begin = ccf::TxID::from_str(from);
+      const auto end = ccf::TxID::from_str(to);
+      if (
+        !begin.has_value() || !end.has_value() || begin->seqno == 0 ||
+        begin->seqno > end->seqno || begin->view < aft::starting_view_change)
+      {
+        throw std::logic_error("Invalid snapshot endorsement epoch range");
+      }
+      if (
+        newer_begin.has_value() &&
+        (newer_begin->seqno - 1 != end->seqno ||
+         newer_begin->view - aft::starting_view_change != end->view))
+      {
+        throw std::logic_error("Snapshot endorsements are not connected");
+      }
+      if (snapshot_seqno >= begin->seqno && snapshot_seqno <= end->seqno)
+      {
+        snapshot_signer_key = endorsed_key;
+      }
+      key = std::move(endorsed_key);
+      newer_begin = begin;
+    }
+    if (newer_begin.has_value() && snapshot_seqno < newer_begin->seqno)
+    {
+      throw std::logic_error("Snapshot predates supplied endorsement chain");
+    }
+
+    const auto verifier =
+      ccf::crypto::make_cose_verifier_from_key(snapshot_signer_key);
+    if (!verifier->verify_detached(segments.receipt, receipt.merkle_root))
+    {
+      throw std::logic_error(
+        "Snapshot receipt signature verification failed under the "
+        "join response's trusted snapshot service identity");
     }
   }
 
