@@ -281,6 +281,10 @@ def parseEvent (record : Record) : Checked TraceEvent := do
           | .bool flag => pure flag
           | _ => throw (invalid "invalid restart")
       let chosen ← ifPresent "chosen" (parseName location)
+      require (!(restart.getD false) || chosen.isSome)
+        s!"{location}: {kind} requests restart without recording the chosen node"
+      require ((restart.getD false) == (pre == .joining))
+        s!"{location}: {kind} records restart inconsistently with pre-phase {phaseName pre}"
       let execution : Execution :=
         {
           pre,

@@ -2,22 +2,26 @@
 
 The `ccf_common` Lake package exposes protocol-independent definitions in the `CCF` namespace.
 
-| Module                          | Purpose                                                      |
-| ------------------------------- | ------------------------------------------------------------ |
-| `CCF.Capabilities`              | Envelopes, ordered outputs, effects, and recording callbacks |
-| `CCF.TransitionSystem`          | Initial states, enabled transitions, and reachability        |
-| `CCF.MultiNodeTransitionSystem` | Local protocols composed into a message-passing network      |
-| `CCF.Execution`                 | Finite runs and finite or infinite behaviours                |
-| `CCF.Parsec`                    | Stateful Parsec combinators over arrays of arbitrary events  |
-| `CCF.Msgpack`                   | MessagePack readers, and structures declared with theirs     |
-| `CCF.Architecture`              | Checks of specification import layering                      |
-| `CCF.Seq`                       | Possibly infinite sequences (replaces Mathlib `Stream'.Seq`) |
-| `CCF.Finset`                    | Finite sets as strictly sorted lists (replaces `Finset`)     |
-| `CCF.Function`                  | Point updates of functions (replaces `Function.update`)      |
-| `CCF.Proofs.Execution`          | Constructors and theorems for runs and behaviours            |
-| `CCF.Proofs.Finset`             | Lemmas about the `CCF.Finset` operations                     |
-| `CCF.Proofs.Function`           | Lemmas about point updates                                   |
-| `CCF.Proofs.Seq`                | Lemmas about sequence access and membership                  |
+| Module                          | Purpose                                                                                   |
+| ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `CCF.Capabilities`              | Envelopes, ordered outputs, deferred `Output`/`release`, effects, and recording callbacks |
+| `CCF.TransitionSystem`          | Initial states, enabled transitions, and reachability                                     |
+| `CCF.MultiNodeTransitionSystem` | Local protocols composed into a message-passing network                                   |
+| `CCF.Execution`                 | Finite runs and finite or infinite behaviours                                             |
+| `CCF.Parsec`                    | Stateful Parsec combinators over arrays of arbitrary events                               |
+| `CCF.Msgpack`                   | MessagePack readers, and structures declared with theirs                                  |
+| `CCF.OCC`                       | Versioned stores, transaction programs, read validation, and pending-attempt `Store`      |
+| `CCF.Architecture`              | Checks of specification import layering                                                   |
+| `CCF.Seq`                       | Possibly infinite sequences (replaces Mathlib `Stream'.Seq`)                              |
+| `CCF.Finset`                    | Finite sets as strictly sorted lists (replaces `Finset`)                                  |
+| `CCF.Function`                  | Point updates of functions (replaces `Function.update`)                                   |
+| `CCF.Proofs.Capabilities`       | Recording semantics of `Capabilities.release`                                             |
+| `CCF.Proofs.Execution`          | Constructors and theorems for runs and behaviours                                         |
+| `CCF.Proofs.Finset`             | Lemmas about the `CCF.Finset` operations                                                  |
+| `CCF.Proofs.Function`           | Lemmas about point updates                                                                |
+| `CCF.Proofs.OCC`                | Replay of validated programs insensitive to scan order                                    |
+| `CCF.Proofs.OCCOverlay`         | Value-level row overlay and serial program evaluation                                     |
+| `CCF.Proofs.Seq`                | Lemmas about sequence access and membership                                               |
 
 `CCF.Execution.BehaviourImpl system` records an `init` state and a possibly infinite `steps` sequence pairing each action with its destination state.
 `CCF.Execution.Behaviour system` is the subtype whose `BehaviourImpl.Valid` proof establishes initialization and every recorded transition.
