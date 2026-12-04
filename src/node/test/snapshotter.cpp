@@ -18,8 +18,6 @@
 #include "node/snapshot_serdes.h"
 #include "snapshots/filenames.h"
 
-#include <format>
-
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <chrono>
 #include <doctest/doctest.h>
@@ -49,7 +47,7 @@ struct ScopedSnapshotDir
 
   ScopedSnapshotDir()
   {
-    const auto unique_name = std::format(
+    const auto unique_name = fmt::format(
       "ccf-snapshotter-test-{}-{}",
       ::getpid(),
       std::chrono::steady_clock::now().time_since_epoch().count());
@@ -461,7 +459,7 @@ TEST_CASE("Recovery snapshot ledger scan filters directory contents")
     fixture.ledger_config.directory = path.string();
     REQUIRE_THROWS_WITH_AS(
       ccf::find_recovery_snapshot_ledger_files(fixture.ledger_config),
-      std::format(
+      fmt::format(
         "Unable to iterate ledger directory {}: {}",
         path.string(),
         std::make_error_code(std::errc::not_a_directory).message())
@@ -476,7 +474,7 @@ TEST_CASE("Recovery snapshot ledger scan filters directory contents")
     fixture.ledger_config.directory = path.string();
     REQUIRE_THROWS_WITH_AS(
       ccf::find_recovery_snapshot_ledger_files(fixture.ledger_config),
-      std::format(
+      fmt::format(
         "Unable to inspect ledger directory {}: {}",
         path.string(),
         std::make_error_code(std::errc::too_many_symbolic_link_levels)
@@ -501,7 +499,7 @@ TEST_CASE("Recovery snapshot ledger scan validates chunk headers")
     REQUIRE(fs::remove(current_path));
     REQUIRE_THROWS_WITH_AS(
       ccf::open_recovery_snapshot_ledger_file(files.front()),
-      std::format("Unable to open ledger file {}", current_path.string())
+      fmt::format("Unable to open ledger file {}", current_path.string())
         .c_str(),
       std::logic_error);
   }
@@ -514,7 +512,7 @@ TEST_CASE("Recovery snapshot ledger scan validates chunk headers")
       fs::resize_file(current_path, size);
       REQUIRE_THROWS_WITH_AS(
         fixture.scan(),
-        std::format("Ledger file {} is too small", current_path.string())
+        fmt::format("Ledger file {} is too small", current_path.string())
           .c_str(),
         std::logic_error);
     }
@@ -527,7 +525,7 @@ TEST_CASE("Recovery snapshot ledger scan validates chunk headers")
     fs::rename(current_path, committed_path);
     REQUIRE_THROWS_WITH_AS(
       fixture.scan(),
-      std::format(
+      fmt::format(
         "Committed ledger file {} has no positions table",
         committed_path.string())
         .c_str(),
@@ -551,7 +549,7 @@ TEST_CASE("Recovery snapshot ledger scan validates chunk headers")
       }
       REQUIRE_THROWS_WITH_AS(
         fixture.scan(),
-        std::format(
+        fmt::format(
           "Ledger file {} has invalid positions table offset {}",
           committed_path.string(),
           offset)
@@ -590,7 +588,7 @@ TEST_CASE("Recovery snapshot ledger reader reports truncation after opening")
   REQUIRE(reader.file);
   REQUIRE_THROWS_WITH_AS(
     ccf::read_recovery_snapshot_ledger_entry(reader, ledger_file),
-    std::format("Unable to read {} from ledger file {}", error, path.string())
+    fmt::format("Unable to read {} from ledger file {}", error, path.string())
       .c_str(),
     std::logic_error);
 }
@@ -648,7 +646,7 @@ TEST_CASE("Recovery snapshot ledger scan distinguishes incomplete chunk tails")
     write_ledger_file(committed_path, {first, tail}, true);
     REQUIRE_THROWS_WITH_AS(
       fixture.scan(),
-      std::format("Committed ledger file {} {}", committed_path.string(), error)
+      fmt::format("Committed ledger file {} {}", committed_path.string(), error)
         .c_str(),
       std::logic_error);
   }
@@ -690,7 +688,7 @@ TEST_CASE("Recovery snapshot ledger scan validates version ranges")
     write_ledger_file(path, {first, second});
     REQUIRE_THROWS_WITH_AS(
       fixture.scan(),
-      std::format(
+      fmt::format(
         "Ledger file {} does not start at its declared seqno 2", path.string())
         .c_str(),
       std::logic_error);
@@ -702,7 +700,7 @@ TEST_CASE("Recovery snapshot ledger scan validates version ranges")
     write_ledger_file(path, {first, second}, true);
     REQUIRE_THROWS_WITH_AS(
       fixture.scan(),
-      std::format(
+      fmt::format(
         "Ledger file {} does not end at its declared seqno 3", path.string())
         .c_str(),
       std::logic_error);
@@ -714,7 +712,7 @@ TEST_CASE("Recovery snapshot ledger scan validates version ranges")
     write_ledger_file(path, {}, true);
     REQUIRE_THROWS_WITH_AS(
       fixture.scan(),
-      std::format(
+      fmt::format(
         "Ledger file {} does not end at its declared seqno 1", path.string())
         .c_str(),
       std::logic_error);
@@ -728,7 +726,7 @@ TEST_CASE("Recovery snapshot ledger scan validates version ranges")
       write_ledger_file(path, {first, fixture.entry(next)});
       REQUIRE_THROWS_WITH_AS(
         fixture.scan(),
-        std::format(
+        fmt::format(
           "Ledger file {} contains non-contiguous versions 1 and {}",
           path.string(),
           next)
@@ -764,7 +762,7 @@ TEST_CASE("Recovery snapshot ledger scan rejects seqno overflow")
   SUBCASE("The last scanned entry must have a successor")
   {
     write_ledger_file(
-      fixture.ledger_dir.path / std::format("ledger_{}", max_seqno),
+      fixture.ledger_dir.path / fmt::format("ledger_{}", max_seqno),
       {fixture.entry(max_seqno)});
     REQUIRE_THROWS_WITH_AS(
       fixture.scan(max_seqno - 1),
@@ -884,7 +882,7 @@ TEST_CASE("Recovery snapshot ledger scan bounds individual endorsement sizes")
       {
         REQUIRE_THROWS_WITH_AS(
           fixture.scan(),
-          std::format(
+          fmt::format(
             "Ledger endorsement at 1 is too large ({} bytes; maximum {} bytes)",
             limit + extra,
             limit)
@@ -927,7 +925,7 @@ TEST_CASE("Recovery snapshot ledger scan bounds individual endorsement sizes")
       {
         REQUIRE_THROWS_WITH_AS(
           fixture.scan(),
-          std::format(
+          fmt::format(
             "Serialised previous service identity endorsement is too large "
             "({} bytes; maximum {} bytes)",
             limit + 4 * extra,
@@ -1570,25 +1568,14 @@ TEST_CASE("Rekey ledger while snapshot is in progress")
   {
     // It is necessary to record a signature for the snapshot to be
     // deserialisable by the backup store
-    const auto txid = network.tables->next_txid().value();
-    auto tx = network.tables->create_reserved_tx(txid);
-    auto sigs = tx.wo<ccf::Signatures>(ccf::Tables::SIGNATURES);
+    auto tx = network.tables->create_tx();
+    auto sigs = tx.rw<ccf::Signatures>(ccf::Tables::SIGNATURES);
     auto trees =
-      tx.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE);
+      tx.rw<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE);
     sigs->put({ccf::kv::test::PrimaryNodeId, 0, 0, {}, {}, {}, {}});
     auto tree = history->serialise_tree(snapshot_idx - 1);
     trees->put(tree);
-    auto info = tx.commit_reserved();
-    REQUIRE(info.success == ccf::kv::CommitResult::SUCCESS);
-    REQUIRE(
-      network.tables->commit(
-        txid,
-        std::make_unique<ccf::kv::MovePendingTx>(
-          std::move(info.data),
-          std::move(info.claims_digest),
-          std::move(info.commit_evidence_digest),
-          std::move(info.hooks)),
-        false) == ccf::kv::CommitResult::SUCCESS);
+    tx.commit();
 
     REQUIRE(record_signature(history, snapshotter, snapshot_idx));
     snapshotter->commit(snapshot_idx, true);
@@ -1686,7 +1673,7 @@ TEST_CASE("Snapshot receipt")
     }
     else
     {
-      tree.append(ccf::crypto::Sha256Hash(std::format("tx {}", seqno)));
+      tree.append(ccf::crypto::Sha256Hash(fmt::format("tx {}", seqno)));
     }
   }
   const auto root = tree.get_root();

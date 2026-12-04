@@ -20,7 +20,7 @@
 //
 // - Tx A is published locally by Store::commit(), which then releases the
 //   role lock before calling CFT.
-// - An election rolls the Store and the ledger history back to seqno 2.
+// - An election rolls the Store and the ledger history back to seqno 1.
 // - CFT rejects A, which must not reappear in the history.
 
 #include "node/history.h"
@@ -59,12 +59,14 @@ namespace
       return txid.seqno;
     }
 
-    // Applies a signature at the next TxID, without committing it to the
-    // Store.
-    std::pair<ccf::TxID, ccf::kv::PendingTxInfo> prepare(uint8_t marker)
+    // Applies a write at the next TxID, without committing it to the Store.
+    std::pair<ccf::TxID, ccf::kv::PendingTxInfo> prepare(
+      size_t key, size_t value)
     {
       const auto txid = store->next_txid().value();
-      return {txid, SignaturePendingTx(txid, *store, marker).call()};
+      auto tx = store->create_reserved_tx(txid);
+      tx.rw(table)->put(key, value);
+      return {txid, tx.commit_reserved()};
     }
   };
 }
@@ -76,11 +78,11 @@ TEST_CASE(
   HistoryFixture fixture;
 
   const auto baseline_root = fixture.root();
-  REQUIRE(fixture.history_seqno() == 2);
+  REQUIRE(fixture.history_seqno() == 1);
 
-  INFO("Apply and serialise A at seqno 3 in the initial view");
-  auto [stale_txid, stale_info] = fixture.prepare(2);
-  REQUIRE(stale_txid == ccf::TxID(fixture.initial_view, 3));
+  INFO("Apply and serialise A at seqno 2 in the initial view");
+  auto [stale_txid, stale_info] = fixture.prepare(1, 2);
+  REQUIRE(stale_txid == ccf::TxID(fixture.initial_view, 2));
   REQUIRE(stale_info.success == ccf::kv::CommitResult::SUCCESS);
 
   INFO(
@@ -96,11 +98,11 @@ TEST_CASE(
       false);
   });
   REQUIRE(replicate_pause.wait_until_paused());
-  REQUIRE(fixture.history_seqno() == 3);
-
-  INFO("Lose leadership and win a later election, rolling back to seqno 2");
-  fixture.reelect();
   REQUIRE(fixture.history_seqno() == 2);
+
+  INFO("Lose leadership and win a later election, rolling back to seqno 1");
+  fixture.reelect();
+  REQUIRE(fixture.history_seqno() == 1);
   REQUIRE(fixture.root() == baseline_root);
 
   INFO("Resume A: cft rejects it, and history, KV and ledger agree");
@@ -108,11 +110,11 @@ TEST_CASE(
   stale_worker.join();
   REQUIRE(stale_result.has_value());
   CHECK(stale_result.value() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
-  CHECK(fixture.history_seqno() == 2);
+  CHECK(fixture.history_seqno() == 1);
   CHECK(fixture.root() == baseline_root);
-  CHECK(fixture.store->current_txid().seqno == 2);
-  CHECK(fixture.cft->get_last_idx() == 2);
-  CHECK(fixture.cft->ledger->ledger.size() == 2);
+  CHECK(fixture.store->current_txid().seqno == 1);
+  CHECK(fixture.cft->get_last_idx() == 1);
+  CHECK(fixture.cft->ledger->ledger.size() == 1);
 }
 
 TEST_CASE(
@@ -124,7 +126,7 @@ TEST_CASE(
   const auto baseline_root = fixture.root();
 
   INFO("A enters Store::commit and is descheduled while publishing");
-  auto [txid, info] = fixture.prepare(2);
+  auto [txid, info] = fixture.prepare(1, 2);
   CommitPause publish_pause;
   std::optional<ccf::kv::CommitResult> result;
   Worker writer({&publish_pause}, [&]() {
@@ -161,12 +163,12 @@ TEST_CASE(
   REQUIRE(stepped_down.load());
   REQUIRE(result.has_value());
   CHECK(result.value() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
-  CHECK(fixture.history_seqno() == 2);
+  CHECK(fixture.history_seqno() == 1);
   CHECK(fixture.root() == baseline_root);
-  CHECK(fixture.store->current_txid().seqno == 2);
-  CHECK(read_signature_seqno(*fixture.store) == 2);
-  CHECK(fixture.cft->get_last_idx() == 2);
-  CHECK(fixture.cft->ledger->ledger.size() == 2);
+  CHECK(fixture.store->current_txid().seqno == 1);
+  CHECK_FALSE(read_value(*fixture.store, fixture.table, 1).has_value());
+  CHECK(fixture.cft->get_last_idx() == 1);
+  CHECK(fixture.cft->ledger->ledger.size() == 1);
 }
 
 TEST_CASE(
@@ -197,11 +199,14 @@ TEST_CASE(
   CHECK(fixture.root() == baseline_root);
 
   INFO("A transaction reserved before stepping down cannot write");
-  CHECK(
-    SignaturePendingTx(reserved_txid.value(), *fixture.store, 2)
-      .call()
-      .success == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
-  CHECK(read_signature_seqno(*fixture.store) == 2);
+  {
+    auto reserved_tx = fixture.store->create_reserved_tx(reserved_txid.value());
+    reserved_tx.rw(fixture.table)->put(1, 2);
+    CHECK(
+      reserved_tx.commit_reserved().success ==
+      ccf::kv::CommitResult::FAIL_NO_REPLICATE);
+  }
+  CHECK_FALSE(read_value(*fixture.store, fixture.table, 1).has_value());
 
   INFO("Writes are refused, whether started before or after stepping down");
   CHECK(stale_tx.commit() == ccf::kv::CommitResult::FAIL_NO_REPLICATE);
@@ -254,8 +259,8 @@ TEST_CASE(
   // nodes, so start from its last phase before RetiredCommitted.
   fixture.state->membership_state = ccf::kv::MembershipState::Retired;
   fixture.state->retirement_phase = ccf::kv::RetirementPhase::Completed;
-  fixture.state->retirement_idx = 2;
-  fixture.state->retirement_committable_idx = 2;
+  fixture.state->retirement_idx = 1;
+  fixture.state->retirement_committable_idx = 1;
 
   INFO("Committing the retirement completes it, without deadlocking");
   auto tx = fixture.store->create_tx();
@@ -265,9 +270,9 @@ TEST_CASE(
   REQUIRE(
     fixture.store->commit(
       txid,
-      std::make_unique<SignaturePendingTx>(txid, *fixture.store, 2),
+      std::make_unique<BaselinePendingTx>(txid, *fixture.store, fixture.table),
       true) == ccf::kv::CommitResult::SUCCESS);
-  REQUIRE(fixture.cft->get_committed_seqno() == 4);
+  REQUIRE(fixture.cft->get_committed_seqno() == 3);
   REQUIRE(fixture.cft->is_retired_committed());
 
   const auto baseline_root = fixture.root();

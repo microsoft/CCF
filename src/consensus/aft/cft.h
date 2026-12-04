@@ -21,7 +21,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <format>
 #include <functional>
 #include <list>
 #include <map>
@@ -2107,8 +2106,6 @@ namespace aft
           state->node_id);
         return;
       }
-
-      trace::tick(*state);
 
       set_leadership_state(ccf::kv::LeadershipState::PreVoteCandidate);
       leader_id.reset();

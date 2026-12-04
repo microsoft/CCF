@@ -8,7 +8,6 @@
 #include "node/historical_queries.h"
 
 #include "ccf/crypto/rsa_key_pair.h"
-#include "ccf/ds/join.h"
 #include "ccf/ds/locking.h"
 #include "ccf/receipt.h"
 #include "consensus/test/ledger_stub.h"
@@ -23,9 +22,7 @@
 #include "node/signature_cache_subsystem.h"
 
 #include <algorithm>
-#include <format>
 #include <fstream>
-#include <iostream>
 #include <random>
 #include <tav/cbor.hpp>
 #include <unistd.h>
@@ -50,9 +47,7 @@ struct TestState
   std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> service_kp = nullptr;
 };
 
-TestState create_and_init_state(
-  bool initialise_ledger_rekey = true,
-  ccf::crypto::MLDSAKeyPairPtr pq_service_kp = nullptr)
+TestState create_and_init_state(bool initialise_ledger_rekey = true)
 {
   TestState ts;
 
@@ -71,7 +66,7 @@ TestState create_and_init_state(
     std::make_shared<ccf::MerkleTxHistory>(*ts.kv_store, node_id, *ts.node_kp);
   h->set_endorsed_certificate({});
   h->set_service_signing_identity(
-    ts.service_kp, std::move(pq_service_kp), ccf::COSESignaturesConfig{});
+    ts.service_kp, nullptr, ccf::COSESignaturesConfig{});
   ts.kv_store->set_history(h);
   ts.kv_store->initialise_term(2);
 
@@ -1807,7 +1802,6 @@ TEST_CASE("Historical receipts preserve the transaction view across signatures")
           ccf::NodeId{"node_id"},
           *state.node_kp,
           *state.service_kp,
-          nullptr,
           cert,
           history->get_cose_signatures_config(),
           signing_mode),
@@ -1965,94 +1959,39 @@ TEST_CASE("Historical cache rejects signatures which misreport their TxID")
 
   // Write a signature transaction by hand, which declares a TxID in a later
   // view than the one it is actually committed in
-  const auto signature_txid = store.next_txid().value();
-  const auto signature_seqno = signature_txid.seqno;
-  const ccf::TxID declared_id{signature_txid.view + 1, signature_seqno};
+  const auto signature_seqno = store.current_version() + 1;
+  const ccf::TxID declared_id{store.current_txid().view + 1, signature_seqno};
   {
-    class MisreportedSignatureTx : public ccf::kv::PendingTx
+    auto tx = store.create_tx();
+    const auto root = history->get_replicated_state_root();
+    const std::vector<uint8_t> root_hash(root.h.begin(), root.h.end());
+    if (signing_mode == ccf::LedgerSignMode::Dual)
     {
-      ccf::kv::Store& store;
-      ccf::TxID txid;
-      ccf::TxID declared_id;
-      ccf::LedgerSignMode signing_mode;
-      ccf::crypto::Sha256Hash root;
-      std::vector<uint8_t> serialised_tree;
-      ccf::crypto::ECKeyPairPtr node_kp;
-      ccf::crypto::Pem node_cert;
-      ccf::crypto::ECKeyPairPtr service_kp;
-      ccf::COSESignaturesConfig cose_config;
-
-    public:
-      MisreportedSignatureTx(
-        ccf::kv::Store& store_,
-        ccf::TxID txid_,
-        ccf::TxID declared_id_,
-        ccf::LedgerSignMode signing_mode_,
-        ccf::crypto::Sha256Hash root_,
-        std::vector<uint8_t> serialised_tree_,
-        ccf::crypto::ECKeyPairPtr node_kp_,
-        ccf::crypto::Pem node_cert_,
-        ccf::crypto::ECKeyPairPtr service_kp_,
-        ccf::COSESignaturesConfig cose_config_) :
-        store(store_),
-        txid(txid_),
-        declared_id(declared_id_),
-        signing_mode(signing_mode_),
-        root(root_),
-        serialised_tree(std::move(serialised_tree_)),
-        node_kp(std::move(node_kp_)),
-        node_cert(std::move(node_cert_)),
-        service_kp(std::move(service_kp_)),
-        cose_config(std::move(cose_config_))
-      {}
-
-      ccf::kv::PendingTxInfo call() override
-      {
-        auto tx = store.create_reserved_tx(txid);
-        const std::vector<uint8_t> root_hash(root.h.begin(), root.h.end());
-        if (signing_mode == ccf::LedgerSignMode::Dual)
-        {
-          tx.wo<ccf::Signatures>(ccf::Tables::SIGNATURES)
-            ->put(ccf::PrimarySignature(
-              ccf::NodeId{"node_id"},
-              declared_id.seqno,
-              declared_id.view,
-              root,
-              {},
-              node_kp->sign_hash(root_hash.data(), root_hash.size()),
-              node_cert));
-        }
-        tx.wo<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES)
-          ->put(
-            ccf::IdentityType::CLASSICAL,
-            ccf::cose::sign_ledger(
-              *service_kp,
-              ccf::crypto::kid_from_key(service_kp->public_key_der()),
-              0,
-              cose_config.issuer,
-              cose_config.subject,
-              declared_id.to_str(),
-              root_hash));
-        tx.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)
-          ->put(serialised_tree);
-        return tx.commit_reserved();
-      }
-    };
-
-    auto pending = std::make_unique<MisreportedSignatureTx>(
-      store,
-      signature_txid,
-      declared_id,
-      signing_mode,
-      history->get_replicated_state_root(),
-      history->serialise_tree(signature_seqno - 1),
-      state.node_kp,
-      node_cert,
-      state.service_kp,
-      history->get_cose_signatures_config());
-    REQUIRE(
-      store.commit(signature_txid, std::move(pending), true) ==
-      ccf::kv::CommitResult::SUCCESS);
+      tx.wo<ccf::Signatures>(ccf::Tables::SIGNATURES)
+        ->put(ccf::PrimarySignature(
+          ccf::NodeId{"node_id"},
+          declared_id.seqno,
+          declared_id.view,
+          root,
+          {},
+          state.node_kp->sign_hash(root_hash.data(), root_hash.size()),
+          node_cert));
+    }
+    const auto& cose_config = history->get_cose_signatures_config();
+    tx.wo<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES)
+      ->put(
+        ccf::IdentityType::CLASSICAL,
+        ccf::cose::sign_ledger(
+          *state.service_kp,
+          ccf::crypto::kid_from_key(state.service_kp->public_key_der()),
+          0,
+          cose_config.issuer,
+          cose_config.subject,
+          declared_id.to_str(),
+          root_hash));
+    tx.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)
+      ->put(history->serialise_tree(signature_seqno - 1));
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
   }
   const auto signature_id = store.current_txid();
   REQUIRE(signature_id.seqno == signature_seqno);
@@ -2228,13 +2167,13 @@ TEST_CASE("StateCache point queries")
     cache.drop_cached_states(low_handle);
     cache.drop_cached_states(high_handle);
 
-    INFO(std::format(
+    INFO(fmt::format(
       "Signature transactions can be requested between {} and {}",
       low_signature_transaction,
       high_signature_transaction));
     for (const auto i : {low_signature_transaction, high_signature_transaction})
     {
-      INFO(std::format("Requesting signature at {}", i));
+      INFO(fmt::format("Requesting signature at {}", i));
       auto state_at_seqno = cache.get_state_at(default_handle, i);
 
       REQUIRE(state_at_seqno == nullptr);
@@ -2243,7 +2182,7 @@ TEST_CASE("StateCache point queries")
 
       state_at_seqno = cache.get_state_at(default_handle, i);
       REQUIRE(state_at_seqno != nullptr);
-      INFO(std::format("Receipt for transaction at {}", i));
+      INFO(fmt::format("Receipt for transaction at {}", i));
       REQUIRE(state_at_seqno->receipt.get() != nullptr);
     }
 
@@ -3248,13 +3187,13 @@ namespace
     size_t i,
     const std::vector<std::string>& previously_requested)
   {
-    std::cout << std::format(
+    std::cout << fmt::format(
                    "Thread <{}>, i [{}]: {} - still no answer!",
                    handle,
                    i,
                    previously_requested.back())
               << std::endl;
-    std::cout << std::format(
+    std::cout << fmt::format(
                    "I've previously used handle {} to request:", handle)
               << std::endl;
     for (const auto& s : previously_requested)
@@ -3405,7 +3344,7 @@ namespace
             // Fetch a single point
             const auto target_seqno = random_seqno();
             previously_requested.push_back(
-              std::format("Point {} [{}]", target_seqno, ss));
+              fmt::format("Point {} [{}]", target_seqno, ss));
             if (store_or_state)
             {
               query_random_point_store(target_seqno, handle, error_printer);
@@ -3426,7 +3365,7 @@ namespace
               std::swap(range_start, range_end);
             }
             previously_requested.push_back(
-              std::format("Range {}->{} [{}]", range_start, range_end, ss));
+              fmt::format("Range {}->{} [{}]", range_start, range_end, ss));
             if (store_or_state)
             {
               query_random_range_stores(
@@ -3463,11 +3402,11 @@ namespace
             for (const auto& [from, additional] : seqnos.get_ranges())
             {
               range_descriptions.push_back(
-                std::format("{}->{}", from, from + additional));
+                fmt::format("{}->{}", from, from + additional));
             }
 
-            previously_requested.push_back(std::format(
-              "Ranges {} [{}]", ccf::ds::join(range_descriptions, ", "), ss));
+            previously_requested.push_back(fmt::format(
+              "Ranges {} [{}]", fmt::join(range_descriptions, ", "), ss));
 
             if (store_or_state)
             {
@@ -3642,17 +3581,17 @@ TEST_CASE("StateCache concurrent access")
       }
     };
     {
-      messages.push_back(std::format(
+      messages.push_back(fmt::format(
         "Handle {} requested stores (no sigs) from 3 to 8", handle_a));
       queries.query_random_range_stores(3, 8, handle_a, error_printer);
     }
     {
-      messages.push_back(std::format(
+      messages.push_back(fmt::format(
         "Handle {} requested states (with sigs) from 5 to 8", handle_b));
       queries.query_random_range_states(5, 8, handle_b, error_printer);
     }
     {
-      messages.push_back(std::format(
+      messages.push_back(fmt::format(
         "Handle {} requested states (with sigs) from 3 to 8", handle_b));
       queries.query_random_range_states(3, 8, handle_b, error_printer);
     }
@@ -4126,8 +4065,7 @@ TEST_CASE(
 
   for (const auto& written_signatures : signature_transactions)
   {
-    const auto txid = store.next_txid().value();
-    auto tx = store.create_reserved_tx(txid);
+    auto tx = store.create_tx();
     auto* signatures = tx.wo<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES);
     for (const auto& [identity_type, signature] : written_signatures)
     {
@@ -4135,22 +4073,12 @@ TEST_CASE(
     }
     tx.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)
       ->put({});
-    auto info = tx.commit_reserved();
-    REQUIRE(info.success == ccf::kv::CommitResult::SUCCESS);
-    REQUIRE(
-      store.commit(
-        txid,
-        std::make_unique<ccf::kv::MovePendingTx>(
-          std::move(info.data),
-          std::move(info.claims_digest),
-          std::move(info.commit_evidence_digest),
-          std::move(info.hooks)),
-        true) == ccf::kv::CommitResult::SUCCESS);
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
 
-    REQUIRE(store.current_txid() == txid);
+    const auto txid = store.current_txid();
     INFO("Signature transaction: ", txid.to_str());
     {
-      auto read_tx = store.create_read_only_tx_at_replicated_state();
+      auto read_tx = store.create_read_only_tx();
       REQUIRE(
         read_tx.ro<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES)->size() ==
         2);
@@ -4182,7 +4110,7 @@ TEST_CASE(
   }
 }
 
-TEST_CASE("COSE receipt descriptions: _v1 are CLASSICAL, _v2 take the type")
+TEST_CASE("Legacy COSE receipt descriptions select CLASSICAL, not PQ")
 {
   const ccf::CoseSignature classical_signature{1, 2, 3};
   const ccf::CoseSignature pq_signature{4, 5, 6};
@@ -4197,113 +4125,13 @@ TEST_CASE("COSE receipt descriptions: _v1 are CLASSICAL, _v2 take the type")
 
   REQUIRE(ccf::describe_cose_signature_v1(receipt) == classical_signature);
   REQUIRE(
-    ccf::describe_cose_signature_v2(receipt, ccf::IdentityType::CLASSICAL) ==
-    classical_signature);
-  REQUIRE(
-    ccf::describe_cose_signature_v2(receipt, ccf::IdentityType::PQ) ==
-    pq_signature);
-  REQUIRE(
     ccf::historical::select_described_cose_signature(receipt.cose_signatures) ==
     classical_signature);
 
-  INFO("Endorsements are described for the identity types which have them");
-  const ccf::CoseEndorsementsChain classical_endorsements{{7}, {8}};
-  const ccf::CoseEndorsementsChain pq_endorsements{{9}};
-  REQUIRE_FALSE(ccf::describe_cose_endorsements_v1(receipt).has_value());
-  receipt.cose_endorsements[ccf::IdentityType::CLASSICAL] =
-    classical_endorsements;
-  REQUIRE(
-    ccf::describe_cose_endorsements_v1(receipt) == classical_endorsements);
-  REQUIRE_FALSE(
-    ccf::describe_cose_endorsements_v2(receipt, ccf::IdentityType::PQ)
-      .has_value());
-  receipt.cose_endorsements[ccf::IdentityType::PQ] = pq_endorsements;
-  REQUIRE(
-    ccf::describe_cose_endorsements_v2(receipt, ccf::IdentityType::PQ) ==
-    pq_endorsements);
-  REQUIRE(
-    ccf::describe_cose_endorsements_v1(receipt) == classical_endorsements);
-
   receipt.cose_signatures.erase(ccf::IdentityType::CLASSICAL);
   REQUIRE_FALSE(ccf::describe_cose_signature_v1(receipt).has_value());
-  REQUIRE(
-    ccf::describe_cose_signature_v2(receipt, ccf::IdentityType::PQ) ==
-    pq_signature);
   REQUIRE_FALSE(
     ccf::historical::select_described_cose_signature(receipt.cose_signatures)
-      .has_value());
-
-  receipt.cose_signatures.erase(ccf::IdentityType::PQ);
-  REQUIRE_FALSE(ccf::describe_cose_signature_v2(receipt, ccf::IdentityType::PQ)
-                  .has_value());
-}
-
-TEST_CASE("Historical receipts carry a COSE receipt of each identity type")
-{
-  const auto pq_service_kp =
-    ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_65);
-  auto state = create_and_init_state(true, pq_service_kp);
-  auto& store = *state.kv_store;
-
-  const auto seqno = write_transactions(store, 1);
-  const auto signature_seqno = write_transactions_and_signature(store, 0);
-  REQUIRE(signature_seqno == seqno + 1);
-
-  auto ledger = construct_host_ledger(store.get_consensus());
-  ccf::historical::StateCache cache(
-    store,
-    state.ledger_secrets,
-    std::make_shared<consensus::test::StubLedgerReader>());
-  REQUIRE(cache.get_state_range(0, seqno, signature_seqno).empty());
-  cache.tick(std::chrono::milliseconds(0));
-  REQUIRE(cache.handle_ledger_entry(seqno, ledger.at(seqno)));
-  REQUIRE(
-    cache.handle_ledger_entry(signature_seqno, ledger.at(signature_seqno)));
-  const auto states = cache.get_state_range(0, seqno, signature_seqno);
-  REQUIRE(states.size() == 2);
-  REQUIRE(states[0]->receipt != nullptr);
-  const auto& receipt = *states[0]->receipt;
-
-  const auto classical_receipt = ccf::describe_cose_receipt_v1(receipt);
-  const auto pq_receipt =
-    ccf::describe_cose_receipt_v2(receipt, ccf::IdentityType::PQ);
-  REQUIRE(classical_receipt.has_value());
-  REQUIRE(pq_receipt.has_value());
-  REQUIRE(
-    ccf::describe_cose_receipt_v2(receipt, ccf::IdentityType::CLASSICAL) ==
-    classical_receipt);
-
-  INFO("Both receipts prove the transaction against the same signed root");
-  const auto decoded_classical =
-    ccf::cose::decode_ccf_receipt(classical_receipt.value(), true);
-  const auto decoded_pq =
-    ccf::cose::decode_ccf_receipt(pq_receipt.value(), true);
-  REQUIRE(decoded_pq.merkle_root == decoded_classical.merkle_root);
-  REQUIRE(decoded_pq.phdr.ccf.txid == decoded_classical.phdr.ccf.txid);
-  REQUIRE(decoded_pq.phdr.alg == ccf::cose::alg::ML_DSA_65);
-  REQUIRE(
-    std::string(decoded_pq.phdr.kid.begin(), decoded_pq.phdr.kid.end()) ==
-    ccf::crypto::kid_from_key(pq_service_kp->public_key_der()));
-
-  INFO("Each receipt is signed by the service key of its identity type");
-  const auto classical_verifier = ccf::crypto::make_cose_verifier_from_key(
-    state.service_kp->public_key_pem());
-  const auto pq_public_key = pq_service_kp->public_key_der();
-  const auto pq_verifier = ccf::crypto::make_cose_verifier_from_key(
-    std::span<const uint8_t>(pq_public_key.data(), pq_public_key.size()));
-  REQUIRE(classical_verifier->verify_detached(
-    classical_receipt.value(), decoded_classical.merkle_root));
-  REQUIRE(
-    pq_verifier->verify_detached(pq_receipt.value(), decoded_pq.merkle_root));
-  REQUIRE_FALSE(pq_verifier->verify_detached(
-    classical_receipt.value(), decoded_classical.merkle_root));
-  REQUIRE_FALSE(classical_verifier->verify_detached(
-    pq_receipt.value(), decoded_pq.merkle_root));
-
-  INFO("The signature transaction has a COSE signature of each type");
-  REQUIRE(states[1]->receipt != nullptr);
-  REQUIRE(
-    ccf::describe_cose_signature_v2(*states[1]->receipt, ccf::IdentityType::PQ)
       .has_value());
 }
 
@@ -4343,7 +4171,7 @@ TEST_CASE("StateCache tick scaling benchmark" * doctest::skip())
     constexpr size_t pending = 8;
     constexpr size_t ticks_per_sample = 200;
     constexpr size_t sample_count = 7;
-    std::cout << std::format(
+    fmt::print(
       "retained_requests,retained_stores,pending_fetches,tick_ns,"
       "tick_and_mutations_ns,pending_visited,released_checked\n");
     for (size_t retained : {0, 7300, 14600, 29200})
@@ -4403,7 +4231,7 @@ TEST_CASE("StateCache tick scaling benchmark" * doctest::skip())
       REQUIRE(cache.store_slot_count() == 3 * retained + pending + 6);
 
       const auto work = cache.tick_work();
-      std::cout << std::format(
+      fmt::print(
         "{},{},{},{:.0f},{:.0f},{},{}\n",
         retained,
         3 * retained,
@@ -4420,8 +4248,7 @@ TEST_CASE("StateCache tick scaling benchmark" * doctest::skip())
     constexpr size_t retained = 7300;
     constexpr size_t ticks_per_sample = 200;
     constexpr size_t sample_count = 7;
-    std::cout << std::format(
-      "retained_requests,pending_fetches,tick_ns,pending_visited\n");
+    fmt::print("retained_requests,pending_fetches,tick_ns,pending_visited\n");
     for (size_t pending : {1, 10, 100, 1000})
     {
       auto reader = std::make_shared<consensus::test::StubLedgerReader>();
@@ -4446,7 +4273,7 @@ TEST_CASE("StateCache tick scaling benchmark" * doctest::skip())
         reader->writes.clear();
         REQUIRE(cache.tick_work().pending_fetches_visited == pending);
       }
-      std::cout << std::format(
+      fmt::print(
         "{},{},{:.0f},{}\n",
         retained,
         pending,
@@ -4458,8 +4285,7 @@ TEST_CASE("StateCache tick scaling benchmark" * doctest::skip())
   SUBCASE("Expiring many requests at once")
   {
     constexpr size_t retained = 7300;
-    std::cout << std::format(
-      "retained_requests,due_requests,tick_ns,expired,released\n");
+    fmt::print("retained_requests,due_requests,tick_ns,expired,released\n");
     for (size_t due : {1, 100, 1000})
     {
       auto reader = std::make_shared<consensus::test::StubLedgerReader>();
@@ -4483,7 +4309,7 @@ TEST_CASE("StateCache tick scaling benchmark" * doctest::skip())
       REQUIRE(cache.request_count() == retained);
       REQUIRE(cache.store_slot_count() == 3 * retained);
       cache.check_no_expired_slots();
-      std::cout << std::format(
+      fmt::print(
         "{},{},{:.0f},{},{}\n",
         retained,
         due,
@@ -4574,7 +4400,7 @@ TEST_CASE("StateCache reply routing scaling benchmark" * doctest::skip())
   SUBCASE("Fixed receipt consumers against growing retention")
   {
     constexpr size_t consumers = 4;
-    std::cout << std::format(
+    fmt::print(
       "retained,consumers,reply_ns,signature_reply_ns,new_get_ns,"
       "renew_get_ns,range_mutation_ns,index_buckets,index_handles,"
       "index_value_bytes,rss_kb,cache_rss_delta_kb,visited\n");
@@ -4617,7 +4443,7 @@ TEST_CASE("StateCache reply routing scaling benchmark" * doctest::skip())
       REQUIRE(cache.drop_cached_states(mutation_handle));
       cache.tick(0ms);
       cache.check_invariants();
-      std::cout << std::format(
+      fmt::print(
         "{},{},{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{},{},{},{},{},{}\n",
         retained,
         consumers,
@@ -4638,7 +4464,7 @@ TEST_CASE("StateCache reply routing scaling benchmark" * doctest::skip())
   SUBCASE("Growing real receipt fan-out")
   {
     constexpr size_t retained = 7300;
-    std::cout << std::format(
+    fmt::print(
       "retained,consumers,reply_ns,signature_reply_ns,new_get_ns,visited\n");
     for (size_t consumers : {1, 10, 100, 1000})
     {
@@ -4647,7 +4473,7 @@ TEST_CASE("StateCache reply routing scaling benchmark" * doctest::skip())
       add_retained(cache, retained);
       const auto [reply_ns, signature_ns, get_ns] =
         measure_replies(cache, retained, consumers);
-      std::cout << std::format(
+      fmt::print(
         "{},{},{:.0f},{:.0f},{:.0f},{}\n",
         retained,
         consumers,
@@ -4672,8 +4498,7 @@ TEST_CASE("StateCache reply routing scaling benchmark" * doctest::skip())
     ccf::LedgerSecretsMap secrets;
     secrets.emplace(state.ledger_secrets->get_latest(tx));
     recovered.ledger_secrets->restore_historical(std::move(secrets));
-    std::cout << std::format(
-      "retained,secret_consumers,secret_reply_ns,visited\n");
+    fmt::print("retained,secret_consumers,secret_reply_ns,visited\n");
     auto measure_secret = [&](size_t retained, size_t consumers) {
       auto reader = std::make_shared<consensus::test::StubLedgerReader>();
       BenchmarkCache cache(
@@ -4693,7 +4518,7 @@ TEST_CASE("StateCache reply routing scaling benchmark" * doctest::skip())
       REQUIRE(cache.secret_waiter_count(second_rekey) == 0);
       REQUIRE(cache.secret_waiter_count(first_rekey) == consumers);
       cache.check_invariants();
-      std::cout << std::format(
+      fmt::print(
         "{},{},{:.0f},{}\n",
         retained,
         consumers,
