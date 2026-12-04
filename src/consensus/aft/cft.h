@@ -20,6 +20,7 @@
 #include "tasks/periodic_task_owner.h"
 
 #include <algorithm>
+#include <format>
 #include <functional>
 #include <list>
 #include <map>
@@ -2022,6 +2023,8 @@ namespace aft
           state->node_id);
         return;
       }
+
+      trace::tick(*state);
 
       state->leadership_state.store(ccf::kv::LeadershipState::PreVoteCandidate);
       leader_id.reset();
