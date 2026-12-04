@@ -452,7 +452,6 @@ def g : Nat := 1
                 "src/consensus/aft/cft.h",
                 "src/consensus/aft/impl/state.h",
                 "src/consensus/aft/cft_types.h",
-                "src/node/hooks.h",
             },
             "consistency": {
                 "src/endpoints/base_endpoint_registry.cpp",
@@ -462,17 +461,12 @@ def g : Nat := 1
             },
             "disaster-recovery": {
                 "src/node/recovery_decision_protocol.cpp",
-                "src/node/recovery_decision_protocol.h",
-                "src/node/rpc/self_healing_open_handlers.h",
             },
             "kv": {
                 "src/kv/store.h",
                 "src/kv/untyped_map.h",
                 "src/kv/untyped_change_set.h",
-                "src/kv/untyped_map_handle.cpp",
-                "src/kv/apply_changes.h",
                 "src/kv/tx.cpp",
-                "src/kv/tx_pimpl.h",
                 "include/ccf/kv/tx.h",
                 "src/kv/committable_tx.h",
             },

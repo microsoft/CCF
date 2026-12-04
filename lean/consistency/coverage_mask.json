@@ -16,20 +16,6 @@
     "src/endpoints/common_endpoint_registry.cpp": {
       "include": [
         {
-          "start": 36,
-          "end": 43,
-          "start_anchor": "struct GetTxStatus",
-          "end_anchor": "};",
-          "reason": "Response payload type for /tx status observations"
-        },
-        {
-          "start": 54,
-          "end": 57,
-          "start_anchor": "DECLARE_JSON_TYPE(GetTxStatus::Out);",
-          "end_anchor": "static constexpr auto tx_id_param_key = \"transaction_id\";",
-          "reason": "JSON serialisation and query-parameter key for /tx status observations"
-        },
-        {
           "start": 234,
           "end": 284,
           "start_anchor": "auto get_tx_status = [this](auto& ctx, nlohmann::json&&) {",
@@ -81,38 +67,17 @@
         },
         {
           "start": 759,
-          "end": 820,
+          "end": 1161,
           "start_anchor": "bool redirect_or_forward(",
           "end_anchor": "}",
-          "reason": "Dispatches backup forwarding according to endpoint ForwardingRequired policy and session forwarding state"
-        },
-        {
-          "start": 822,
-          "end": 942,
-          "start_anchor": "enum class CommitAction : uint8_t",
-          "end_anchor": "}",
-          "reason": "Commits transactions, invokes locally_committed_func to emit TxIDs, and handles conflict retry and replication failure"
-        },
-        {
-          "start": 944,
-          "end": 1161,
-          "start_anchor": "void process_command_inner(",
-          "end_anchor": "}",
-          "reason": "Main RPC execution, forwarding, session-consistency check, commit/retry loop, and error cleanup preventing false TxIDs"
+          "reason": "Backup forwarding dispatch, transaction commit/retry, locally_committed TxID emission, and main RPC execution loop (redirect_or_forward, CommitAction, commit_transaction, process_command_inner)"
         },
         {
           "start": 1233,
-          "end": 1238,
+          "end": 1259,
           "start_anchor": "void process(std::shared_ptr<ccf::RpcContextImpl> ctx) override",
           "end_anchor": "}",
-          "reason": "Client request entrypoint"
-        },
-        {
-          "start": 1244,
-          "end": 1259,
-          "start_anchor": "void process_forwarded(std::shared_ptr<ccf::RpcContextImpl> ctx) override",
-          "end_anchor": "}",
-          "reason": "Forwarded request entrypoint enforcing single-hop forwarding invariants"
+          "reason": "Client and forwarded request entrypoints (process, process_forwarded) enforcing single-hop forwarding invariants"
         }
       ]
     }

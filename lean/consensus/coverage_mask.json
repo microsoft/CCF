@@ -1,6 +1,6 @@
 {
   "spec": "consensus",
-  "description": "Line-range masks selecting the C++ implementation sections modeled by lean/consensus. Mapped files default to fully included; listed ranges exclude mechanisms explicitly outside lean/consensus (periodic task registration, uncommitted-transaction and ledger-backlog backpressure, batch-size byte heuristics, periodic signature disposition, KV local-write role-lock permit accessors, recovery-only force_become_primary/remove_deleted_nodes/enable_all_domains, external RPC/snapshot view-history queries, diagnostic status queries, commit_observer callbacks, trace-capture helpers, the KV Store/Adaptor bridge, and std::formatter logging boilerplate). Aft::periodic (CheckQuorum and election dispatch), recv_message error arms, and ConfigurationChangeHook remain included.",
+  "description": "Whole-function and top-level line-range masks excluding C++ helpers outside lean/consensus (periodic task registration, backpressure, periodic signature disposition, trace-capture helpers, KV local-write role-lock permit accessors, recovery-only remove_deleted_nodes/enable_all_domains/4-arg force_become_primary, external view-history queries, diagnostic status queries, batch-size heuristics, the KV Store/Adaptor bridge, and std::formatter logging boilerplate). src/node/hooks.h is included whole.",
   "files": {
     "src/consensus/aft/cft.h": {
       "exclude": [
@@ -13,31 +13,17 @@
         },
         {
           "start": 291,
-          "end": 303,
+          "end": 317,
           "start_anchor": "bool should_apply_backpressure() override",
           "end_anchor": "}",
-          "reason": "Ledger-backlog and uncommitted-transaction backpressure are unmodeled"
-        },
-        {
-          "start": 305,
-          "end": 317,
-          "start_anchor": "Consensus::SignatureDisposition get_signature_disposition() override",
-          "end_anchor": "}",
-          "reason": "Periodic signature scheduling (should_sign / SignatureDisposition) is unmodeled"
+          "reason": "Backpressure checks and periodic signature scheduling (should_apply_backpressure, get_signature_disposition) are unmodeled"
         },
         {
           "start": 341,
-          "end": 349,
+          "end": 365,
           "start_anchor": "void trace_retired_committed_tx(",
           "end_anchor": "}",
-          "reason": "Trace-capture-only helper emitting ccf.cft retired_committed_tx events is unmodeled"
-        },
-        {
-          "start": 351,
-          "end": 365,
-          "start_anchor": "ccf::kv::LocalWritePermit acquire_local_write_permit() override",
-          "end_anchor": "}",
-          "reason": "KV local-write role-lock permit accessors (acquire_local_write_permit, local_writes_enabled) are unmodeled concurrency plumbing"
+          "reason": "Trace-capture helper and KV local-write role-lock permit accessors (trace_retired_committed_tx, acquire_local_write_permit, local_writes_enabled) are unmodeled"
         },
         {
           "start": 402,
@@ -75,13 +61,6 @@
           "reason": "Read-only diagnostic/telemetry status snapshot is unmodeled"
         },
         {
-          "start": 830,
-          "end": 841,
-          "start_anchor": "if (ledger->is_backlogged())",
-          "end_anchor": "}",
-          "reason": "Ledger I/O backlog message dropping is unmodeled (message loss is modeled non-deterministically by the network queue)"
-        },
-        {
           "start": 1038,
           "end": 1052,
           "start_anchor": "void update_batch_size()",
@@ -94,13 +73,6 @@
           "start_anchor": "bool can_sign_unsafe()",
           "end_anchor": "}",
           "reason": "Helper used only by unmodeled get_signature_disposition"
-        },
-        {
-          "start": 2715,
-          "end": 2719,
-          "start_anchor": "if (commit_observer != nullptr)",
-          "end_anchor": "}",
-          "reason": "External CommitObserver callback notification is unmodeled"
         },
         {
           "start": 2889,
@@ -137,17 +109,6 @@
           "start_anchor": "template <>\nstruct std::formatter<aft::CftMsgType>",
           "end_anchor": "};",
           "reason": "std::formatter<aft::CftMsgType> logging formatter is unmodeled"
-        }
-      ]
-    },
-    "src/node/hooks.h": {
-      "exclude": [
-        {
-          "start": 99,
-          "end": 102,
-          "start_anchor": "if (!retired_committed.empty())",
-          "end_anchor": "}",
-          "reason": "Trace-capture-only retired_committed_tx emission is unmodeled"
         }
       ]
     }
