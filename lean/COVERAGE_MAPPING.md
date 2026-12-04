@@ -52,7 +52,6 @@ The following kinds of C++ code are excluded uniformly across all four specifica
 
 ## Validating masks and computing reports
 
-CI validates all four masks on every pull request through [`scripts/lean-coverage-masks-checks.sh`](../scripts/lean-coverage-masks-checks.sh) (invoked by [`scripts/ci-checks.sh`](../scripts/ci-checks.sh)).
 When modifying any mapped C++ file, run the validator locally and update shifted line numbers, anchors, or exclusions in the affected `lean/<spec>/coverage_mask.json`:
 
 ```bash
