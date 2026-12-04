@@ -15,8 +15,13 @@
 #include <charconv>
 #include <chrono>
 #include <concepts>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <fcntl.h>
+#include <filesystem>
 #include <format>
 #include <limits>
 #include <memory>
@@ -24,6 +29,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <poll.h>
+#include <pthread.h>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -211,6 +217,8 @@ namespace ccf::tracing
       ccf::ds::Mutex mutex;
       // Producers observe shutdown without taking the transport mutex.
       std::atomic<bool> stopping = false;
+      // Receives what dump_on_abort cannot send.
+      int abort_fd = -1;
       bool connected CCF_GUARDED_BY(mutex) = false;
       std::chrono::steady_clock::time_point deadline CCF_GUARDED_BY(mutex);
       std::chrono::steady_clock::time_point retry_after CCF_GUARDED_BY(mutex);
@@ -561,10 +569,93 @@ namespace ccf::tracing
         }
       }
 
+      // For the thread handling SIGABRT. Takes over from the consumer by
+      // acquiring the mutex without releasing it, then passes each queued
+      // record to the socket, or to abort_fd once the socket cannot take one
+      // whole. Records are leaked rather than freed, as the abort may come
+      // from the allocator.
+      void dump_on_abort() noexcept CCF_NO_THREAD_SAFETY_ANALYSIS
+      {
+        // Bounded, as the interrupted thread may itself hold the mutex, or
+        // hold a lock its holder needs. This transport is then skipped.
+        // pthread_mutex_trylock is defined for a mutex the caller holds, which
+        // std::mutex::try_lock is not. POSIX does not make it
+        // async-signal-safe: this assumes glibc, where it neither blocks nor
+        // allocates.
+        for (size_t attempt = 0;
+             ::pthread_mutex_trylock(mutex.native_handle()) != 0;
+             ++attempt)
+        {
+          if (attempt == 100)
+          {
+            return;
+          }
+          ::poll(nullptr, 0, 1);
+        }
+        // Each descriptor is abandoned at its first failure, so that neither
+        // stream continues after a partial record.
+        auto wire_fd = connected ? fd : -1;
+        auto file_fd = abort_fd;
+        const auto dump = [&](const std::vector<uint8_t>& record, size_t sent) {
+          while (wire_fd >= 0 && sent < record.size())
+          {
+            const auto rc = ::send(
+              wire_fd,
+              record.data() + sent,
+              record.size() - sent,
+              MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (rc > 0)
+            {
+              sent += static_cast<size_t>(rc);
+            }
+            else if (rc == 0 || errno != EINTR)
+            {
+              wire_fd = -1;
+            }
+          }
+          // The collector discards a partial record once the socket closes,
+          // so the file takes the whole record.
+          size_t written = 0;
+          while (wire_fd < 0 && file_fd >= 0 && written < record.size())
+          {
+            const auto rc = ::write(
+              file_fd, record.data() + written, record.size() - written);
+            if (rc > 0)
+            {
+              written += static_cast<size_t>(rc);
+            }
+            else if (rc == 0 || errno != EINTR)
+            {
+              file_fd = -1;
+            }
+          }
+        };
+        if (pending)
+        {
+          dump(*pending, write_offset);
+        }
+        // Indexed, here and in the handler: debug-mode iterators take a
+        // lock that the interrupted thread may hold.
+        // NOLINTNEXTLINE(modernize-loop-convert)
+        for (size_t q = 0; q < queues.size(); ++q)
+        {
+          // Producers are still running, so bound this to what is queued now.
+          const auto count = queues[q]->size();
+          for (size_t i = 0; i < count; ++i)
+          {
+            dump(*queues[q]->pop().release(), 0);
+          }
+        }
+      }
+
       ~Transport()
       {
         ccf::ds::MutexGuard lock(mutex);
         disconnect();
+        if (abort_fd >= 0)
+        {
+          std::ignore = ::close(abort_fd);
+        }
       }
     };
 
@@ -617,11 +708,18 @@ namespace ccf::tracing
               poll |= t->needs_polling();
               is_connected = t->connected;
             }
-            // Skip once finished so shutdown does not emit a spurious report
-            // after finish_if_done() disconnects and accounts for leftovers.
-            if (!transport_finished)
+            try
             {
-              t->report_drops(is_connected);
+              // Skip once finished so shutdown does not emit a spurious report
+              // after finish_if_done() disconnects and accounts for leftovers.
+              if (!transport_finished)
+              {
+                t->report_drops(is_connected);
+              }
+            }
+            catch (...) // NOLINT(bugprone-empty-catch)
+            {
+              // A logger that throws must not end the node.
             }
           }
           if (finished)
@@ -722,6 +820,9 @@ namespace ccf::tracing
       ~Worker()
       {
         shutdown();
+        // The handlers installed by configure must not outlive the worker.
+        static_cast<void>(std::signal(SIGABRT, SIG_DFL));
+        std::set_terminate(nullptr);
       }
     };
 
@@ -738,8 +839,15 @@ namespace ccf::tracing
     }
 
   public:
+    // With abort_directory, a process ending in abort first tries to pass its
+    // queued records to the collectors, or to <n>.err.msgpack in that directory
+    // for the n-th endpoint, and std::terminate logs its reason before
+    // aborting.
     static void configure(
-      const std::vector<Endpoint>& endpoints, size_t producers = 1)
+      const std::vector<Endpoint>& endpoints,
+      size_t producers = 1,
+      const std::optional<std::filesystem::path>& abort_directory =
+        std::nullopt)
     {
       if (is_configured())
       {
@@ -751,9 +859,77 @@ namespace ccf::tracing
       {
         instances.push_back(std::make_unique<Transport>(endpoint, producers));
       }
-      if (!instances.empty())
+      if (instances.empty())
       {
-        worker() = std::make_unique<Worker>(std::move(instances));
+        return;
+      }
+      if (abort_directory)
+      {
+        size_t index = 0;
+        for (const auto& t : instances)
+        {
+          const auto path =
+            *abort_directory / std::format("{}.err.msgpack", ++index);
+          t->abort_fd = ::open(
+            path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+          if (t->abort_fd < 0)
+          {
+            const auto err = errno;
+            LOG_FAIL_FMT(
+              "Cannot open {}: {}", path.string(), ccf::nonstd::strerror(err));
+          }
+        }
+      }
+      worker() = std::make_unique<Worker>(std::move(instances));
+      if (abort_directory)
+      {
+        struct sigaction action = {};
+        action.sa_handler = [](int signum) {
+          const auto& transports = worker()->transports;
+          // NOLINTNEXTLINE(modernize-loop-convert)
+          for (size_t i = 0; i < transports.size(); ++i)
+          {
+            transports[i]->dump_on_abort();
+          }
+          // SA_RESETHAND restored the default action, so this ends the
+          // process once the handler returns, as does an abort on another
+          // thread before then.
+          std::ignore = ::raise(signum);
+        };
+        action.sa_flags = SA_RESETHAND;
+        sigemptyset(&action.sa_mask);
+        // A write beyond the file size limit then fails, rather than ending
+        // the process before the remaining transports are dumped.
+        sigaddset(&action.sa_mask, SIGXFSZ);
+        if (::sigaction(SIGABRT, &action, nullptr) != 0)
+        {
+          LOG_FAIL_FMT("Failed to install SIGABRT handler");
+        }
+        std::set_terminate([]() {
+          // A terminate while reporting this one, such as from another
+          // thread, aborts directly.
+          std::set_terminate(std::abort);
+          std::string reason = "no active exception";
+          try
+          {
+            if (const auto exception = std::current_exception())
+            {
+              std::rethrow_exception(exception);
+            }
+          }
+          catch (const std::exception& e)
+          {
+            reason = e.what();
+          }
+          catch (...)
+          {
+            reason = "unknown exception";
+          }
+          const auto message = std::format("Terminating: {}", reason);
+          ccf::logger::write_fatal_diagnostic(message);
+          LOG_FATAL_FMT("{}", message);
+          std::abort();
+        });
       }
     }
 

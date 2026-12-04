@@ -830,6 +830,12 @@ if(BUILD_TESTS)
     set_tests_properties(tracing_test PROPERTIES TIMEOUT 30)
 
     add_unit_test(
+      tracing_abort_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/tracing/test/abort.cpp
+    )
+    set_tests_properties(tracing_abort_test PROPERTIES TIMEOUT 30)
+
+    add_unit_test(
       cft_enclave_test
       ${CMAKE_CURRENT_SOURCE_DIR}/src/consensus/aft/test/enclave.cpp
     )
