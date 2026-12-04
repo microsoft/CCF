@@ -1,0 +1,1 @@
+Fixed graceful shutdown when `ignore_first_sigterm` is enabled in the [node configuration](doc/host_config_schema/host_config.json): a second `SIGTERM` now triggers graceful shutdown instead of immediate process termination, and repeated `SIGTERM` or `SIGHUP` signals during shutdown no longer terminate the node abruptly.
