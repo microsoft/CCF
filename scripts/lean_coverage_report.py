@@ -2,19 +2,17 @@
 # Copyright (c) Microsoft Corporation. All rights reserved.
 # Licensed under the Apache 2.0 License.
 
-"""Compute CI line/branch coverage and code/spec LoC for each Lean specification.
+"""Compute CI Total and Trace-validated line/branch coverage for each Lean specification.
 
 Reads the Lean-to-C++ file mapping in ``lean/COVERAGE_MAPPING.md``, fetches the
-latest patched ``llvm-cov report`` from the GitHub Actions ``coverage-history``
-artifact (or reads a local report via ``--report``), and prints a summary table
-with C++ code LoC, Lean spec LoC, total Lean LoC, line coverage, and branch
-coverage per specification.
+latest coverage artifacts from GitHub Actions (or reads local exports via
+``--export-json`` / ``--report``), and prints a summary table with Total and
+Trace-validated line and branch coverage per specification.
 """
 
 import argparse
 import gzip
 import json
-import os
 import re
 import subprocess
 import sys
@@ -102,9 +100,6 @@ class SpecMetrics(NamedTuple):
     name: str
     files: list[str]
     missing_from_report: list[str]
-    code_loc: int
-    spec_loc: int
-    total_lean_loc: int
     lines: int
     missed_lines: int
     branches: int
@@ -180,7 +175,7 @@ def _percentage(total: int, missed: int) -> float | None:
 
 
 def _format_percentage(value: float | None) -> str:
-    return f"{value:.2f}%" if value is not None else "-"
+    return f"{round(value)}%" if value is not None else "-"
 
 
 def _extract_bullet_paths(line: str) -> list[str]:
@@ -260,207 +255,6 @@ def parse_coverage_mapping(text: str) -> list[SpecMapping]:
 
     flush()
     return mappings
-
-
-def count_cpp_loc(text: str, included_lines: set[int] | None = None) -> int:
-    """Count non-blank, non-comment C/C++ lines of code (SLOC).
-
-    When ``included_lines`` is given, every line is still lexed to keep block
-    comment and raw-string state accurate, but only 1-based line numbers in
-    ``included_lines`` are counted.
-    """
-    loc = 0
-    in_block_comment = False
-    raw_delim: str | None = None
-
-    for line_no, line in enumerate(text.splitlines(), start=1):
-        i = 0
-        n = len(line)
-        has_code = False
-        in_string = False
-        in_char = False
-
-        while i < n:
-            if raw_delim is not None:
-                end_marker = ")" + raw_delim + '"'
-                pos = line.find(end_marker, i)
-                has_code = True
-                if pos == -1:
-                    i = n
-                else:
-                    i = pos + len(end_marker)
-                    raw_delim = None
-                continue
-
-            if in_block_comment:
-                end_pos = line.find("*/", i)
-                if end_pos == -1:
-                    i = n
-                else:
-                    i = end_pos + 2
-                    in_block_comment = False
-                continue
-
-            ch = line[i]
-            if in_string:
-                has_code = True
-                if ch == "\\" and i + 1 < n:
-                    i += 2
-                elif ch == '"':
-                    in_string = False
-                    i += 1
-                else:
-                    i += 1
-                continue
-
-            if in_char:
-                has_code = True
-                if ch == "\\" and i + 1 < n:
-                    i += 2
-                elif ch == "'":
-                    in_char = False
-                    i += 1
-                else:
-                    i += 1
-                continue
-
-            if ch == "/" and i + 1 < n:
-                nxt = line[i + 1]
-                if nxt == "/":
-                    break
-                if nxt == "*":
-                    in_block_comment = True
-                    i += 2
-                    continue
-
-            if ch == "R" and i + 1 < n and line[i + 1] == '"':
-                paren = line.find("(", i + 2)
-                if paren != -1:
-                    candidate = line[i + 2 : paren]
-                    if all(c not in " \t()\\" for c in candidate):
-                        has_code = True
-                        raw_delim = candidate
-                        i = paren + 1
-                        continue
-
-            if ch == '"':
-                has_code = True
-                in_string = True
-                i += 1
-                continue
-
-            if ch == "'":
-                has_code = True
-                if not _is_cpp_digit_separator(line, i):
-                    in_char = True
-                i += 1
-                continue
-
-            if not ch.isspace():
-                has_code = True
-            i += 1
-
-        if has_code and (included_lines is None or line_no in included_lines):
-            loc += 1
-
-    return loc
-
-
-def count_lean_loc(text: str) -> int:
-    """Count non-blank, non-comment Lean lines of code (SLOC).
-
-    Handles Lean's nested ``/- ... -/`` block comments (including ``/--`` and
-    ``/-!`` doc comments) and ``--`` line comments.
-    """
-    loc = 0
-    block_depth = 0
-
-    for line in text.splitlines():
-        i = 0
-        n = len(line)
-        has_code = False
-        in_string = False
-
-        while i < n:
-            if block_depth > 0:
-                if line[i : i + 2] == "/-":
-                    block_depth += 1
-                    i += 2
-                elif line[i : i + 2] == "-/":
-                    block_depth -= 1
-                    i += 2
-                else:
-                    i += 1
-                continue
-
-            ch = line[i]
-            if in_string:
-                has_code = True
-                if ch == "\\" and i + 1 < n:
-                    i += 2
-                elif ch == '"':
-                    in_string = False
-                    i += 1
-                else:
-                    i += 1
-                continue
-
-            if line[i : i + 2] == "--":
-                break
-            if line[i : i + 2] == "/-":
-                block_depth += 1
-                i += 2
-                continue
-            # Lean char literals like '"' or '\n' (distinct from identifier primes like x').
-            if ch == "'":
-                if i + 3 < n and line[i + 1] == "\\" and line[i + 3] == "'":
-                    has_code = True
-                    i += 4
-                    continue
-                if i + 2 < n and line[i + 1] != "\\" and line[i + 2] == "'":
-                    has_code = True
-                    i += 3
-                    continue
-            if ch == '"':
-                has_code = True
-                in_string = True
-                i += 1
-                continue
-
-            if not ch.isspace():
-                has_code = True
-            i += 1
-
-        if has_code:
-            loc += 1
-
-    return loc
-
-
-def _is_spec_lean_file(rel_path: Path) -> bool:
-    """Return True for Model and Properties files (the human-reviewed spec)."""
-    parts = rel_path.parts
-    if len(parts) == 2 and parts[1] in ("Model.lean", "Properties.lean"):
-        return True
-    return len(parts) >= 3 and parts[1] in ("Model", "Properties")
-
-
-def count_lean_package_loc(package_dir: Path) -> tuple[int, int]:
-    """Return ``(spec_loc, total_lean_loc)`` for a Lean package directory."""
-    spec_loc = 0
-    total_loc = 0
-    for root, dirs, filenames in os.walk(package_dir):
-        dirs[:] = [d for d in dirs if d not in (".lake", "scripts")]
-        for filename in sorted(filenames):
-            if not filename.endswith(".lean"):
-                continue
-            file_path = Path(root) / filename
-            rel = file_path.relative_to(package_dir)
-            loc = count_lean_loc(file_path.read_text(encoding="utf-8"))
-            total_loc += loc
-            if _is_spec_lean_file(rel):
-                spec_loc += loc
-    return spec_loc, total_loc
 
 
 def _run_gh(args: Sequence[str]) -> str:
@@ -1031,8 +825,10 @@ def load_html_coverage_dir(
 def _lines_from_llvm_segments(segments: Sequence[Sequence[Any]]) -> dict[int, int]:
     """Decode ``llvm-cov export`` file segments into per-line hit counts.
 
-    Follows LLVM's ``LineCoverageStats`` rules so each physical instrumented
-    line is counted once.
+    Matches LLVM's ``LineCoverageIterator`` / ``LineCoverageStats`` rules so
+    each physical instrumented line is counted identically to ``llvm-cov``
+    LCOV ``DA:`` records (including counted wrapped gap segments and skipped
+    region starts).
     """
     if not segments:
         return {}
@@ -1055,18 +851,17 @@ def _lines_from_llvm_segments(segments: Sequence[Sequence[Any]]) -> dict[int, in
     wrapped: tuple[int, int, bool, bool, bool] | None = None
     for line in range(min_line, max_line + 1):
         line_segs = by_line.get(line, [])
-        wrapped_active = (
-            wrapped is not None
-            and wrapped[2]
-            and not wrapped[4]
-            and not (line_segs and line_segs[0][0] == 1)
+        entry_counts = [seg[1] for seg in line_segs if not seg[4] and seg[2] and seg[3]]
+        start_of_skipped = bool(line_segs) and not line_segs[0][2] and line_segs[0][3]
+        mapped = not start_of_skipped and (
+            (wrapped is not None and wrapped[2]) or bool(entry_counts)
         )
-        entry_counts = [seg[1] for seg in line_segs if seg[2] and seg[3] and not seg[4]]
-        if wrapped_active or entry_counts:
-            candidates = list(entry_counts)
-            if wrapped_active and wrapped is not None:
-                candidates.append(wrapped[1])
-            result[line] = max(candidates)
+        mapped = mapped or any(seg[3] and seg[2] for seg in line_segs)
+        if mapped:
+            exec_count = wrapped[1] if wrapped is not None else 0
+            for count in entry_counts:
+                exec_count = max(exec_count, count)
+            result[line] = exec_count
         if line_segs:
             wrapped = line_segs[-1]
     return result
@@ -1384,24 +1179,14 @@ def _file_metrics(
 
 
 def compute_metrics(
-    repo_root: Path,
     mappings: Sequence[SpecMapping],
     coverage_files: Sequence[FileCoverage],
     spec_masks: dict[str, dict[str, set[int]]] | None = None,
     detailed_coverage: dict[str, DetailedFileCoverage] | None = None,
     trace_validated_coverage: dict[str, dict[str, DetailedFileCoverage]] | None = None,
-) -> tuple[list[SpecMetrics], SpecMetrics, int]:
-    """Aggregate LoC and coverage metrics per specification and overall."""
+) -> tuple[list[SpecMetrics], SpecMetrics]:
+    """Aggregate coverage metrics per specification and overall."""
     by_path: dict[str, FileCoverage] = {entry.path: entry for entry in coverage_files}
-    text_cache: dict[str, str] = {}
-
-    def file_text(rel_path: str) -> str:
-        if rel_path not in text_cache:
-            text_cache[rel_path] = (repo_root / rel_path).read_text(encoding="utf-8")
-        return text_cache[rel_path]
-
-    def cpp_loc(rel_path: str, included_lines: set[int] | None) -> int:
-        return count_cpp_loc(file_text(rel_path), included_lines)
 
     per_spec: list[SpecMetrics] = []
     all_unique_files: list[str] = []
@@ -1416,7 +1201,6 @@ def compute_metrics(
         spec_is_masked = any(path in mask for path in files)
         tv_by_path = (trace_validated_coverage or {}).get(mapping.name)
 
-        code_loc = 0
         lines = missed_lines = branches = missed_branches = 0
         branches_available = True
         tv_lines = tv_missed_lines = tv_branches = tv_missed_branches = 0
@@ -1426,7 +1210,6 @@ def compute_metrics(
 
         for path in files:
             included = mask.get(path)
-            code_loc += cpp_loc(path, included)
             f_lines, f_missed, f_br, f_br_missed, f_br_ok, present = _file_metrics(
                 path, included, by_path, detailed_coverage
             )
@@ -1480,17 +1263,11 @@ def compute_metrics(
                 else:
                     merged_masks[path] |= included
 
-        spec_loc, total_lean_loc = count_lean_package_loc(
-            repo_root / "lean" / mapping.name
-        )
         per_spec.append(
             SpecMetrics(
                 name=mapping.name,
                 files=files,
                 missing_from_report=missing,
-                code_loc=code_loc,
-                spec_loc=spec_loc,
-                total_lean_loc=total_lean_loc,
                 lines=lines,
                 missed_lines=missed_lines,
                 branches=branches,
@@ -1506,13 +1283,11 @@ def compute_metrics(
             )
         )
 
-    total_code_loc = 0
     total_lines = total_missed_lines = total_branches = total_missed_branches = 0
     total_branches_available = True
     total_missing: list[str] = []
     for path in all_unique_files:
         included = merged_masks[path]
-        total_code_loc += cpp_loc(path, included)
         f_lines, f_missed, f_br, f_br_missed, f_br_ok, present = _file_metrics(
             path, included, by_path, detailed_coverage
         )
@@ -1537,9 +1312,6 @@ def compute_metrics(
         name="Total (unique)",
         files=all_unique_files,
         missing_from_report=total_missing,
-        code_loc=total_code_loc,
-        spec_loc=sum(m.spec_loc for m in per_spec),
-        total_lean_loc=sum(m.total_lean_loc for m in per_spec),
         lines=total_lines,
         missed_lines=total_missed_lines,
         branches=total_branches,
@@ -1562,12 +1334,7 @@ def compute_metrics(
         tv_branches_available=total_tv_branches_available,
     )
 
-    common_dir = repo_root / "lean" / "common"
-    common_lean_loc = (
-        count_lean_package_loc(common_dir)[1] if common_dir.is_dir() else 0
-    )
-
-    return per_spec, total_metrics, common_lean_loc
+    return per_spec, total_metrics
 
 
 def _format_two_level_table(
@@ -1654,28 +1421,20 @@ def _format_two_level_table(
 def render_report(
     per_spec: Sequence[SpecMetrics],
     total: SpecMetrics,
-    common_lean_loc: int,
     source: ReportSource,
     per_file: bool,
     coverage_files: Sequence[FileCoverage],
-    repo_root: Path,
     markdown: bool = True,
     spec_masks: dict[str, dict[str, set[int]]] | None = None,
     detailed_coverage: dict[str, DetailedFileCoverage] | None = None,
     trace_validated_coverage: dict[str, dict[str, DetailedFileCoverage]] | None = None,
 ) -> str:
-    leading_headers = [
-        "Item",
-        "Files",
-        "Code LoC",
-        "Spec LoC",
-        "Total Lean LoC",
-    ]
+    leading_headers = ["Item"]
     group_headers = [
         ("Total", ["Line Cov", "Branch Cov"]),
         ("Trace-validated", ["Line Cov", "Branch Cov"]),
     ]
-    right_align = [False, True, True, True, True, True, True, True, True]
+    right_align = [False, True, True, True, True]
 
     rows: list[list[str]] = []
     for item in [*per_spec, total]:
@@ -1685,10 +1444,6 @@ def render_report(
         rows.append(
             [
                 name,
-                str(len(item.files)),
-                f"{item.code_loc:,}",
-                f"{item.spec_loc:,}",
-                f"{item.total_lean_loc:,}",
                 _format_percentage(item.line_coverage),
                 _format_percentage(item.branch_coverage),
                 _format_percentage(item.tv_line_coverage),
@@ -1719,12 +1474,6 @@ def render_report(
     )
     notes = [
         f"Coverage source: {source.description} (in-scope files{detail_note}{tv_note}).",
-        (
-            "Code LoC counts non-blank, non-comment C/C++ lines; "
-            "Spec LoC counts non-blank, non-comment Lean lines in Model and Properties; "
-            "Total Lean LoC includes Proofs, TraceValidation/Replay, and Tests "
-            f"(shared lean/common adds {common_lean_loc:,} LoC)."
-        ),
     ]
     masked_specs = [m.name for m in per_spec if m.masked]
     if masked_specs:
@@ -1754,7 +1503,7 @@ def render_report(
             f"`{p}`" if markdown else p for p in total.missing_from_report
         )
         notes.append(
-            f"Mapped files absent from llvm-cov report (0 instrumented lines; counted in Code LoC): {missing_list}."
+            f"Mapped files absent from llvm-cov report (0 instrumented lines): {missing_list}."
         )
 
     out.append("")
@@ -1762,17 +1511,14 @@ def render_report(
 
     if per_file:
         by_path = {entry.path: entry for entry in coverage_files}
-        file_leading = ["Item", "File", "Code LoC"]
-        file_align = [False, False, True, True, True, True, True]
+        file_leading = ["Item", "File"]
+        file_align = [False, False, True, True, True, True]
         file_rows: list[list[str]] = []
         for item in per_spec:
             mask = (spec_masks or {}).get(item.name, {})
             tv_by_path = (trace_validated_coverage or {}).get(item.name)
             for path in item.files:
                 included = mask.get(path)
-                loc = count_cpp_loc(
-                    (repo_root / path).read_text(encoding="utf-8"), included
-                )
                 f_lines, f_missed, f_br, f_br_missed, f_br_ok, present = _file_metrics(
                     path, included, by_path, detailed_coverage
                 )
@@ -1819,7 +1565,6 @@ def render_report(
                     [
                         item.name,
                         file_label,
-                        f"{loc:,}",
                         line_cov,
                         branch_cov,
                         tv_line_cov,
@@ -1844,7 +1589,7 @@ def render_report(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Report CI line/branch coverage and code/spec LoC per Lean "
+            "Report CI Total and Trace-validated line/branch coverage per Lean "
             "specification from lean/COVERAGE_MAPPING.md."
         )
     )
@@ -2041,8 +1786,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("No per-file coverage rows found in report.", file=sys.stderr)
         return 1
 
-    per_spec, total, common_lean_loc = compute_metrics(
-        repo_root=repo_root,
+    per_spec, total = compute_metrics(
         mappings=mappings,
         coverage_files=coverage_files,
         spec_masks=spec_masks,
@@ -2054,11 +1798,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         render_report(
             per_spec=per_spec,
             total=total,
-            common_lean_loc=common_lean_loc,
             source=source,
             per_file=args.per_file,
             coverage_files=coverage_files,
-            repo_root=repo_root,
             markdown=(args.format == "markdown"),
             spec_masks=spec_masks,
             detailed_coverage=detailed_coverage,

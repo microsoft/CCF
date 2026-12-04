@@ -1,7 +1,7 @@
 # Lean Specification to Implementation Coverage Mapping
 
 This document defines the mapping between CCF's four formal specifications under `lean/` and the C++ implementation source files that realize them, together with what each specification's `coverage_mask.json` includes and excludes.
-[`scripts/lean_coverage_report.py`](../scripts/lean_coverage_report.py) parses this document together with each specification's anchor-validated `lean/<spec>/coverage_mask.json` file to compute C++ code LoC, Lean specification LoC, and CI line/branch coverage over the modeled sections, alongside matching whole-file and trace-validated metrics from `llvm-cov` JSON exports.
+[`scripts/lean_coverage_report.py`](../scripts/lean_coverage_report.py) parses this document together with each specification's anchor-validated `lean/<spec>/coverage_mask.json` file to compute CI Total and Trace-validated line and branch coverage over the modeled sections from `llvm-cov` JSON exports.
 
 Two packages under `lean/` are support libraries rather than protocol specifications and have no C++ implementation mapping:
 
@@ -48,7 +48,7 @@ The following kinds of C++ code are excluded uniformly across all four specifica
 - **No C++ refinement proof**: code LoC, CI coverage, trace replay, and Lean proofs over abstract models provide complementary assurance rather than a machine-checked C++ refinement proof.
 - **Service-level vs component-level mapping**: `lean/consistency` specifies an external client-visible contract whose guarantees depend on consensus and KV code accounted under `lean/consensus` and `lean/kv` to keep rows disjoint; its current replayer validates writes and status reports, not client reads.
 - **Uniform `llvm-cov export` branch deduplication**: masked and whole-file unmasked metrics are both computed from the same `llvm-cov` JSON export, which deduplicates branches per source coordinate across C++ template instantiations (taking the maximum hit count per outcome).
-- **Declaration-only headers**: companion headers with zero instrumented lines contribute to Code LoC (balancing Lean type/message declarations) and contribute `0/0` to line/branch denominators.
+- **Declaration-only headers**: companion headers with zero instrumented lines contribute `0/0` to line/branch denominators.
 
 ## Validating masks and computing reports
 
