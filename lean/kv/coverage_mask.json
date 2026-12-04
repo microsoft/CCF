@@ -1,0 +1,588 @@
+{
+  "spec": "kv",
+  "description": "Line-range masks selecting the C++ implementation sections modeled by lean/kv. Mapped files default to fully included; listed ranges exclude mechanisms explicitly outside lean/kv (snapshots, ledger serialisation/deserialisation, ReservedTx, MaterialisedReadOnly historical/replicated-state reads, signature-table access control, LocalWritePermit consensus-role fencing helpers, TxFlag, hooks, encryption/history/chunker plumbing, TxDiff/MapDiff, WriteSetObserver, StoreState::clear, Map::clear, swap_private_maps, and opt-in #ifdef CCF_KV_TRACING instrumentation blocks).",
+  "files": {
+    "src/kv/store.h": {
+      "exclude": [
+        {
+          "start": 26,
+          "end": 32,
+          "start_anchor": "enum class StoreReadiness",
+          "end_anchor": "};",
+          "reason": "Node readiness state machine is unmodeled"
+        },
+        {
+          "start": 77,
+          "end": 95,
+          "start_anchor": "void clear()",
+          "end_anchor": "}",
+          "reason": "StoreState::clear is unmodeled (trace::unsupported: store clear)"
+        },
+        {
+          "start": 126,
+          "end": 202,
+          "start_anchor": "// Holds the lock of every map",
+          "end_anchor": "}",
+          "reason": "ScopedMapLocks (snapshot-only) and commit_deserialised are unmodeled (trace::unsupported: commit deserialised)"
+        },
+        {
+          "start": 242,
+          "end": 255,
+          "start_anchor": "void set_readiness(",
+          "end_anchor": "}",
+          "reason": "Store readiness accessors are unmodeled"
+        },
+        {
+          "start": 267,
+          "end": 331,
+          "start_anchor": "std::shared_ptr<TxHistory> get_history()",
+          "end_anchor": "}",
+          "reason": "History, ledger chunker, encryptor, max_transaction_size, and snapshotter configuration are unmodeled"
+        },
+        {
+          "start": 409,
+          "end": 422,
+          "start_anchor": "{\n// If we have any hooks for the given map name, set them on this new map",
+          "end_anchor": "}",
+          "reason": "Map and global hook attachment on dynamic map creation is unmodeled"
+        },
+        {
+          "start": 425,
+          "end": 820,
+          "start_anchor": "std::unique_ptr<AbstractSnapshot> snapshot_unsafe_maps(",
+          "end_anchor": "}",
+          "reason": "Snapshot creation, serialisation, SnapshotPublicMaps, and snapshot import/deserialisation are unmodeled (trace::unsupported: snapshot import)"
+        },
+        {
+          "start": 825,
+          "end": 827,
+          "start_anchor": "#ifdef CCF_KV_TRACING\ntrace::Environment trace_environment;",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING instrumentation is unmodeled"
+        },
+        {
+          "start": 832,
+          "end": 842,
+          "start_anchor": "if (snapshotter)",
+          "end_anchor": "}",
+          "reason": "Snapshotter and ledger chunker compaction callbacks are unmodeled"
+        },
+        {
+          "start": 848,
+          "end": 861,
+          "start_anchor": "#ifdef CCF_KV_TRACING\nif (trace::enabled())",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING instrumentation is unmodeled"
+        },
+        {
+          "start": 888,
+          "end": 892,
+          "start_anchor": "auto h = get_history();",
+          "end_anchor": "}",
+          "reason": "TxHistory compaction notification is unmodeled"
+        },
+        {
+          "start": 895,
+          "end": 899,
+          "start_anchor": "for (auto& it : maps)",
+          "end_anchor": "}",
+          "reason": "Global post_compact hooks are unmodeled"
+        },
+        {
+          "start": 904,
+          "end": 906,
+          "start_anchor": "#ifdef CCF_KV_TRACING\ntrace::Environment trace_environment;",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING instrumentation is unmodeled"
+        },
+        {
+          "start": 913,
+          "end": 915,
+          "start_anchor": "#ifdef CCF_KV_TRACING\ntrace::Rollback trace_rollback(this);",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING instrumentation is unmodeled"
+        },
+        {
+          "start": 932,
+          "end": 938,
+          "start_anchor": "// History must be informed",
+          "end_anchor": "}",
+          "reason": "TxHistory rollback notification is unmodeled"
+        },
+        {
+          "start": 942,
+          "end": 952,
+          "start_anchor": "if (snapshotter)",
+          "end_anchor": "}",
+          "reason": "Snapshotter and chunker rollback notifications (no-op rollback branch) are unmodeled"
+        },
+        {
+          "start": 968,
+          "end": 982,
+          "start_anchor": "if (snapshotter)",
+          "end_anchor": "}",
+          "reason": "Snapshotter, chunker, and encryptor rollback notifications are unmodeled"
+        },
+        {
+          "start": 1020,
+          "end": 1036,
+          "start_anchor": "LocalWritePermit acquire_local_write_permit() override",
+          "end_anchor": "}",
+          "reason": "Consensus role-lock permit helpers (acquire_local_write_permit, local_writes_enabled) are unmodeled concurrency plumbing"
+        },
+        {
+          "start": 1050,
+          "end": 1054,
+          "start_anchor": "auto h = get_history();",
+          "end_anchor": "}",
+          "reason": "TxHistory term notification is unmodeled"
+        },
+        {
+          "start": 1057,
+          "end": 1156,
+          "start_anchor": "bool fill_maps(",
+          "end_anchor": "}",
+          "reason": "Ledger entry deserialisation (fill_maps, deserialize) is unmodeled (trace::unsupported: deserialisation)"
+        },
+        {
+          "start": 1319,
+          "end": 1322,
+          "start_anchor": "auto leaf = h ?",
+          "end_anchor": "std::nullopt;",
+          "reason": "Merkle TxHistory leaf calculation inside Store::commit is unmodeled"
+        },
+        {
+          "start": 1347,
+          "end": 1355,
+          "start_anchor": "if (leaf.has_value())",
+          "end_anchor": "}",
+          "reason": "Merkle TxHistory append_entry and ledger chunker size tracking inside Store::commit are unmodeled"
+        },
+        {
+          "start": 1397,
+          "end": 1459,
+          "start_anchor": "bool should_schedule_snapshot()",
+          "end_anchor": "}",
+          "reason": "Snapshot scheduling and ledger chunking predicates are unmodeled"
+        },
+        {
+          "start": 1471,
+          "end": 1474,
+          "start_anchor": "bool check_rollback_count(",
+          "end_anchor": "}",
+          "reason": "ReservedTx and MaterialisedReadOnly rollback-count check is unmodeled"
+        },
+        {
+          "start": 1509,
+          "end": 1662,
+          "start_anchor": "std::optional<TxID> next_txid() override",
+          "end_anchor": "}",
+          "reason": "Reserved next_txid, committable_gap, swap_private_maps, and map/global hook registration are unmodeled"
+        },
+        {
+          "start": 1664,
+          "end": 1671,
+          "start_anchor": "std::pair<Version, Version> materialised_read_state() override",
+          "end_anchor": "}",
+          "reason": "MaterialisedReadOnly replicated-state version lookup is unmodeled"
+        },
+        {
+          "start": 1675,
+          "end": 1678,
+          "start_anchor": "if (is_historical)",
+          "end_anchor": "}",
+          "reason": "Historical MaterialisedReadOnly transaction creation branch is unmodeled"
+        },
+        {
+          "start": 1684,
+          "end": 1688,
+          "start_anchor": "if (is_historical)",
+          "end_anchor": "}",
+          "reason": "Historical MaterialisedReadOnly transaction pointer creation branch is unmodeled"
+        },
+        {
+          "start": 1692,
+          "end": 1704,
+          "start_anchor": "TxDiff create_tx_diff() override",
+          "end_anchor": "}",
+          "reason": "TxDiff and MaterialisedReadOnly replicated-state transaction creation are unmodeled"
+        },
+        {
+          "start": 1716,
+          "end": 1777,
+          "start_anchor": "ReservedTx create_reserved_tx(",
+          "end_anchor": "}",
+          "reason": "ReservedTx creation, apply_tx_flags, and StoreFlag helpers are unmodeled"
+        }
+      ]
+    },
+    "src/kv/untyped_map.h": {
+      "exclude": [
+        {
+          "start": 92,
+          "end": 122,
+          "start_anchor": "static State deserialize_map_snapshot(",
+          "end_anchor": "}",
+          "reason": "Map snapshot deserialisation is unmodeled"
+        },
+        {
+          "start": 236,
+          "end": 241,
+          "start_anchor": "else if (track_deletes_on_missing_keys)",
+          "end_anchor": "}",
+          "reason": "MapDiff delete-tracking branch in HandleCommitter::commit is unmodeled"
+        },
+        {
+          "start": 252,
+          "end": 258,
+          "start_anchor": "ConsensusHookPtr post_commit()",
+          "end_anchor": "}",
+          "reason": "Map local commit hooks are unmodeled"
+        },
+        {
+          "start": 261,
+          "end": 298,
+          "start_anchor": "class Snapshot : public AbstractMap::Snapshot",
+          "end_anchor": "};",
+          "reason": "Map::Snapshot serialisation is unmodeled"
+        },
+        {
+          "start": 317,
+          "end": 519,
+          "start_anchor": "void serialise_changes(",
+          "end_anchor": "}",
+          "reason": "Entry serialisation, SnapshotHandleCommitter, snapshot import, and ledger deserialisation are unmodeled"
+        },
+        {
+          "start": 530,
+          "end": 536,
+          "start_anchor": "auto* snapshot_change_set =",
+          "end_anchor": "}",
+          "reason": "SnapshotChangeSet committer branch is unmodeled"
+        },
+        {
+          "start": 550,
+          "end": 604,
+          "start_anchor": "void set_map_hook(",
+          "end_anchor": "}",
+          "reason": "Hook setters, security domain accessor, and Map::snapshot are unmodeled"
+        },
+        {
+          "start": 622,
+          "end": 626,
+          "start_anchor": "// We know that write set is not empty.",
+          "end_anchor": "}",
+          "reason": "Global hook commit_deltas collection during compact is unmodeled"
+        },
+        {
+          "start": 630,
+          "end": 634,
+          "start_anchor": "// Discardable, so move to commit_deltas.",
+          "end_anchor": "}",
+          "reason": "Global hook commit_deltas collection during compact is unmodeled"
+        },
+        {
+          "start": 650,
+          "end": 653,
+          "start_anchor": "if (global_hook && !r->writes.empty())",
+          "end_anchor": "}",
+          "reason": "Global hook commit_deltas collection during compact is unmodeled"
+        },
+        {
+          "start": 656,
+          "end": 672,
+          "start_anchor": "void post_compact()",
+          "end_anchor": "}",
+          "reason": "Global hook execution (post_compact) is unmodeled (trace::unsupported: global hook)"
+        },
+        {
+          "start": 705,
+          "end": 713,
+          "start_anchor": "void clear()",
+          "end_anchor": "}",
+          "reason": "Map::clear outside a transaction is unmodeled (trace::unsupported: map clear outside transaction)"
+        },
+        {
+          "start": 727,
+          "end": 732,
+          "start_anchor": "// Exchanges the entire state",
+          "end_anchor": "}",
+          "reason": "Map::swap (used only by swap_private_maps) is unmodeled"
+        },
+        {
+          "start": 750,
+          "end": 759,
+          "start_anchor": "if (track_deletes_on_missing_keys)",
+          "end_anchor": "}",
+          "reason": "MapDiff delete-tracking path in create_change_set is unmodeled"
+        },
+        {
+          "start": 797,
+          "end": 809,
+          "start_anchor": "ConsensusHookPtr trigger_map_hook(",
+          "end_anchor": "}",
+          "reason": "Local map hooks are unmodeled (trace::unsupported: local hook)"
+        }
+      ]
+    },
+    "src/kv/untyped_change_set.h": {
+      "exclude": [
+        {
+          "start": 40,
+          "end": 42,
+          "start_anchor": "#ifdef CCF_KV_TRACING\ntrace::MapMetadata trace_metadata;",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING metadata field is unmodeled"
+        },
+        {
+          "start": 76,
+          "end": 95,
+          "start_anchor": "// This is a container for a snapshot.",
+          "end_anchor": "};",
+          "reason": "SnapshotChangeSet is unmodeled"
+        },
+        {
+          "start": 98,
+          "end": 176,
+          "start_anchor": "namespace map",
+          "end_anchor": "}",
+          "reason": "Snapshot/map wire serialisation helpers are unmodeled"
+        }
+      ]
+    },
+    "src/kv/untyped_map_handle.cpp": {
+      "exclude": [
+        {
+          "start": 11,
+          "end": 59,
+          "start_anchor": "#ifdef CCF_KV_TRACING\nnamespace",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING traced_foreach helper is unmodeled"
+        },
+        {
+          "start": 269,
+          "end": 271,
+          "start_anchor": "#ifdef CCF_KV_TRACING\ntrace::Suppress trace_suppress(tx_changes.trace_metadata);",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING suppression guard is unmodeled"
+        },
+        {
+          "start": 295,
+          "end": 297,
+          "start_anchor": "#ifdef CCF_KV_TRACING\ntrace::Suppress trace_suppress(tx_changes.trace_metadata);",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING suppression guard is unmodeled"
+        },
+        {
+          "start": 314,
+          "end": 332,
+          "start_anchor": "#ifdef CCF_KV_TRACING\n// Records the bounds and the collected entries",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING range-iteration logging is unmodeled"
+        }
+      ]
+    },
+    "src/kv/apply_changes.h": {
+      "exclude": [
+        {
+          "start": 54,
+          "end": 71,
+          "start_anchor": "if (expected_rollback_count.has_value()",
+          "end_anchor": "}",
+          "reason": "expected_rollback_count is only used by ReservedTx signature transactions (unmodeled)"
+        },
+        {
+          "start": 145,
+          "end": 153,
+          "start_anchor": "// Collect ConsensusHooks",
+          "end_anchor": "}",
+          "reason": "ConsensusHook collection via post_commit is unmodeled"
+        }
+      ]
+    },
+    "src/kv/tx.cpp": {
+      "exclude": [
+        {
+          "start": 29,
+          "end": 75,
+          "start_anchor": "void BaseTx::check_map_access(",
+          "end_anchor": "}",
+          "reason": "Signature-table, ReservedTx, and MaterialisedReadOnly access-control enforcement is unmodeled"
+        },
+        {
+          "start": 105,
+          "end": 107,
+          "start_anchor": "#ifdef CCF_KV_TRACING\ntrace::Context trace_context(pimpl->trace_attempt.id);",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING context guard is unmodeled"
+        },
+        {
+          "start": 153,
+          "end": 161,
+          "start_anchor": "if (\n      pimpl->role == PrivateImpl::Role::MaterialisedReadOnly",
+          "end_anchor": "}",
+          "reason": "MaterialisedReadOnly rollback-invalidation guard is unmodeled"
+        },
+        {
+          "start": 200,
+          "end": 208,
+          "start_anchor": "BaseTx::BaseTx(AbstractStore* store_, MaterialisedReadOnlyTag /*tag*/) :",
+          "end_anchor": "}",
+          "reason": "MaterialisedReadOnly transaction constructor is unmodeled"
+        }
+      ]
+    },
+    "src/kv/tx_pimpl.h": {
+      "exclude": [
+        {
+          "start": 12,
+          "end": 17,
+          "start_anchor": "enum class Role : std::uint8_t",
+          "end_anchor": "};",
+          "reason": "Reserved and MaterialisedReadOnly transaction roles are unmodeled"
+        },
+        {
+          "start": 21,
+          "end": 23,
+          "start_anchor": "#ifdef CCF_KV_TRACING\ntrace::Attempt trace_attempt;",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING attempt state is unmodeled"
+        }
+      ]
+    },
+    "include/ccf/kv/tx.h": {
+      "exclude": [
+        {
+          "start": 50,
+          "end": 56,
+          "start_anchor": "enum class AccessMode : std::uint8_t",
+          "end_anchor": "};",
+          "reason": "AccessMode for signature-table, ReservedTx, and MaterialisedReadOnly access control is unmodeled"
+        },
+        {
+          "start": 128,
+          "end": 129,
+          "start_anchor": "struct MaterialisedReadOnlyTag",
+          "end_anchor": "{};",
+          "reason": "MaterialisedReadOnly constructor tag is unmodeled"
+        },
+        {
+          "start": 143,
+          "end": 146,
+          "start_anchor": "std::optional<ccf::crypto::Sha256Hash> get_root_at_read_version()",
+          "end_anchor": "}",
+          "reason": "Merkle root at read version is unmodeled"
+        },
+        {
+          "start": 149,
+          "end": 172,
+          "start_anchor": "class TxDiff : public BaseTx",
+          "end_anchor": "};",
+          "reason": "TxDiff / MapDiff is unmodeled (trace::unsupported: map diff)"
+        }
+      ]
+    },
+    "src/kv/committable_tx.h": {
+      "exclude": [
+        {
+          "start": 21,
+          "end": 28,
+          "start_anchor": "using TxFlags = uint8_t;",
+          "end_anchor": "};",
+          "reason": "Transaction ledger/snapshot flags are unmodeled"
+        },
+        {
+          "start": 68,
+          "end": 83,
+          "start_anchor": "void serialise_all_changes(",
+          "end_anchor": "}",
+          "reason": "Transaction serialisation is unmodeled"
+        },
+        {
+          "start": 93,
+          "end": 175,
+          "start_anchor": "size_t projected_serialised_size(",
+          "end_anchor": "}",
+          "reason": "Transaction size limit projection and serialisation are unmodeled"
+        },
+        {
+          "start": 201,
+          "end": 205,
+          "start_anchor": "if (pimpl->role == PrivateImpl::Role::Reserved)",
+          "end_anchor": "}",
+          "reason": "ReservedTx misuse guard inside CommittableTx::commit is unmodeled"
+        },
+        {
+          "start": 212,
+          "end": 214,
+          "start_anchor": "#ifdef CCF_KV_TRACING\ntrace::Commit trace_commit(pimpl->trace_attempt.id);",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING commit guard is unmodeled"
+        },
+        {
+          "start": 252,
+          "end": 268,
+          "start_anchor": "#ifdef CCF_KV_TRACING\ntrace::Json trace_writes;",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING write-set capture is unmodeled"
+        },
+        {
+          "start": 269,
+          "end": 272,
+          "start_anchor": "const auto force_ledger_chunk =",
+          "end_anchor": "tx_flag_enabled(TxFlag::SNAPSHOT_AT_NEXT_SIGNATURE);",
+          "reason": "Transaction ledger/snapshot TxFlag reads are unmodeled"
+        },
+        {
+          "start": 284,
+          "end": 294,
+          "start_anchor": "if (snapshot_at_next_signature && !permit.allows_writes())",
+          "end_anchor": "}",
+          "reason": "Snapshot TxFlag admission guard is unmodeled"
+        },
+        {
+          "start": 298,
+          "end": 301,
+          "start_anchor": "#ifdef CCF_KV_TRACING\ntrace::Context trace_context(",
+          "end_anchor": "#endif",
+          "reason": "Opt-in CCF_KV_TRACING context guard is unmodeled"
+        },
+        {
+          "start": 350,
+          "end": 355,
+          "start_anchor": "if (snapshot_at_next_signature)",
+          "end_anchor": "}",
+          "reason": "Snapshot flag handling on read-only commit is unmodeled"
+        },
+        {
+          "start": 360,
+          "end": 380,
+          "start_anchor": "// These side effects outlive this transaction",
+          "end_anchor": "}",
+          "reason": "Ledger chunk / snapshot TxFlag application is unmodeled"
+        },
+        {
+          "start": 405,
+          "end": 410,
+          "start_anchor": "if (write_set_observer != nullptr)",
+          "end_anchor": "}",
+          "reason": "WriteSetObserver callback is unmodeled (trace::unsupported: write set observer)"
+        },
+        {
+          "start": 511,
+          "end": 542,
+          "start_anchor": "void set_read_txid(",
+          "end_anchor": "}",
+          "reason": "set_read_txid, set_root_at_read_version, and TxFlag methods are unmodeled"
+        },
+        {
+          "start": 545,
+          "end": 696,
+          "start_anchor": "// Used by frontend for reserved transactions.",
+          "end_anchor": "};",
+          "reason": "ReservedTx (signature transactions) is unmodeled (trace::unsupported: reserved transaction)"
+        }
+      ]
+    }
+  }
+}
