@@ -1,6 +1,6 @@
 {
   "spec": "disaster-recovery",
-  "description": "Whole-function and top-level line-range masks excluding unmodeled C++ helpers outside lean/disaster-recovery: RDP_TRACE helper functions, wall-clock failover timer scheduling with cURL self-HTTP dispatch (start_failover_timers), and cURL HTTP/TLS message transport (dispatch_authenticated_message). src/node/recovery_decision_protocol.h, src/node/rpc/self_healing_open_handlers.h, and include/ccf/service/tables/self_healing_open.h are included whole.",
+  "description": "Whole-function and top-level line-range masks excluding unmodeled C++ helpers outside lean/disaster-recovery: RDP_TRACE helper functions and cURL HTTP/TLS message transport (dispatch_authenticated_message). start_failover_timers, src/node/recovery_decision_protocol.h, src/node/rpc/self_healing_open_handlers.h, and include/ccf/service/tables/self_healing_open.h are included whole.",
   "files": {
     "src/node/recovery_decision_protocol.cpp": {
       "exclude": [
@@ -17,13 +17,6 @@
           "start_anchor": "void RecoveryDecisionProtocolSubsystem::emit_trace(nlohmann::json&& record)",
           "end_anchor": "}",
           "reason": "emit_trace, record_trace_send, prepare_trace_step, and trace_committed_step are unmodeled RDP_TRACE instrumentation"
-        },
-        {
-          "start": 600,
-          "end": 684,
-          "start_anchor": "void RecoveryDecisionProtocolSubsystem::start_failover_timers()",
-          "end_anchor": "}",
-          "reason": "Wall-clock periodic failover timer scheduling and cURL self-HTTP timeout delivery are abstracted as Input.timeout in DisasterRecovery/Model.lean"
         },
         {
           "start": 700,
