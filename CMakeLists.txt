@@ -132,11 +132,6 @@ option(BUILD_END_TO_END_TESTS "Build end to end tests" ON)
 option(COVERAGE "Enable coverage mapping" OFF)
 option(SHUFFLE_SUITE "Shuffle end to end test suite" OFF)
 option(LONG_TESTS "Enable long end-to-end tests" OFF)
-option(
-  TEST_MLDSA
-  "Run ML-DSA key tests, which require OpenSSL 3.5 or newer"
-  OFF
-)
 option(USE_SNMALLOC "Link against snmalloc" ON)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/snmalloc.cmake)
 
@@ -398,18 +393,7 @@ add_ccf_static_library(
   LINK_LIBS ccf_threading
 )
 
-if(CCF_STACKTRACE_BACKEND_RESOLVED STREQUAL "STD")
-  target_compile_definitions(ccf_tasks PRIVATE CCF_STACKTRACE_USE_STD=1)
-  target_link_libraries(ccf_tasks PRIVATE ${CCF_STACKTRACE_SUPPORT_LIBRARY})
-else()
-  target_include_directories(ccf_tasks PRIVATE ${BACKTRACE_INCLUDE_DIR})
-  target_link_libraries(
-    ccf_tasks
-    PRIVATE
-      $<BUILD_INTERFACE:${BACKTRACE_LIBRARY}>
-      $<INSTALL_INTERFACE:backtrace>
-  )
-endif()
+target_link_libraries(ccf_tasks PRIVATE ${CCF_STACKTRACE_SUPPORT_LIBRARY})
 # Static-library private dependencies remain transitive link requirements.
 target_link_libraries(ccf_tasks PRIVATE ${CMAKE_DL_LIBS})
 
@@ -876,12 +860,10 @@ if(BUILD_TESTS)
       crypto_test
       ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/crypto.cpp
     )
-    if(TEST_MLDSA)
-      target_sources(
-        crypto_test
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/mldsa.cpp
-      )
-    endif()
+    target_sources(
+      crypto_test
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/mldsa.cpp
+    )
     target_include_directories(crypto_test PRIVATE ${CCFCRYPTO_INC})
     target_link_libraries(crypto_test PRIVATE ccfcrypto)
 
@@ -1112,13 +1094,8 @@ if(BUILD_TESTS)
     )
     target_link_libraries(kp_cert_test PRIVATE ${CMAKE_THREAD_LIBS_INIT})
 
-    if(TEST_MLDSA)
-      add_test_bin(
-        pqtest
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/pqtest.cpp
-      )
-      target_link_libraries(pqtest PRIVATE ${CMAKE_THREAD_LIBS_INIT})
-    endif()
+    add_test_bin(pqtest ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/pqtest.cpp)
+    target_link_libraries(pqtest PRIVATE ${CMAKE_THREAD_LIBS_INIT})
 
     add_unit_test(
       channels_test
@@ -1399,14 +1376,12 @@ if(BUILD_TESTS)
     add_test_target(csr_test kp_cert_test)
     add_test_label(csr_test unit)
 
-    if(TEST_MLDSA)
-      add_test(
-        NAME pq_tls_test
-        COMMAND ${PYTHON} ${CMAKE_SOURCE_DIR}/tests/pqtest.py ./pqtest
-      )
-      add_test_target(pq_tls_test pqtest)
-      add_test_label(pq_tls_test unit)
-    endif()
+    add_test(
+      NAME pq_tls_test
+      COMMAND ${PYTHON} ${CMAKE_SOURCE_DIR}/tests/pqtest.py ./pqtest
+    )
+    add_test_target(pq_tls_test pqtest)
+    add_test_label(pq_tls_test unit)
 
     add_test(
       NAME versionifier_test
@@ -1798,15 +1773,6 @@ if(BUILD_TESTS)
     CONFIGURATIONS partitions
     ADDITIONAL_ARGS --group-subset untraced --node-to-node-tls
   )
-
-  # Azure Linux 3 installs iptables extensions outside the default search path.
-  if(EXISTS "/usr/lib/iptables")
-    set_property(
-      TEST partitions_consistency_tests partitions_ledger_tests
-      APPEND
-      PROPERTY ENVIRONMENT "XTABLES_LIBDIR=/usr/lib/iptables"
-    )
-  endif()
 
   add_e2e_test(
     NAME tls_stress_test

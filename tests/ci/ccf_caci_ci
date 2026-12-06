@@ -1,11 +1,14 @@
-FROM mcr.microsoft.com/azurelinux/base/core:3.0
+FROM mcr.microsoft.com/azurelinux/core:4
+# The base image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
-RUN gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-RUN tdnf -y update
-RUN tdnf -y install ca-certificates git
-RUN tdnf -y install wget tar dotnet-sdk-8.0
+RUN dnf -y update
+RUN dnf -y install ca-certificates git
+# Azure Linux 4 does not package dotnet-sdk-8.0, and provides wget through wget2-wget.
+# The .NET SDK pulls in libicu, without which the GitHub Actions runner refuses to start.
+RUN dnf -y install wget2-wget tar dotnet-sdk-10.0
 ENV RUNNER_ALLOW_RUNASROOT=true
 
-COPY scripts/setup-ci.sh scripts/install_uv.sh /tmp/
-RUN chmod +x /tmp/setup-ci.sh
-RUN /tmp/setup-ci.sh
+COPY scripts/setup-ci-al4.sh scripts/install_uv.sh /tmp/
+RUN chmod +x /tmp/setup-ci-al4.sh
+RUN /tmp/setup-ci-al4.sh

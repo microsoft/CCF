@@ -2,6 +2,7 @@
 # Licensed under the Apache 2.0 License.
 import random
 
+import infra.consistency_trace
 import infra.member
 import infra.network
 import infra.proposal
@@ -141,7 +142,9 @@ def service_startups(args):
     args.initial_recovery_owner_count = 0
     args.initial_operator_count = 1
     args.ledger_recovery_timeout = 5
-    with infra.network.network(args.nodes, args.binary_dir, pdb=args.pdb) as network:
+    with infra.consistency_trace.recording(args), infra.network.network(
+        args.nodes, args.binary_dir, pdb=args.pdb
+    ) as network:
         try:
             network.start_and_open(args)
             assert False, "Service cannot be opened with no recovery members"
@@ -161,7 +164,9 @@ def service_startups(args):
     args.initial_recovery_participant_count = 1
     args.initial_recovery_owner_count = 0
     args.initial_operator_count = 2
-    with infra.network.network(args.nodes, args.binary_dir, pdb=args.pdb) as network:
+    with infra.consistency_trace.recording(args), infra.network.network(
+        args.nodes, args.binary_dir, pdb=args.pdb
+    ) as network:
         network.start_and_open(args)
 
     LOG.info(
@@ -171,7 +176,9 @@ def service_startups(args):
     args.initial_recovery_participant_count = 2
     args.initial_recovery_owner_count = 1
     args.initial_operator_count = 1
-    with infra.network.network(args.nodes, args.binary_dir, pdb=args.pdb) as network:
+    with infra.consistency_trace.recording(args), infra.network.network(
+        args.nodes, args.binary_dir, pdb=args.pdb
+    ) as network:
         network.start_and_open(args)
 
     LOG.info("Starting service with a recovery member number of recovery members")
@@ -180,7 +187,9 @@ def service_startups(args):
     args.initial_recovery_owner_count = 0
     args.initial_operator_count = 1
     args.ledger_recovery_timeout = 5
-    with infra.network.network(args.nodes, args.binary_dir, pdb=args.pdb) as network:
+    with infra.consistency_trace.recording(args), infra.network.network(
+        args.nodes, args.binary_dir, pdb=args.pdb
+    ) as network:
         try:
             network.start_and_open(args)
             assert False, "Service cannot be opened with no recovery members"
@@ -202,7 +211,7 @@ def recovery_shares_scenario(args):
     non_recovery_member_id = "member2"
 
     # Recovery threshold is initially set to number of recovery members (2)
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
@@ -398,7 +407,7 @@ def recovery_shares_with_owners_scenario(args):
     non_recovery_member_id = "member3"
 
     # Recovery threshold is initially set to number of recovery participants (2)
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)

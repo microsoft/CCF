@@ -1,0 +1,31 @@
+{
+  "spec": "disaster-recovery",
+  "description": "Whole-function and top-level line-range masks excluding unmodeled C++ helpers outside lean/disaster-recovery: RDP_TRACE helper functions and cURL HTTP/TLS message transport (dispatch_authenticated_message). start_failover_timers, src/node/recovery_decision_protocol.h, src/node/rpc/self_healing_open_handlers.h, and include/ccf/service/tables/self_healing_open.h are included whole.",
+  "files": {
+    "src/node/recovery_decision_protocol.cpp": {
+      "exclude": [
+        {
+          "start": 28,
+          "end": 81,
+          "start_anchor": "namespace\n{\nconstexpr auto recovery_trace_marker",
+          "end_anchor": "}",
+          "reason": "RDP_TRACE environment check, thread-local batch/version state, and trace_safely helper are unmodeled trace instrumentation"
+        },
+        {
+          "start": 88,
+          "end": 153,
+          "start_anchor": "void RecoveryDecisionProtocolSubsystem::emit_trace(nlohmann::json&& record)",
+          "end_anchor": "}",
+          "reason": "emit_trace, record_trace_send, prepare_trace_step, and trace_committed_step are unmodeled RDP_TRACE instrumentation"
+        },
+        {
+          "start": 700,
+          "end": 767,
+          "start_anchor": "void RecoveryDecisionProtocolSubsystem::dispatch_authenticated_message(",
+          "end_anchor": "}",
+          "reason": "cURL HTTP/TLS client transport and record_trace_send are abstracted away by CCF.MultiNodeTransitionSystem"
+        }
+      ]
+    }
+  }
+}

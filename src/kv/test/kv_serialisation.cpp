@@ -722,7 +722,7 @@ TEST_CASE(
 
   ccf::kv::RawCopySerialisedValue<std::vector<uint8_t>> tree(
     ccf::Tables::SERIALISED_MERKLE_TREE);
-  auto tx = kv_store.create_reserved_tx(kv_store.next_txid());
+  auto tx = kv_store.create_reserved_tx(kv_store.next_txid().value());
   tx.wo(tree)->put(std::vector<uint8_t>(512, 'A'));
 
   const auto [result, data, claims, commit_evidence, hooks] =

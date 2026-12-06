@@ -43,7 +43,6 @@ namespace asynchost
     void on_signal(int signal)
     {
       behaviour.on_signal(signal);
-      uv_signal_stop(&uv_handle);
     }
   };
 }

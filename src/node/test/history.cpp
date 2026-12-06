@@ -9,7 +9,6 @@
 #include "ccf/service/tables/nodes.h"
 #include "crypto/certs.h"
 #include "crypto/openssl/hash.h"
-#include "crypto/openssl/mldsa_support.h"
 #include "ds/internal_logger.h"
 #include "kv/kv_types.h"
 #include "kv/null_encryptor.h"
@@ -227,7 +226,7 @@ struct SigningFixture
   std::optional<ccf::kv::ApplyResult> emit_signature(
     CustomSignaturePendingTx::WriteSignatures write_signatures)
   {
-    const auto txid = primary_store.next_txid();
+    const auto txid = primary_store.next_txid().value();
     primary_store.commit(
       txid,
       std::make_unique<CustomSignaturePendingTx>(
@@ -317,7 +316,7 @@ TEST_CASE("Check signature verification")
 
   INFO("Issue a bogus signature, rejected by verification on the backup");
   {
-    const auto txid = primary_store.next_txid();
+    const auto txid = primary_store.next_txid().value();
     auto txs = primary_store.create_reserved_tx(txid);
     auto sigs = txs.wo(signatures);
     ccf::PrimarySignature bogus(ccf::kv::test::PrimaryNodeId, txid.seqno);
@@ -455,11 +454,6 @@ TEST_CASE("Check signature verification with the signing identities table")
 
 TEST_CASE("Signing identity carries an ML-DSA key next to the classical key")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   auto encryptor = std::make_shared<ccf::kv::NullTxEncryptor>();
   auto node_kp = ccf::crypto::make_ec_key_pair();
   auto service_kp = std::dynamic_pointer_cast<ccf::crypto::ECKeyPair_OpenSSL>(
@@ -559,11 +553,6 @@ TEST_CASE("Signing identity carries an ML-DSA key next to the classical key")
 
 TEST_CASE("Every COSE signature is verified with the identity of its type")
 {
-  if (!ccf::crypto::mldsa_supported())
-  {
-    return;
-  }
-
   SigningFixture f(ccf::crypto::make_mldsa_key_pair(
     ccf::crypto::MLDSAParameterSet::ML_DSA_65));
   f.publish_service_keys();
@@ -941,7 +930,7 @@ TEST_CASE("Pending signatures retain their endorsed certificate")
   constexpr auto store_term = 2;
   store.initialise_term(store_term);
 
-  const auto gap_txid = store.next_txid();
+  const auto gap_txid = store.next_txid().value();
 
   history->emit_signature();
   REQUIRE(consensus->number_of_replicas() == 0);
@@ -1119,7 +1108,7 @@ TEST_CASE(
 
   INFO("Batch of two, starting with a commitable");
   {
-    auto rv = store.next_txid();
+    auto rv = store.next_txid().value();
 
     auto tx = store.create_tx();
     auto txv = tx.rw(table);
@@ -1271,7 +1260,7 @@ TEST_CASE(
 
   REQUIRE(store.current_version() == 2);
 
-  auto txid = store.next_txid();
+  auto txid = store.next_txid().value();
   REQUIRE(txid == ccf::TxID(store_term, 3));
 
   PausedSignatureCommit paused;
@@ -1384,7 +1373,7 @@ TEST_CASE("COSE signature table holds one entry per identity")
 
   INFO("A table carrying two identities round-trips both");
   {
-    auto tx = store.create_reserved_tx(store.next_txid());
+    auto tx = store.create_reserved_tx(store.next_txid().value());
     auto* handle = tx.wo<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES);
     handle->put(ccf::IdentityType::CLASSICAL, ec384_sig);
     handle->put(ccf::IdentityType::PQ, mldsa65_sig);
@@ -1421,7 +1410,7 @@ TEST_CASE("CLASSICAL COSE signatures interoperate with the legacy singleton")
   const ccf::CoseSignature keyed_signature{4, 5, 6};
 
   {
-    auto tx = store.create_reserved_tx(store.next_txid());
+    auto tx = store.create_reserved_tx(store.next_txid().value());
     tx.wo<LegacyCoseSignatures>(ccf::Tables::COSE_SIGNATURES)
       ->put(legacy_signature);
     tx.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)
@@ -1437,7 +1426,7 @@ TEST_CASE("CLASSICAL COSE signatures interoperate with the legacy singleton")
   }
 
   {
-    auto tx = store.create_reserved_tx(store.next_txid());
+    auto tx = store.create_reserved_tx(store.next_txid().value());
     auto* signatures = tx.wo<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES);
     signatures->put(ccf::IdentityType::CLASSICAL, keyed_signature);
     tx.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)

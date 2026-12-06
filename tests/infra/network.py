@@ -233,6 +233,7 @@ class Network:
         "ubsan_options",
         "previous_service_identity_file",
         "snp_endorsements_servers",
+        "llvm_profile_file",
         "node_to_node_message_limit",
         "historical_cache_soft_limit",
         "tick_ms",

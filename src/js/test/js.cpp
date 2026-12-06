@@ -3127,7 +3127,7 @@ namespace
 
   std::vector<uint8_t> make_test_signature_transaction(ccf::kv::Store& store)
   {
-    const auto txid = store.next_txid();
+    const auto txid = store.next_txid().value();
     auto tx = store.create_reserved_tx(txid);
     tx.wo<ccf::Signatures>(ccf::Tables::SIGNATURES)
       ->put(ccf::PrimarySignature(ccf::NodeId("test-node"), txid.seqno));

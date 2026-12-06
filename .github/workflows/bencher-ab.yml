@@ -20,7 +20,7 @@ concurrency:
 jobs:
   benchmark_pr:
     name: Benchmark Virtual PR
-    runs-on: [gha-vmss-d16av7-ci]
+    runs-on: [gha-vmss-d16av7-ci-azl4]
     if: ${{ (github.event.action == 'labeled' && github.event.label.name == 'bench-ab') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'bench-ab')) }}
     env:
       PLATFORM: virtual

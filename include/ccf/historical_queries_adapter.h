@@ -76,6 +76,17 @@ namespace ccf::historical
     ccf::SeqNo seqno,
     std::string& error_reason);
 
+  // Service identity endorsements attached to the receipt before calling the
+  // handler. Each can delay or fail the request.
+  enum class ReceiptEndorsements : uint8_t
+  {
+    None = 0,
+    X509 = 1,
+    COSE = 2,
+    All = X509 | COSE
+  };
+
+  // Attaches all endorsements, see ReceiptEndorsements
   ccf::endpoints::ReadOnlyEndpointFunction read_only_adapter_v4(
     const HandleReadOnlyHistoricalQuery& f,
     ccf::AbstractNodeContext& node_context,
@@ -87,6 +98,22 @@ namespace ccf::historical
     const HandleReadWriteHistoricalQuery& f,
     ccf::AbstractNodeContext& node_context,
     const CheckHistoricalTxStatus& available,
+    const TxIDExtractor& extractor = txid_from_header,
+    const ErrorHandler& ehandler = default_error_handler);
+
+  ccf::endpoints::ReadOnlyEndpointFunction read_only_adapter_v5(
+    const HandleReadOnlyHistoricalQuery& f,
+    ccf::AbstractNodeContext& node_context,
+    const CheckHistoricalTxStatus& available,
+    ReceiptEndorsements endorsements,
+    const ReadOnlyTxIDExtractor& extractor = txid_from_header,
+    const ReadOnlyErrorHandler& ehandler = default_error_handler);
+
+  ccf::endpoints::EndpointFunction read_write_adapter_v5(
+    const HandleReadWriteHistoricalQuery& f,
+    ccf::AbstractNodeContext& node_context,
+    const CheckHistoricalTxStatus& available,
+    ReceiptEndorsements endorsements,
     const TxIDExtractor& extractor = txid_from_header,
     const ErrorHandler& ehandler = default_error_handler);
 }

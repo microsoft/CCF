@@ -6,6 +6,8 @@
 #include "ccf/crypto/ec_public_key.h"
 #include "ccf/crypto/openssl/openssl_wrappers.h"
 #include "crypto/openssl/ec_public_key.h"
+#include "crypto/openssl/mldsa.h"
+#include "crypto/openssl/mldsa_public_key.h"
 #include "crypto/openssl/rsa_public_key.h"
 #include "ds/internal_logger.h"
 #include "x509_time.h"
@@ -13,15 +15,9 @@
 #include <algorithm>
 #include <format>
 #include <openssl/evp.h>
-#include <openssl/opensslv.h>
 #include <openssl/ossl_typ.h>
 #include <openssl/x509.h>
 #include <openssl/x509_vfy.h>
-
-#if OPENSSL_VERSION_PREREQ(3, 5)
-#  include "crypto/openssl/mldsa.h"
-#  include "crypto/openssl/mldsa_public_key.h"
-#endif
 
 namespace
 {
@@ -139,13 +135,11 @@ namespace ccf::crypto
     {
       public_key = std::make_shared<RSAPublicKey_OpenSSL>(pk);
     }
-#if OPENSSL_VERSION_PREREQ(3, 5)
     // Provider-native ML-DSA keys have no legacy base id.
     else if (mldsa::find_parameter_set(pk).has_value())
     {
       public_key = std::make_shared<MLDSAPublicKey_OpenSSL>(pk);
     }
-#endif
     else
     {
       EVP_PKEY_free(pk);

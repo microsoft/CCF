@@ -126,8 +126,6 @@ The Python :py:func:`ccf.receipt.verify_cose` API verifies inclusion receipts ag
 It validates the receipt and proof structures according to `CCF Profile for COSE Receipts, draft -06 <https://www.ietf.org/archive/id/draft-ietf-scitt-receipts-ccf-profile-06.html>`_, rejects duplicate map keys and trailing CBOR data, and accepts an empty inclusion path for a single-entry tree.
 Every inclusion proof must cover the supplied digest, and all supplied inclusion and consistency proofs must reconstruct the same signed root.
 Checking accompanying consistency proofs against that root does not establish consistency with a previously trusted checkpoint; this inclusion API does not take an older root.
-The deprecated :py:func:`ccf.cose.verify_receipt` entry point retains its existing behavior and does not apply these additional checks.
-Callers should migrate to :py:func:`ccf.receipt.verify_cose` to use the stricter verification.
 
 A service with an ML-DSA identity signs each signature transaction with its classical and its ML-DSA service keys (see :ref:`releases/migration_7_x_to_8_x:ML-DSA Service Identity`).
 ``GET /node/receipt/cose`` returns the receipt signed with the classical key, and with ``identity_type=PQ`` the one signed with the ML-DSA key, for example ``/node/receipt/cose?transaction_id=2.643&identity_type=PQ``.

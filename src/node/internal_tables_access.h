@@ -21,7 +21,6 @@
 #include "ccf/service/tables/virtual_measurements.h"
 #include "consensus/aft/cft_types.h"
 #include "crypto/cose.h"
-#include "crypto/openssl/mldsa_support.h"
 #include "node/history.h"
 #include "node/ledger_secrets.h"
 #include "pal/uvm_endorsements.h"
@@ -414,15 +413,8 @@ namespace ccf
       }
       const auto signing_identity = signing_identity_from_key(service_key);
 
-      // Builds with ML-DSA always hold a PQ identity, and a service which has
-      // one never loses it. The analyzer treats the value as unread in builds
-      // where ML-DSA support is a compile-time constant.
-      // NOLINTNEXTLINE(clang-analyzer-deadcode.DeadStores)
-      const bool prev_service_has_pq_cert =
-        prev_service_info.has_value() && prev_service_info->pq_cert.has_value();
-      const bool pq_identity_required = ccf::crypto::mldsa_supported() ||
-        signing_identities->has(IdentityType::PQ) || prev_service_has_pq_cert;
-      if (pq_identity_required && !pq_service_cert.has_value())
+      // Every node holds a PQ identity for the service it creates.
+      if (!pq_service_cert.has_value())
       {
         throw std::logic_error("An ML-DSA service certificate is required");
       }
@@ -801,25 +793,6 @@ namespace ccf
       return service_status.has_value() &&
         (service_status.value() == ServiceStatus::RECOVERING ||
          service_status.value() == ServiceStatus::WAITING_FOR_RECOVERY_SHARES);
-    }
-
-    /// Prevents a downgrade: recovering a ledger whose service has an ML-DSA
-    /// identity on a build without ML-DSA would silently drop that identity.
-    /// @throws std::logic_error in that case
-    static void check_service_identity_supported(ccf::kv::ReadOnlyTx& tx)
-    {
-      if (ccf::crypto::mldsa_supported())
-      {
-        return;
-      }
-      const auto active_service = tx.ro<ccf::Service>(Tables::SERVICE)->get();
-      if (active_service.has_value() && active_service->pq_cert.has_value())
-      {
-        throw std::logic_error(
-          "Cannot recover a ledger whose service has an ML-DSA identity with "
-          "a build without ML-DSA support. Use a build with OpenSSL 3.5 or "
-          "newer to recover this ledger.");
-      }
     }
 
     static void trust_node(

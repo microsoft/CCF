@@ -9,6 +9,7 @@ import time
 from hashlib import sha256
 
 import infra.checker
+import infra.consistency_trace
 import infra.e2e_args
 import infra.net
 import infra.network
@@ -154,7 +155,7 @@ def test(
 
 
 def run(args):
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
@@ -189,7 +190,7 @@ def run(args):
 
 
 def run_to_transaction_limit(args):
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)

@@ -1113,26 +1113,6 @@ namespace ccf
         throw std::logic_error("Expected network info in join response");
       }
 
-      // The primary rejects such joins, so this only guards against a primary
-      // that ignores the declared capability. The identity never goes away, so
-      // do not keep retrying the join.
-      if (
-        !ccf::crypto::mldsa_supported() &&
-        resp.network_info->identity.pq_cert.has_value())
-      {
-        if (join_periodic_task != nullptr)
-        {
-          join_periodic_task->cancel_task();
-          join_periodic_task = nullptr;
-        }
-        const std::string error_msg =
-          "This build has no ML-DSA support and cannot join a service with an "
-          "ML-DSA service identity. Shutting down node gracefully...";
-        LOG_FAIL_FMT("{}", error_msg);
-        runtime_control.report_fatal_error(error_msg);
-        return;
-      }
-
       // Import the service keys before updating any node state, so a
       // response with an unreadable key leaves the join retryable.
       auto identity =
@@ -1745,22 +1725,14 @@ namespace ccf
         config.attestation.snp_endorsements_servers);
     }
 
-    // Start and Recover must create an ML-DSA service identity on builds that
-    // support it; joiners install the primary's.
+    // Start and Recover must create an ML-DSA service identity; joiners
+    // install the primary's.
     void check_pq_service_identity() const
     {
-      if (network.identity->pq_cert.has_value())
+      if (!network.identity->pq_cert.has_value())
       {
-        return;
+        throw std::logic_error("No ML-DSA service identity was created");
       }
-      if (ccf::crypto::mldsa_supported())
-      {
-        throw std::logic_error(
-          "ML-DSA is supported but no ML-DSA service identity was created");
-      }
-      LOG_INFO_FMT(
-        "This build has no ML-DSA support: service_mldsa_parameter_set is "
-        "ignored and no ML-DSA service identity is created");
     }
 
     NodeCreateInfo create(StartType start_type_, const ccf::CCFConfig& config_)
@@ -1947,7 +1919,7 @@ namespace ccf
         config.node_certificate.subject_name, subject_alt_names);
       join_params.node_data = startup_inputs.node_data;
       join_params.ledger_sign_mode = ccf::get_ledger_sign_mode();
-      join_params.mldsa_supported = ccf::crypto::mldsa_supported();
+      join_params.mldsa_supported = true;
       if (config.sealing_recovery.has_value() && snp_tcb_version.has_value())
       {
         join_params.sealing_recovery_data = std::make_pair(
@@ -2468,8 +2440,6 @@ namespace ccf
           "Cannot recover a COSE-only ledger with a Dual signing binary. "
           "Use a COSE-only binary to recover this ledger.");
       }
-
-      InternalTablesAccess::check_service_identity_supported(tx);
 
       history->set_service_signing_identity(
         network.identity->get_key_pair(),

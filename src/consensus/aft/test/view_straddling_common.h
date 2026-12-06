@@ -11,6 +11,7 @@
 #include "service/tables/signatures.h"
 #include "test_common.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <doctest/doctest.h>
@@ -22,7 +23,6 @@
 namespace straddling
 {
   using TestMap = ccf::kv::Map<size_t, size_t>;
-  using Cft = aft::Aft<aft::LedgerStubProxy>;
 
   class SignaturePendingTx : public ccf::kv::PendingTx
   {
@@ -135,28 +135,61 @@ namespace straddling
   };
 
   // Behaves like ccf::kv::MovePendingTx, the PendingTx of every normal
-  // transaction: hands over an already-serialised entry and cannot fail. It
-  // pauses first, modelling the committing thread being descheduled after
-  // Store::commit() has checked the transaction's view and released
-  // version_lock, but before it reaches CFT. In production this is the
-  // thread blocking on aft::State::lock while an election holds it.
-  class PausingMovePendingTx : public ccf::kv::PendingTx
+  // transaction: hands over an already-serialised entry and cannot fail. If
+  // given a pause, it pauses first, while Store::commit() holds the role lock
+  // shared, modelling the committing thread being descheduled
+  // while it publishes the entry.
+  class ReadyPendingTx : public ccf::kv::PendingTx
   {
     ccf::kv::PendingTxInfo info;
-    CommitPause& pause;
+    CommitPause* pause;
 
   public:
-    PausingMovePendingTx(ccf::kv::PendingTxInfo&& info_, CommitPause& pause_) :
+    ReadyPendingTx(
+      ccf::kv::PendingTxInfo&& info_, CommitPause* pause_ = nullptr) :
       info(std::move(info_)),
       pause(pause_)
     {}
 
     ccf::kv::PendingTxInfo call() override
     {
-      pause.pause();
+      if (pause != nullptr)
+      {
+        pause->pause();
+      }
       return std::move(info);
     }
   };
+
+  // Pauses the next call to replicate() once armed, before it takes CFT's
+  // lock. This models the committing thread being descheduled after
+  // Store::commit() has published the entry locally and released the role
+  // lock, but before it reaches CFT. In production this is the
+  // thread blocking on aft::State::lock while an election holds it.
+  class PausingCft : public aft::Aft<aft::LedgerStubProxy>
+  {
+    std::atomic<CommitPause*> next_pause = nullptr;
+
+  public:
+    using aft::Aft<aft::LedgerStubProxy>::Aft;
+
+    void pause_next_replicate(CommitPause& pause)
+    {
+      next_pause.store(&pause);
+    }
+
+    bool replicate(const ccf::kv::BatchVector& entries, aft::Term term) override
+    {
+      auto* pause = next_pause.exchange(nullptr);
+      if (pause != nullptr)
+      {
+        pause->pause();
+      }
+      return aft::Aft<aft::LedgerStubProxy>::replicate(entries, term);
+    }
+  };
+
+  using Cft = PausingCft;
 
   static std::optional<size_t> read_value(
     ccf::kv::Store& store, TestMap& table, size_t key)
@@ -182,6 +215,7 @@ namespace straddling
     const ccf::NodeId node_id = ccf::kv::test::PrimaryNodeId;
     std::shared_ptr<ccf::kv::Store> store = std::make_shared<ccf::kv::Store>();
     TestMap table{"public:table"};
+    std::shared_ptr<aft::State> state = std::make_shared<aft::State>(node_id);
     std::shared_ptr<Cft> cft;
     ccf::View initial_view = 0;
 
@@ -194,27 +228,14 @@ namespace straddling
     // history before CFT is created and the baseline is committed.
     void start()
     {
-      cft = std::make_shared<Cft>(
-        cft_settings,
-        std::make_unique<aft::Adaptor<ccf::kv::Store>>(store),
-        std::make_unique<aft::LedgerStubProxy>(node_id),
-        std::make_shared<aft::ChannelStubProxy>(),
-        std::make_shared<aft::State>(node_id),
-        nullptr);
-      store->set_consensus(cft);
-
-      ccf::kv::Configuration::Nodes configuration;
-      configuration.try_emplace(node_id);
-      cft->add_configuration(0, configuration);
-      cft->force_become_primary();
-      initial_view = cft->get_view();
+      start_consensus();
 
       {
         auto tx = store->create_tx();
         tx.rw(table)->put(0, 1);
         REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
       }
-      const auto baseline_txid = store->next_txid();
+      const auto baseline_txid = store->next_txid().value();
       REQUIRE(
         store->commit(
           baseline_txid,
@@ -225,11 +246,37 @@ namespace straddling
       REQUIRE(cft->ledger->ledger.size() == 2);
     }
 
+    // Creates CFT and makes this node primary, with nothing committed.
+    void start_consensus()
+    {
+      cft = std::make_shared<Cft>(
+        cft_settings,
+        std::make_unique<aft::Adaptor<ccf::kv::Store>>(store),
+        std::make_unique<aft::LedgerStubProxy>(node_id),
+        std::make_shared<aft::ChannelStubProxy>(),
+        state,
+        nullptr);
+      store->set_consensus(cft);
+
+      ccf::kv::Configuration::Nodes configuration;
+      configuration.try_emplace(node_id);
+      cft->add_configuration(0, configuration);
+      cft->force_become_primary();
+      initial_view = cft->get_view();
+    }
+
+    // Lose leadership, discarding everything after CFT's last index once
+    // in-flight local writers have finished publishing.
+    void step_down()
+    {
+      cft->become_aware_of_new_term(cft->get_view() + 1);
+    }
+
     // Lose leadership, then win a later election. become_leader() rolls the
     // Store back to the last committable index (2) under the new view.
     ccf::View reelect()
     {
-      cft->become_aware_of_new_term(cft->get_view() + 1);
+      step_down();
       cft->force_become_primary();
       return cft->get_view();
     }

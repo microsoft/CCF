@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation. All rights reserved.
 # Licensed under the Apache 2.0 License.
 import infra.clients
+import infra.consistency_trace
 import infra.network
 import suite.test_requirements as reqs
 from loguru import logger as LOG  # type: ignore
@@ -164,7 +165,7 @@ def test_api_transactions(network, args):
 
 
 def run(args):
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes,
         args.binary_dir,
         args.debug_nodes,

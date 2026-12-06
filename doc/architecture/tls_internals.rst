@@ -255,7 +255,8 @@ The reasons for OpenSSL remain:
 Future: QUIC
 ~~~~~~~~~~~~
 
-QUIC is not yet implemented. Server-side QUIC requires OpenSSL 3.5 or later, which adds ``SSL_new_listener``, ``SSL_accept_connection`` and ``OSSL_QUIC_server_method``; these are absent from the 3.3.x baseline CCF currently supports.
+QUIC is not yet implemented.
+Server-side QUIC requires ``SSL_new_listener``, ``SSL_accept_connection`` and ``OSSL_QUIC_server_method``, which are available in the OpenSSL 3.5 baseline CCF requires.
 
 :ccf_repo:`DatagramServer </src/tls/datagram_server.h>` exists as the substrate for that work. It is deliberately shaped as the UDP socket a QUIC server operates on: socket creation, binding, ``uv_poll_t`` readiness and per-datagram dispatch are all reusable as-is. The points that change for QUIC are marked ``QUIC EXTENSION POINT`` inline, and consist of wrapping the socket with ``BIO_new_dgram``/``SSL_set_fd`` on a listener ``SSL``, adding the OpenSSL event timeout, and replacing the datagram callback with ``SSL_handle_events``.
 

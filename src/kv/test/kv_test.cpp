@@ -160,7 +160,7 @@ TEST_CASE("Live transactions cannot acquire signature table handles")
   CHECK(store.current_version() == 0);
 
   INFO("Denied while a signature reservation is pending and after it commits");
-  const auto signature_txid = store.next_txid();
+  const auto signature_txid = store.next_txid().value();
   check_denied();
   MapTypes::StringString ordinary("public:ordinary");
   {
@@ -200,7 +200,7 @@ TEST_CASE("Historical signature entries remain readable")
 {
   ccf::kv::Store source;
   source.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
-  const auto txid = source.next_txid();
+  const auto txid = source.next_txid().value();
   auto info = make_signature_entry(source, txid, 42);
   REQUIRE(info.success == ccf::kv::CommitResult::SUCCESS);
 
@@ -248,7 +248,7 @@ TEST_CASE("Reserved transactions are write-only on signature tables")
 
   INFO("Cannot access non-signature maps or upgrade signature handles");
   {
-    auto reserved = store.create_reserved_tx(store.next_txid());
+    auto reserved = store.create_reserved_tx(store.next_txid().value());
     CHECK_THROWS_AS(
       reserved.wo<MapTypes::StringString>("public:ordinary"),
       ccf::kv::MapAccessDenied);
@@ -277,7 +277,7 @@ TEST_CASE("Reserved transactions are write-only on signature tables")
 
   INFO("Clear on an empty signature table records a read and is rejected");
   {
-    auto reserved = store.create_reserved_tx(store.next_txid());
+    auto reserved = store.create_reserved_tx(store.next_txid().value());
     auto* tree = reserved.wo<ccf::SerialisedMerkleTree>(
       ccf::Tables::SERIALISED_MERKLE_TREE);
     tree->clear();
@@ -286,7 +286,7 @@ TEST_CASE("Reserved transactions are write-only on signature tables")
   }
 
   INFO("Recorded read dependencies on populated signature tables are rejected");
-  const auto baseline = store.next_txid();
+  const auto baseline = store.next_txid().value();
   REQUIRE(
     publish_signature_entry(store, baseline, 1) ==
     ccf::kv::CommitResult::SUCCESS);
@@ -299,7 +299,7 @@ TEST_CASE("Reserved transactions are write-only on signature tables")
         "has_globally_committed"})
   {
     INFO("Reserved observation: ", observation);
-    auto reserved = store.create_reserved_tx(store.next_txid());
+    auto reserved = store.create_reserved_tx(store.next_txid().value());
     auto* handle =
       reserved.wo<MapTypes::UntypedMap>(ccf::Tables::SERIALISED_MERKLE_TREE);
     const auto key = ccf::SerialisedMerkleTree::create_unit();
@@ -342,11 +342,11 @@ TEST_CASE("Materialised reads exclude gaps and cannot tear signature state")
     tx.rw(raw)->put("key", "old");
     REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
   }
-  const auto old_signature = store.next_txid();
+  const auto old_signature = store.next_txid().value();
   REQUIRE(
     publish_signature_entry(store, old_signature, 1) ==
     ccf::kv::CommitResult::SUCCESS);
-  const auto pending_signature = store.next_txid();
+  const auto pending_signature = store.next_txid().value();
   {
     auto tx = store.create_tx();
     tx.rw(raw)->put("key", "new");
@@ -415,7 +415,7 @@ TEST_CASE("Materialised reads reject rollback and see replication compaction")
         tx.rw(raw)->put("key", "old");
         REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
       }
-      const auto initial_signature = store.next_txid();
+      const auto initial_signature = store.next_txid().value();
       REQUIRE(
         publish_signature_entry(store, initial_signature, 1) ==
         ccf::kv::CommitResult::SUCCESS);
@@ -436,7 +436,7 @@ TEST_CASE("Materialised reads reject rollback and see replication compaction")
         tx.rw(raw)->put("key", "replacement");
         REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
       }
-      const auto replacement_signature = store.next_txid();
+      const auto replacement_signature = store.next_txid().value();
       REQUIRE(replacement_signature.seqno == initial_signature.seqno);
       REQUIRE(
         publish_signature_entry(store, replacement_signature, 2) ==
@@ -487,7 +487,7 @@ TEST_CASE("Materialised reads reject rollback and see replication compaction")
     store.set_consensus(consensus);
     store.initialise_term(2);
     ccf::CoseSignatures cose_signatures(ccf::Tables::COSE_SIGNATURES);
-    const auto initial_signature = store.next_txid();
+    const auto initial_signature = store.next_txid().value();
     REQUIRE(
       publish_signature_entry(store, initial_signature, 1) ==
       ccf::kv::CommitResult::SUCCESS);
@@ -498,7 +498,7 @@ TEST_CASE("Materialised reads reject rollback and see replication compaction")
       consensus->view_history.rollback(0);
       consensus->flush();
       REQUIRE(
-        publish_signature_entry(store, store.next_txid(), 2) ==
+        publish_signature_entry(store, store.next_txid().value(), 2) ==
         ccf::kv::CommitResult::SUCCESS);
     };
 
@@ -535,7 +535,7 @@ TEST_CASE("Materialised reads reject rollback and see replication compaction")
     store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
     auto consensus = std::make_shared<CompactingConsensus>(store);
     store.set_consensus(consensus);
-    const auto txid = store.next_txid();
+    const auto txid = store.next_txid().value();
     REQUIRE(
       publish_signature_entry(store, txid, 1) ==
       ccf::kv::CommitResult::SUCCESS);
@@ -3289,7 +3289,7 @@ TEST_CASE("Deserialise return status")
   }
 
   {
-    auto tx = store.create_reserved_tx(store.next_txid());
+    auto tx = store.create_reserved_tx(store.next_txid().value());
     auto sig_handle = tx.wo(signatures);
     auto tree_handle = tx.wo(serialised_tree);
     ccf::PrimarySignature sigv(ccf::kv::test::PrimaryNodeId, 2);
@@ -4375,7 +4375,7 @@ TEST_CASE("CommittableTx guards")
 
     const auto baseline_txid = kv_store.current_txid();
 
-    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid());
+    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid().value());
     reserved.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)
       ->put({42});
 
@@ -4399,7 +4399,7 @@ TEST_CASE("CommittableTx guards")
     ccf::kv::Store kv_store;
     kv_store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
 
-    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid());
+    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid().value());
     REQUIRE_THROWS_WITH_AS(
       reserved.commit_reserved(),
       "Reserved transaction cannot be empty",
@@ -4411,7 +4411,7 @@ TEST_CASE("CommittableTx guards")
     ccf::kv::Store kv_store;
     kv_store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
 
-    const auto reserved_txid = kv_store.next_txid();
+    const auto reserved_txid = kv_store.next_txid().value();
     auto reserved = kv_store.create_reserved_tx(reserved_txid);
     reserved.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)
       ->put({42});
@@ -4441,7 +4441,7 @@ TEST_CASE("CommittableTx guards")
     ccf::kv::Store kv_store;
     kv_store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
 
-    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid());
+    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid().value());
     reserved.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)
       ->put({42});
     REQUIRE(
@@ -4482,14 +4482,14 @@ TEST_CASE("CommittableTx guards")
     ccf::kv::Store kv_store;
     kv_store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
 
-    const auto baseline = kv_store.next_txid();
+    const auto baseline = kv_store.next_txid().value();
     REQUIRE(
       make_signature_entry(kv_store, baseline, 42).success ==
       ccf::kv::CommitResult::SUCCESS);
 
     // Such a transaction would otherwise succeed with an empty ledger entry,
     // leaving nothing at its reserved version
-    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid());
+    auto reserved = kv_store.create_reserved_tx(kv_store.next_txid().value());
     auto* handle =
       reserved.wo<MapTypes::UntypedMap>(ccf::Tables::SERIALISED_MERKLE_TREE);
     REQUIRE(handle->get(ccf::SerialisedMerkleTree::create_unit()).has_value());
@@ -4705,8 +4705,8 @@ TEST_CASE("Stale-view writes which took their version early are rejected")
         if (reuse_versions)
         {
           // New reservations must not make the old-view transaction valid.
-          REQUIRE(store.next_txid() == ccf::TxID(new_term, 3));
-          REQUIRE(store.next_txid() == ccf::TxID(new_term, 4));
+          REQUIRE(store.next_txid().value() == ccf::TxID(new_term, 3));
+          REQUIRE(store.next_txid().value() == ccf::TxID(new_term, 4));
         }
       };
 
@@ -5171,7 +5171,7 @@ TEST_CASE("Reserved transaction map creation is serialised with lookups")
   {
     // Rollback removes the signature tables so the next reservation creates
     // them again, exercising add_dynamic_map on every iteration.
-    const auto txid = store.next_txid();
+    const auto txid = store.next_txid().value();
     REQUIRE(
       make_signature_entry(store, txid, 42).success ==
       ccf::kv::CommitResult::SUCCESS);
@@ -5271,7 +5271,7 @@ TEST_CASE("Chunk metadata is not restored by a batch a rollback discarded")
     "A batch whose writes are discarded by a rollback must not leave chunk "
     "metadata behind");
   {
-    const auto reserved = store.next_txid();
+    const auto reserved = store.next_txid().value();
     REQUIRE(reserved.seqno == baseline_txid.seqno + 1);
 
     // The rollback target is below the reserved version, so it truncates and
@@ -5773,7 +5773,7 @@ TEST_CASE("Ledger entry chunk request")
     INFO(
       "Add a signature transaction which triggers chunk via entry header flag");
     {
-      auto txid = store.next_txid();
+      auto txid = store.next_txid().value();
       auto tx = store.create_reserved_tx(txid);
       auto sig_handle = tx.wo(signatures);
       auto tree_handle = tx.wo(serialised_tree);
@@ -5844,7 +5844,7 @@ TEST_CASE("Ledger entry chunk request")
 
     INFO("Add a signature that triggers a snapshot");
     {
-      auto txid = store.next_txid();
+      auto txid = store.next_txid().value();
       auto tx = store.create_reserved_tx(txid);
 
       // The store must know that we need a new ledger chunk at this version
@@ -5895,12 +5895,12 @@ TEST_CASE("Store version wraps to 0 past INT64_MAX")
     ccf::kv::ApplyResult::PASS);
   REQUIRE(kv_store.current_version() == max_signed_version);
 
-  const auto wrapped_txid = kv_store.next_txid();
+  const auto wrapped_txid = kv_store.next_txid().value();
   REQUIRE(wrapped_txid.view == 2);
   REQUIRE(wrapped_txid.seqno == 0);
   REQUIRE(kv_store.current_version() == 0);
 
-  const auto next_txid = kv_store.next_txid();
+  const auto next_txid = kv_store.next_txid().value();
   REQUIRE(next_txid.view == 2);
   REQUIRE(next_txid.seqno == 1);
   REQUIRE(kv_store.current_version() == 1);
@@ -5931,8 +5931,8 @@ TEST_CASE("Store::commit edge cases")
     store.set_consensus(consensus);
     store.initialise_term(1);
 
-    const auto txid1 = store.next_txid();
-    const auto txid2 = store.next_txid();
+    const auto txid1 = store.next_txid().value();
+    const auto txid2 = store.next_txid().value();
     REQUIRE(txid1.seqno == 1);
     REQUIRE(txid2.seqno == 2);
 
@@ -5965,7 +5965,7 @@ TEST_CASE("Store::commit edge cases")
     store.set_consensus(consensus);
     store.initialise_term(1);
 
-    const auto txid = store.next_txid();
+    const auto txid = store.next_txid().value();
     REQUIRE(
       store.commit(
         txid,
