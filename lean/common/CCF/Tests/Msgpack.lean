@@ -29,7 +29,7 @@ structure Strict where
 deriving BEq, Repr
 
 def Strict.read : Reader Strict :=
-  readMapStrict <| Strict.mk <$> field "x" readNat
+  readMap (strict := true) <| Strict.mk <$> field "x" readNat
 
 def expectOk {α : Type} [BEq α] [Repr α] (label : String) (reader : Reader α)
     (bytes : Array UInt8) (expected : α)

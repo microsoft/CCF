@@ -266,18 +266,14 @@ def unknownKey : Reader Unit := do
 /--
 A reader of the entries of a MessagePack map, in any order.
 Combine `field` and `optField` with `<$>` and `<*>` (via `Applicative`), then run with
-`readMap` / `readFields` (skipping unknown keys) or `readMapStrict` / `readFieldsStrict`
-(rejecting them).
+`readMap` or `readFields` (`strict := true` rejects unknown keys; otherwise they are skipped).
 -/
 inductive MapReader : Type → Type 1 where
   /-- A constant value that consumes no map entries. -/
   | pure {α : Type} (value : α) : MapReader α
-  /-- A required key, read with `read` into `value`. -/
+  /-- A map key read with `read` into `value`; `some default` makes it optional. -/
   | field {α : Type} (key : String) (read : Reader α) (value : Option α := none)
     : MapReader α
-  /-- An optional key, read with `read` into `value`. -/
-  | optField {α : Type} (key : String) (read : Reader α) (value : Option α := none)
-    : MapReader (Option α)
   /-- Combine two map readers; an entry is offered to `fn` first, then `arg`. -/
   | seq {α β : Type} (fn : MapReader (α → β)) (arg : MapReader α) : MapReader β
 
@@ -291,29 +287,23 @@ abbrev field {α : Type} (key : String) (read : Reader α) : MapReader α :=
 
 /-- An optional map field named `key`, whose value `read` decodes when present. -/
 abbrev optField {α : Type} (key : String) (read : Reader α) : MapReader (Option α) :=
-  .optField key read
+  .field key (some <$> read) (some none)
 
 private inductive StepResult (α : Type) : Type 1 where
   | matched (next : MapReader α) (pos : USize)
   | unmatched
   | error (msg : String) (pos : USize)
 
-private def matchField {α : Type} (key : String) (read : Reader α)
-    : Reader (Option α) := do
-  if ← strIs key then some <$> read else pure none
-
 private def MapReader.step {α : Type} (data : ByteArray) (pos : USize)
     : MapReader α → StepResult α
   | .pure _ => .unmatched
   | .field key read _ =>
-      match matchField key read data pos with
-      | .ok (some val) pos => .matched (.field key read (some val)) pos
-      | .ok none _ => .unmatched
-      | .error e pos => .error e pos
-  | .optField key read _ =>
-      match matchField key read data pos with
-      | .ok (some val) pos => .matched (.optField key read (some val)) pos
-      | .ok none _ => .unmatched
+      match strIs key data pos with
+      | .ok true pos =>
+          match read data pos with
+          | .ok val pos => .matched (.field key read (some val)) pos
+          | .error e pos => .error e pos
+      | .ok false _ => .unmatched
       | .error e pos => .error e pos
   | .seq fn arg =>
       match fn.step data pos with
@@ -328,7 +318,6 @@ private def MapReader.step {α : Type} (data : ByteArray) (pos : USize)
 private def MapReader.finish {α : Type} : MapReader α → Reader α
   | .pure value => return value
   | .field key _ value => required key value
-  | .optField _ _ value => return value
   | .seq fn arg => return (← fn.finish) (← arg.finish)
 
 private def readMapEntries {α : Type} (unknown : Reader Unit)
@@ -344,20 +333,13 @@ private def readMapEntries {α : Type} (unknown : Reader Unit)
             | .ok () pos => readMapEntries unknown n mr data pos
             | .error e pos => .error e pos
 
-/-- Read `n` entries of a map into a value, skipping unknown keys. -/
-def readFields {α : Type} (n : Nat) (mr : MapReader α) : Reader α :=
-  readMapEntries (skip *> skip) n mr
+/-- Read `n` entries of a map into a value; unknown keys are rejected if `strict`, else skipped. -/
+def readFields {α : Type} (n : Nat) (mr : MapReader α) (strict : Bool := false)
+    : Reader α :=
+  readMapEntries (if strict then unknownKey else skip *> skip) n mr
 
-/-- Read `n` entries of a map into a value, rejecting unknown keys. -/
-def readFieldsStrict {α : Type} (n : Nat) (mr : MapReader α) : Reader α :=
-  readMapEntries unknownKey n mr
-
-/-- Read a map into a value, skipping unknown keys. -/
-def readMap {α : Type} (mr : MapReader α) : Reader α := do
-  readFields (← readMapHeader) mr
-
-/-- Read a map into a value, rejecting unknown keys. -/
-def readMapStrict {α : Type} (mr : MapReader α) : Reader α := do
-  readFieldsStrict (← readMapHeader) mr
+/-- Read a map into a value; unknown keys are rejected if `strict`, else skipped. -/
+def readMap {α : Type} (mr : MapReader α) (strict : Bool := false) : Reader α := do
+  readFields (← readMapHeader) mr strict
 
 end CCF.Msgpack
