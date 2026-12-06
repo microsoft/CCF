@@ -702,7 +702,7 @@ namespace ccf::js
             current_consensus, view, seqno, error_reason);
         };
 
-      ccf::historical::read_write_adapter_v4(
+      ccf::historical::read_write_adapter_v5(
         [this, endpoint](
           ccf::endpoints::EndpointContext& endpoint_ctx,
           ccf::historical::StatePtr state) {
@@ -725,7 +725,10 @@ namespace ccf::js
           do_execute_request(endpoint, endpoint_ctx, add_historical_globals);
         },
         this->context,
-        is_tx_committed)(endpoint_ctx);
+        is_tx_committed,
+        // ccf.historicalState.receipt does not expose service identity
+        // endorsements
+        ccf::historical::ReceiptEndorsements::None)(endpoint_ctx);
     }
     else
     {
