@@ -59,6 +59,12 @@
                 "default": ["ccf.log"],
                 "description": "Export events whose tags start with any listed literal, case-sensitive prefix. Omitting this field selects ccf.log. A list containing the empty string selects every tag; an empty list selects none. No dot-boundary requirement, wildcards or regular expressions. See :ref:`observability_export` for examples and delivery behaviour",
                 "examples": [["ccf.log"], ["ccf"], ["ccf.cft"]]
+              },
+              "drop_report_interval": {
+                "type": "string",
+                "default": "1min",
+                "description": "Minimum time (time string) between drop reports for this sink. Must be greater than zero. See :ref:`observability_export` for report format and behaviour",
+                "examples": ["1min", "1h"]
               }
             },
             "required": ["host", "port"]
