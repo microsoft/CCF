@@ -17,61 +17,93 @@ namespace Consensus.Replay
 
 open CCF.Msgpack
 
-msgpack_struct!
-  /--
-  `msg.st`: the consensus state of the node which emitted the event.
-  A field which the state lacks is not observed.
-  -/
-  structure StateSnapshot where
-    node_id : String := ("id", readStr)
-    current_view : Option Nat := ("vw", readNat)
-    last_idx : Option Nat := ("li", readNat)
-    commit_idx : Option Nat := ("ci", readNat)
-    leadership_state : Option String := ("ls", readStr)
-    membership_state : Option String := ("ms", readStr)
-    committable_indices : Option (List Nat) := ("cis", readList readNat)
-    retirement_phase : Option String := ("rp", readStr)
-    retirement_idx : Option Nat := ("ri", readNat)
-    retirement_committable_idx : Option Nat := ("rci", readNat)
-    retired_committed_idx : Option Nat := ("rcd", readNat)
+/--
+`msg.st`: the consensus state of the node which emitted the event.
+A field which the state lacks is not observed.
+-/
+structure StateSnapshot where
+  node_id : String
+  current_view : Option Nat
+  last_idx : Option Nat
+  commit_idx : Option Nat
+  leadership_state : Option String
+  membership_state : Option String
+  committable_indices : Option (List Nat)
+  retirement_phase : Option String
+  retirement_idx : Option Nat
+  retirement_committable_idx : Option Nat
+  retired_committed_idx : Option Nat
+deriving Inhabited
 
-msgpack_struct!
-  structure Packet.AppendEntries where
-    term : Nat := ("tm", readNat)
-    prev_idx : Nat := ("pi", readNat)
-    prev_term : Nat := ("pt", readNat)
-    idx : Nat := readNat
-    leader_commit_idx : Nat := ("lci", readNat)
-    term_of_idx : Nat := ("toi", readNat)
-    contains_new_view : Bool := ("cnv", readBool)
+def StateSnapshot.read : Reader StateSnapshot :=
+  readMapStrict
+  <| StateSnapshot.mk <$> field "id" readStr
+      <*> optField "vw" readNat
+      <*> optField "li" readNat
+      <*> optField "ci" readNat
+      <*> optField "ls" readStr
+      <*> optField "ms" readStr
+      <*> optField "cis" (readList readNat)
+      <*> optField "rp" readStr
+      <*> optField "ri" readNat
+      <*> optField "rci" readNat
+      <*> optField "rcd" readNat
 
-msgpack_struct!
-  structure Packet.AppendEntriesResponse where
-    term : Nat := ("tm", readNat)
-    last_log_idx : Nat := ("lli", readNat)
-    success : String := ("ok", readStr)
+structure Packet.AppendEntries where
+  term : Nat
+  prev_idx : Nat
+  prev_term : Nat
+  idx : Nat
+  leader_commit_idx : Nat
+  term_of_idx : Nat
+  contains_new_view : Bool
+deriving DecidableEq, Repr
 
-msgpack_struct!
-  structure Packet.RequestVote where
-    term : Nat := ("tm", readNat)
-    last_committable_idx : Nat := ("cmi", readNat)
-    term_of_last_committable_idx : Nat := ("cmt", readNat)
+def Packet.AppendEntries.fields : MapReader Packet.AppendEntries :=
+  Packet.AppendEntries.mk <$> field "tm" readNat
+  <*> field "pi" readNat
+  <*> field "pt" readNat
+  <*> field "idx" readNat
+  <*> field "lci" readNat
+  <*> field "toi" readNat
+  <*> field "cnv" readBool
 
-msgpack_struct!
-  structure Packet.RequestVoteResponse where
-    term : Nat := ("tm", readNat)
-    vote_granted : Bool := ("vg", readBool)
+structure Packet.AppendEntriesResponse where
+  term : Nat
+  last_log_idx : Nat
+  success : String
+deriving DecidableEq, Repr
 
-msgpack_struct!
-  structure Packet.ProposeRequestVote where
-    term : Nat := ("tm", readNat)
+def Packet.AppendEntriesResponse.fields : MapReader Packet.AppendEntriesResponse :=
+  Packet.AppendEntriesResponse.mk <$> field "tm" readNat
+  <*> field "lli" readNat
+  <*> field "ok" readStr
 
-deriving instance Inhabited for StateSnapshot
+structure Packet.RequestVote where
+  term : Nat
+  last_committable_idx : Nat
+  term_of_last_committable_idx : Nat
+deriving DecidableEq, Repr
 
-deriving instance
-  DecidableEq, Repr
-for
-  Packet.AppendEntries, Packet.AppendEntriesResponse, Packet.RequestVote, Packet.RequestVoteResponse, Packet.ProposeRequestVote
+def Packet.RequestVote.fields : MapReader Packet.RequestVote :=
+  Packet.RequestVote.mk <$> field "tm" readNat
+  <*> field "cmi" readNat
+  <*> field "cmt" readNat
+
+structure Packet.RequestVoteResponse where
+  term : Nat
+  vote_granted : Bool
+deriving DecidableEq, Repr
+
+def Packet.RequestVoteResponse.fields : MapReader Packet.RequestVoteResponse :=
+  Packet.RequestVoteResponse.mk <$> field "tm" readNat <*> field "vg" readBool
+
+structure Packet.ProposeRequestVote where
+  term : Nat
+deriving DecidableEq, Repr
+
+def Packet.ProposeRequestVote.fields : MapReader Packet.ProposeRequestVote :=
+  Packet.ProposeRequestVote.mk <$> field "tm" readNat
 
 /-- A consensus packet, by its `msg`. -/
 inductive Packet where
@@ -100,64 +132,93 @@ def Packet.read : Reader Packet := do
   unless ← strIs "msg" do
     throw "the first key of a packet must be msg"
   match ← readStr with
-  | "append_entries" => .appendEntries <$> Packet.AppendEntries.readFields (n - 1)
+  | "append_entries" =>
+      .appendEntries <$> readFieldsStrict (n - 1) Packet.AppendEntries.fields
   | "append_entries_response" =>
-      .appendEntriesResponse <$> Packet.AppendEntriesResponse.readFields (n - 1)
-  | "request_vote" => .requestVote <$> Packet.RequestVote.readFields (n - 1)
-  | "request_pre_vote" => .requestPreVote <$> Packet.RequestVote.readFields (n - 1)
+      .appendEntriesResponse
+      <$> readFieldsStrict (n - 1) Packet.AppendEntriesResponse.fields
+  | "request_vote" => .requestVote <$> readFieldsStrict (n - 1) Packet.RequestVote.fields
+  | "request_pre_vote" =>
+      .requestPreVote <$> readFieldsStrict (n - 1) Packet.RequestVote.fields
   | "request_vote_response" =>
-      .requestVoteResponse <$> Packet.RequestVoteResponse.readFields (n - 1)
+      .requestVoteResponse <$> readFieldsStrict (n - 1) Packet.RequestVoteResponse.fields
   | "request_pre_vote_response" =>
-      .requestPreVoteResponse <$> Packet.RequestVoteResponse.readFields (n - 1)
+      .requestPreVoteResponse
+      <$> readFieldsStrict (n - 1) Packet.RequestVoteResponse.fields
   | "propose_request_vote" =>
-      .proposeRequestVote <$> Packet.ProposeRequestVote.readFields (n - 1)
+      .proposeRequestVote <$> readFieldsStrict (n - 1) Packet.ProposeRequestVote.fields
   | msg => throw s!"unknown packet '{msg}'"
 
-msgpack_struct
-  /-- An event which traces only the state of its node, such as `tick`. -/
-  structure StateOnly where
-    state : StateSnapshot := ("st", StateSnapshot.read)
+/-- An event which traces only the state of its node, such as `tick`. -/
+structure StateOnly where
+  state : StateSnapshot
+deriving Inhabited
 
-msgpack_struct
-  /-- A `send_*` event. -/
-  structure Send where
-    state : StateSnapshot := ("st", StateSnapshot.read)
-    to_node_id : String := ("to", readStr)
-    packet : Packet := ("pkt", Packet.read)
+def StateOnly.fields : MapReader StateOnly :=
+  StateOnly.mk <$> field "st" StateSnapshot.read
 
-msgpack_struct
-  /-- A `recv_*` event. -/
-  structure Recv where
-    state : StateSnapshot := ("st", StateSnapshot.read)
-    from_node_id : String := ("frm", readStr)
-    packet : Packet := ("pkt", Packet.read)
+/-- A `send_*` event. -/
+structure Send where
+  state : StateSnapshot
+  to_node_id : String
+  packet : Packet
 
-msgpack_struct
-  structure ReplicateEntry where
-    state : StateSnapshot := ("st", StateSnapshot.read)
-    seqno : Option Nat := ("sn", readNat)
-    globally_committable : Bool := ("gc", readBool)
+def Send.fields : MapReader Send :=
+  Send.mk <$> field "st" StateSnapshot.read
+  <*> field "to" readStr
+  <*> field "pkt" Packet.read
 
-msgpack_struct
-  structure AddConfiguration where
-    state : StateSnapshot := ("st", StateSnapshot.read)
-    idx : Option Nat := readNat
-    nodes : List String := ("nds", readMapKeys)
+/-- A `recv_*` event. -/
+structure Recv where
+  state : StateSnapshot
+  from_node_id : String
+  packet : Packet
 
-msgpack_struct
-  /-- Traced by a ledger hook, with the node instead of its state. -/
-  structure RetiredCommittedTx where
-    node_id : String := ("id", readStr)
-    seqno : Nat := ("sn", readNat)
-    retired_node_id : String := ("ret", readStr)
+def Recv.fields : MapReader Recv :=
+  Recv.mk <$> field "st" StateSnapshot.read
+  <*> field "frm" readStr
+  <*> field "pkt" Packet.read
 
-msgpack_struct
-  structure InitAsBackup where
-    state : StateSnapshot := ("st", StateSnapshot.read)
-    seqno : Nat := ("sn", readNat)
-    view : Nat := ("vw", readNat)
+structure ReplicateEntry where
+  state : StateSnapshot
+  seqno : Option Nat
+  globally_committable : Bool
 
-deriving instance Inhabited for StateOnly
+def ReplicateEntry.fields : MapReader ReplicateEntry :=
+  ReplicateEntry.mk <$> field "st" StateSnapshot.read
+  <*> optField "sn" readNat
+  <*> field "gc" readBool
+
+structure AddConfiguration where
+  state : StateSnapshot
+  idx : Option Nat
+  nodes : List String
+
+def AddConfiguration.fields : MapReader AddConfiguration :=
+  AddConfiguration.mk <$> field "st" StateSnapshot.read
+  <*> optField "idx" readNat
+  <*> field "nds" readMapKeys
+
+/-- Traced by a ledger hook, with the node instead of its state. -/
+structure RetiredCommittedTx where
+  node_id : String
+  seqno : Nat
+  retired_node_id : String
+
+def RetiredCommittedTx.fields : MapReader RetiredCommittedTx :=
+  RetiredCommittedTx.mk <$> field "id" readStr
+  <*> field "sn" readNat
+  <*> field "ret" readStr
+
+structure InitAsBackup where
+  state : StateSnapshot
+  seqno : Nat
+  view : Nat
+
+def InitAsBackup.fields : MapReader InitAsBackup :=
+  InitAsBackup.mk <$> field "st" StateSnapshot.read
+  <*> field "sn" readNat
+  <*> field "vw" readNat
 
 /-- The fields of an event, by its `function`. -/
 inductive Body where
@@ -172,17 +233,18 @@ deriving Inhabited
 
 /-- Read the `n` fields which follow the `function` of an event. -/
 def Body.read (function : String) (n : Nat) : Reader Body :=
-  if function.startsWith "send_" then
-    .send <$> Send.readFields n
-  else if function.startsWith "recv_" then
-    .recv <$> Recv.readFields n
-  else
-    match function with
-    | "replicate_entry" => .replicateEntry <$> ReplicateEntry.readFields n
-    | "add_configuration" => .addConfiguration <$> AddConfiguration.readFields n
-    | "retired_committed_tx" => .retiredCommittedTx <$> RetiredCommittedTx.readFields n
-    | "init_as_backup" => .initAsBackup <$> InitAsBackup.readFields n
-    | _ => .stateOnly <$> StateOnly.readFields n
+  readFields n
+  <| if function.startsWith "send_" then
+        .send <$> Send.fields
+      else if function.startsWith "recv_" then
+        .recv <$> Recv.fields
+      else
+        match function with
+        | "replicate_entry" => .replicateEntry <$> ReplicateEntry.fields
+        | "add_configuration" => .addConfiguration <$> AddConfiguration.fields
+        | "retired_committed_tx" => .retiredCommittedTx <$> RetiredCommittedTx.fields
+        | "init_as_backup" => .initAsBackup <$> InitAsBackup.fields
+        | _ => .stateOnly <$> StateOnly.fields
 
 /-- The state an event traces: only its node, for a `retired_committed_tx`. -/
 def Body.state : Body → StateSnapshot
@@ -216,14 +278,16 @@ def Msg.read : Reader Msg := do
   skip
   return .cmd
 
-msgpack_struct
-  /-- What a process emits for an event: the record of a Fluentd message. -/
-  structure Emitted where
-    pid : String := readStr
-    m_ts : Nat := readNat
-    msg : Msg := Msg.read
+/-- What a process emits for an event: the record of a Fluentd message. -/
+structure Emitted where
+  pid : String
+  m_ts : Nat
+  msg : Msg
+deriving Inhabited
 
-deriving instance Inhabited for Emitted
+def Emitted.read : Reader Emitted :=
+  readMap
+  <| Emitted.mk <$> field "pid" readStr <*> field "m_ts" readNat <*> field "msg" Msg.read
 
 /--
 Read a Fluentd Forward message `[tag, time, record]`: the time in nanoseconds and the

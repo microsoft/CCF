@@ -6,8 +6,8 @@ module
 public section
 
 /-!
-Readers of MessagePack values, as `src/msgpack/encode.h` writes them, and `msgpack_struct`,
-which declares a structure with the reader of its map.
+Readers of MessagePack values, as `src/msgpack/encode.h` writes them, and `MapReader`,
+for decoding maps into structures.
 -/
 
 namespace CCF.Msgpack
@@ -264,70 +264,100 @@ def unknownKey : Reader Unit := do
   throw s!"unknown key '{← readStr}'"
 
 /--
-`msgpack_struct structure T where f : τ := reader ...` declares the structure `T` and
-readers of it from a map with a key per field, in any order: `T.read` reads the map, and
-`T.readFields n` its `n` entries, once its header is read.
-A field is named as its key, unless given as `("key", reader)` to use a different wire key;
-it is followed by the reader of its value, not by a default.
-A field of type `Option τ` may be absent; its `reader` reads a `τ`.
-An unknown key is skipped with its value; `msgpack_struct!` rejects it instead.
+A reader of the entries of a MessagePack map, in any order.
+Combine `field` and `optField` with `<$>` and `<*>` (via `Applicative`), then run with
+`readMap` / `readFields` (skipping unknown keys) or `readMapStrict` / `readFieldsStrict`
+(rejecting them).
 -/
-syntax (name := msgpackStruct) "msgpack_struct " command : command
+inductive MapReader : Type → Type 1 where
+  /-- A constant value that consumes no map entries. -/
+  | pure {α : Type} (value : α) : MapReader α
+  /-- A required key, read with `read` into `value`. -/
+  | field {α : Type} (key : String) (read : Reader α) (value : Option α := none)
+    : MapReader α
+  /-- An optional key, read with `read` into `value`. -/
+  | optField {α : Type} (key : String) (read : Reader α) (value : Option α := none)
+    : MapReader (Option α)
+  /-- Combine two map readers; an entry is offered to `fn` first, then `arg`. -/
+  | seq {α β : Type} (fn : MapReader (α → β)) (arg : MapReader α) : MapReader β
 
-@[inherit_doc msgpackStruct]
-syntax (name := msgpackStructStrict) "msgpack_struct! " command : command
+instance : Applicative MapReader where
+  pure := .pure
+  seq f x := .seq f (x ())
 
-/-- The declarations of a `msgpack_struct`, whose unknown keys `unknown` reads. -/
-private meta def structWithReaders
-    (doc : Option (Lean.TSyntax `Lean.Parser.Command.docComment)) (name : Lean.Ident)
-    (names : Array Lean.Ident) (types readers : Array Lean.Term) (unknown : Lean.Term)
-    : Lean.MacroM Lean.Command := do
-  let (keys, fieldReaders) :=
-    (names.zip readers
-      |>.map
-          fun (field, reader) =>
-            match reader with
-            | `(($k:str, $r)) => (k, r)
-            | r => (Lean.quote (toString field.getId), r)).unzip
-  let vars : Array Lean.Term := names.map fun field => ⟨field⟩
-  -- Each field is read into an `Option`, which is checked once the map is read.
-  let mut loopType : Lean.Term ← `(Reader $name)
-  let mut values : Array Lean.Term := #[]
-  for index in (List.range names.size).reverse do
-    let type := types[index]!
-    let var := vars[index]!
-    if type matches `(Option $_) then
-      loopType ← `($type → $loopType)
-      values := #[var] ++ values
-    else
-      loopType ← `(Option $type → $loopType)
-      values := #[← `((← required $(keys[index]!) $var))] ++ values
-  let mut step : Lean.Term ← `($unknown *> loop n $vars*)
-  for index in (List.range names.size).reverse do
-    let args := vars.set! index (← `(some value))
-    step ←
-      `(strIs $(keys[index]!) >>= fun found =>
-          if found then $(fieldReaders[index]!) >>= fun value => loop n $args* else $step)
-  let nones : Array Lean.Term ← names.mapM fun _ => `(none)
-  let readFields := Lean.mkIdentFrom name (name.getId ++ `readFields)
-  let read := Lean.mkIdentFrom name (name.getId ++ `read)
-  `($[$doc]? structure $name where
-      $[$names:ident : $types]*
-    /-- Read the `n` entries of a map into the structure. -/
-    def $readFields (n : Nat) : Reader $name :=
-      let rec loop : Nat → $loopType
-        | 0, $vars,* => do return ⟨$values,*⟩
-        | n + 1, $vars,* => $step
-      loop n $nones*
-    /-- Read a map into the structure. -/
-    def $read : Reader $name := readMapHeader >>= $readFields)
+/-- A required map field named `key`, whose value `read` decodes. -/
+abbrev field {α : Type} (key : String) (read : Reader α) : MapReader α :=
+  .field key read
 
-macro_rules
-  | `(msgpack_struct $[$doc:docComment]? structure $name:ident where
-        $[$names:ident : $types := $readers]*) => do
-      structWithReaders doc name names types readers (← `(skip *> skip))
-  | `(msgpack_struct! $[$doc:docComment]? structure $name:ident where
-        $[$names:ident : $types := $readers]*) => do
-      structWithReaders doc name names types readers (← `(unknownKey))
+/-- An optional map field named `key`, whose value `read` decodes when present. -/
+abbrev optField {α : Type} (key : String) (read : Reader α) : MapReader (Option α) :=
+  .optField key read
+
+private inductive StepResult (α : Type) : Type 1 where
+  | matched (next : MapReader α) (pos : USize)
+  | unmatched
+  | error (msg : String) (pos : USize)
+
+private def matchField {α : Type} (key : String) (read : Reader α)
+    : Reader (Option α) := do
+  if ← strIs key then some <$> read else pure none
+
+private def MapReader.step {α : Type} (data : ByteArray) (pos : USize)
+    : MapReader α → StepResult α
+  | .pure _ => .unmatched
+  | .field key read _ =>
+      match matchField key read data pos with
+      | .ok (some val) pos => .matched (.field key read (some val)) pos
+      | .ok none _ => .unmatched
+      | .error e pos => .error e pos
+  | .optField key read _ =>
+      match matchField key read data pos with
+      | .ok (some val) pos => .matched (.optField key read (some val)) pos
+      | .ok none _ => .unmatched
+      | .error e pos => .error e pos
+  | .seq fn arg =>
+      match fn.step data pos with
+      | .matched fn' pos => .matched (.seq fn' arg) pos
+      | .error e pos => .error e pos
+      | .unmatched =>
+          match arg.step data pos with
+          | .matched arg' pos => .matched (.seq fn arg') pos
+          | .error e pos => .error e pos
+          | .unmatched => .unmatched
+
+private def MapReader.finish {α : Type} : MapReader α → Reader α
+  | .pure value => return value
+  | .field key _ value => required key value
+  | .optField _ _ value => return value
+  | .seq fn arg => return (← fn.finish) (← arg.finish)
+
+private def readMapEntries {α : Type} (unknown : Reader Unit)
+    : Nat → MapReader α → Reader α
+  | 0, mr => mr.finish
+  | n + 1, mr =>
+      fun data pos =>
+        match mr.step data pos with
+        | .matched mr' pos => readMapEntries unknown n mr' data pos
+        | .error e pos => .error e pos
+        | .unmatched =>
+            match unknown data pos with
+            | .ok () pos => readMapEntries unknown n mr data pos
+            | .error e pos => .error e pos
+
+/-- Read `n` entries of a map into a value, skipping unknown keys. -/
+def readFields {α : Type} (n : Nat) (mr : MapReader α) : Reader α :=
+  readMapEntries (skip *> skip) n mr
+
+/-- Read `n` entries of a map into a value, rejecting unknown keys. -/
+def readFieldsStrict {α : Type} (n : Nat) (mr : MapReader α) : Reader α :=
+  readMapEntries unknownKey n mr
+
+/-- Read a map into a value, skipping unknown keys. -/
+def readMap {α : Type} (mr : MapReader α) : Reader α := do
+  readFields (← readMapHeader) mr
+
+/-- Read a map into a value, rejecting unknown keys. -/
+def readMapStrict {α : Type} (mr : MapReader α) : Reader α := do
+  readFieldsStrict (← readMapHeader) mr
 
 end CCF.Msgpack
