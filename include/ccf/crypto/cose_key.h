@@ -124,8 +124,7 @@ namespace ccf::crypto
      * is required for AKP keys; "key_ops", if present, must allow verify.
      * "kid" is not retained, and unknown labels are ignored.
      *
-     * @throws std::invalid_argument if cose_key is malformed or unsupported,
-     * including every AKP key on a build without ML-DSA
+     * @throws std::invalid_argument if cose_key is malformed or unsupported
      */
     [[nodiscard]] static COSEKey from_cbor(std::span<const uint8_t> cose_key);
 

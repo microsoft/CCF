@@ -16,6 +16,7 @@
 #include "forwarder.h"
 #include "http/http_jwt.h"
 #include "kv/compacted_version_conflict.h"
+#include "kv/map_access_denied.h"
 #include "kv/store.h"
 #include "node/endpoint_context_impl.h"
 #include "node/internal_tables_access.h"
@@ -626,7 +627,43 @@ namespace ccf
 
       const auto start_time = std::chrono::high_resolution_clock::now();
 
-      process_command_inner(ctx, endpoint, attempts);
+      try
+      {
+        process_command_inner(ctx, endpoint, attempts);
+      }
+      catch (const ccf::kv::MapAccessDenied& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_INTERNAL_SERVER_ERROR,
+          ccf::errors::InternalError,
+          e.what());
+      }
+      catch (RpcException& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(std::move(e.error));
+      }
+      catch (const ccf::JsonParseError& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.describe());
+      }
+      catch (const nlohmann::json::exception& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.what());
+      }
+      catch (const std::exception& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_INTERNAL_SERVER_ERROR,
+          ccf::errors::InternalError,
+          e.what());
+      }
 
       const auto end_time = std::chrono::high_resolution_clock::now();
 
@@ -656,7 +693,7 @@ namespace ccf
       }
     }
 
-    void process_command_without_kv(
+    bool process_command_without_kv(
       std::shared_ptr<ccf::RpcContextImpl> ctx,
       endpoints::EndpointDefinitionPtr& endpoint,
       size_t& attempts)
@@ -676,43 +713,29 @@ namespace ccf
             HTTP_STATUS_SERVICE_UNAVAILABLE,
             ccf::errors::FrontendNotOpen,
             "KV store is not ready.");
-          return;
+          return true;
         }
 
         if (!check_uri_allowed(ctx, endpoint))
         {
-          return;
+          return true;
         }
 
         ++attempts;
         endpoints::CommandEndpointContext args(ctx);
         endpoints.execute_command_endpoint(endpoint, args);
       }
-      catch (RpcException& e)
+      catch (const ccf::kv::CompactedVersionConflict& e)
       {
-        ctx->clear_response_headers();
-        ctx->set_error(std::move(e.error));
+        // A command endpoint may observe readiness transition to Ready mid-call
+        // and conflict with a concurrent compaction or rollback. Retry in the
+        // outer loop so the next attempt runs against the current readiness.
+        LOG_DEBUG_FMT(
+          "Command execution conflicted with compaction: {}", e.what());
+        return false;
       }
-      catch (const ccf::JsonParseError& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(
-          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.describe());
-      }
-      catch (const nlohmann::json::exception& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(
-          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.what());
-      }
-      catch (const std::exception& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(
-          HTTP_STATUS_INTERNAL_SERVER_ERROR,
-          ccf::errors::InternalError,
-          e.what());
-      }
+
+      return true;
     }
 
     bool check_backpressure(
@@ -938,10 +961,20 @@ namespace ccf
           return;
         }
 
+        if (attempts > 0)
+        {
+          // If the endpoint has already been executed, the effects of its
+          // execution should be dropped
+          ctx->reset_response();
+        }
+
         if (!tables.is_ready())
         {
-          process_command_without_kv(ctx, endpoint, attempts);
-          return;
+          if (process_command_without_kv(ctx, endpoint, attempts))
+          {
+            return;
+          }
+          continue;
         }
 
         // Readiness is published after these pointers. Load them only after
@@ -956,13 +989,6 @@ namespace ccf
 
         std::unique_ptr<ccf::kv::CommittableTx> tx_p = tables.create_tx_ptr();
         set_root_on_proposals(*ctx, *tx_p, current_history);
-
-        if (attempts > 0)
-        {
-          // If the endpoint has already been executed, the effects of its
-          // execution should be dropped
-          ctx->reset_response();
-        }
 
         ++attempts;
 
@@ -1056,29 +1082,6 @@ namespace ccf
             "Transaction execution conflicted with compaction: {}", e.what());
           continue;
         }
-        catch (RpcException& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(std::move(e.error));
-
-          return;
-        }
-        catch (const ccf::JsonParseError& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(
-            HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.describe());
-
-          return;
-        }
-        catch (const nlohmann::json::exception& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(
-            HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.what());
-
-          return;
-        }
         catch (const ccf::kv::MaxTransactionSizeExceeded& e)
         {
           // Thrown before the transaction is applied, so the store is
@@ -1101,16 +1104,6 @@ namespace ccf
           ccf::logger::write_fatal_diagnostic(
             "Failed to serialise committed transaction");
           abort();
-        }
-        catch (const std::exception& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(
-            HTTP_STATUS_INTERNAL_SERVER_ERROR,
-            ccf::errors::InternalError,
-            e.what());
-
-          return;
         }
       } // end of while loop
 

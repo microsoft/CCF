@@ -5,6 +5,7 @@
 
 import http
 
+import infra.consistency_trace
 import infra.e2e_args
 import infra.interfaces
 import infra.network
@@ -20,7 +21,7 @@ def run(args):
                 interface
             )
 
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)

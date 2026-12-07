@@ -138,6 +138,15 @@ This metadata and temporary reply snapshots add memory overhead beyond the cache
 .. doxygenfunction:: ccf::historical::read_write_adapter_v4
    :project: CCF
 
+.. doxygenfunction:: ccf::historical::read_only_adapter_v5
+   :project: CCF
+
+.. doxygenfunction:: ccf::historical::read_write_adapter_v5
+   :project: CCF
+
+.. doxygenenum:: ccf::historical::ReceiptEndorsements
+   :project: CCF
+
 .. doxygenclass:: ccf::historical::AbstractStateCache
    :project: CCF
    :members: set_default_expiry_duration, set_soft_cache_limit, get_state_at, get_store_at, get_store_range, drop_cached_states

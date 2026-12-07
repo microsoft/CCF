@@ -10,6 +10,7 @@ import ccf.ledger
 import ccf.read_ledger
 import ccf.signatures
 import cwt
+import infra.consistency_trace
 import infra.crypto
 import infra.doc
 import infra.logging_app as app
@@ -348,7 +349,7 @@ def run(args):
     governance_operations = set()
 
     txs = app.LoggingTxs("user0")
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes,
         args.binary_dir,
         args.debug_nodes,

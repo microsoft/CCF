@@ -69,7 +69,7 @@ Each replayer consumes traces produced by existing C++ tests:
   Tracing is disabled in normal builds.
 * **Consistency**: nodes export consensus events as Fluentd records with the ``ccf.cft`` tag, which :ccf_repo:`tests/infra/consistency_trace.py` collects, joins with the transaction statuses given to clients, and replays through ``consistency-replay``.
   The ``consistency_trace_validation`` e2e test (:ccf_repo:`tests/consistency_trace_validation.py`) starts a three-node network running the :ccf_repo:`basic_tv <samples/apps/basic_tv/>` JavaScript application, runs :ccf_repo:`tests/tvc.py` against it, and suspends the primary to cause an election.
-  The ``e2e_logging`` (:ccf_repo:`tests/e2e_logging.py`) and partitions (:ccf_repo:`tests/partitions_test.py`) e2e tests also record and replay a trace for each of their traced networks.
+  The ``e2e_forwarding_smoke`` (:ccf_repo:`tests/forwarding.py`), ``e2e_limits`` (:ccf_repo:`tests/limits.py`), ``e2e_logging`` (:ccf_repo:`tests/e2e_logging.py`), ``governance_test`` (:ccf_repo:`tests/governance.py`), ``js_batched_stress_test`` (:ccf_repo:`tests/e2e_batched.py`), ``schema_test`` (:ccf_repo:`tests/schema.py` and :ccf_repo:`tests/e2e_operations.py`), ``tls_stress_test`` (:ccf_repo:`tests/connections.py`), and partitions (:ccf_repo:`tests/partitions_test.py`) e2e tests also record and replay a trace for each of their traced networks.
 * **Disaster recovery**: nodes started with the ``CCF_RECOVERY_TRACE`` environment variable set log each step of the recovery decision protocol as an ``RDP_TRACE`` record.
   These scenarios only run in the SNP Genoa CI job, where :ccf_repo:`tests/infra/recovery_trace.py` records a manifest for the quorum, failover and multiple-timeout scenarios in :ccf_repo:`tests/e2e_operations.py` and the follow-up ``Replay e2e traces`` job replays those node logs through ``disaster-recovery-replay`` via :ccf_repo:`tests/recovery_trace_validation.py`.
 
@@ -87,7 +87,7 @@ The :ccf_repo:`Lean workflow <.github/workflows/lean.yml>` runs on pull requests
 * A final ``Lean models and proofs`` job succeeds only if all of the above succeed.
 
 The disaster recovery traces are captured by the SNP Genoa job in the main CI workflow and replayed by its follow-up ``Replay e2e traces`` job, since that is where the recovery scenarios run.
-The ``e2e_logging`` and partitions tests replay their consistency traces in the main CI workflow for the same reason.
+The remaining consistency-traced e2e tests and partitions tests replay their consistency traces in the main CI workflow for the same reason.
 
 A separate ``Lean Mathlib equivalence`` workflow proves that the replacements for Mathlib definitions in ``lean/common`` are equivalent to the Mathlib originals, and runs only when those definitions change; see :ccf_repo:`lean/mathlib-equivalence/README.md`.
 

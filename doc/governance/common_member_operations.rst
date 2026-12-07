@@ -211,7 +211,7 @@ Renewing ML-DSA Service Certificate
 
 Similarly, the ML-DSA service certificate can be renewed via the ``set_pq_service_certificate_validity`` proposal, which takes the same arguments.
 Its validity period is independent of the service certificate's.
-The proposal fails if the primary node cannot issue the ML-DSA certificate, for example when it is built without ML-DSA support.
+The proposal fails if the primary node cannot issue the ML-DSA certificate.
 
 A sample proposal is:
 

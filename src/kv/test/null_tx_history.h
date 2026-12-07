@@ -19,8 +19,8 @@ namespace ccf
 {
   // Test-only TxHistory which does not build a Merkle tree or sign anything,
   // but still writes placeholder entries to the signature tables when a
-  // signature is emitted, so that transactions depending on those tables can
-  // be exercised without a real history.
+  // signature is emitted, so that materialised signature reads can be
+  // exercised without a real history.
   class NullTxHistoryPendingTx : public ccf::kv::PendingTx
   {
     ccf::TxID txid;
@@ -116,7 +116,12 @@ namespace ccf
 
     void emit_signature() override
     {
-      auto txid = store.next_txid();
+      auto next_txid = store.next_txid();
+      if (!next_txid.has_value())
+      {
+        return;
+      }
+      const auto txid = next_txid.value();
       LOG_DEBUG_FMT("Issuing signature at {}.{}", txid.view, txid.seqno);
       store.commit(
         txid, std::make_unique<NullTxHistoryPendingTx>(txid, store, id), true);

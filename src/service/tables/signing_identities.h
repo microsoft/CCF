@@ -117,7 +117,7 @@ namespace ccf
           return;
         }
         // Reject the encoding before parsing, so a non-COSE entry fails with
-        // this error rather than a parser error on builds without ML-DSA.
+        // this error rather than a parser error.
         if (published_identity->kind != IdentityKind::COSE_KEY)
         {
           throw std::logic_error(

@@ -13,7 +13,6 @@
 #include "ccf/service/tables/self_healing_open.h"
 #include "ccf/service/tables/service.h"
 #include "crypto/openssl/ec_key_pair.h"
-#include "crypto/openssl/mldsa_support.h"
 #include "ds/internal_logger.h"
 #include "http/http_builder.h"
 #include "http/http_parser.h"

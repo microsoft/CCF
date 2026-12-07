@@ -42,7 +42,7 @@ permissions: read-all
 jobs:
   cft_traces:
     name: CCF consensus scenario captures
-    runs-on: [gha-vmss-d16av7-ci-c]
+    runs-on: [gha-vmss-d16av7-ci-c-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       env:
@@ -106,7 +106,7 @@ jobs:
 
   kv_traces:
     name: KV trace captures
-    runs-on: [gha-vmss-d16av7-ci-c]
+    runs-on: [gha-vmss-d16av7-ci-c-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       env:
@@ -180,7 +180,7 @@ jobs:
 
   consistency_traces:
     name: Consistency trace capture and replay
-    runs-on: [gha-vmss-d16av7-ci-c]
+    runs-on: [gha-vmss-d16av7-ci-c-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       env:
@@ -228,7 +228,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: consistency-traces
-          path: build/workspace/*_consistency_trace.ndjson
+          path: build/workspace/*_consistency_trace/*.ndjson
           if-no-files-found: error
           retention-days: 1
           overwrite: true
@@ -247,7 +247,7 @@ jobs:
 
   disaster_recovery_traces:
     name: Disaster recovery trace capture and replay
-    runs-on: [gha-vmss-d16av7-ci-c]
+    runs-on: [gha-vmss-d16av7-ci-c-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       env:

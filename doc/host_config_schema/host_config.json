@@ -59,6 +59,12 @@
                 "default": ["ccf.log"],
                 "description": "Export events whose tags start with any listed literal, case-sensitive prefix. Omitting this field selects ccf.log. A list containing the empty string selects every tag; an empty list selects none. No dot-boundary requirement, wildcards or regular expressions. See :ref:`observability_export` for examples and delivery behaviour",
                 "examples": [["ccf.log"], ["ccf"], ["ccf.cft"]]
+              },
+              "drop_report_interval": {
+                "type": "string",
+                "default": "1min",
+                "description": "Minimum time (time string) between drop reports for this sink. Must be greater than zero. See :ref:`observability_export` for report format and behaviour",
+                "examples": ["1min", "1h"]
               }
             },
             "required": ["host", "port"]
@@ -276,7 +282,7 @@
                     "type": "string",
                     "enum": ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"],
                     "default": "ML-DSA-65",
-                    "description": "ML-DSA parameter set of the ML-DSA service certificate. Ignored on nodes built without ML-DSA support."
+                    "description": "ML-DSA parameter set of the ML-DSA service certificate."
                   },
                   "cose_signatures": {
                     "type": "object",
@@ -451,7 +457,7 @@
                     "type": "string",
                     "enum": ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"],
                     "default": "ML-DSA-65",
-                    "description": "ML-DSA parameter set of the ML-DSA service certificate. Ignored on nodes built without ML-DSA support."
+                    "description": "ML-DSA parameter set of the ML-DSA service certificate."
                   },
                   "previous_service_identity_file": {
                     "type": "string",

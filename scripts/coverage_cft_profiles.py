@@ -6,9 +6,9 @@
 
 Outputs one profile path per line:
 - All cft_scenario-*.profraw files (validated by lean/consensus in lean.yml).
-- Every virtual e2e <test_name>-<pid>.profraw whose OS PID emitted ccf.cft
-  events in workspace/*_trace/*.msgpack with a trace directory label matching
-  <test_name> (matching tests/cft_trace_validation.py in ci.yml).
+- Every virtual e2e [consistency-]<test_name>-<pid>.profraw whose OS PID
+  emitted ccf.cft events in workspace/*_trace/*.msgpack with a trace directory
+  label matching <test_name> (matching tests/cft_trace_validation.py in ci.yml).
 """
 
 import argparse
@@ -62,6 +62,7 @@ def select_profiles(build_dir: pathlib.Path) -> tuple[list[pathlib.Path], int, i
         if "-" not in stem_pid:
             continue
         test_name, pid = stem_pid.rsplit("-", 1)
+        test_name = test_name.removeprefix("consistency-")
         if test_name == "cft_scenario" or not pid.isdigit():
             continue
         labels = pid_to_labels.get(pid)

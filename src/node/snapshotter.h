@@ -76,6 +76,10 @@ namespace ccf
 
       std::optional<CoseSignatureMap> cose_sigs = std::nullopt;
       std::optional<std::vector<uint8_t>> tree = std::nullopt;
+      // Index of the signature that cose_sigs and tree were recorded from.
+      // They are only valid while that signature is not rolled back, and are
+      // only used once it is committed.
+      std::optional<::consensus::Index> receipt_sig_idx = std::nullopt;
 
       // Outputs of the serialise action, handed to the persist action.
       std::shared_ptr<SnapshotSerialisation> serialised;
@@ -404,7 +408,10 @@ namespace ccf
         if (
           snapshot_info.evidence_idx.has_value() &&
           idx > snapshot_info.evidence_idx.value() &&
-          snapshot_info.cose_sigs.has_value() && snapshot_info.tree.has_value())
+          snapshot_info.cose_sigs.has_value() &&
+          snapshot_info.tree.has_value() &&
+          snapshot_info.receipt_sig_idx.has_value() &&
+          idx >= snapshot_info.receipt_sig_idx.value())
         {
           // Commit evidence is durable. Enqueue the persist action on this
           // generation's ordered task collection. OrderedTasks guarantees it
@@ -569,7 +576,8 @@ namespace ccf
         if (
           pending_snapshot.evidence_idx.has_value() &&
           idx > pending_snapshot.evidence_idx.value() &&
-          !pending_snapshot.cose_sigs.has_value())
+          !pending_snapshot.cose_sigs.has_value() &&
+          pending_snapshot.receipt_sig_idx.value_or(idx) == idx)
         {
           LOG_TRACE_FMT(
             "Recording {} COSE signature(s) at {} for snapshot {} with "
@@ -580,6 +588,7 @@ namespace ccf
             pending_snapshot.evidence_idx.value());
 
           pending_snapshot.cose_sigs = cose_sigs;
+          pending_snapshot.receipt_sig_idx = idx;
         }
       }
     }
@@ -594,7 +603,8 @@ namespace ccf
         if (
           pending_snapshot.evidence_idx.has_value() &&
           idx > pending_snapshot.evidence_idx.value() &&
-          !pending_snapshot.tree.has_value())
+          !pending_snapshot.tree.has_value() &&
+          pending_snapshot.receipt_sig_idx.value_or(idx) == idx)
         {
           LOG_TRACE_FMT(
             "Recording serialised tree at {} for snapshot {} with evidence at "
@@ -604,6 +614,7 @@ namespace ccf
             pending_snapshot.evidence_idx.value());
 
           pending_snapshot.tree = tree;
+          pending_snapshot.receipt_sig_idx = idx;
         }
       }
     }
@@ -773,6 +784,33 @@ namespace ccf
         }
 
         pending_snapshots.erase(last_snapshot);
+      }
+
+      // Evidence transactions from different generations may commit out of
+      // generation order, so an older snapshot may still have rolled back
+      // evidence.
+      std::erase_if(pending_snapshots, [idx](const auto& entry) {
+        const auto& evidence_idx = entry.second.evidence_idx;
+        return evidence_idx.has_value() && evidence_idx.value() > idx;
+      });
+
+      // A remaining snapshot's evidence survives, but the signature its
+      // receipt was taken from may not. Discard that receipt material, so
+      // that it is recorded again from the next signature.
+      for (auto& [_, pending_snapshot] : pending_snapshots)
+      {
+        if (
+          pending_snapshot.receipt_sig_idx.has_value() &&
+          pending_snapshot.receipt_sig_idx.value() > idx)
+        {
+          LOG_TRACE_FMT(
+            "Discarding receipt from signature at {} for snapshot {}",
+            pending_snapshot.receipt_sig_idx.value(),
+            pending_snapshot.version);
+          pending_snapshot.cose_sigs.reset();
+          pending_snapshot.tree.reset();
+          pending_snapshot.receipt_sig_idx.reset();
+        }
       }
     }
   };
