@@ -1,4 +1,4 @@
-ARG CCF_RUNTIME_IMAGE
+ARG CCF_RUNTIME_IMAGE=ccf_runtime
 
 FROM mcr.microsoft.com/azurelinux/core:4 AS build
 
