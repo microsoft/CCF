@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation. All rights reserved.
 # Licensed under the Apache 2.0 License.
 
-ARG BASE_IMAGE=mcr.microsoft.com/azurelinux-beta/base/core:4.0
+ARG BASE_IMAGE=mcr.microsoft.com/azurelinux/core:4
 FROM ${BASE_IMAGE}
 
 RUN dnf -y update
