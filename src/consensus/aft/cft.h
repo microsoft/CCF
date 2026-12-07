@@ -526,7 +526,7 @@ namespace aft
       // before it has received any append entries.
       std::lock_guard<ccf::ds::Mutex> guard(state->lock);
 
-      trace::init_as_backup(*state, index, term);
+      trace::init_as_backup(*state, index, term, TermHistory{term_history});
 
       state->last_idx = index;
       state->commit_idx = index;
@@ -1449,8 +1449,6 @@ namespace aft
         auto& [ds, i] = ae;
         CFT_DEBUG_FMT("Replicating on follower {}: {}", state->node_id, i);
 
-        trace::execute_append_entries_sync(*state, from.value());
-
         bool track_deletes_on_missing_keys = false;
         ccf::kv::ApplyResult apply_success =
           ds->apply(track_deletes_on_missing_keys);
@@ -1460,6 +1458,10 @@ namespace aft
           send_append_entries_response_nack(from);
           return;
         }
+        bool globally_committable =
+          (apply_success == ccf::kv::ApplyResult::PASS_SIGNATURE);
+        trace::execute_append_entries_sync(
+          *state, from.value(), ds->get_term(), i, globally_committable);
         state->last_idx = i;
 
         try
@@ -1484,8 +1486,6 @@ namespace aft
           return;
         }
 
-        bool globally_committable =
-          (apply_success == ccf::kv::ApplyResult::PASS_SIGNATURE);
         if (globally_committable)
         {
           start_ticking_if_necessary();
