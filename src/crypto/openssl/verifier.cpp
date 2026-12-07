@@ -307,6 +307,22 @@ namespace ccf::crypto
     return {der, der + der_size};
   }
 
+  bool Verifier_OpenSSL::is_signed_by(const Pem& public_key) const
+  {
+    Unique_BIO mem(public_key);
+    Unique_PKEY key(mem);
+
+    // 1 only if the signature verifies. A mismatch is 0 and queues an error,
+    // which is removed so that a later, unrelated, failure on this thread
+    // does not report it.
+    const auto valid = X509_verify(cert, key) == 1;
+    if (!valid)
+    {
+      ERR_clear_error();
+    }
+    return valid;
+  }
+
   size_t Verifier_OpenSSL::remaining_seconds(
     const ccf::nonstd::SystemClock::time_point& now) const
   {

@@ -4884,6 +4884,123 @@ TEST_CASE("Service endorsements use the fetched identity history")
   }
 }
 
+TEST_CASE("Service endorsement fallback walks the service table once")
+{
+  // Ledgers of the same shape, so that their services are created at the
+  // same seqnos, but with different identities. What is remembered of one
+  // must not be used for the other.
+  for (const auto* ledger_name : {"first", "second"})
+  {
+    INFO("With the ", ledger_name, " ledger");
+    auto state = create_and_init_state();
+    auto& kv_store = *state.kv_store;
+
+    const auto previous = make_test_service_identity("CN=Previous Service");
+    const auto later = make_test_service_identity("CN=Later Service");
+
+    // The identity history is not fetched, so that any endorsement comes
+    // from the service table
+    auto subsystem = std::make_shared<StubNetworkIdentitySubsystem>();
+    subsystem->identity = make_test_service_identity("CN=Current Service");
+    subsystem->status = ccf::FetchStatus::Retry;
+
+    auto create_service = [&](
+                            const ccf::crypto::Pem& cert,
+                            ccf::kv::Version previous_service_from) {
+      auto tx = kv_store.create_tx();
+      ccf::ServiceInfo info;
+      info.cert = cert;
+      info.previous_service_identity_version = previous_service_from;
+      tx.rw<ccf::Service>(ccf::Tables::SERVICE)->put(info);
+      REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+      const auto created_at = tx.commit_version();
+      write_transactions_and_signature(kv_store, 2);
+      return created_at;
+    };
+
+    // The receipt is signed by a node of a previous service, which was
+    // followed by two recoveries
+    const auto previous_service_from = create_service(previous->cert, 1);
+    const auto target_seqno = previous_service_from + 1;
+    const auto later_service_from =
+      create_service(later->cert, previous_service_from);
+    create_service(subsystem->identity->cert, later_service_from);
+
+    const auto ledger = construct_host_ledger(kv_store.get_consensus());
+
+    const auto node_cert = ccf::crypto::create_endorsed_cert(
+      ccf::crypto::make_ec_key_pair(),
+      "CN=Test node",
+      {},
+      valid_from,
+      certificate_validity_period_days,
+      previous->priv_key,
+      previous->cert);
+    auto node_verifier = ccf::crypto::make_unique_verifier(node_cert);
+
+    auto make_state = [&](ccf::SeqNo seqno) {
+      auto receipt = std::make_shared<ccf::TxReceiptImpl>(
+        std::nullopt,
+        ccf::CoseSignatureMap{},
+        std::nullopt,
+        nullptr,
+        ccf::NodeId(std::string("node_id")),
+        node_cert);
+      return std::make_shared<ccf::historical::State>(
+        nullptr, receipt, ccf::TxID{2, seqno});
+    };
+
+    auto check_endorsed =
+      [&](const ccf::historical::StatePtr& historical_state) {
+        const auto& endorsements =
+          historical_state->receipt->service_endorsements;
+        REQUIRE(endorsements.has_value());
+        REQUIRE(endorsements->size() == 1);
+        CHECK(node_verifier->verify_certificate(
+          {&subsystem->identity->cert}, {&endorsements->front()}, true));
+      };
+
+    auto tx = kv_store.create_read_only_tx();
+
+    {
+      INFO("The first request is deferred once per recovery");
+      ccf::historical::StateCache cache(
+        kv_store,
+        state.ledger_secrets,
+        std::make_shared<consensus::test::StubLedgerReader>());
+
+      auto historical_state = make_state(target_seqno);
+      size_t deferrals = 0;
+      while (!ccf::historical::populate_service_endorsements(
+        tx, historical_state, cache, subsystem))
+      {
+        REQUIRE(++deferrals <= 2);
+        // Provides whichever entries were requested: the service table
+        // written by a recovery, up to the signature which covers it
+        for (const auto& [seqno, entry] : ledger)
+        {
+          cache.handle_ledger_entry(seqno, entry);
+        }
+      }
+      CHECK(deferrals == 2);
+      check_endorsed(historical_state);
+    }
+
+    {
+      INFO("Later requests are not, even for another transaction");
+      ccf::historical::StateCache cache(
+        kv_store,
+        state.ledger_secrets,
+        std::make_shared<consensus::test::StubLedgerReader>());
+
+      auto historical_state = make_state(target_seqno + 1);
+      REQUIRE(ccf::historical::populate_service_endorsements(
+        tx, historical_state, cache, subsystem));
+      check_endorsed(historical_state);
+    }
+  }
+}
+
 int main(int argc, char** argv)
 {
   doctest::Context context;

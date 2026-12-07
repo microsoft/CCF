@@ -480,6 +480,15 @@ TEST_CASE("Verifier reports certificate properties")
   CHECK(issuer_verifier->is_self_signed());
   CHECK_FALSE(endorsed_verifier->is_self_signed());
 
+  // The issuer is named by the certificates which its key signed
+  CHECK(endorsed_verifier->issuer_der() == issuer_verifier->subject_der());
+  CHECK(endorsed_verifier->is_signed_by(issuer->public_key_pem()));
+  CHECK(issuer_verifier->is_signed_by(issuer->public_key_pem()));
+  CHECK_FALSE(
+    endorsed_verifier->is_signed_by(make_ec_key_pair()->public_key_pem()));
+  CHECK_FALSE(
+    endorsed_verifier->is_signed_by(endorsed_verifier->public_key_pem()));
+
   // RDNs are separated by ", "
   CHECK(issuer_verifier->subject() == "CN=issuer");
   CHECK(get_subject_name(issuer_cert) == "CN=issuer");
