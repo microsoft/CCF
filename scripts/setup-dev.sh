@@ -45,6 +45,7 @@ install_dev_dependencies() {
     dnf -y install  \
         clang-tools-extra  \
         kernel-tools  \
+        perf  \
         jq  \
         tar
 }
