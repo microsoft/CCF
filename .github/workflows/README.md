@@ -122,7 +122,6 @@ Local `./tests.sh ...` commands run CTest without XML reporting or GitHub annota
 
 Builds CCF install trees on Azure Linux 3 and Azure Linux 4 in parallel, then runs the LTS live-upgrade test directly on a VMSS runner.
 By default, it upgrades from the latest stable 7.x release, built on Azure Linux 3, to the commit under test, built on Azure Linux 4; both versions can be overridden using the manual inputs in [`cross-platform-lts.yml`](cross-platform-lts.yml).
-The Azure Linux 3 build does not use the shared dependency action, which only supports Azure Linux 4; it runs the `scripts/setup-ci.sh` of the release it builds, without a package cache.
 Separate runtime images install only the required shared-library packages and copy in the matching install tree.
 Each CCF node runs in the container matching the distribution on which its binary was built, while the existing Python test infrastructure orchestrates the rolling upgrade over host networking.
 Runs on PRs, merge queue runs, weekly and manually.

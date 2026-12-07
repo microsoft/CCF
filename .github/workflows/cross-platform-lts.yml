@@ -159,7 +159,7 @@ jobs:
         with:
           cache-python-packages: false
 
-      # The shared action only supports Azure Linux 4, so the Azure Linux 3
+      # install-ci-dependencies only supports Azure Linux 4, so the Azure Linux 3
       # build installs the dependencies listed by the release it builds.
       - name: "Install build dependencies of the release"
         if: matrix.artifact == 'al3'
