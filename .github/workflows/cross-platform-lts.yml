@@ -130,7 +130,7 @@ jobs:
             3.0)
               gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
               tdnf -y update
-              tdnf -y install ca-certificates git
+              tdnf -y install ca-certificates git tar
               ;;
             4.0)
               dnf -y update
@@ -154,9 +154,19 @@ jobs:
           ref: ${{ matrix.ref }}
 
       - name: "Install build dependencies"
+        if: matrix.artifact == 'al4'
         uses: ./.github/actions/install-ci-dependencies
         with:
           cache-python-packages: false
+
+      # install-ci-dependencies only supports Azure Linux 4, so the Azure Linux 3
+      # build installs the dependencies listed by the release it builds.
+      - name: "Install build dependencies of the release"
+        if: matrix.artifact == 'al3'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash version-source/scripts/setup-ci.sh
 
       - name: "Build install tree"
         shell: bash

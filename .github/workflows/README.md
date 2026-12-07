@@ -7,7 +7,10 @@ Lightweight jobs that do not, such as the Lean package checks and trace replays,
 
 ## Azure Linux CI dependencies
 
-The local composite action in `.github/actions/install-ci-dependencies/action.yml` installs Azure Linux 3 and 4 CI dependencies and caches downloaded RPM and npm packages. Cache keys separate runner architectures, hash the relevant dependency inputs, and include the date of the most recent Sunday at midnight UTC. The RPM key also separates package managers, while the npm key separates jobs so each job can save the packages it downloads. The weekly date makes GitHub Actions create refreshed immutable caches each week.
+The local composite action in `.github/actions/install-ci-dependencies/action.yml` installs the Azure Linux 4 CI dependencies with `scripts/setup-ci.sh` and caches downloaded RPM and npm packages.
+Cache keys separate runner architectures, hash the relevant dependency inputs, and include the date of the most recent Sunday at midnight UTC.
+The npm key also separates jobs so each job can save the packages it downloads.
+The weekly date makes GitHub Actions create refreshed immutable caches each week.
 
 At a weekly rollover, restore keys first reuse the latest cache for the same dependency inputs and then fall back to a compatible cache for the same architecture. The package managers refresh registry metadata and download only missing or updated packages. `actions/cache` saves each populated directory automatically after a successful job when the exact weekly key was not restored.
 

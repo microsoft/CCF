@@ -7,7 +7,7 @@ Installing a Release
 --------------------
 
 CCF builds and runs on Linux.
-It is primarily developed and tested on `Azure Linux 3.0 <https://github.com/microsoft/azurelinux>`_.
+It is primarily developed and tested on `Azure Linux 4.0 <https://github.com/microsoft/azurelinux>`_.
 
 The same ``ccf_devel`` RPM package is used both to build and to run CCF applications:
 
@@ -24,7 +24,7 @@ CCF releases are available on the `GitHub repository release page <https://githu
     $ export CCF_VERSION=$(curl -Ls -o /dev/null -w %{url_effective} https://github.com/microsoft/CCF/releases/latest | sed 's/^.*ccf-//')
     # To install a different published release, set CCF_VERSION to its version without the ccf- prefix.
     $ wget https://github.com/microsoft/CCF/releases/download/ccf-${CCF_VERSION}/ccf_devel_${CCF_VERSION}_x86_64.rpm
-    $ sudo tdnf install ./ccf_devel_${CCF_VERSION}_x86_64.rpm
+    $ sudo dnf install ./ccf_devel_${CCF_VERSION}_x86_64.rpm
 
 The following command can be run to verify that CCF was installed successfully:
 
@@ -67,7 +67,7 @@ To remove an installation of CCF, run:
 
 .. code-block:: bash
 
-    $ sudo tdnf remove ccf_devel
+    $ sudo dnf remove ccf_devel
 
 From Source
 -----------
