@@ -6,7 +6,7 @@ set -eu
 set -o pipefail
 
 CCF_VERSION=${CCF_VERSION:-$(curl -Ls -o /dev/null -w '%{url_effective}' https://github.com/microsoft/CCF/releases/latest | sed 's/^.*ccf-//')}
-if [ "${CCF_VERSION%%.*}" -lt 8 ]; then
+if ! [[ "${CCF_VERSION}" =~ ^([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 8 ]; then
     echo "CCF ${CCF_VERSION} is not built for Azure Linux 4: set CCF_VERSION to an 8.x release" >&2
     exit 1
 fi
