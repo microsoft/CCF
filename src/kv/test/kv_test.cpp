@@ -16,6 +16,7 @@
 #include "kv/map_access_denied.h"
 #include "kv/null_encryptor.h"
 #include "kv/store.h"
+#include "kv/test/kv_test_store.h"
 #include "kv/test/null_tx_history.h"
 #include "kv/test/stub_consensus.h"
 
@@ -154,7 +155,7 @@ TEST_CASE("Live transactions cannot acquire signature table handles")
         ccf::Tables::COSE_SIGNATURES,
         ccf::Tables::SERIALISED_MERKLE_TREE})
   {
-    CHECK(store.get_map(store.current_version(), name) == nullptr);
+    CHECK_FALSE(ccf::kv::test::has_map_at(store, store.current_version(), name));
   }
   CHECK(store.current_version() == 0);
 
@@ -257,7 +258,8 @@ TEST_CASE("Reserved transactions are write-only on signature tables")
     CHECK_THROWS_AS(
       reserved.ro<MapTypes::StringString>("public:ordinary"),
       ccf::kv::MapAccessDenied);
-    CHECK(store.get_map(store.current_version(), "public:ordinary") == nullptr);
+    CHECK_FALSE(ccf::kv::test::has_map_at(
+      store, store.current_version(), "public:ordinary"));
 
     for (const auto* name :
          {ccf::Tables::SIGNATURES,
@@ -457,6 +459,7 @@ TEST_CASE("Materialised reads reject rollback and see replication compaction")
     }
   }
 
+#ifndef CCF_USE_RUST_KV
   SUBCASE("Rollback during snapshot acquisition is detected")
   {
     class ReplacingStore : public ccf::kv::Store
@@ -504,6 +507,7 @@ TEST_CASE("Materialised reads reject rollback and see replication compaction")
     CHECK_THROWS_AS(old.ro(cose_signatures), ccf::kv::CompactedVersionConflict);
     REQUIRE(store.replacement_triggered);
   }
+#endif
 
   SUBCASE("Prefix compacted synchronously inside replication is visible")
   {

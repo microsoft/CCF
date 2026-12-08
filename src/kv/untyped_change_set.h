@@ -70,6 +70,7 @@ namespace ccf::kv::untyped
     const bool* rust_committed = nullptr;
     bool rust_read_only = false;
     bool rust_is_diff = false;
+    bool rust_has_read = false;
     std::shared_ptr<const ccf::kv::rust_detail::FlatMapWrite> rust_diff;
 
     ChangeSet(

@@ -108,6 +108,7 @@ namespace ccf::kv::untyped
   std::optional<MapHandle::ValueType> MapHandle::get(
     const MapHandle::KeyType& key)
   {
+    tx_changes.rust_has_read = true;
     ValueType out;
     const auto status = rust_ffi::ccf_rust_kv_tx_get(
       tx_changes.rust_store->native.get(),
@@ -151,6 +152,7 @@ namespace ccf::kv::untyped
   std::optional<Version> MapHandle::get_version_of_previous_write(
     const MapHandle::KeyType& key)
   {
+    tx_changes.rust_has_read = true;
     auto r = rust_detail::wrap_reply(rust_ffi::ccf_rust_kv_tx_previous(
       tx_changes.rust_store->native.get(),
       tx_changes.rust_tx,
@@ -179,6 +181,7 @@ namespace ccf::kv::untyped
   std::optional<MapHandle::ValueType> MapHandle::get_globally_committed(
     const MapHandle::KeyType& key)
   {
+    tx_changes.rust_has_read = true;
     ValueType out;
     const auto status = rust_ffi::ccf_rust_kv_tx_get(
       tx_changes.rust_store->native.get(),
@@ -221,6 +224,7 @@ namespace ccf::kv::untyped
 
   bool MapHandle::has(const MapHandle::KeyType& key)
   {
+    tx_changes.rust_has_read = true;
     auto r = rust_detail::wrap_reply(rust_ffi::ccf_rust_kv_tx_has(
       tx_changes.rust_store->native.get(),
       tx_changes.rust_tx,
@@ -241,6 +245,7 @@ namespace ccf::kv::untyped
 
   bool MapHandle::has_globally_committed(const MapHandle::KeyType& key)
   {
+    tx_changes.rust_has_read = true;
     auto r = rust_detail::wrap_reply(rust_ffi::ccf_rust_kv_tx_has(
       tx_changes.rust_store->native.get(),
       tx_changes.rust_tx,
@@ -310,12 +315,14 @@ namespace ccf::kv::untyped
 
   void MapHandle::clear()
   {
+    tx_changes.rust_has_read = true;
     KV_TRACE(trace::operation(tx_changes.trace_metadata, "clear", map_name));
     rust_operate(tx_changes, map_name, rust_ffi::Opcode::CLEAR).require();
   }
 
   void MapHandle::foreach(const MapHandle::ElementVisitorWithEarlyOut& f)
   {
+    tx_changes.rust_has_read = true;
     auto run = [&](const ElementVisitorWithEarlyOut& visit) {
       auto r = rust_operate(tx_changes, map_name, rust_ffi::Opcode::SCAN);
       r.require();
@@ -337,6 +344,7 @@ namespace ccf::kv::untyped
 
   size_t MapHandle::size()
   {
+    tx_changes.rust_has_read = true;
     auto r = rust_operate(tx_changes, map_name, rust_ffi::Opcode::SIZE);
     r.require();
     KV_TRACE(trace::operation(
@@ -349,6 +357,7 @@ namespace ccf::kv::untyped
     const std::optional<MapHandle::KeyType>& from,
     const std::optional<MapHandle::KeyType>& to)
   {
+    tx_changes.rust_has_read = true;
     auto run = [&](rust_ffi::ByteView lo, rust_ffi::ByteView hi) {
       auto r =
         rust_operate(tx_changes, map_name, rust_ffi::Opcode::RANGE, lo, hi);

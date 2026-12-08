@@ -961,6 +961,24 @@ namespace ccf::kv
       maps_lock.unlock();
     }
 
+    LocalWritePermit acquire_local_write_permit() override
+    {
+      auto c = get_consensus();
+      if (c == nullptr)
+      {
+        return {std::shared_lock<ccf::ds::SharedMutex>{}, true};
+      }
+      auto permit = c->acquire_local_write_permit();
+      permit.set_owner(c);
+      return permit;
+    }
+
+    [[nodiscard]] bool local_writes_enabled() override
+    {
+      auto c = get_consensus();
+      return c == nullptr || c->local_writes_enabled();
+    }
+
     Version current_version() override
     {
       AdaptiveMutexGuard lock(state_lock);
@@ -978,6 +996,12 @@ namespace ccf::kv
       AdaptiveMutexGuard lock(state_lock);
       KV_TRACE(trace::snapshot(this, head, term));
       return {{last_view.load(std::memory_order_acquire), head}, term};
+    }
+
+    std::pair<Version, Version> materialised_read_state() override
+    {
+      AdaptiveMutexGuard lock(state_lock);
+      return {std::max(last_replicated, global), rollback_count};
     }
 
     Version compacted_version() override
@@ -1010,9 +1034,13 @@ namespace ccf::kv
     }
 
     std::optional<std::tuple<Version, Version>> next_version(
-      Term expected_commit_term) override
+      Term expected_commit_term, const LocalWritePermit& permit) override
     {
       KV_TRACE(trace::unsupported(this, "reserved transaction ID"));
+      if (!permit.allows_writes())
+      {
+        return std::nullopt;
+      }
       AdaptiveMutexGuard maps_guard(maps_lock);
       AdaptiveMutexGuard state_guard(state_lock);
       if (term != expected_commit_term)
@@ -1032,9 +1060,14 @@ namespace ccf::kv
       return std::make_tuple(head, rollback_count);
     }
 
-    TxID next_txid() override
+    std::optional<TxID> next_txid() override
     {
       KV_TRACE(trace::unsupported(this, "reserved transaction ID"));
+      auto permit = acquire_local_write_permit();
+      if (!permit.allows_writes())
+      {
+        return std::nullopt;
+      }
       AdaptiveMutexGuard maps_guard(maps_lock);
       AdaptiveMutexGuard state_guard(state_lock);
       auto r = rust_detail::wrap_reply(
@@ -1047,7 +1080,7 @@ namespace ccf::kv
       head = r.number;
       last_view.store(term, std::memory_order_release);
       open_reservations.insert(head);
-      return {term, head};
+      return TxID{term, head};
     }
 
     bool should_schedule_snapshot()

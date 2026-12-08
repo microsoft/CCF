@@ -203,6 +203,14 @@ namespace ccf::kv
         s.commit_view = p.second;
       }
       auto writes = store.diff_entries_for(s.read_txid->seqno, map_name);
+      if (
+        s.role == PrivateImpl::Role::MaterialisedReadOnly &&
+        !s.store->check_rollback_count(s.read_rollback_count))
+      {
+        throw CompactedVersionConflict(std::format(
+          "Materialised state for map '{}' was invalidated by rollback",
+          map_name));
+      }
       return {nullptr, std::make_unique<untyped::ChangeSet>(std::move(writes))};
     }
 
@@ -213,6 +221,11 @@ namespace ccf::kv
     {
       s.rust_attempt_id = store.allocate_attempt_id();
       s.rust_tx = ccf_rust_kv_tx_new(s.rust_attempt_id);
+    }
+
+    if (s.role == PrivateImpl::Role::MaterialisedReadOnly)
+    {
+      s.rust_explicit_read_txid = true;
     }
 
     // If a test subclass overrides current_txid_and_commit_term() (e.g.
@@ -244,6 +257,15 @@ namespace ccf::kv
           ))
     {
       return {nullptr, nullptr};
+    }
+
+    if (
+      s.role == PrivateImpl::Role::MaterialisedReadOnly &&
+      !s.store->check_rollback_count(s.read_rollback_count))
+    {
+      throw CompactedVersionConflict(std::format(
+        "Materialised state for map '{}' was invalidated by rollback",
+        map_name));
     }
 
     auto cs = std::make_unique<untyped::ChangeSet>(

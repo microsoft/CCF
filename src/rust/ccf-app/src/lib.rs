@@ -632,7 +632,19 @@ impl Context<'_> {
         })
     }
 
+    fn is_signature_table(map_name: &str) -> bool {
+        matches!(
+            map_name,
+            "public:ccf.internal.signatures"
+                | "public:ccf.internal.cose_signatures"
+                | "public:ccf.internal.tree"
+        )
+    }
+
     fn get(&mut self, map_name: &str, key: &[u8]) -> BridgeResult<Option<Vec<u8>>> {
+        if Self::is_signature_table(map_name) {
+            return Err(BridgeError::AccessDenied);
+        }
         if let Some(d) = self.direct_kv() {
             let mut out = Vec::new();
             let get_fn = d.get.unwrap();
@@ -683,6 +695,9 @@ impl Context<'_> {
     }
 
     fn has(&mut self, map_name: &str, key: &[u8]) -> BridgeResult<bool> {
+        if Self::is_signature_table(map_name) {
+            return Err(BridgeError::AccessDenied);
+        }
         if let Some(d) = self.direct_kv() {
             let mut present = 0;
             let has_fn = d.has.unwrap();
@@ -721,6 +736,9 @@ impl Context<'_> {
     }
 
     fn put(&mut self, map_name: &str, key: &[u8], value: &[u8]) -> BridgeResult<()> {
+        if Self::is_signature_table(map_name) {
+            return Err(BridgeError::AccessDenied);
+        }
         if let Some(d) = self.direct_kv() {
             let write_fn = d.write.unwrap();
             // SAFETY: DirectKv pointers and input slices are valid for this call.
@@ -757,6 +775,9 @@ impl Context<'_> {
     }
 
     fn remove(&mut self, map_name: &str, key: &[u8]) -> BridgeResult<()> {
+        if Self::is_signature_table(map_name) {
+            return Err(BridgeError::AccessDenied);
+        }
         if let Some(d) = self.direct_kv() {
             let write_fn = d.write.unwrap();
             // SAFETY: DirectKv pointers and key slice are valid; null/0 value encodes removal.

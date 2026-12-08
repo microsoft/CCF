@@ -3,6 +3,7 @@
 
 #include "ccf/kv/map.h"
 #include "ds/champ_map.h"
+#include "kv/internal_table_names.h"
 #include "kv/null_encryptor.h"
 #include "kv/store.h"
 #include "kv/test/rust_kv_store.h"
@@ -522,7 +523,7 @@ namespace
     ccf::kv::PendingTxInfo call() override
     {
       auto tx = store.create_reserved_tx(txid);
-      auto* h = tx.template rw<Map>(sig_table);
+      auto* h = tx.template wo<Map>(sig_table);
       h->put(sig_key, sig_val);
       return tx.commit_reserved();
     }
@@ -535,7 +536,7 @@ namespace
     const Bytes value(64, 0x3a);
     const Bytes update(64, 0xc5);
     constexpr size_t ENTRIES = 512;
-    const std::string sig_table = "public:benchmark_sig";
+    const std::string sig_table = ccf::Tables::SERIALISED_MERKLE_TREE;
 
     std::cout
       << std::fixed << std::setprecision(1)
@@ -701,7 +702,7 @@ namespace
           size_t n = 0;
           while (!done.load(std::memory_order_acquire))
           {
-            const auto rv = store.next_txid();
+            const auto rv = store.next_txid().value();
             std::this_thread::sleep_for(std::chrono::microseconds(200));
             const auto rc = store.commit(
               rv,

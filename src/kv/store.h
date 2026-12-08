@@ -39,17 +39,35 @@ namespace ccf::kv
 
     ReadOnlyTx create_read_only_tx() override
     {
+      if (is_historical)
+      {
+        return create_read_only_tx_at_replicated_state();
+      }
       return {this};
     }
 
     std::unique_ptr<ReadOnlyTx> create_read_only_tx_ptr() override
     {
+      if (is_historical)
+      {
+        return std::make_unique<ReadOnlyTx>(
+          this, BaseTx::MaterialisedReadOnlyTag{});
+      }
       return std::make_unique<ReadOnlyTx>(this);
     }
 
     TxDiff create_tx_diff() override
     {
+      if (is_historical)
+      {
+        return {this, BaseTx::MaterialisedReadOnlyTag{}};
+      }
       return {this};
+    }
+
+    ReadOnlyTx create_read_only_tx_at_replicated_state()
+    {
+      return {this, BaseTx::MaterialisedReadOnlyTag{}};
     }
 
     CommittableTx create_tx()

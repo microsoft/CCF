@@ -403,7 +403,22 @@ namespace ccf::kv
     bool committable,
     std::optional<size_t> expected_rollback_count)
   {
+    auto c = get_consensus();
     AdaptiveMutexGuard ordered(commit_lock);
+
+    LocalWritePermit permit;
+    if (c)
+    {
+      permit = c->acquire_local_write_permit();
+      if (!permit.allows_writes())
+      {
+        LOG_DEBUG_FMT(
+          "Refusing to commit {} because this node does not accept local "
+          "writes",
+          id.seqno);
+        return CommitResult::FAIL_NO_REPLICATE;
+      }
+    }
 
     std::vector<std::tuple<std::unique_ptr<PendingTx>, bool>>
       contiguous_pending_txs;
@@ -411,7 +426,6 @@ namespace ccf::kv
     Version next_last_replicated = 0;
     size_t previous_rollback_count = 0;
     View replication_view = 0;
-    std::shared_ptr<Consensus> c;
     std::shared_ptr<TxHistory> h;
     std::shared_ptr<ILedgerChunker> ch;
 
@@ -455,7 +469,6 @@ namespace ccf::kv
       previous_last_replicated = last_replicated;
       next_last_replicated = last_replicated + contiguous_pending_txs.size();
       replication_view = term;
-      c = consensus;
       h = history;
       ch = chunker;
     }
@@ -496,20 +509,31 @@ namespace ccf::kv
         auto hooks_shared =
           std::make_shared<ConsensusHookPtrs>(std::move(info.hooks));
 
-        if (h)
-        {
-          h->append_entry(
-            ccf::entry_leaf(
-              *data_shared, info.commit_evidence_digest, info.claims_digest),
-            replication_view);
-        }
+        auto leaf = h ?
+          std::optional<ccf::crypto::Sha256Hash>(ccf::entry_leaf(
+            *data_shared, info.commit_evidence_digest, info.claims_digest)) :
+          std::nullopt;
 
-        if (ch)
         {
           AdaptiveMutexGuard lock(state_lock);
           if (
-            previous_rollback_count == rollback_count &&
-            replication_view == term)
+            previous_rollback_count != rollback_count ||
+            replication_view != term)
+          {
+            LOG_DEBUG_FMT(
+              "Batch for commit of {}.{} was rolled back at {}",
+              id.view,
+              id.seqno,
+              previous_last_replicated + offset);
+            return CommitResult::FAIL_NO_REPLICATE;
+          }
+
+          if (leaf.has_value())
+          {
+            h->append_entry(leaf.value(), replication_view);
+          }
+
+          if (ch)
           {
             ch->append_entry_size(data_shared->size());
           }
@@ -525,16 +549,10 @@ namespace ccf::kv
       ++offset;
     }
 
+    permit.release();
+
     if (c)
     {
-      {
-        AdaptiveMutexGuard lock(state_lock);
-        if (
-          previous_rollback_count != rollback_count || replication_view != term)
-        {
-          return CommitResult::FAIL_NO_REPLICATE;
-        }
-      }
       if (!c->replicate(batch, replication_view))
       {
         return CommitResult::FAIL_NO_REPLICATE;
@@ -1155,6 +1173,30 @@ namespace ccf::kv
       }
     }
 
+    const bool snapshot_at_next_signature =
+      flag_enabled(TxFlag::SNAPSHOT_AT_NEXT_SIGNATURE);
+    LocalWritePermit permit;
+    if (params.is_reserved)
+    {
+      if (!local_writes_enabled())
+      {
+        params.committed = true;
+        return result_only(CommitResult::FAIL_NO_REPLICATE);
+      }
+    }
+    else if (!flat_writes.empty() || snapshot_at_next_signature)
+    {
+      permit = acquire_local_write_permit();
+      if (!permit.allows_writes())
+      {
+        LOG_TRACE_FMT(
+          "Refusing local commit because this node does not accept local "
+          "writes");
+        KV_TRACE(trace_commit->result("no_replicate", 0));
+        return result_only(CommitResult::FAIL_NO_REPLICATE);
+      }
+    }
+
     TxID id{};
     size_t epoch = 0;
     SerialisedEntryFlags local_entry_flags = 0;
@@ -1326,6 +1368,8 @@ namespace ccf::kv
 
       hooks = record_commit_flat_locked(id.seqno, flat_writes);
     }
+
+    permit.release();
 
     const auto evidence = enc->get_commit_evidence(id);
     auto evidence_digest = ccf::crypto::Sha256Hash(evidence);

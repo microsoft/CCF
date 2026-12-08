@@ -567,6 +567,7 @@ namespace ccf::kv::rust_test
       std::vector<HandleSlot> handles;
       View commit_view = 0;
       std::optional<TxID> read_txid;
+      bool explicit_read_txid = false;
       std::optional<TxID> reserved;
       size_t reserve_epoch = 0;
       bool read_only = false;
@@ -674,7 +675,7 @@ namespace ccf::kv::rust_test
               s.native_tx,
               name,
               s.reserved,
-              /*explicit_read_txid=*/false,
+              s.explicit_read_txid,
               s.read_txid,
               s.commit_view
 #ifdef CCF_KV_TRACING
@@ -735,6 +736,18 @@ namespace ccf::kv::rust_test
     typename HandleFamily<M>::Write* wo(const std::string& name)
     {
       return rw<M>(name);
+    }
+
+    void set_read_txid(const TxID& txid, View view)
+    {
+      if (!state->handles.empty())
+      {
+        throw std::logic_error(
+          "Cannot set read_txid after handles have been acquired");
+      }
+      state->read_txid = txid;
+      state->commit_view = view;
+      state->explicit_read_txid = true;
     }
 
     CommitResult commit(

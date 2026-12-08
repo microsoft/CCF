@@ -96,8 +96,9 @@ TEST_CASE("Rust KV store implements AbstractStore lifecycle and snapshot hooks")
   CHECK(abstract.current_version() == 1);
   CHECK(abstract.compacted_version() == 0);
 
-  CHECK_FALSE(abstract.next_version(1).has_value());
-  const auto reserved = abstract.next_version(2);
+  const auto permit = abstract.acquire_local_write_permit();
+  CHECK_FALSE(abstract.next_version(1, permit).has_value());
+  const auto reserved = abstract.next_version(2, permit);
   REQUIRE(reserved.has_value());
   CHECK(std::get<0>(*reserved) == 2);
   CHECK(std::get<1>(*reserved) == 0);
@@ -330,7 +331,7 @@ TEST_CASE("Rust KV commits normal transactions across open reserved slots")
   // Single-threaded batch of two across an open reserved slot (mirrors
   // src/node/test/history.cpp:733): reserve v2, commit normal tx at v3, then
   // fill and commit v2 to flush [2, 3] together.
-  const auto rv = store.next_txid();
+  const auto rv = store.next_txid().value();
   REQUIRE(rv == ccf::TxID{1, 2});
 
   {
@@ -359,7 +360,7 @@ TEST_CASE("Rust KV commits normal transactions across open reserved slots")
 
   // Multi-threaded writers keep committing concurrently while a reserved slot
   // is open, then filling the reserved slot drains the full contiguous batch.
-  const auto rv2 = store.next_txid();
+  const auto rv2 = store.next_txid().value();
   REQUIRE(rv2 == ccf::TxID{1, 4});
 
   constexpr size_t worker_count = 4;

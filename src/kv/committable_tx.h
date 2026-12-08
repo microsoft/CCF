@@ -193,6 +193,11 @@ namespace ccf::kv
       const ccf::ClaimsDigest& claims = ccf::empty_claims(),
       WriteSetObserver write_set_observer = nullptr)
     {
+      if (pimpl->role == PrivateImpl::Role::Reserved)
+      {
+        throw std::logic_error(
+          "Reserved transaction must be committed with commit_reserved()");
+      }
       return commit_rust_impl(claims, write_set_observer, false).success;
     }
 #else
@@ -605,6 +610,21 @@ namespace ccf::kv
     PendingTxInfo commit_reserved()
     {
 #ifdef CCF_USE_RUST_KV
+      if (committed)
+      {
+        throw std::logic_error("Transaction already committed");
+      }
+      for (const auto& [map_name, changes] : all_changes)
+      {
+        if (changes.changeset->rust_has_read)
+        {
+          const auto message = std::format(
+            "Reserved transaction cannot depend on reads from map '{}'",
+            map_name);
+          LOG_FAIL_FMT("{}", message);
+          throw MapAccessDenied(message);
+        }
+      }
       return commit_rust_impl(ccf::empty_claims(), nullptr, true);
 #else
       if (committed)

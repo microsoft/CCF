@@ -7,6 +7,7 @@
 #include "kv/null_encryptor.h"
 #include "kv/test/kv_test_store.h"
 #include "kv/test/stub_consensus.h"
+#include "service/tables/signatures.h"
 
 #include <atomic>
 #include <chrono>
@@ -426,18 +427,16 @@ DOCTEST_TEST_CASE(
 
   using DataMap = ccf::kv::Map<size_t, size_t>;
   DataMap data_map("public:data");
-  DataMap sig_map("public:sig");
+  ccf::SerialisedMerkleTree sig_map(ccf::Tables::SERIALISED_MERKLE_TREE);
 
   // Seed initial state.
   {
     auto tx = kv_store.create_tx();
     auto dh = tx.rw(data_map);
-    auto sh = tx.rw(sig_map);
     for (size_t i = 0; i < 64; ++i)
     {
       dh->put(i, i);
     }
-    sh->put(0, 0);
     DOCTEST_REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
   }
 
@@ -501,11 +500,11 @@ DOCTEST_TEST_CASE(
   // run over it, commits the reserved backfill, and periodically compacts.
   for (size_t i = 0; i < 60; ++i)
   {
-    const auto reserved_txid = kv_store.next_txid();
+    const auto reserved_txid = kv_store.next_txid().value();
     std::this_thread::yield();
     auto rtx = kv_store.create_reserved_tx(reserved_txid);
-    auto sh = rtx.rw(sig_map);
-    sh->put(0, i + 1);
+    auto sh = rtx.wo(sig_map);
+    sh->put({static_cast<uint8_t>(i + 1)});
     const auto res = rtx.commit_reserved().success;
     DOCTEST_REQUIRE(res == ccf::kv::CommitResult::SUCCESS);
     reserved_commits.fetch_add(1, std::memory_order_relaxed);
