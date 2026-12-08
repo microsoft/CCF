@@ -245,18 +245,6 @@ namespace ccf
           const auto dst_path =
             std::filesystem::path(snapshot_config.directory) / snapshot_path;
 
-          LOG_INFO_FMT(
-            "Snapshot verified - now writing to {}", dst_path.string());
-
-          if (files::exists(dst_path))
-          {
-            LOG_FAIL_FMT(
-              "Overwriting existing snapshot at {} with data retrieved from "
-              "peer",
-              dst_path.string());
-          }
-          files::dump(latest_peer_snapshot->snapshot_data, dst_path);
-
           const auto snapshot_seqno =
             snapshots::get_snapshot_idx_from_file_name(
               latest_peer_snapshot->snapshot_name);
@@ -264,7 +252,7 @@ namespace ccf
           std::lock_guard<ds::Mutex> guard(owner->lock);
           owner->set_startup_snapshot(
             snapshot_seqno, std::move(latest_peer_snapshot->snapshot_data));
-          owner->startup_snapshot_fetched = true;
+          owner->fetched_snapshot_path = dst_path;
         }
       }
 
@@ -574,7 +562,7 @@ namespace ccf
     std::shared_ptr<PendingNodeCleanup> pending_node_cleanup;
 
     std::unique_ptr<StartupSnapshotInfo> startup_snapshot_info = nullptr;
-    bool startup_snapshot_fetched = false;
+    std::optional<std::filesystem::path> fetched_snapshot_path = std::nullopt;
     std::vector<CollectedCoseEndorsement> recovery_snapshot_endorsements;
     bool recovery_snapshot_endorsements_from_scan = false;
     std::optional<SnapshotVerificationInfo> snapshot_verification_info =
@@ -1095,7 +1083,7 @@ namespace ccf
               "endorsements",
               startup_seqno);
           }
-          else if (startup_snapshot_fetched)
+          else if (fetched_snapshot_path.has_value())
           {
             // Preserve fetched-snapshot authentication with older joinees.
             verify_snapshot(segments, startup_inputs.join_service_cert);
@@ -1104,7 +1092,7 @@ namespace ccf
         catch (const std::exception& e)
         {
           LOG_FAIL_FMT("Failed to verify startup snapshot: {}", e.what());
-          if (startup_snapshot_fetched)
+          if (fetched_snapshot_path.has_value())
           {
             schedule_snapshot_fetch_unsafe();
             return;
@@ -1113,6 +1101,21 @@ namespace ccf
           runtime_control.report_fatal_error(
             "Failed to verify startup snapshot");
           return;
+        }
+
+        if (fetched_snapshot_path.has_value())
+        {
+          LOG_INFO_FMT(
+            "Snapshot verified - now writing to {}",
+            fetched_snapshot_path->string());
+          if (files::exists(*fetched_snapshot_path))
+          {
+            LOG_FAIL_FMT(
+              "Overwriting existing snapshot at {} with data retrieved from "
+              "peer",
+              fetched_snapshot_path->string());
+          }
+          files::dump(startup_snapshot_info->raw, *fetched_snapshot_path);
         }
       }
 
