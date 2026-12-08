@@ -16,7 +16,7 @@ HYBRID_GROUPS = ["SecP384r1MLKEM1024", "SecP256r1MLKEM768", "X25519MLKEM768"]
 WEAKEST_GROUP = "P-256"
 WEAKEST_GROUP_REPORTED = "prime256v1"
 
-# TLS NamedGroup IDs reported by OpenSSL 3.3
+# TLS NamedGroup IDs reported by s_client -trace
 # Match IANA Group IDs defined in
 # https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8
 GROUP_IDS = {
@@ -29,7 +29,7 @@ GROUP_IDS = {
 # A group CCF does not offer
 UNSUPPORTED_GROUP = "X448"
 
-# s_client output varies between OpenSSL 3.3 and 3.5
+# s_client reports hybrid and classical groups differently
 NEGOTIATED_GROUP = re.compile(r"^Negotiated TLS1\.3 group: (\S+)$", re.MULTILINE)
 TRACED_GROUP_ID = re.compile(
     r"extension_type=key_share\(51\),[^\n]*\n" r"\s+NamedGroup: [^\n]*\((\d+)\)"
