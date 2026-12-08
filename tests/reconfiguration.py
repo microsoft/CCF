@@ -831,23 +831,11 @@ def test_join_without_mldsa_support(network, args):
     primary, _ = network.find_primary()
     with primary.client(identity="user0") as c:
         req = _join_request_with_target_quote(network, c)
-        r = c.get("/node/network")
-        assert r.status_code == http.HTTPStatus.OK, r
-        has_pq_identity = r.body.json().get("pq_service_certificate") is not None
-
         r = c.post("/node/join", body=req, validate_openapi=False)
-        expected_status = (
-            http.HTTPStatus.BAD_REQUEST
-            if has_pq_identity
-            else http.HTTPStatus.UNAUTHORIZED
-        )
-        assert r.status_code == expected_status, r
+        assert r.status_code == http.HTTPStatus.BAD_REQUEST, r
         error = r.body.json()["error"]
-        if has_pq_identity:
-            assert error["code"] == "InvalidInput", r
-            assert "ML-DSA" in error["message"], r
-        else:
-            assert error["code"] == "InvalidQuote", r
+        assert error["code"] == "InvalidInput", r
+        assert "ML-DSA" in error["message"], r
 
     return network
 

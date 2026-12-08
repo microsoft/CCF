@@ -547,8 +547,8 @@ namespace ccf
         !in.mldsa_supported.value_or(false))
       {
         const std::string payload =
-          "This service has an ML-DSA identity and only accepts nodes built "
-          "with ML-DSA support (OpenSSL 3.5 or newer).";
+          "This service has an ML-DSA identity and only accepts nodes with "
+          "ML-DSA support.";
         LOG_INFO_FMT("Join request rejected: {}", payload);
         return make_error(
           HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, payload);

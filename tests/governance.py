@@ -533,10 +533,6 @@ def check_gov_pq_service_certificate(network, args):
 
 @reqs.description("Renew ML-DSA service certificate independently")
 def test_pq_service_cert_renewal(network, args):
-    if network.get_pq_service_certificate() is None:
-        LOG.warning("Skipping ML-DSA renewal test: service has no ML-DSA certificate")
-        return network
-
     primary, _ = network.find_primary()
     pq_cert_before = check_gov_pq_service_certificate(network, args)
     now = datetime.now(UTC)
@@ -574,17 +570,13 @@ def test_pq_service_cert_renewal_rejected(network, args):
     service_cert_before = network.get_service_identity()
     pq_cert_before = network.get_pq_service_certificate()
 
-    test_vectors = [(-1, infra.proposal.ProposalNotCreated)]
-    if pq_cert_before is None:
-        # Nothing to renew on a classical-only service
-        test_vectors.append((None, infra.proposal.ProposalNotAccepted))
-    else:
-        test_vectors.append(
-            (
-                args.maximum_service_certificate_validity_days + 1,
-                infra.proposal.ProposalNotAccepted,
-            )
-        )
+    test_vectors = [
+        (-1, infra.proposal.ProposalNotCreated),
+        (
+            args.maximum_service_certificate_validity_days + 1,
+            infra.proposal.ProposalNotAccepted,
+        ),
+    ]
 
     for validity_period_days, expected_exception in test_vectors:
         try:
