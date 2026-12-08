@@ -4549,8 +4549,7 @@ def test_join_idempotency_on_backup(network, args):
     # permanently retargets the primary (node_state.h:1144), so its retries
     # never re-hit the backup. We therefore drive /node/join directly from
     # Python via Network.fake_join, which forges a virtual quote bound to
-    # a synthetic keypair (precedent: test_issue_fake_join in
-    # reconfiguration.py).
+    # a synthetic keypair.
     #
     # Skipped on snp because we cannot synthesize a valid SNP quote.
     if infra.platform_detection.get_platform() == "snp":
