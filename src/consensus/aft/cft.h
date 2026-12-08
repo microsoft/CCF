@@ -741,7 +741,7 @@ namespace aft
       // Check before applying the batch: a signature earlier in the batch only
       // needs configurations active at or before it, so a reconfiguration in
       // the same batch adding peers must not skip commit.
-      const bool no_other_nodes = other_nodes_in_active_configs().empty();
+      const bool began_batch_solo = other_nodes_in_active_configs().empty();
 
       for (const auto& [index, data, is_globally_committable, hooks] : entries)
       {
@@ -809,7 +809,7 @@ namespace aft
 
       // Try to advance commit at once if there were no other nodes before the
       // batch.
-      if (no_other_nodes)
+      if (began_batch_solo)
       {
         update_commit();
       }
