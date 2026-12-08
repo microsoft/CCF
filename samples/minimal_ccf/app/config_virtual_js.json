@@ -1,6 +1,7 @@
 {
   "network": {
     "node_to_node_interface": { "bind_address": "127.0.0.1:8081" },
+    "node_to_node_tls_interface": { "bind_address": "127.0.0.1:8083" },
     "rpc_interfaces": {
       "main_interface": {
         "bind_address": "0.0.0.0:8080"
