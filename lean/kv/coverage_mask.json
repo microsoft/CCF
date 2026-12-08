@@ -1,0 +1,247 @@
+{
+  "spec": "kv",
+  "description": "Whole-function and whole-type line-range masks excluding C++ mechanisms outside lean/kv (snapshots, ledger serialisation/deserialisation, ReservedTx, MaterialisedReadOnly historical/replicated-state reads, signature-table access control, LocalWritePermit consensus-role fencing helpers, TxFlag/StoreFlag methods, hooks, encryption/history/chunker configuration, TxDiff, StoreState::clear, Map::clear, and swap_private_maps). Modeled functions remain unmasked internally; src/kv/untyped_map_handle.cpp, src/kv/apply_changes.h, and src/kv/tx_pimpl.h are included whole.",
+  "files": {
+    "src/kv/store.h": {
+      "exclude": [
+        {
+          "start": 77,
+          "end": 95,
+          "start_anchor": "void clear()",
+          "end_anchor": "}",
+          "reason": "StoreState::clear is unmodeled (trace::unsupported: store clear)"
+        },
+        {
+          "start": 126,
+          "end": 202,
+          "start_anchor": "// Holds the lock of every map",
+          "end_anchor": "}",
+          "reason": "ScopedMapLocks (snapshot-only) and commit_deserialised are unmodeled (trace::unsupported: commit deserialised)"
+        },
+        {
+          "start": 242,
+          "end": 255,
+          "start_anchor": "void set_readiness(",
+          "end_anchor": "}",
+          "reason": "Store readiness accessors are unmodeled"
+        },
+        {
+          "start": 267,
+          "end": 331,
+          "start_anchor": "std::shared_ptr<TxHistory> get_history()",
+          "end_anchor": "}",
+          "reason": "History, ledger chunker, encryptor, max_transaction_size, and snapshotter configuration are unmodeled"
+        },
+        {
+          "start": 425,
+          "end": 820,
+          "start_anchor": "std::unique_ptr<AbstractSnapshot> snapshot_unsafe_maps(",
+          "end_anchor": "}",
+          "reason": "Snapshot creation, serialisation, SnapshotPublicMaps, and snapshot import/deserialisation are unmodeled (trace::unsupported: snapshot import)"
+        },
+        {
+          "start": 1020,
+          "end": 1036,
+          "start_anchor": "LocalWritePermit acquire_local_write_permit() override",
+          "end_anchor": "}",
+          "reason": "Consensus role-lock permit helpers (acquire_local_write_permit, local_writes_enabled) are unmodeled concurrency plumbing"
+        },
+        {
+          "start": 1057,
+          "end": 1156,
+          "start_anchor": "bool fill_maps(",
+          "end_anchor": "}",
+          "reason": "Ledger entry deserialisation (fill_maps, deserialize) is unmodeled (trace::unsupported: deserialisation)"
+        },
+        {
+          "start": 1397,
+          "end": 1459,
+          "start_anchor": "bool should_schedule_snapshot()",
+          "end_anchor": "}",
+          "reason": "Snapshot scheduling and ledger chunking predicates are unmodeled"
+        },
+        {
+          "start": 1471,
+          "end": 1474,
+          "start_anchor": "bool check_rollback_count(",
+          "end_anchor": "}",
+          "reason": "ReservedTx and MaterialisedReadOnly rollback-count check is unmodeled"
+        },
+        {
+          "start": 1509,
+          "end": 1671,
+          "start_anchor": "std::optional<TxID> next_txid() override",
+          "end_anchor": "}",
+          "reason": "Reserved next_txid, committable_gap, swap_private_maps, map/global hook registration, and materialised_read_state are unmodeled"
+        },
+        {
+          "start": 1692,
+          "end": 1704,
+          "start_anchor": "TxDiff create_tx_diff() override",
+          "end_anchor": "}",
+          "reason": "TxDiff and MaterialisedReadOnly replicated-state transaction creation are unmodeled"
+        },
+        {
+          "start": 1716,
+          "end": 1777,
+          "start_anchor": "ReservedTx create_reserved_tx(",
+          "end_anchor": "}",
+          "reason": "ReservedTx creation, apply_tx_flags, and StoreFlag helpers are unmodeled"
+        }
+      ]
+    },
+    "src/kv/untyped_map.h": {
+      "exclude": [
+        {
+          "start": 92,
+          "end": 122,
+          "start_anchor": "static State deserialize_map_snapshot(",
+          "end_anchor": "}",
+          "reason": "Map snapshot deserialisation is unmodeled"
+        },
+        {
+          "start": 252,
+          "end": 258,
+          "start_anchor": "ConsensusHookPtr post_commit()",
+          "end_anchor": "}",
+          "reason": "Map local commit hooks are unmodeled"
+        },
+        {
+          "start": 261,
+          "end": 298,
+          "start_anchor": "class Snapshot : public AbstractMap::Snapshot",
+          "end_anchor": "};",
+          "reason": "Map::Snapshot serialisation is unmodeled"
+        },
+        {
+          "start": 317,
+          "end": 519,
+          "start_anchor": "void serialise_changes(",
+          "end_anchor": "}",
+          "reason": "Entry serialisation, SnapshotHandleCommitter, snapshot import, and ledger deserialisation are unmodeled"
+        },
+        {
+          "start": 550,
+          "end": 604,
+          "start_anchor": "void set_map_hook(",
+          "end_anchor": "}",
+          "reason": "Hook setters, security domain accessor, and Map::snapshot are unmodeled"
+        },
+        {
+          "start": 656,
+          "end": 672,
+          "start_anchor": "void post_compact()",
+          "end_anchor": "}",
+          "reason": "Global hook execution (post_compact) is unmodeled (trace::unsupported: global hook)"
+        },
+        {
+          "start": 705,
+          "end": 713,
+          "start_anchor": "void clear()",
+          "end_anchor": "}",
+          "reason": "Map::clear outside a transaction is unmodeled (trace::unsupported: map clear outside transaction)"
+        },
+        {
+          "start": 727,
+          "end": 732,
+          "start_anchor": "// Exchanges the entire state",
+          "end_anchor": "}",
+          "reason": "Map::swap (used only by swap_private_maps) is unmodeled"
+        },
+        {
+          "start": 797,
+          "end": 809,
+          "start_anchor": "ConsensusHookPtr trigger_map_hook(",
+          "end_anchor": "}",
+          "reason": "Local map hooks are unmodeled (trace::unsupported: local hook)"
+        }
+      ]
+    },
+    "src/kv/untyped_change_set.h": {
+      "exclude": [
+        {
+          "start": 76,
+          "end": 95,
+          "start_anchor": "// This is a container for a snapshot.",
+          "end_anchor": "};",
+          "reason": "SnapshotChangeSet is unmodeled"
+        },
+        {
+          "start": 98,
+          "end": 176,
+          "start_anchor": "namespace map",
+          "end_anchor": "}",
+          "reason": "Snapshot/map wire serialisation helpers are unmodeled"
+        }
+      ]
+    },
+    "src/kv/tx.cpp": {
+      "exclude": [
+        {
+          "start": 29,
+          "end": 75,
+          "start_anchor": "void BaseTx::check_map_access(",
+          "end_anchor": "}",
+          "reason": "Signature-table, ReservedTx, and MaterialisedReadOnly access-control enforcement is unmodeled"
+        },
+        {
+          "start": 200,
+          "end": 208,
+          "start_anchor": "BaseTx::BaseTx(AbstractStore* store_, MaterialisedReadOnlyTag /*tag*/) :",
+          "end_anchor": "}",
+          "reason": "MaterialisedReadOnly transaction constructor is unmodeled"
+        }
+      ]
+    },
+    "include/ccf/kv/tx.h": {
+      "exclude": [
+        {
+          "start": 143,
+          "end": 146,
+          "start_anchor": "std::optional<ccf::crypto::Sha256Hash> get_root_at_read_version()",
+          "end_anchor": "}",
+          "reason": "Merkle root at read version is unmodeled"
+        },
+        {
+          "start": 149,
+          "end": 172,
+          "start_anchor": "class TxDiff : public BaseTx",
+          "end_anchor": "};",
+          "reason": "TxDiff / MapDiff is unmodeled (trace::unsupported: map diff)"
+        }
+      ]
+    },
+    "src/kv/committable_tx.h": {
+      "exclude": [
+        {
+          "start": 68,
+          "end": 83,
+          "start_anchor": "void serialise_all_changes(",
+          "end_anchor": "}",
+          "reason": "Transaction serialisation is unmodeled"
+        },
+        {
+          "start": 93,
+          "end": 175,
+          "start_anchor": "size_t projected_serialised_size(",
+          "end_anchor": "}",
+          "reason": "Transaction size limit projection and serialisation are unmodeled"
+        },
+        {
+          "start": 511,
+          "end": 542,
+          "start_anchor": "void set_read_txid(",
+          "end_anchor": "}",
+          "reason": "set_read_txid, set_root_at_read_version, and TxFlag methods are unmodeled"
+        },
+        {
+          "start": 545,
+          "end": 696,
+          "start_anchor": "// Used by frontend for reserved transactions.",
+          "end_anchor": "};",
+          "reason": "ReservedTx (signature transactions) is unmodeled (trace::unsupported: reserved transaction)"
+        }
+      ]
+    }
+  }
+}

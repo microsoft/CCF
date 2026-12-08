@@ -627,7 +627,43 @@ namespace ccf
 
       const auto start_time = std::chrono::high_resolution_clock::now();
 
-      process_command_inner(ctx, endpoint, attempts);
+      try
+      {
+        process_command_inner(ctx, endpoint, attempts);
+      }
+      catch (const ccf::kv::MapAccessDenied& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_INTERNAL_SERVER_ERROR,
+          ccf::errors::InternalError,
+          e.what());
+      }
+      catch (RpcException& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(std::move(e.error));
+      }
+      catch (const ccf::JsonParseError& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.describe());
+      }
+      catch (const nlohmann::json::exception& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.what());
+      }
+      catch (const std::exception& e)
+      {
+        ctx->clear_response_headers();
+        ctx->set_error(
+          HTTP_STATUS_INTERNAL_SERVER_ERROR,
+          ccf::errors::InternalError,
+          e.what());
+      }
 
       const auto end_time = std::chrono::high_resolution_clock::now();
 
@@ -697,39 +733,6 @@ namespace ccf
         LOG_DEBUG_FMT(
           "Command execution conflicted with compaction: {}", e.what());
         return false;
-      }
-      catch (const ccf::kv::MapAccessDenied& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(
-          HTTP_STATUS_INTERNAL_SERVER_ERROR,
-          ccf::errors::InternalError,
-          e.what());
-      }
-      catch (RpcException& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(std::move(e.error));
-      }
-      catch (const ccf::JsonParseError& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(
-          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.describe());
-      }
-      catch (const nlohmann::json::exception& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(
-          HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.what());
-      }
-      catch (const std::exception& e)
-      {
-        ctx->clear_response_headers();
-        ctx->set_error(
-          HTTP_STATUS_INTERNAL_SERVER_ERROR,
-          ccf::errors::InternalError,
-          e.what());
       }
 
       return true;
@@ -1079,39 +1082,6 @@ namespace ccf
             "Transaction execution conflicted with compaction: {}", e.what());
           continue;
         }
-        catch (const ccf::kv::MapAccessDenied& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(
-            HTTP_STATUS_INTERNAL_SERVER_ERROR,
-            ccf::errors::InternalError,
-            e.what());
-
-          return;
-        }
-        catch (RpcException& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(std::move(e.error));
-
-          return;
-        }
-        catch (const ccf::JsonParseError& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(
-            HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.describe());
-
-          return;
-        }
-        catch (const nlohmann::json::exception& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(
-            HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, e.what());
-
-          return;
-        }
         catch (const ccf::kv::MaxTransactionSizeExceeded& e)
         {
           // Thrown before the transaction is applied, so the store is
@@ -1134,16 +1104,6 @@ namespace ccf
           ccf::logger::write_fatal_diagnostic(
             "Failed to serialise committed transaction");
           abort();
-        }
-        catch (const std::exception& e)
-        {
-          ctx->clear_response_headers();
-          ctx->set_error(
-            HTTP_STATUS_INTERNAL_SERVER_ERROR,
-            ccf::errors::InternalError,
-            e.what());
-
-          return;
         }
       } // end of while loop
 

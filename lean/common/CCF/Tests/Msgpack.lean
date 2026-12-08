@@ -10,19 +10,26 @@ namespace CCF.Tests.Msgpack
 
 open CCF.Msgpack
 
-msgpack_struct
-  /-- A structure with a required and an optional field, which skips unknown keys. -/
-  structure Sample where
-    a : Nat := readNat
-    b : Option Bool := readBool
-    names : List String := readMapKeys
+/-- A structure with a required and an optional field, which skips unknown keys. -/
+structure Sample where
+  a : Nat
+  b : Option Bool
+  names : List String
+deriving BEq, Repr
 
-msgpack_struct!
-  /-- A structure which rejects unknown keys and uses a wire key distinct from its field name. -/
-  structure Strict where
-    y : Nat := ("x", readNat)
+def Sample.read : Reader Sample :=
+  readMap
+  <| Sample.mk <$> field "a" readNat
+      <*> optField "b" readBool
+      <*> field "names" readMapKeys
 
-deriving instance BEq, Repr for Sample, Strict
+/-- A structure which rejects unknown keys and uses a wire key distinct from its field name. -/
+structure Strict where
+  y : Nat
+deriving BEq, Repr
+
+def Strict.read : Reader Strict :=
+  readMap (strict := true) <| Strict.mk <$> field "x" readNat
 
 def expectOk {α : Type} [BEq α] [Repr α] (label : String) (reader : Reader α)
     (bytes : Array UInt8) (expected : α)
@@ -136,6 +143,9 @@ def run : IO Unit := do
   expectError "struct without a required field" Sample.read
     #[0x81, 0xA5, 0x6E, 0x61, 0x6D, 0x65, 0x73, 0x80]
   expectOk "strict struct" Strict.read #[0x81, 0xA1, 0x78, 0x09] { y := 9 }
+  -- {"x": 9, "x": 4}: duplicate key keeps the last value.
+  expectOk "strict struct with duplicate key" Strict.read
+    #[0x82, 0xA1, 0x78, 0x09, 0xA1, 0x78, 0x04] { y := 4 }
   -- {"x": 9, "y": 1}: rejects unknown key, including the Lean field name
   expectError "strict struct with an unknown key" Strict.read
     #[0x82, 0xA1, 0x78, 0x09, 0xA1, 0x79, 0x01]

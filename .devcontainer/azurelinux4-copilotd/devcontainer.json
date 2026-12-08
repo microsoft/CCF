@@ -39,7 +39,7 @@
       }
     }
   },
-  "postCreateCommand": "./.devcontainer/azurelinux4/post_create_setup.sh",
+  "postCreateCommand": "./.devcontainer/post_create_setup.sh",
   "postStartCommand": [
     "bash",
     "-c",
