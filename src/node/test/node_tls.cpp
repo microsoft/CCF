@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <format>
 #include <future>
+#include <poll.h>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -265,6 +266,20 @@ namespace
 
   // Blocking test peer; the transport under test still uses the shared native
   // OpenSSL engine and real TCP. Socket timeouts bound negative assertions.
+  std::vector<uint8_t> ssl_read_exact(SSL* ssl, size_t count)
+  {
+    std::vector<uint8_t> data(count);
+    size_t offset = 0;
+    while (offset < count)
+    {
+      const int n =
+        SSL_read(ssl, data.data() + offset, static_cast<int>(count - offset));
+      REQUIRE(n > 0);
+      offset += static_cast<size_t>(n);
+    }
+    return data;
+  }
+
   struct Peer
   {
     int fd = -1;
@@ -370,6 +385,11 @@ namespace
       (void)SSL_write_ex(ssl, data.data(), data.size(), &written);
     }
 
+    std::vector<uint8_t> read_exact(size_t count)
+    {
+      return ssl_read_exact(ssl, count);
+    }
+
     bool closed()
     {
       uint8_t byte = 0;
@@ -398,15 +418,40 @@ namespace
     return frame(from, purpose, tagged_payload(purpose, tag));
   }
 
+  std::vector<uint8_t> stalled_batch(
+    const ccf::NodeId& from, ccf::NodeMsgType purpose)
+  {
+    constexpr size_t frame_count = 64;
+    const auto single =
+      frame(from, purpose, std::vector<uint8_t>(512 * 1024, 0xab));
+    std::vector<uint8_t> batch;
+    batch.reserve(single.size() * frame_count);
+    for (size_t i = 0; i < frame_count; ++i)
+    {
+      batch.insert(batch.end(), single.begin(), single.end());
+    }
+    return batch;
+  }
+
   struct ListeningSocket
   {
     int fd = -1;
     uint16_t bound_port = 0;
 
-    ListeningSocket()
+    explicit ListeningSocket(std::optional<int> recv_buf_size = std::nullopt)
     {
       fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
       REQUIRE(fd >= 0);
+      if (recv_buf_size.has_value())
+      {
+        const int size = *recv_buf_size;
+        REQUIRE(
+          setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size)) == 0);
+      }
+      timeval timeout{3, 0};
+      REQUIRE(
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ==
+        0);
       sockaddr_in addr{};
       addr.sin_family = AF_INET;
       REQUIRE(inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) == 1);
@@ -429,6 +474,114 @@ namespace
     std::string address() const
     {
       return std::format("127.0.0.1:{}", bound_port);
+    }
+  };
+
+  struct StalledServer
+  {
+    ListeningSocket listener{4096};
+    std::string alpn_wire;
+    ccf::crypto::OpenSSL::Unique_SSL_CTX context{TLS_server_method()};
+    ccf::crypto::OpenSSL::Unique_SSL ssl{context};
+    int client_fd = -1;
+
+    StalledServer(
+      const Identity& identity, std::string_view protocol = "ccf-consensus/1") :
+      alpn_wire(1, static_cast<char>(protocol.size()))
+    {
+      alpn_wire += protocol;
+      CHECK1(SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION));
+      CHECK1(SSL_CTX_set_max_proto_version(context, TLS1_3_VERSION));
+      CHECK1(SSL_CTX_set_num_tickets(context, 0));
+      ccf::crypto::OpenSSL::Unique_BIO cert_bio(identity.cert);
+      ccf::crypto::OpenSSL::Unique_X509 cert(cert_bio, true);
+      CHECK1(SSL_CTX_use_certificate(context, cert));
+      const auto key_pem = identity.key->private_key_pem();
+      ccf::crypto::OpenSSL::Unique_BIO key_bio(key_pem);
+      ccf::crypto::OpenSSL::Unique_PKEY key(
+        PEM_read_bio_PrivateKey(key_bio, nullptr, nullptr, nullptr),
+        EVP_PKEY_free);
+      CHECK1(SSL_CTX_use_PrivateKey(context, key));
+      SSL_CTX_set_alpn_select_cb(
+        context,
+        [](
+          SSL*,
+          const unsigned char** out,
+          unsigned char* outlen,
+          const unsigned char* in,
+          unsigned int inlen,
+          void* arg) -> int {
+          const auto* wire = static_cast<const std::string*>(arg);
+          return SSL_select_next_proto(
+                   const_cast<unsigned char**>(out),
+                   outlen,
+                   reinterpret_cast<const unsigned char*>(wire->data()),
+                   static_cast<unsigned int>(wire->size()),
+                   in,
+                   inlen) == OPENSSL_NPN_NEGOTIATED ?
+            SSL_TLSEXT_ERR_OK :
+            SSL_TLSEXT_ERR_NOACK;
+        },
+        &alpn_wire);
+    }
+
+    ~StalledServer()
+    {
+      ssl.reset(nullptr);
+      if (client_fd >= 0)
+      {
+        ::close(client_fd);
+      }
+    }
+
+    std::string address() const
+    {
+      return listener.address();
+    }
+
+    void accept()
+    {
+      client_fd = ::accept(listener.fd, nullptr, nullptr);
+      REQUIRE(client_fd >= 0);
+      const int size = 4096;
+      REQUIRE(
+        setsockopt(client_fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size)) == 0);
+      timeval timeout{3, 0};
+      REQUIRE(
+        setsockopt(
+          client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+      REQUIRE(
+        setsockopt(
+          client_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0);
+      ssl.reset(SSL_new(context));
+      CHECK1(SSL_set_fd(ssl, client_fd));
+      REQUIRE(SSL_accept(ssl) == 1);
+    }
+
+    std::vector<uint8_t> read_exact(size_t count)
+    {
+      return ssl_read_exact(ssl, count);
+    }
+
+    // Probe peer closure without draining unread backpressured bytes: once the
+    // peer closes its socket, writing triggers a TCP reset.
+    bool wait_closed_without_draining(std::chrono::milliseconds timeout = 3s)
+    {
+      const auto deadline = std::chrono::steady_clock::now() + timeout;
+      while (std::chrono::steady_clock::now() < deadline)
+      {
+        const uint8_t probe = 0;
+        if (SSL_write(ssl, &probe, 1) <= 0)
+        {
+          return true;
+        }
+        pollfd pfd{.fd = client_fd, .events = 0, .revents = 0};
+        if (::poll(&pfd, 1, 20) > 0 && (pfd.revents & (POLLERR | POLLHUP)) != 0)
+        {
+          return true;
+        }
+      }
+      return false;
     }
   };
 
@@ -1461,49 +1614,35 @@ TEST_CASE(
     return;
   }
 
-  std::mutex observer_mutex;
-  std::condition_variable observer_cv;
-  std::vector<uint8_t> observer_received;
-  size_t observer_closes = 0;
-  const auto wait_observer = [&](auto timeout, auto pred) {
-    std::unique_lock lock(observer_mutex);
-    return observer_cv.wait_for(lock, timeout, pred);
-  };
-  ccf::tls::OpenSSLServer observer(
-    {.host = "127.0.0.1",
-     .cert_pem = p.low_identity.cert.str(),
-     .key_pem = p.low_identity.key->private_key_pem().str(),
-     .alpn = "ccf-consensus/1"},
-    [&](auto, std::vector<uint8_t> data, const auto&, bool) {
-      std::lock_guard guard(observer_mutex);
-      observer_received.insert(
-        observer_received.end(), data.begin(), data.end());
-      observer_cv.notify_all();
-    },
-    [&](auto) {
-      std::lock_guard guard(observer_mutex);
-      ++observer_closes;
-      observer_cv.notify_all();
-    });
-  observer.start();
+  StalledServer observer{p.low_identity};
 
   LoopRunner loop;
   std::atomic<::tcp::ConnID> high_out_id = 0;
   const auto initial_frame = tagged_frame(p.high_id, ccf::consensus_msg, 0x10);
   REQUIRE(send_frame(
     p.high,
-    std::format("127.0.0.1:{}", observer.port()),
+    observer.address(),
     p.low_id,
     ccf::consensus_msg,
     initial_frame,
     &high_out_id));
-  REQUIRE(wait_observer(
-    3s, [&]() { return observer_received.size() == initial_frame.size(); }));
+  observer.accept();
+  REQUIRE(observer.read_exact(initial_frame.size()) == initial_frame);
   REQUIRE(high_out_id.load() != 0);
+
+  // Backpressure high's outgoing stream before the competing dial arrives so
+  // only a forced close can drop it without draining queued output.
+  constexpr size_t prefix_size = 64;
+  const auto stalled = stalled_batch(p.high_id, ccf::consensus_msg);
+  REQUIRE(
+    send_frame(p.high, std::nullopt, p.low_id, ccf::consensus_msg, stalled));
+  REQUIRE(
+    observer.read_exact(prefix_size) ==
+    std::vector<uint8_t>(stalled.begin(), stalled.begin() + prefix_size));
 
   REQUIRE(p.send_low(ccf::consensus_msg, 1, true));
   REQUIRE(p.high_received->wait(1));
-  REQUIRE(wait_observer(3s, [&]() { return observer_closes == 1; }));
+  REQUIRE(observer.wait_closed_without_draining());
 
   // Late frames targeting the force-closed outgoing ConnID must be dropped.
   p.high.send_frame(
@@ -1517,8 +1656,6 @@ TEST_CASE(
   CHECK(
     p.low_received->snapshot()[0].payload ==
     tagged_payload(ccf::consensus_msg, 2));
-  CHECK_FALSE(wait_observer(
-    100ms, [&]() { return observer_received.size() != initial_frame.size(); }));
   CHECK_FALSE(p.low_received->wait(2, 50ms));
 }
 
@@ -1710,7 +1847,7 @@ TEST_CASE(
   "cleanly")
 {
   constexpr size_t large_frame_limit = 1024 * 1024;
-  constexpr size_t stalled_frame_count = 64;
+  constexpr size_t prefix_size = 64;
   OrderedPair p{ccf::IdentityIdFormat::SHA256, large_frame_limit, 100ms};
 
   LoopRunner loop;
@@ -1726,16 +1863,12 @@ TEST_CASE(
   REQUIRE(p.low_received->wait(1));
   REQUIRE(p.low.has_authenticated_stream(p.high_id));
 
-  const auto single =
-    frame(p.low_id, ccf::consensus_msg, std::vector<uint8_t>(512 * 1024, 0xab));
-  std::vector<uint8_t> batch;
-  batch.reserve(single.size() * stalled_frame_count);
-  for (size_t i = 0; i < stalled_frame_count; ++i)
-  {
-    batch.insert(batch.end(), single.begin(), single.end());
-  }
-  REQUIRE(send_frame(
-    p.low, std::nullopt, p.high_id, ccf::consensus_msg, std::move(batch)));
+  const auto batch = stalled_batch(p.low_id, ccf::consensus_msg);
+  REQUIRE(
+    send_frame(p.low, std::nullopt, p.high_id, ccf::consensus_msg, batch));
+  REQUIRE(
+    stalled_client.read_exact(prefix_size) ==
+    std::vector<uint8_t>(batch.begin(), batch.begin() + prefix_size));
 
   const auto deadline = std::chrono::steady_clock::now() + 10s;
   while (p.low.has_authenticated_stream(p.high_id) &&
