@@ -5,6 +5,102 @@ The authoritative release notes are on [GitHub Releases](https://github.com/micr
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/) and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [7.0.30]
+
+[7.0.30]: https://github.com/microsoft/CCF/releases/tag/ccf-7.0.30
+
+### Fixed
+
+- `GET` and `HEAD` requests to `/node/ledger_chunk?since=<seqno>` no longer wait for the ledger writer's lock to locate a committed chunk, for example while another chunk is being flushed to disk.
+  If no committed chunk contains the requested sequence number, the optional [`include_committed_prefix=true` fallback](doc/operations/ledger_snapshot.rst#download-endpoints) can still wait for the writer. (#8933)
+- The JavaScript engine includes upstream QuickJS fixes: calling `next()` on a long chain of iterator helpers throws an `InternalError` at the stack limit instead of crashing the node, and the execution time limit stops array functions such as `indexOf()` and `every()` called on an array-like object with a large `length` and no elements.
+  A direct `eval()` also throws a `SyntaxError` when QuickJS would need more than 65,534 indexes for the variables of its calling function and of the functions and modules around it, rather than risk reading and writing the wrong variables. (#8934)
+- Where a recovered node previously delayed serving ledger chunks committed during recovery until a subsequent chunk was committed, `GET` and `HEAD` requests to `/node/ledger_chunk?since=<seqno>` now correctly serve them as soon as the recovered service opens.
+  See [Ledger download endpoints](doc/operations/ledger_snapshot.rst#download-endpoints) for details. (#8935)
+
+## [7.0.29]
+
+[7.0.29]: https://github.com/microsoft/CCF/releases/tag/ccf-7.0.29
+
+### Added
+
+- Fluentd sinks now accept `max_queued_bytes` (hard size-string limit on queued encoded record bytes per node thread, default `"10MB"`) and `max_record_bytes` (size-string limit on a single encoded record, default `"1MB"`, must be less than half of `max_queued_bytes`).
+  Records for a full queue are now dropped before they are formatted or encoded; see [node configuration](doc/operations/configuration.rst#observability-export). (#8914)
+
+### Changed
+
+- Renamed the experimental Fluentd sink configuration option `observability.fluentd[].queue_capacity` to `max_queued_records` (and `ccf::FluentdConfig::queue_capacity` to `max_queued_records`).
+  The old `queue_capacity` key is ignored; replace it with `max_queued_records` when upgrading (see [node configuration](doc/operations/configuration.rst#observability-export)). (#8914)
+- Records exported to Fluentd now name the process identifier `pid` instead of `process_id`, and the per-process sequence number `m_ts` instead of `h_ts`, in the trace envelope described in [node configuration](doc/operations/configuration.rst).
+  Collectors that read `process_id` or the envelope's `h_ts`, which 7.x releases since 7.0.21 emit, must read `pid` and `m_ts` instead. (#8914)
+
+### Fixed
+
+- A node now rejects an [`accepted_endpoints`](doc/operations/configuration.rst) pattern that isn't a valid regular expression when it validates its configuration, including with `--check`, and builds the patterns at startup instead of on its first requests, so that concurrent first requests no longer race and fail.
+  The patterns now also apply when an application reads the node configuration from its constructor, which used to make the node ignore them. (#8900)
+- The Fluentd exporter configured by [`observability.fluentd`](doc/operations/configuration.rst#observability-export) now drops re-entrant same-thread emissions instead of corrupting the active record, releases oversized per-thread encoding buffers after spikes, and bounds send retries on an in-flight record after reconnecting so repeated collector disconnects cannot block subsequent queued records. (#8914)
+
+### Dependencies
+
+- Updated TAV to [2.0.2](https://github.com/microsoft/TEE-Attestation-Verification/releases/tag/tav-2.0.2).
+  SNP attestation verification now rejects malformed VCEK/VLEK certificates containing duplicate queried X.509 extensions. (#8897)
+- Update the exported Valijson headers from 1.1.4 to [1.1.5](https://github.com/tristanpenman/valijson/releases/tag/v1.1.5), adding JSON Pointer and regex formats and fixing nested property-name validation, date/IPv6 formats, and integer conversion bounds.
+  See [C++ application schema validation](doc/build_apps/example_cpp.rst#api-schema) for format behavior. (#8901)
+
+## [7.0.28]
+
+[7.0.28]: https://github.com/microsoft/CCF/releases/tag/ccf-7.0.28
+
+### Added
+
+- Services with an ML-DSA identity endorse the ML-DSA identity of the previous service when they open, or their own when the previous service had none, in `previous_service_identity_endorsement[PQ]` next to the classical endorsement; see the [built-in maps reference](doc/audit/builtin_maps.rst). (#8788)
+
+### Changed
+
+- `sandbox.sh` and `start_network.py` now wait for each node's `/node/ready/app` endpoint instead of `/app/commit`, so they can also start applications that don't install the built-in `/app` endpoints.
+  See [Running CCF Applications](doc/build_apps/run_app.rst). (#8840)
+
+### Fixed
+
+- An unwrap that fails its integrity check with `ccf::crypto::ckm_aes_key_unwrap_pad()` or `ccf::crypto::ckm_rsa_aes_key_unwrap()`, and so with `ccf.crypto.unwrapKey` for `AES-KWP` or `RSA-OAEP-AES-KWP`, no longer writes 8 bytes past the end of the output buffer with OpenSSL releases that lack [the upstream fix](https://github.com/openssl/openssl/pull/30663), such as OpenSSL 3.3 and 3.5.
+  See [Key Wrapping](doc/build_apps/crypto.rst#key-wrapping). (#8832)
+- The Fluentd exporter configured by [`observability.fluentd`](doc/operations/configuration.rst#observability-export) no longer wakes every millisecond while idle or while a collector is unreachable, which cost about 1% of request throughput in benchmarks.
+  Reconnecting to a restarted collector can take up to about 130 ms longer. (#8818)
+- Fixed request retries when `CompactedVersionConflict` is thrown during KV-backed endpoint lookup.
+  See [transaction semantics](doc/build_apps/kv/kv_how_to.rst#transaction-semantics). (#8837)
+- Recovery authenticates local snapshot receipts before reading and hashing snapshot bodies, avoiding full reads of candidates that cannot authenticate against the configured previous service identity.
+  See [recovery](doc/operations/recovery.rst). (#8838)
+- TLS connections now retry sending `close_notify` when socket backpressure delays graceful closure, preventing peers from reporting an unexpected EOF after receiving all application data.
+  See [TLS connection closing](doc/architecture/tls_internals.rst#closing). (#8758)
+
+### Dependencies
+
+- Update QuickJS to upstream commit `e585640ffa2cf88ce7c2d587583c6fe15928ec2f`, with fixes and language improvements since the 2026-06-04 release.
+  Previously compiled JavaScript bytecode is ignored until the [bytecode cache is refreshed](doc/build_apps/js_app_bundle.rst#bytecode-cache). (#8834)
+
+## [7.0.27]
+
+[7.0.27]: https://github.com/microsoft/CCF/releases/tag/ccf-7.0.27
+
+No significant changes.
+
+## [7.0.26]
+
+[7.0.26]: https://github.com/microsoft/CCF/releases/tag/ccf-7.0.26
+
+### Changed
+
+- The recovery decision protocol requirements now state that recovery traffic must be isolated between services or scoped with a distinct per-service identifier to prevent cross-service aliasing.
+  See [Recovery Decision Protocol](doc/operations/recovery.rst#recovery-decision-protocol). (#8783)
+
+### Removed
+
+- CCF no longer publishes a separate documentation site for each release. The [documentation](doc/index.rst) tracks `main`, and existing `/main/` URLs are unchanged. (#8794)
+
+### Dependencies
+
+- Updated TAV to [2.0.0](https://github.com/microsoft/TEE-Attestation-Verification/releases/tag/tav-2.0.0). CBOR parsing through `<tav/cbor.hpp>`, including COSE envelopes and receipts handled by CCF, now rejects input nested deeper than 16 levels or containing maps with more than 128 entries, and failures are reported as `tav::Exception` with a `tav::ErrorCode`, replacing `tav::cbor::DecodeError`, `tav::cbor::EncodeError` and `tav::cbor::Error`. (#8796)
+
 ## [7.0.25]
 
 [7.0.25]: https://github.com/microsoft/CCF/releases/tag/ccf-7.0.25
