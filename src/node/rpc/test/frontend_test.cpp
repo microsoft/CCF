@@ -2037,8 +2037,9 @@ TEST_CASE(
   auto session =
     std::make_shared<ccf::SessionContext>(session_id, std::vector<uint8_t>{});
   session->active_view = 2;
+  const std::string req_body = "value";
   ::http::Request req("/app/records/daisy", HTTP_PUT);
-  req.set_body("value");
+  req.set_body(req_body);
   auto ctx = ccf::make_rpc_context(session, req.build_request());
 
   REQUIRE(forwarder1.forward_command(ctx, nid0, {}, timeout));
