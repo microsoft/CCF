@@ -232,21 +232,23 @@ namespace ccf
       auto pk_pem = ccf::crypto::public_key_pem_from_cert(self_signed_node_der);
 
       std::optional<ExistingNodeInfo> existing_node_info = std::nullopt;
-      nodes->foreach([&existing_node_info,
-                      &pk_pem,
-                      &node_status,
-                      &endorsed_node_certificates](
-                       const NodeId& nid, const NodeInfo& ni) {
-        if (
-          ni.public_key == pk_pem &&
-          (!node_status.has_value() || ni.status == node_status.value()))
-        {
-          existing_node_info = {
-            nid, ni.ledger_secret_seqno, endorsed_node_certificates->get(nid)};
-          return false;
-        }
-        return true;
-      });
+      nodes->foreach(
+        [&existing_node_info,
+         &pk_pem,
+         &node_status,
+         &endorsed_node_certificates](const NodeId& nid, const NodeInfo& ni) {
+          if (
+            ni.public_key == pk_pem &&
+            (!node_status.has_value() || ni.status == node_status.value()))
+          {
+            existing_node_info = {
+              .node_id = nid,
+              .ledger_secret_seqno = ni.ledger_secret_seqno,
+              .endorsed_certificate = endorsed_node_certificates->get(nid)};
+            return false;
+          }
+          return true;
+        });
 
       return existing_node_info;
     }

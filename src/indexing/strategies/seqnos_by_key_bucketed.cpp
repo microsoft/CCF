@@ -244,7 +244,7 @@ namespace ccf::indexing::strategies
       auto it = manifest_searches.find(key);
       if (it == manifest_searches.end())
       {
-        it = manifest_searches.insert(key, {0, page_count});
+        it = manifest_searches.insert(key, {.low = 0, .high = page_count});
       }
       manifest_searches.promote(it);
       auto& search = it->second;
@@ -494,7 +494,14 @@ namespace ccf::indexing::strategies
     if (it == impl->current_results.end())
     {
       it = impl->current_results
-             .emplace(k, Impl::CurrentResult{range, {}, 0, std::nullopt, {}})
+             .emplace(
+               k,
+               Impl::CurrentResult{
+                 .range = range,
+                 .seqnos = {},
+                 .page_count = 0,
+                 .last_paged_bucket = std::nullopt,
+                 .manifest = {}})
              .first;
     }
     else if (it->second.range != range)

@@ -275,9 +275,9 @@ namespace ccf
       }
       member_info->put(
         id,
-        {MemberStatus::ACCEPTED,
-         member_pub_info.member_data,
-         member_pub_info.recovery_role});
+        {.status = MemberStatus::ACCEPTED,
+         .member_data = member_pub_info.member_data,
+         .recovery_role = member_pub_info.recovery_role});
 
       if (member_pub_info.encryption_pub_key.has_value())
       {

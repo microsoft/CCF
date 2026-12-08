@@ -132,7 +132,7 @@ namespace ccf
       std::to_underlying(status),
       code,
       msg);
-    return ErrorDetails{status, code, msg};
+    return ErrorDetails{.status = status, .code = code, .msg = msg};
   }
 
   jsonhandler::JsonAdapterResponse make_redirect(ccf::http_status status)

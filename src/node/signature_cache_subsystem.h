@@ -84,10 +84,10 @@ namespace ccf
       }
 
       return CachedSignature{
-        entry.sig,
-        entry.cose_signatures,
-        entry.serialised_tree.value(),
-        version};
+        .sig = entry.sig,
+        .cose_signatures = entry.cose_signatures,
+        .serialised_tree = entry.serialised_tree.value(),
+        .sig_seqno = version};
     }
 
     void on_signature_committed(

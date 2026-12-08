@@ -640,7 +640,11 @@ namespace ccf
 
       udp->peer_by_id.emplace(conn_id, key);
       udp->sessions_by_peer.emplace(
-        key, UdpSession{session, conn_id, std::chrono::steady_clock::now()});
+        key,
+        UdpSession{
+          .session = session,
+          .conn_id = conn_id,
+          .last_active = std::chrono::steady_clock::now()});
       return session;
     }
 
@@ -876,11 +880,11 @@ namespace ccf
         errs.request_target_too_long = counts.request_target_too_long;
 
         sm.interfaces[name] = {
-          li->open_sessions.load(),
-          li->peak_sessions.load(),
-          li->max_open_sessions_soft,
-          li->max_open_sessions_hard,
-          errs};
+          .active = li->open_sessions.load(),
+          .peak = li->peak_sessions.load(),
+          .soft_cap = li->max_open_sessions_soft,
+          .hard_cap = li->max_open_sessions_hard,
+          .errors = errs};
       }
       sm.active = active_sessions.load();
       sm.peak = peak_sessions.load();

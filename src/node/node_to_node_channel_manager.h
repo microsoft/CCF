@@ -96,7 +96,8 @@ namespace ccf
         this_node->node_id,
         peer_id,
         message_limit.value());
-      auto info = ChannelInfo{channel, std::chrono::milliseconds(0)};
+      auto info = ChannelInfo{
+        .channel = channel, .idle_time = std::chrono::milliseconds(0)};
       channels.try_emplace(peer_id, info);
       return channel;
     }

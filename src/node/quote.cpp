@@ -46,7 +46,7 @@ namespace ccf
           for (const auto& [feed, data] : endorsements_map)
           {
             uvm_roots_of_trust_from_kv.push_back(
-              pal::UVMEndorsements{did, feed, data.svn});
+              pal::UVMEndorsements{.did = did, .feed = feed, .svn = data.svn});
           }
           return true;
         });

@@ -95,7 +95,7 @@ namespace ccf::pal::snp
   };
 
   static HostPort default_azure_endorsements_endpoint = {
-    "global.acccache.azure.net", "443"};
+    .host = "global.acccache.azure.net", .port = "443"};
 
   static EndorsementEndpointsConfiguration::Server
   make_azure_endorsements_server(
@@ -124,7 +124,7 @@ namespace ccf::pal::snp
   // AMD endorsements endpoints. See
   // https://www.amd.com/system/files/TechDocs/57230.pdf
   static HostPort default_amd_endorsements_endpoint = {
-    "kdsintf.amd.com", "443"};
+    .host = "kdsintf.amd.com", .port = "443"};
 
   static EndorsementEndpointsConfiguration::Server make_amd_endorsements_server(
     const HostPort& endpoint,
@@ -174,7 +174,7 @@ namespace ccf::pal::snp
   }
 
   static HostPort default_thim_endorsements_endpoint = {
-    "169.254.169.254", "80"};
+    .host = "169.254.169.254", .port = "80"};
 
   static EndorsementEndpointsConfiguration::Server
   make_thim_endorsements_server(
@@ -188,14 +188,14 @@ namespace ccf::pal::snp
     params["tcbVersion"] = reported_tcb;
     params["platformId"] = chip_id_hex;
     EndorsementEndpointsConfiguration::EndpointInfo info{
-      endpoint.host,
-      endpoint.port,
-      "/metadata/THIM/amd/certification",
-      params,
-      false, // Not DER
-      true, // But THIM JSON
-      {{"Metadata", "true"}},
-      false // No TLS
+      .host = endpoint.host,
+      .port = endpoint.port,
+      .uri = "/metadata/THIM/amd/certification",
+      .params = params,
+      .response_is_der = false, // Not DER
+      .response_is_thim_json = true, // But THIM JSON
+      .headers = {{"Metadata", "true"}},
+      .tls = false // No TLS
     };
     info.max_retries_count = max_retries_count;
     info.max_client_response_size = max_client_response_size;

@@ -343,8 +343,9 @@ namespace ccf::crypto::OpenSSL
       CHECK1(ASN1_TIME_to_tm(X509_get0_notAfter(x509), &not_after));
 
       const X509ValidityPeriod certificate_validity_period{
-        ccf::nonstd::SystemClock::from_time_t(timegm(&not_before)),
-        ccf::nonstd::SystemClock::from_time_t(timegm(&not_after))};
+        .not_before =
+          ccf::nonstd::SystemClock::from_time_t(timegm(&not_before)),
+        .not_after = ccf::nonstd::SystemClock::from_time_t(timegm(&not_after))};
 
       if (!common_validity_period.has_value())
       {

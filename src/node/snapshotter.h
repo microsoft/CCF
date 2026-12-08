@@ -295,9 +295,9 @@ namespace ccf
           [&] {
             auto tx = store->create_tx();
             tx.rw<SnapshotEvidence>(Tables::SNAPSHOT_EVIDENCE)
-              ->put({snapshot_hash, snapshot_version});
+              ->put({.hash = snapshot_hash, .version = snapshot_version});
             tx.rw<SnapshotStatusValue>(Tables::SNAPSHOT_STATUS)
-              ->put({snapshot_version, timestamp_ns});
+              ->put({.version = snapshot_version, .timestamp = timestamp_ns});
 
             const auto rc =
               tx.commit(cd, capture_ws_digest_and_commit_evidence);

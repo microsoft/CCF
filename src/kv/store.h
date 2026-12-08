@@ -223,7 +223,7 @@ namespace ccf::kv
     TxID current_txid_unsafe()
     {
       // version_lock should be first acquired
-      return {term_of_last_version, version};
+      return {.view = term_of_last_version, .seqno = version};
     }
 
   public:
@@ -734,7 +734,9 @@ namespace ccf::kv
                 captured.maps.emplace(
                   map_name,
                   SnapshotPublicMaps::CapturedMap{
-                    map_version, state, serialised_digest});
+                    .version = map_version,
+                    .state = state,
+                    .serialised_digest = serialised_digest});
                 deserialised_snapshot_changes =
                   ccf::kv::untyped::Map::make_snapshot_changes(
                     std::move(state), map_version);
@@ -1098,7 +1100,8 @@ namespace ccf::kv
 
       // Throw away any local commits that have not propagated via the
       // consensus.
-      rollback({term_of_last_version, v - 1}, term_of_next_version);
+      rollback(
+        {.view = term_of_last_version, .seqno = v - 1}, term_of_next_version);
 
       // Deserialised transactions express read dependencies as versions,
       // rather than with the actual value read. As a result, they don't
@@ -1518,7 +1521,7 @@ namespace ccf::kv
       std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
       next_version_unsafe();
 
-      return TxID{term_of_next_version, version};
+      return TxID{.view = term_of_next_version, .seqno = version};
     }
 
     size_t committable_gap() override

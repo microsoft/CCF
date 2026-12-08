@@ -119,8 +119,10 @@ namespace ccf::http
         }
       }
 
-      fields.push_back(
-        AcceptHeaderField{std::string(type), std::string(subtype), q_factor});
+      fields.push_back(AcceptHeaderField{
+        .mime_type = std::string(type),
+        .mime_subtype = std::string(subtype),
+        .q_factor = q_factor});
     }
 
     // Sort in _reverse_, so the 'largest' (highest quality-value) entry is

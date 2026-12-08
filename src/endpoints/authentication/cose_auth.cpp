@@ -129,7 +129,10 @@ namespace ccf
         "Parse COSE payload");
 
       DecomposedCoseSign1 decomposed{
-        phdr_raw.as_bytes(), payload, signature, parsed.alg};
+        .phdr_bytes = phdr_raw.as_bytes(),
+        .payload = payload,
+        .sig = signature,
+        .alg = parsed.alg};
       return {parsed, decomposed};
     }
 
@@ -219,7 +222,10 @@ namespace ccf
         "Parse COSE payload");
 
       DecomposedCoseSign1 decomposed{
-        phdr_raw.as_bytes(), payload, signature, parsed.alg};
+        .phdr_bytes = phdr_raw.as_bytes(),
+        .payload = payload,
+        .sig = signature,
+        .alg = parsed.alg};
       return {parsed, decomposed};
     }
   }

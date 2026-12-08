@@ -68,7 +68,7 @@ namespace ccf::js
       if (options.return_exception_details)
       {
         std::vector<nlohmann::json> details = {ccf::ODataJSExceptionDetails{
-          ccf::errors::JSException, reason, trace}};
+          .code = ccf::errors::JSException, .message = reason, .trace = trace}};
         endpoint_ctx.rpc_ctx->set_error(
           HTTP_STATUS_INTERNAL_SERVER_ERROR,
           ccf::errors::InternalError,
@@ -785,7 +785,8 @@ namespace ccf::js
         {
           std::string method_upper = method;
           ccf::nonstd::to_upper(method_upper);
-          const auto key = ccf::endpoints::EndpointKey{url, method_upper};
+          const auto key =
+            ccf::endpoints::EndpointKey{.uri_path = url, .verb = method_upper};
           endpoints->put(key, metadata);
         }
       }
@@ -908,7 +909,8 @@ namespace ccf::js
     try
     {
       auto* endpoints = tx.ro<ccf::endpoints::EndpointsMap>(metadata_map);
-      const auto key = ccf::endpoints::EndpointKey{uri, verb};
+      const auto key =
+        ccf::endpoints::EndpointKey{.uri_path = uri, .verb = verb};
 
       auto it = endpoints->get(key);
       if (it.has_value())
@@ -1069,7 +1071,8 @@ namespace ccf::js
     const auto verb = rpc_ctx.get_request_verb();
 
     auto* endpoints = tx.ro<ccf::endpoints::EndpointsMap>(metadata_map);
-    const auto key = ccf::endpoints::EndpointKey{method, verb};
+    const auto key =
+      ccf::endpoints::EndpointKey{.uri_path = method, .verb = verb};
 
     // Look for a direct match of the given path
     const auto it = endpoints->get(key);
@@ -1343,7 +1346,8 @@ namespace ccf::js
       audit_input->put(action_body);
 
       auto* audit_info = tx.template rw<AuditInfoValue>(audit_info_map);
-      audit_info->put({format, user_id, action_name});
+      audit_info->put(
+        {.format = format, .user_id = user_id, .action_name = action_name});
 
       return ApiResult::OK;
     }

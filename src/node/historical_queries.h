@@ -122,7 +122,7 @@ namespace ccf::historical
     const auto sig = get_signature(sig_store);
     if (sig.has_value())
     {
-      return ccf::TxID{sig->view, sig->seqno};
+      return ccf::TxID{.view = sig->view, .seqno = sig->seqno};
     }
 
     const auto described_cose_sig =
@@ -211,7 +211,7 @@ namespace ccf::historical
           }
           auto e = store->get_encryptor();
           return e->get_commit_evidence(
-            {transaction_id.view, transaction_id.seqno}, true);
+            {.view = transaction_id.view, .seqno = transaction_id.seqno}, true);
         }
 
         return std::nullopt;

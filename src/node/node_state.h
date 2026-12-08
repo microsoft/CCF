@@ -303,7 +303,7 @@ namespace ccf
               owner->backup_snapshot_fetch_task = nullptr;
             }
           }
-        } clear_on_exit{owner, this};
+        } clear_on_exit{.owner = owner, .task = this};
 
         // Resolve the primary's RPC address
         std::string primary_address;
@@ -1758,9 +1758,9 @@ namespace ccf
 
           LOG_INFO_FMT("Created new node {}", self);
           return {
-            new_self_signed_node_cert,
-            network.identity->cert,
-            network.identity->pq_cert};
+            .self_signed_node_cert = new_self_signed_node_cert,
+            .service_cert = network.identity->cert,
+            .pq_service_cert = network.identity->pq_cert};
         }
         case StartType::Join:
         {
@@ -1776,7 +1776,9 @@ namespace ccf
           initiate_quote_generation();
 
           LOG_INFO_FMT("Created join node {}", self);
-          return {new_self_signed_node_cert, {}};
+          return {
+            .self_signed_node_cert = new_self_signed_node_cert,
+            .service_cert = {}};
         }
         case StartType::Recover:
         {
@@ -1805,9 +1807,9 @@ namespace ccf
 
           LOG_INFO_FMT("Created recovery node {}", self);
           return {
-            new_self_signed_node_cert,
-            network.identity->cert,
-            network.identity->pq_cert};
+            .self_signed_node_cert = new_self_signed_node_cert,
+            .service_cert = network.identity->cert,
+            .pq_service_cert = network.identity->pq_cert};
         }
         default:
         {
@@ -2288,7 +2290,8 @@ namespace ccf
 
       // Note: KV term must be set before the first Tx is committed
       network.tables->rollback(
-        {last_recovered_term, last_recovered_signed_idx}, new_term);
+        {.view = last_recovered_term, .seqno = last_recovered_signed_idx},
+        new_term);
       truncate_ledger(last_recovered_signed_idx, true);
       snapshotter->rollback(last_recovered_signed_idx);
 
@@ -2356,7 +2359,8 @@ namespace ccf
           LOG_INFO_FMT(
             "COSE signature issuer: {}, subject: {}", issuer, subject);
 
-          cs_cfg = ccf::COSESignaturesConfig{issuer, subject};
+          cs_cfg =
+            ccf::COSESignaturesConfig{.issuer = issuer, .subject = subject};
         }
         catch (const cose::COSEDecodeError& e)
         {
@@ -2505,7 +2509,8 @@ namespace ccf
               std::to_underlying(result));
             // Note: rollback terms do not matter here as recovery store is
             // about to be discarded
-            recovery_store->rollback({0, last_recovered_idx}, 0);
+            recovery_store->rollback(
+              {.view = 0, .seqno = last_recovered_idx}, 0);
             recover_private_ledger_end_unsafe();
             return;
           }
@@ -3119,7 +3124,7 @@ namespace ccf
       }
 
       const auto [view, seqno] = consensus->get_committed_txid();
-      return ccf::TxID{view, seqno};
+      return ccf::TxID{.view = view, .seqno = seqno};
     }
 
     [[nodiscard]] bool is_reading_public_ledger() const override
@@ -3372,7 +3377,8 @@ namespace ccf
       create_params.node_info_network = config.network;
       create_params.node_data = startup_inputs.node_data;
       create_params.service_data = startup_inputs.service_data;
-      create_params.create_txid = {create_view, last_recovered_signed_idx + 1};
+      create_params.create_txid = {
+        .view = create_view, .seqno = last_recovered_signed_idx + 1};
 
       if (config.sealing_recovery.has_value() && snp_tcb_version.has_value())
       {

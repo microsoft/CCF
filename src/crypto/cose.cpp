@@ -164,15 +164,15 @@ namespace ccf::cose
     {
       case crypto::CurveID::SECP256R1:
       {
-        return {alg::ES256, crypto::MDType::SHA256};
+        return {.alg = alg::ES256, .md = crypto::MDType::SHA256};
       }
       case crypto::CurveID::SECP384R1:
       {
-        return {alg::ES384, crypto::MDType::SHA384};
+        return {.alg = alg::ES384, .md = crypto::MDType::SHA384};
       }
       case crypto::CurveID::SECP521R1:
       {
-        return {alg::ES512, crypto::MDType::SHA512};
+        return {.alg = alg::ES512, .md = crypto::MDType::SHA512};
       }
       case crypto::CurveID::NONE:
       case crypto::CurveID::CURVE25519:
