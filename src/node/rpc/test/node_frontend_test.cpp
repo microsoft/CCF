@@ -1301,8 +1301,11 @@ TEST_CASE("Historical snapshot joins wait for identity history")
     in.startup_seqno = 5;
     const auto unavailable = frontend_process(frontend, in, "join", caller);
     check_error(unavailable, HTTP_STATUS_SERVICE_UNAVAILABLE);
-    check_error_message(
-      unavailable, "Snapshot endorsement chain is still being fetched");
+    const auto error = json::parse(unavailable.body);
+    CHECK(error["error"]["code"] == ccf::errors::NodeCannotHandleRequest);
+    CHECK(
+      error["error"]["message"] ==
+      "Snapshot endorsement chain is still loading for seqno 5");
     {
       auto tx = network.tables->create_read_only_tx();
       CHECK(tx.ro(network.nodes)->has(joining_node_id) == already_trusted);
