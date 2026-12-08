@@ -445,8 +445,83 @@ namespace ccf
           endorsed_certificate,
           node_operation.get_cose_signatures_config()};
         set_join_tls_addresses(tx, *rep.network_info);
+        set_join_snapshot_verification_info(tx, in, *rep.network_info);
       }
       return make_success(rep);
+    }
+
+    void set_join_snapshot_verification_info(
+      ccf::kv::Tx& tx,
+      const JoinNetworkNodeToNode::In& in,
+      JoinNetworkNodeToNode::Out::NetworkInfo& info)
+    {
+      if (info.public_only)
+      {
+        info.snapshot_verification_info =
+          node_operation.get_recovery_snapshot_verification_info();
+        return;
+      }
+
+      SnapshotVerificationInfo verification_info{network.identity->cert, {}};
+      const auto service = tx.ro(network.service)->get();
+      if (
+        in.startup_seqno.has_value() && in.startup_seqno.value() != 0 &&
+        service.has_value() &&
+        service->current_service_create_txid.has_value() &&
+        in.startup_seqno.value() < service->current_service_create_txid->seqno)
+      {
+        auto identity_subsystem =
+          context.get_subsystem<NetworkIdentitySubsystemInterface>();
+        if (identity_subsystem == nullptr)
+        {
+          LOG_INFO_FMT(
+            "Network identity subsystem is unavailable for joining "
+            "node at {}",
+            in.startup_seqno.value());
+          return;
+        }
+        if (
+          identity_subsystem->endorsements_fetching_status() ==
+          FetchStatus::Retry)
+        {
+          throw ccf::RpcException(
+            HTTP_STATUS_SERVICE_UNAVAILABLE,
+            ccf::errors::NodeCannotHandleRequest,
+            std::format(
+              "Snapshot endorsement chain is still loading for seqno {}",
+              in.startup_seqno.value()));
+        }
+        auto endorsements = identity_subsystem->get_cose_endorsements_chain(
+          in.startup_seqno.value());
+        if (!endorsements.has_value())
+        {
+          LOG_INFO_FMT(
+            "Snapshot endorsement chain does not cover joining node at {}",
+            in.startup_seqno.value());
+          return;
+        }
+        auto key = network.identity->get_key_pair()->public_key_der();
+        for (auto& raw : endorsements.value())
+        {
+          const auto endorsed_key = verify_cose_endorsement_signature(raw, key);
+          const auto [from, to] =
+            ccf::crypto::extract_cose_endorsement_validity(raw);
+          const auto begin = ccf::TxID::from_str(from);
+          const auto end = ccf::TxID::from_str(to);
+          if (!begin.has_value() || !end.has_value())
+          {
+            throw std::logic_error("Invalid snapshot endorsement epoch");
+          }
+          verification_info.endorsements.push_back(
+            {ccf::kv::NoVersion,
+             {std::move(raw), key, *begin, end, std::nullopt}});
+          key = endorsed_key;
+        }
+        std::reverse(
+          verification_info.endorsements.begin(),
+          verification_info.endorsements.end());
+      }
+      info.snapshot_verification_info = std::move(verification_info);
     }
 
     void set_join_tls_addresses(
@@ -629,6 +704,7 @@ namespace ccf
             "Join request accepted: {} already marked as TRUSTED",
             existing_node_info->node_id);
           set_join_tls_addresses(args.tx, *rep.network_info);
+          set_join_snapshot_verification_info(args.tx, in, *rep.network_info);
           return make_success(rep);
         }
 
