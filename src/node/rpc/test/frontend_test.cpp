@@ -2302,7 +2302,9 @@ TEST_CASE(
     // Case B: timeout already dequeued when forwarder is destroyed.
     auto dequeued_forwarder =
       std::make_unique<Forwarder<AcceptingChannelProxy>>(
-        responder1, std::make_shared<AcceptingChannelProxy>(), {});
+        responder1,
+        std::make_shared<AcceptingChannelProxy>(),
+        std::weak_ptr<ccf::RPCMap>{});
     auto ctx6 = ccf::make_rpc_context(session, req.build_request());
     REQUIRE(dequeued_forwarder->forward_command(ctx6, nid0, {}, timeout));
 
