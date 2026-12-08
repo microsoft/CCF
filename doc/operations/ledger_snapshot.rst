@@ -273,6 +273,7 @@ The joiner uses this material to authenticate the receipt of its local or fetche
 During public recovery, the trust anchor is the configured previous service identity, not the recovering service's new identity: the authenticated join response conveys that anchor, while the endorsements connect it to older identities.
 The recovering node retains the endorsements needed for its startup snapshot and the recovered suffix, and public-only joiners retain the supplied material so that they can serve it if elected primary.
 The joiner does not need its own copy of the historical ledger to verify these endorsements.
+For live joins from historical snapshots, the joinee returns HTTP 503 while its identity history is still loading, and the joiner retries using its configured join retry interval.
 Downloaded snapshots remain in memory until their receipts have been authenticated, and are only then written to the snapshots directory.
 
 This verification material is optional for compatibility with older joinees.

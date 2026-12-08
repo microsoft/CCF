@@ -445,12 +445,17 @@ namespace ccf
           endorsed_certificate,
           node_operation.get_cose_signatures_config()};
         set_join_tls_addresses(tx, *rep.network_info);
-        set_join_snapshot_verification_info(tx, in, *rep.network_info);
+        if (
+          const auto error =
+            set_join_snapshot_verification_info(tx, in, *rep.network_info))
+        {
+          return make_error(error->status, error->code, error->msg);
+        }
       }
       return make_success(rep);
     }
 
-    void set_join_snapshot_verification_info(
+    std::optional<ErrorDetails> set_join_snapshot_verification_info(
       ccf::kv::Tx& tx,
       const JoinNetworkNodeToNode::In& in,
       JoinNetworkNodeToNode::Out::NetworkInfo& info)
@@ -459,7 +464,7 @@ namespace ccf
       {
         info.snapshot_verification_info =
           node_operation.get_recovery_snapshot_verification_info();
-        return;
+        return std::nullopt;
       }
 
       SnapshotVerificationInfo verification_info{network.identity->cert, {}};
@@ -472,16 +477,22 @@ namespace ccf
       {
         auto identity_subsystem =
           context.get_subsystem<NetworkIdentitySubsystemInterface>();
-        if (
-          identity_subsystem == nullptr ||
-          identity_subsystem->endorsements_fetching_status() ==
-            FetchStatus::Retry)
+        if (identity_subsystem == nullptr)
         {
           LOG_INFO_FMT(
             "Snapshot endorsement chain is not yet available for joining "
             "node at {}",
             in.startup_seqno.value());
-          return;
+          return std::nullopt;
+        }
+        if (
+          identity_subsystem->endorsements_fetching_status() ==
+          FetchStatus::Retry)
+        {
+          return ErrorDetails{
+            HTTP_STATUS_SERVICE_UNAVAILABLE,
+            ccf::errors::InternalError,
+            "Snapshot endorsement chain is still being fetched"};
         }
         auto endorsements = identity_subsystem->get_cose_endorsements_chain(
           in.startup_seqno.value());
@@ -490,7 +501,7 @@ namespace ccf
           LOG_INFO_FMT(
             "Snapshot endorsement chain does not cover joining node at {}",
             in.startup_seqno.value());
-          return;
+          return std::nullopt;
         }
         auto key = network.identity->get_key_pair()->public_key_der();
         for (auto& raw : endorsements.value())
@@ -514,6 +525,7 @@ namespace ccf
           verification_info.endorsements.end());
       }
       info.snapshot_verification_info = std::move(verification_info);
+      return std::nullopt;
     }
 
     void set_join_tls_addresses(
@@ -696,7 +708,12 @@ namespace ccf
             "Join request accepted: {} already marked as TRUSTED",
             existing_node_info->node_id);
           set_join_tls_addresses(args.tx, *rep.network_info);
-          set_join_snapshot_verification_info(args.tx, in, *rep.network_info);
+          if (
+            const auto error = set_join_snapshot_verification_info(
+              args.tx, in, *rep.network_info))
+          {
+            return make_error(error->status, error->code, error->msg);
+          }
           return make_success(rep);
         }
 
