@@ -13,6 +13,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <arpa/inet.h>
+#include <array>
 #include <condition_variable>
 #include <csignal>
 #include <doctest/doctest.h>
@@ -174,16 +175,22 @@ namespace
 
   bool send_frame(
     TestNodeTLS& sender,
-    const std::string& address,
+    const std::optional<std::string>& address,
     const ccf::NodeId& peer,
     ccf::NodeMsgType purpose,
-    std::vector<uint8_t> framed)
+    std::vector<uint8_t> framed,
+    std::atomic<::tcp::ConnID>* captured_id = nullptr)
   {
     return sender.send(
       peer,
       purpose,
       address,
-      [&sender, framed = std::move(framed)](::tcp::ConnID id) mutable {
+      [&sender, captured_id, framed = std::move(framed)](
+        ::tcp::ConnID id) mutable {
+        if (captured_id != nullptr)
+        {
+          *captured_id = id;
+        }
         sender.submit_frame(id, std::move(framed));
       });
   }
@@ -269,7 +276,8 @@ namespace
       const Service& service,
       const Identity* identity,
       std::string_view protocol = "ccf-consensus/1",
-      int version = TLS1_3_VERSION)
+      int version = TLS1_3_VERSION,
+      std::optional<int> recv_buf_size = std::nullopt)
     {
       CHECK1(SSL_CTX_set_min_proto_version(context, version));
       CHECK1(SSL_CTX_set_max_proto_version(context, version));
@@ -310,6 +318,12 @@ namespace
       }
       fd = ::socket(AF_INET, SOCK_STREAM, 0);
       REQUIRE(fd >= 0);
+      if (recv_buf_size.has_value())
+      {
+        const int size = *recv_buf_size;
+        REQUIRE(
+          setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size)) == 0);
+      }
       timeval timeout{3, 0};
       REQUIRE(
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ==
@@ -367,6 +381,129 @@ namespace
       const auto error = SSL_get_error(ssl, result);
       return error == SSL_ERROR_ZERO_RETURN || error == SSL_ERROR_SSL ||
         (error == SSL_ERROR_SYSCALL && result == 0);
+    }
+  };
+
+  std::vector<uint8_t> tagged_payload(ccf::NodeMsgType purpose, uint8_t tag)
+  {
+    auto payload = purpose == ccf::forwarded_msg ? forwarding_payload() :
+                                                   consensus_payload();
+    payload.push_back(tag);
+    return payload;
+  }
+
+  std::vector<uint8_t> tagged_frame(
+    const ccf::NodeId& from, ccf::NodeMsgType purpose, uint8_t tag)
+  {
+    return frame(from, purpose, tagged_payload(purpose, tag));
+  }
+
+  struct ListeningSocket
+  {
+    int fd = -1;
+    uint16_t bound_port = 0;
+
+    ListeningSocket()
+    {
+      fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+      REQUIRE(fd >= 0);
+      sockaddr_in addr{};
+      addr.sin_family = AF_INET;
+      REQUIRE(inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) == 1);
+      REQUIRE(
+        ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+      REQUIRE(::listen(fd, 16) == 0);
+      socklen_t len = sizeof(addr);
+      REQUIRE(getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
+      bound_port = ntohs(addr.sin_port);
+    }
+
+    ~ListeningSocket()
+    {
+      if (fd >= 0)
+      {
+        ::close(fd);
+      }
+    }
+
+    std::string address() const
+    {
+      return std::format("127.0.0.1:{}", bound_port);
+    }
+  };
+
+  struct OrderedPair
+  {
+    Service service;
+    Identity low_identity;
+    Identity high_identity;
+    ccf::NodeId low_id;
+    ccf::NodeId high_id;
+    std::shared_ptr<Receiver> low_received = std::make_shared<Receiver>();
+    std::shared_ptr<Receiver> high_received = std::make_shared<Receiver>();
+    TestNodeTLS low;
+    TestNodeTLS high;
+
+    explicit OrderedPair(
+      ccf::IdentityIdFormat format = ccf::IdentityIdFormat::SHA256,
+      size_t max_frame_size = Fixture::MAX_FRAME_SIZE,
+      std::chrono::milliseconds low_idle_timeout = 10s) :
+      low{"127.0.0.1", 0, max_frame_size, low_idle_timeout},
+      high{"127.0.0.1", 0, max_frame_size, 10s}
+    {
+      service.endorse(low_identity);
+      service.endorse(high_identity);
+      if (high_identity.id() < low_identity.id())
+      {
+        std::swap(low_identity, high_identity);
+      }
+      REQUIRE(low_identity.id() < high_identity.id());
+      low_id = low_identity.id(format);
+      high_id = high_identity.id(format);
+      low.set_identity(service.cert, low_identity.key, low_identity.cert);
+      low.set_handler(low_received);
+      high.set_identity(service.cert, high_identity.key, high_identity.cert);
+      high.set_handler(high_received);
+      uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+    }
+
+    ~OrderedPair()
+    {
+      low.stop();
+      high.stop();
+      uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+    }
+
+    bool send_low(
+      ccf::NodeMsgType purpose,
+      uint8_t tag,
+      bool dial = false,
+      std::atomic<::tcp::ConnID>* id = nullptr)
+    {
+      return send_frame(
+        low,
+        dial ? std::optional{std::format("127.0.0.1:{}", high.port())} :
+               std::nullopt,
+        high_id,
+        purpose,
+        tagged_frame(low_id, purpose, tag),
+        id);
+    }
+
+    bool send_high(
+      ccf::NodeMsgType purpose,
+      uint8_t tag,
+      bool dial = false,
+      std::atomic<::tcp::ConnID>* id = nullptr)
+    {
+      return send_frame(
+        high,
+        dial ? std::optional{std::format("127.0.0.1:{}", low.port())} :
+               std::nullopt,
+        low_id,
+        purpose,
+        tagged_frame(high_id, purpose, tag),
+        id);
     }
   };
 
@@ -1207,6 +1344,417 @@ TEST_CASE("NodeTLS closes outgoing streams without replaying queued frames")
     CHECK_FALSE(cv.wait_for(
       lock, 150ms, [&]() { return received != expected || handshakes != 2; }));
   }
+}
+
+TEST_CASE("NodeTLS breaks simultaneous-dial ties in favour of the lower key ID")
+{
+  auto format = ccf::IdentityIdFormat::SHA256;
+  auto purpose = ccf::consensus_msg;
+  SUBCASE("SHA256 consensus") {}
+  SUBCASE("DID-key forwarding")
+  {
+    format = ccf::IdentityIdFormat::DIDKey;
+    purpose = ccf::forwarded_msg;
+  }
+
+  OrderedPair p{format};
+  const std::string_view protocol =
+    purpose == ccf::forwarded_msg ? "ccf-forwarding/1" : "ccf-consensus/1";
+  std::atomic<::tcp::ConnID> low_out_id = 0;
+  std::atomic<::tcp::ConnID> high_out_id = 0;
+
+  // Queue both dials before starting the loop so both peers race on handshake.
+  REQUIRE(p.send_low(purpose, 1, true, &low_out_id));
+  REQUIRE(p.send_high(purpose, 0xaa, true, &high_out_id));
+
+  LoopRunner loop;
+  REQUIRE(p.high_received->wait(1));
+  const auto first = p.high_received->snapshot();
+  REQUIRE(first.size() == 1);
+  CHECK(first[0].from == p.low_id);
+  CHECK(first[0].purpose == purpose);
+  CHECK(first[0].payload == tagged_payload(purpose, 1));
+  REQUIRE(low_out_id.load() != 0);
+  CHECK_FALSE(p.low_received->wait(1, 150ms));
+  CHECK(p.low.has_authenticated_stream(p.high_id));
+  CHECK(p.high.has_authenticated_stream(p.low_id));
+
+  // low keeps its outgoing stream and rejects a competing incoming dial.
+  {
+    Peer competing(p.low.port(), p.service, &p.high_identity, protocol);
+    competing.connect();
+    competing.try_send(tagged_frame(p.high_id, purpose, 0xbb));
+    CHECK(competing.closed());
+    CHECK_FALSE(p.low_received->wait(1, 100ms));
+  }
+
+  // Subsequent sends without an address prove high adopted low's incoming
+  // stream and low kept its original outgoing ConnID.
+  std::atomic<::tcp::ConnID> high_adopted_id = 0;
+  REQUIRE(p.send_high(purpose, 2, false, &high_adopted_id));
+  REQUIRE(p.low_received->wait(1));
+  const auto low_messages = p.low_received->snapshot();
+  REQUIRE(low_messages.size() == 1);
+  CHECK(low_messages[0].from == p.high_id);
+  CHECK(low_messages[0].purpose == purpose);
+  CHECK(low_messages[0].payload == tagged_payload(purpose, 2));
+  REQUIRE(high_adopted_id.load() != 0);
+  if (const auto old_high_out = high_out_id.load(); old_high_out != 0)
+  {
+    CHECK(high_adopted_id.load() != old_high_out);
+    p.high.send_frame(old_high_out, tagged_frame(p.high_id, purpose, 0xcc));
+  }
+
+  std::atomic<::tcp::ConnID> low_reused_id = 0;
+  REQUIRE(p.send_low(purpose, 3, false, &low_reused_id));
+  REQUIRE(p.high_received->wait(2));
+  CHECK(low_reused_id.load() == low_out_id.load());
+  CHECK(p.high_received->snapshot()[1].payload == tagged_payload(purpose, 3));
+  CHECK_FALSE(p.low_received->wait(2, 100ms));
+}
+
+TEST_CASE(
+  "NodeTLS force-closes high key ID competing outgoing stream without replay")
+{
+  auto format = ccf::IdentityIdFormat::SHA256;
+  bool authenticated_outgoing = false;
+  SUBCASE("pending outgoing callback discarded") {}
+  SUBCASE("authenticated outgoing stream force-closed")
+  {
+    format = ccf::IdentityIdFormat::DIDKey;
+    authenticated_outgoing = true;
+  }
+
+  OrderedPair p{format};
+  if (!authenticated_outgoing)
+  {
+    // A silent listener holds high's competing outgoing dial open in streams so
+    // low's incoming handshake deterministically replaces it.
+    ListeningSocket stalled;
+    std::atomic<size_t> pending_callbacks = 0;
+    auto pending = std::make_shared<std::promise<void>>();
+    auto discarded = pending->get_future();
+    REQUIRE(p.high.send(
+      p.low_id,
+      ccf::consensus_msg,
+      stalled.address(),
+      [&, pending, framed = tagged_frame(p.high_id, ccf::consensus_msg, 0xaa)](
+        ::tcp::ConnID id) mutable {
+        ++pending_callbacks;
+        pending->set_value();
+        p.high.submit_frame(id, std::move(framed));
+      }));
+    pending.reset();
+
+    LoopRunner loop;
+    REQUIRE(p.send_low(ccf::consensus_msg, 1, true));
+    REQUIRE(p.high_received->wait(1));
+    REQUIRE(discarded.wait_for(3s) == std::future_status::ready);
+    CHECK_THROWS_AS(discarded.get(), std::future_error);
+    CHECK(pending_callbacks == 0);
+
+    REQUIRE(p.send_high(ccf::consensus_msg, 2));
+    REQUIRE(p.low_received->wait(1));
+    CHECK(
+      p.low_received->snapshot()[0].payload ==
+      tagged_payload(ccf::consensus_msg, 2));
+    return;
+  }
+
+  std::mutex observer_mutex;
+  std::condition_variable observer_cv;
+  std::vector<uint8_t> observer_received;
+  size_t observer_closes = 0;
+  const auto wait_observer = [&](auto timeout, auto pred) {
+    std::unique_lock lock(observer_mutex);
+    return observer_cv.wait_for(lock, timeout, pred);
+  };
+  ccf::tls::OpenSSLServer observer(
+    {.host = "127.0.0.1",
+     .cert_pem = p.low_identity.cert.str(),
+     .key_pem = p.low_identity.key->private_key_pem().str(),
+     .alpn = "ccf-consensus/1"},
+    [&](auto, std::vector<uint8_t> data, const auto&, bool) {
+      std::lock_guard guard(observer_mutex);
+      observer_received.insert(
+        observer_received.end(), data.begin(), data.end());
+      observer_cv.notify_all();
+    },
+    [&](auto) {
+      std::lock_guard guard(observer_mutex);
+      ++observer_closes;
+      observer_cv.notify_all();
+    });
+  observer.start();
+
+  LoopRunner loop;
+  std::atomic<::tcp::ConnID> high_out_id = 0;
+  const auto initial_frame = tagged_frame(p.high_id, ccf::consensus_msg, 0x10);
+  REQUIRE(send_frame(
+    p.high,
+    std::format("127.0.0.1:{}", observer.port()),
+    p.low_id,
+    ccf::consensus_msg,
+    initial_frame,
+    &high_out_id));
+  REQUIRE(wait_observer(
+    3s, [&]() { return observer_received.size() == initial_frame.size(); }));
+  REQUIRE(high_out_id.load() != 0);
+
+  REQUIRE(p.send_low(ccf::consensus_msg, 1, true));
+  REQUIRE(p.high_received->wait(1));
+  REQUIRE(wait_observer(3s, [&]() { return observer_closes == 1; }));
+
+  // Late frames targeting the force-closed outgoing ConnID must be dropped.
+  p.high.send_frame(
+    high_out_id.load(), tagged_frame(p.high_id, ccf::consensus_msg, 0xdd));
+
+  std::atomic<::tcp::ConnID> adopted_id = 0;
+  REQUIRE(p.send_high(ccf::consensus_msg, 2, false, &adopted_id));
+  REQUIRE(p.low_received->wait(1));
+  CHECK(adopted_id.load() != 0);
+  CHECK(adopted_id.load() != high_out_id.load());
+  CHECK(
+    p.low_received->snapshot()[0].payload ==
+    tagged_payload(ccf::consensus_msg, 2));
+  CHECK_FALSE(wait_observer(
+    100ms, [&]() { return observer_received.size() != initial_frame.size(); }));
+  CHECK_FALSE(p.low_received->wait(2, 50ms));
+}
+
+TEST_CASE("NodeTLS tie-breaks consensus and forwarding streams independently")
+{
+  auto existing_purpose = ccf::forwarded_msg;
+  auto racing_purpose = ccf::consensus_msg;
+  SUBCASE("consensus tie-break preserves high-to-low forwarding stream") {}
+  SUBCASE("forwarding tie-break preserves high-to-low consensus stream")
+  {
+    existing_purpose = ccf::consensus_msg;
+    racing_purpose = ccf::forwarded_msg;
+  }
+
+  OrderedPair p;
+  std::atomic<::tcp::ConnID> high_existing_id = 0;
+  std::atomic<::tcp::ConnID> low_existing_id = 0;
+  {
+    LoopRunner loop;
+    REQUIRE(p.send_high(existing_purpose, 1, true, &high_existing_id));
+    REQUIRE(p.low_received->wait(1));
+    REQUIRE(p.send_low(existing_purpose, 2, false, &low_existing_id));
+    REQUIRE(p.high_received->wait(1));
+  }
+  REQUIRE(high_existing_id.load() != 0);
+  REQUIRE(low_existing_id.load() != 0);
+
+  // Simultaneously dial the other purpose while leaving the established stream
+  // untouched.
+  std::atomic<::tcp::ConnID> low_racing_id = 0;
+  REQUIRE(p.send_low(racing_purpose, 3, true, &low_racing_id));
+  REQUIRE(p.send_high(racing_purpose, 0xaa, true));
+
+  LoopRunner loop;
+  REQUIRE(p.high_received->wait(2));
+  CHECK(p.high_received->snapshot()[1].purpose == racing_purpose);
+  CHECK_FALSE(p.low_received->wait(2, 150ms));
+
+  std::atomic<::tcp::ConnID> high_racing_id = 0;
+  REQUIRE(p.send_high(racing_purpose, 4, false, &high_racing_id));
+  REQUIRE(p.low_received->wait(2));
+  CHECK(high_racing_id.load() != high_existing_id.load());
+
+  std::atomic<::tcp::ConnID> high_existing_after = 0;
+  std::atomic<::tcp::ConnID> low_existing_after = 0;
+  REQUIRE(p.send_high(existing_purpose, 5, false, &high_existing_after));
+  REQUIRE(p.low_received->wait(3));
+  CHECK(high_existing_after.load() == high_existing_id.load());
+  CHECK(
+    p.low_received->snapshot()[2].payload ==
+    tagged_payload(existing_purpose, 5));
+
+  REQUIRE(p.send_low(existing_purpose, 6, false, &low_existing_after));
+  REQUIRE(p.high_received->wait(3));
+  CHECK(low_existing_after.load() == low_existing_id.load());
+  CHECK(low_racing_id.load() != low_existing_id.load());
+  CHECK(
+    p.high_received->snapshot()[2].payload ==
+    tagged_payload(existing_purpose, 6));
+}
+
+TEST_CASE(
+  "NodeTLS rejects sends before setup, invalid addresses, and stale ConnIDs")
+{
+  Fixture f;
+  const auto address = std::format("127.0.0.1:{}", f.node.port());
+  auto replies = std::make_shared<Receiver>();
+  TestNodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
+  sender.set_handler(replies);
+
+  bool called = false;
+  const auto fail_cb = [&](::tcp::ConnID) { called = true; };
+  const auto msg = [&](const ccf::NodeId& from, uint8_t tag) {
+    return tagged_frame(from, ccf::consensus_msg, tag);
+  };
+  const auto send_msg = [&](
+                          auto& s,
+                          auto addr,
+                          const auto& from,
+                          const auto& to,
+                          uint8_t tag,
+                          auto* id) {
+    return send_frame(s, addr, to, ccf::consensus_msg, msg(from, tag), id);
+  };
+
+  CHECK_FALSE(sender.send(f.bob.id(), ccf::consensus_msg, address, fail_cb));
+  CHECK_FALSE(called);
+
+  sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
+  uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+
+  for (const auto& invalid : std::array<std::optional<std::string>, 4>{
+         std::nullopt, "", "host:0", "127.0.0.1:notaport"})
+  {
+    CHECK_FALSE(sender.send(f.bob.id(), ccf::consensus_msg, invalid, fail_cb));
+    CHECK_FALSE(called);
+  }
+
+  sender.send_frame(999999, msg(f.alice.id(), 1));
+
+  std::atomic<::tcp::ConnID> outgoing_id = 0;
+  std::atomic<::tcp::ConnID> incoming_id = 0;
+  {
+    LoopRunner loop;
+    REQUIRE(
+      send_msg(sender, address, f.alice.id(), f.bob.id(), 2, &outgoing_id));
+    REQUIRE(f.received->wait(1));
+    REQUIRE(send_msg(
+      f.node, std::nullopt, f.bob.id(), f.alice.id(), 3, &incoming_id));
+    REQUIRE(replies->wait(1));
+  }
+  REQUIRE(outgoing_id.load() != 0);
+  REQUIRE(incoming_id.load() != 0);
+
+  // With the loop paused, close() marks connections rejected before closed()
+  // erases them.
+  sender.close(f.bob.id());
+  f.node.close(f.alice.id());
+  CHECK_FALSE(sender.send(f.bob.id(), ccf::consensus_msg, address, fail_cb));
+  CHECK_FALSE(called);
+  sender.send_frame(outgoing_id.load(), msg(f.alice.id(), 0xaa));
+  f.node.send_frame(incoming_id.load(), msg(f.bob.id(), 0xbb));
+
+  // A second send_frame() to each old ConnID after close completes must drop.
+  LoopRunner loop;
+  std::atomic<::tcp::ConnID> reconnected_id = 0;
+  bool reconnected = false;
+  for (const auto deadline = std::chrono::steady_clock::now() + 3s;
+       !reconnected && std::chrono::steady_clock::now() < deadline;)
+  {
+    reconnected =
+      send_msg(sender, address, f.alice.id(), f.bob.id(), 4, &reconnected_id);
+    if (!reconnected)
+    {
+      std::this_thread::sleep_for(10ms);
+    }
+  }
+  REQUIRE(reconnected);
+  REQUIRE(f.received->wait(2));
+  CHECK(reconnected_id.load() != outgoing_id.load());
+
+  sender.send_frame(outgoing_id.load(), msg(f.alice.id(), 0xcc));
+  f.node.send_frame(incoming_id.load(), msg(f.bob.id(), 0xdd));
+  CHECK_FALSE(f.received->wait(3, 100ms));
+  CHECK_FALSE(replies->wait(2, 100ms));
+  CHECK(
+    f.received->snapshot()[1].payload == tagged_payload(ccf::consensus_msg, 4));
+}
+
+TEST_CASE(
+  "NodeTLS accepts an exact max_frame_size frame and rejects max_frame_size + "
+  "1")
+{
+  Fixture f;
+  LoopRunner loop;
+  Peer peer(f.node.port(), f.service, &f.alice);
+  REQUIRE(peer.connect());
+
+  const size_t header_size =
+    sizeof(ccf::NodeMsgType) + sizeof(size_t) + f.alice.id().size();
+  const std::vector<uint8_t> exact_payload(
+    Fixture::MAX_FRAME_SIZE - header_size, 0x5a);
+  const auto exact = frame(f.alice.id(), ccf::consensus_msg, exact_payload);
+  REQUIRE(exact.size() == sizeof(uint32_t) + Fixture::MAX_FRAME_SIZE);
+
+  peer.send(exact);
+  REQUIRE(f.received->wait(1));
+  CHECK(f.received->snapshot()[0].payload == exact_payload);
+
+  auto oversize_payload = exact_payload;
+  oversize_payload.push_back(0x5b);
+  const auto oversize =
+    frame(f.alice.id(), ccf::consensus_msg, oversize_payload);
+  REQUIRE(oversize.size() == sizeof(uint32_t) + Fixture::MAX_FRAME_SIZE + 1);
+
+  peer.send(oversize);
+  CHECK(peer.closed());
+  CHECK_FALSE(f.received->wait(2, 100ms));
+
+  Peer replacement(f.node.port(), f.service, &f.alice);
+  REQUIRE(replacement.connect());
+  replacement.send(exact);
+  REQUIRE(f.received->wait(2));
+  CHECK(f.received->snapshot()[1].payload == exact_payload);
+}
+
+TEST_CASE(
+  "NodeTLS expires a backpressured stream on idle timeout and reconnects "
+  "cleanly")
+{
+  constexpr size_t large_frame_limit = 1024 * 1024;
+  constexpr size_t stalled_frame_count = 64;
+  OrderedPair p{ccf::IdentityIdFormat::SHA256, large_frame_limit, 100ms};
+
+  LoopRunner loop;
+  Peer stalled_client(
+    p.low.port(),
+    p.service,
+    &p.high_identity,
+    "ccf-consensus/1",
+    TLS1_3_VERSION,
+    4096);
+  REQUIRE(stalled_client.connect());
+  stalled_client.send(tagged_frame(p.high_id, ccf::consensus_msg, 1));
+  REQUIRE(p.low_received->wait(1));
+  REQUIRE(p.low.has_authenticated_stream(p.high_id));
+
+  const auto single =
+    frame(p.low_id, ccf::consensus_msg, std::vector<uint8_t>(512 * 1024, 0xab));
+  std::vector<uint8_t> batch;
+  batch.reserve(single.size() * stalled_frame_count);
+  for (size_t i = 0; i < stalled_frame_count; ++i)
+  {
+    batch.insert(batch.end(), single.begin(), single.end());
+  }
+  REQUIRE(send_frame(
+    p.low, std::nullopt, p.high_id, ccf::consensus_msg, std::move(batch)));
+
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  while (p.low.has_authenticated_stream(p.high_id) &&
+         std::chrono::steady_clock::now() < deadline)
+  {
+    std::this_thread::sleep_for(20ms);
+  }
+  REQUIRE_FALSE(p.low.has_authenticated_stream(p.high_id));
+  CHECK_FALSE(p.low.send(
+    p.high_id, ccf::consensus_msg, std::nullopt, [](::tcp::ConnID) {}));
+
+  // Next send with peer's address reconnects cleanly without replaying any
+  // stalled frames.
+  REQUIRE(p.send_low(ccf::consensus_msg, 2, true));
+  REQUIRE(p.high_received->wait(1));
+  CHECK_FALSE(p.high_received->wait(2, 100ms));
+  CHECK(
+    p.high_received->snapshot()[0].payload ==
+    tagged_payload(ccf::consensus_msg, 2));
 }
 
 TEST_CASE("NodeTransportBridge retains peer registration across reconnects")
