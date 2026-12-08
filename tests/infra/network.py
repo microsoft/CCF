@@ -1872,11 +1872,14 @@ class Network:
     def create_user(
         self,
         local_user_id,
-        curve,
+        curve=None,
         record=True,
         id_format="sha256",
         mldsa_parameter_set=None,
     ):
+        assert (curve is None) != (
+            mldsa_parameter_set is None
+        ), "Specify exactly one of curve or mldsa_parameter_set"
         key_args = (
             ["--ml-dsa", mldsa_parameter_set]
             if mldsa_parameter_set is not None

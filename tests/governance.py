@@ -1395,7 +1395,6 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
     LOG.info(f"{parameter_set} user enrolled with its certificate")
     cert_user = network.create_user(
         f"{prefix}_cert_user",
-        args.participants_curve,
         mldsa_parameter_set=parameter_set,
     )
     expect_unauthorized(cert_user.local_id, unknown_caller)
@@ -1426,7 +1425,6 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
     LOG.info(f"{parameter_set} user enrolled with its did:key")
     did_user = network.create_user(
         f"{prefix}_did_user",
-        args.participants_curve,
         id_format="did:key",
         mldsa_parameter_set=parameter_set,
     )
@@ -1526,17 +1524,15 @@ if __name__ == "__main__":
             "Skipping did:key regressions: the installed SDK lacks did:key support"
         )
 
-    if sdk_supports_mldsa_did_key():
-        cr.add(
-            "mldsa_users",
-            mldsa_user_tls_authentication,
-            package="samples/apps/logging/logging",
-            nodes=infra.e2e_args.min_nodes(cr.args, f=1),
-        )
-    else:
-        LOG.warning(
-            "Skipping ML-DSA user regressions: the installed SDK lacks ML-DSA did:key support"
-        )
+    assert (
+        sdk_supports_mldsa_did_key()
+    ), "The installed SDK lacks ML-DSA did:key support"
+    cr.add(
+        "mldsa_users",
+        mldsa_user_tls_authentication,
+        package="samples/apps/logging/logging",
+        nodes=infra.e2e_args.min_nodes(cr.args, f=1),
+    )
 
     cr.add(
         "single_node",
