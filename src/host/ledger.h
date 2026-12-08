@@ -1858,7 +1858,10 @@ namespace asynchost
       auto header =
         serialized::peek<ccf::kv::SerialisedEntryHeader>(data, size);
 
-      if ((header.flags & ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_BEFORE) != 0)
+      if (
+        (header.flags &
+         std::to_underlying(ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_BEFORE)) !=
+        0)
       {
         LOG_TRACE_FMT(
           "Forcing ledger chunk before entry as required by the entry header "
@@ -1873,7 +1876,9 @@ namespace asynchost
       }
 
       bool force_chunk_after =
-        (header.flags & ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_AFTER) != 0;
+        (header.flags &
+         std::to_underlying(ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_AFTER)) !=
+        0;
       if (force_chunk_after)
       {
         if (!committable)

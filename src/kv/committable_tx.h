@@ -12,6 +12,7 @@
 #include "kv_types.h"
 
 #include <list>
+#include <utility>
 
 namespace ccf::kv
 {
@@ -157,7 +158,8 @@ namespace ccf::kv
 
       if (tx_flag_enabled(TxFlag::LEDGER_CHUNK_BEFORE_THIS_TX))
       {
-        entry_flags |= EntryFlags::FORCE_LEDGER_CHUNK_BEFORE;
+        entry_flags |=
+          std::to_underlying(EntryFlags::FORCE_LEDGER_CHUNK_BEFORE);
       }
 
       RawKvStoreSerialiser serialiser(
@@ -668,7 +670,7 @@ namespace ccf::kv
 
       if (should_create_chunk.value())
       {
-        entry_flags |= EntryFlags::FORCE_LEDGER_CHUNK_AFTER;
+        entry_flags |= std::to_underlying(EntryFlags::FORCE_LEDGER_CHUNK_AFTER);
         LOG_DEBUG_FMT(
           "Ending ledger chunk with signature at {}.{}",
           pimpl->commit_view,

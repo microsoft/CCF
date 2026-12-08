@@ -33,6 +33,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 struct MapTypes
@@ -5796,7 +5797,9 @@ TEST_CASE("Ledger entry chunk request")
       auto header = serialized::peek<ccf::kv::SerialisedEntryHeader>(
         entry_data, entry_data_size);
       REQUIRE(
-        (header.flags & ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_AFTER) != 0);
+        (header.flags &
+         std::to_underlying(ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_AFTER)) !=
+        0);
     }
 
     // Ledger chunk flag is not set in the store anymore
@@ -5833,7 +5836,9 @@ TEST_CASE("Ledger entry chunk request")
       auto header = serialized::peek<ccf::kv::SerialisedEntryHeader>(
         entry_data, entry_data_size);
       REQUIRE(
-        (header.flags & ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_BEFORE) != 0);
+        (header.flags &
+         std::to_underlying(ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_BEFORE)) !=
+        0);
     }
   }
 
@@ -5872,7 +5877,9 @@ TEST_CASE("Ledger entry chunk request")
       auto header = serialized::peek<ccf::kv::SerialisedEntryHeader>(
         entry_data, entry_data_size);
       REQUIRE(
-        (header.flags & ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_AFTER) != 0);
+        (header.flags &
+         std::to_underlying(ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_AFTER)) !=
+        0);
     }
   }
 }

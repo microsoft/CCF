@@ -37,7 +37,7 @@ namespace asynchost
     static size_t remaining_read_quota;
     static bool alloc_quota_logged;
 
-    enum Status : uint8_t
+    enum class Status : uint8_t
     {
       FRESH,
       LISTENING_RESOLVING,
@@ -53,6 +53,7 @@ namespace asynchost
       CONNECTING_FAILED,
       RECONNECTING
     };
+    using enum Status;
 
     bool is_client;
     std::optional<std::chrono::milliseconds> connection_timeout = std::nullopt;

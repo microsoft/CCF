@@ -86,7 +86,7 @@ namespace aft
   };
 
   // NOLINTNEXTLINE(performance-enum-size)
-  enum CftMsgType : Node2NodeMsg
+  enum class CftMsgType : Node2NodeMsg
   {
     append_entries = 0,
     append_entries_response,
@@ -97,6 +97,7 @@ namespace aft
     request_pre_vote,
     request_pre_vote_response,
   };
+  using enum CftMsgType;
 
   DECLARE_JSON_ENUM(
     CftMsgType,
@@ -182,11 +183,12 @@ namespace aft
   DECLARE_JSON_REQUIRED_FIELDS(
     AppendEntriesResponse, term, last_log_idx, success);
 
-  enum ElectionType : std::uint8_t
+  enum class ElectionType : std::uint8_t
   {
     PreVote = 0,
     RegularVote = 1
   };
+  using enum ElectionType;
 
   DECLARE_JSON_ENUM(
     ElectionType,

@@ -243,26 +243,29 @@ namespace ccf::kv
     bool,
     std::shared_ptr<ConsensusHookPtrs>>>;
 
-  enum CommitResult : uint8_t
+  enum class CommitResult : uint8_t
   {
     SUCCESS = 1,
     FAIL_CONFLICT = 2,
     FAIL_NO_REPLICATE = 3
   };
+  using enum CommitResult;
 
-  enum SecurityDomain : uint8_t
+  enum class SecurityDomain : uint8_t
   {
     PUBLIC, // Public domain indicates the version and always appears first
     PRIVATE,
     SECURITY_DOMAIN_MAX
   };
+  using enum SecurityDomain;
 
-  enum AccessCategory : uint8_t
+  enum class AccessCategory : uint8_t
   {
     INTERNAL,
     GOVERNANCE,
     APPLICATION
   };
+  using enum AccessCategory;
 
   enum class EntryType : uint8_t
   {
@@ -395,13 +398,14 @@ namespace ccf::kv
     virtual bool end() = 0;
   };
 
-  enum ApplyResult : uint8_t
+  enum class ApplyResult : uint8_t
   {
     PASS = 1,
     PASS_SIGNATURE = 2,
     PASS_ENCRYPTED_PAST_LEDGER_SECRET = 8,
     FAIL = 10
   };
+  using enum ApplyResult;
 
   class KvSerialiserException : public std::exception
   {
