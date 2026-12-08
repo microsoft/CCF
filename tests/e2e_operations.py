@@ -2479,6 +2479,50 @@ def run_configuration_file_checks(args):
                         assert b'context: <root>["worker_threads"]' in output, result
 
         interface_name = next(iter(config_json["network"]["rpc_interfaces"]))
+
+        network_address_cases = (
+            ("node_to_node_interface", "bind_address", "[::1", False),
+            ("node_to_node_interface", "bind_address", "127.0.0.1:8081", True),
+            ("node_to_node_interface", "published_address", ":8081", False),
+            ("node_to_node_interface", "published_address", "", True),
+            ("rpc", "bind_address", "127.0.0.1:99999", False),
+            ("rpc", "bind_address", "127.0.0.1:8080", True),
+            ("rpc", "published_address", "peer.example:8082abc", False),
+            ("rpc", "published_address", "", True),
+            ("node_to_node_tls_interface", "bind_address", "[::1", False),
+            (
+                "node_to_node_tls_interface",
+                "bind_address",
+                "127.0.0.1:8082",
+                True,
+            ),
+            ("node_to_node_tls_interface", "published_address", "[]:8082", False),
+            ("node_to_node_tls_interface", "published_address", "", True),
+        )
+        for interface, field, address, valid in network_address_cases:
+            address_config = copy.deepcopy(config_json)
+            if interface == "rpc":
+                target = address_config["network"]["rpc_interfaces"][interface_name]
+            elif interface == "node_to_node_tls_interface":
+                target = address_config["network"].setdefault(
+                    "node_to_node_tls_interface",
+                    {"bind_address": "127.0.0.1:8082"},
+                )
+            else:
+                target = address_config["network"][interface]
+            target[field] = address
+
+            with tempfile.NamedTemporaryFile(mode="w+") as temp_config:
+                json.dump(address_config, temp_config)
+                temp_config.flush()
+                result = infra.proc.ccall(
+                    bin_path, f"--config={temp_config.name}", "--check"
+                )
+                if valid:
+                    assert result.returncode == 0, result
+                else:
+                    assert result.returncode != 0, result
+
         for accepted_endpoints, valid in (
             (["/node/.*"], True),
             (["/node/.*", "("], False),

@@ -787,6 +787,37 @@ namespace ccf
           .record_budget = config.node_to_node_message_limit}
           .validate();
       }
+      cli::validate_address(config.network.node_to_node_interface.bind_address);
+      if (!config.network.node_to_node_interface.published_address.empty())
+      {
+        cli::validate_address(
+          config.network.node_to_node_interface.published_address);
+      }
+      if (config.network.node_to_node_tls_interface)
+      {
+        auto& interface = *config.network.node_to_node_tls_interface;
+        cli::validate_address(interface.bind_address);
+        if (!interface.published_address.empty())
+        {
+          cli::validate_address(interface.published_address);
+        }
+      }
+      for (const auto& [name, interface] : config.network.rpc_interfaces)
+      {
+        try
+        {
+          cli::validate_address(interface.bind_address);
+          if (!interface.published_address.empty())
+          {
+            cli::validate_address(interface.published_address);
+          }
+        }
+        catch (const std::exception& e)
+        {
+          throw std::logic_error(std::format(
+            "Invalid address for RPC interface {}: {}", name, e.what()));
+        }
+      }
       // Throws if an accepted_endpoints pattern isn't a valid regular
       // expression.
       ccf::NodeConfigurationSubsystem::build_interface_regexes(
