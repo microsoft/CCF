@@ -1494,7 +1494,10 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/identity_recovery_snapshot.py
     BUCKET bucket_b
     BUILD_DEPENDS logging
-    ADDITIONAL_ARGS --regex ^recovery_intermediate_snapshot_join$
+    ADDITIONAL_ARGS
+      --regex
+      ^recovery_intermediate_snapshot_join$
+      --node-to-node-tls
   )
 
   add_e2e_test(
@@ -1702,7 +1705,7 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/forwarding.py
     BUCKET bucket_c
     BUILD_DEPENDS logging
-    ADDITIONAL_ARGS --package samples/apps/logging/logging
+    ADDITIONAL_ARGS --package samples/apps/logging/logging --node-to-node-tls
   )
 
   add_e2e_test(
@@ -1882,7 +1885,10 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/nodes.py
     BUCKET bucket_b
     BUILD_DEPENDS logging
-    ADDITIONAL_ARGS ${RECONFIG_TEST_ARGS} ${ROTATION_TEST_ARGS}
+    ADDITIONAL_ARGS
+      ${RECONFIG_TEST_ARGS}
+      ${ROTATION_TEST_ARGS}
+      --node-to-node-tls
   )
 
   # Certificate-authenticated blocking logging workload, driven by locust so
