@@ -9,7 +9,7 @@ The `ccf_common` Lake package exposes protocol-independent definitions in the `C
 | `CCF.MultiNodeTransitionSystem` | Local protocols composed into a message-passing network      |
 | `CCF.Execution`                 | Finite runs and finite or infinite behaviours                |
 | `CCF.Parsec`                    | Stateful Parsec combinators over arrays of arbitrary events  |
-| `CCF.Msgpack`                   | MessagePack readers, and structures declared with theirs     |
+| `CCF.Msgpack`                   | MessagePack value and map readers                            |
 | `CCF.Architecture`              | Checks of specification import layering                      |
 | `CCF.Seq`                       | Possibly infinite sequences (replaces Mathlib `Stream'.Seq`) |
 | `CCF.Finset`                    | Finite sets as strictly sorted lists (replaces `Finset`)     |

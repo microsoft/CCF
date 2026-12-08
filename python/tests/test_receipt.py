@@ -24,6 +24,10 @@ PROOF = {1: LEAF, 2: []}
 UNSET = object()
 
 
+def test_deprecated_cose_verify_receipt_is_removed():
+    assert not hasattr(ccf.cose, "verify_receipt")
+
+
 @pytest.fixture(scope="module")
 def identity():
     return ec.generate_private_key(ec.SECP384R1())

@@ -442,7 +442,9 @@ namespace ccf
     delivery,
     "delivery",
     tag_prefix_allow_list,
-    "tag-prefix-allow-list");
+    "tag-prefix-allow-list",
+    drop_report_interval,
+    "drop_report_interval");
 
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(CCFConfig::Observability);
   DECLARE_JSON_REQUIRED_FIELDS(CCFConfig::Observability);

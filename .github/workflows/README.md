@@ -1,13 +1,16 @@
 Documents the various GitHub Actions workflows, the role they fulfill and 3rd party (i.e. outside of https://github.com/actions/) dependencies if any.
 
-Jobs that build or run CCF use 1ES hosted pools targeted by pool name only, for example `runs-on: [gha-vmss-d16av7-ci]`.
+Jobs that build or run CCF use 1ES hosted pools targeted by pool name only, for example `runs-on: [gha-vmss-d16av7-ci-azl4]`.
 Lightweight jobs that do not, such as the Lean package checks and trace replays, use GitHub-hosted runners.
 
 # Shared actions
 
 ## Azure Linux CI dependencies
 
-The local composite action in `.github/actions/install-ci-dependencies/action.yml` installs Azure Linux 3 and 4 CI dependencies and caches downloaded RPM and npm packages. Cache keys separate runner architectures, hash the relevant dependency inputs, and include the date of the most recent Sunday at midnight UTC. The RPM key also separates package managers, while the npm key separates jobs so each job can save the packages it downloads. The weekly date makes GitHub Actions create refreshed immutable caches each week.
+The local composite action in `.github/actions/install-ci-dependencies/action.yml` installs the Azure Linux 4 CI dependencies with `scripts/setup-ci.sh` and caches downloaded RPM and npm packages.
+Cache keys separate runner architectures, hash the relevant dependency inputs, and include the date of the most recent Sunday at midnight UTC.
+The npm key also separates jobs so each job can save the packages it downloads.
+The weekly date makes GitHub Actions create refreshed immutable caches each week.
 
 At a weekly rollover, restore keys first reuse the latest cache for the same dependency inputs and then fall back to a compatible cache for the same architecture. The package managers refresh registry metadata and download only missing or updated packages. `actions/cache` saves each populated directory automatically after a successful job when the exact weekly key was not restored.
 
@@ -28,7 +31,7 @@ Builds and runs CCF performance tests, both end to end and micro-benchmarks.
 Results are stored as artifacts and summarized in the workflow run against an EWMA baseline with the same half-life for all benchmarks and metrics.
 Triggered on every commit on `main`, twice daily on week days, and manually, but not on PR builds because the setup required to build from forks is complex and fragile in terms of security, and the increase in pool usage would be substantial.
 
-Tests are run on two different testbeds for comparison: gha-vmss-d16av7-ci (Standard_D16ads_v7 VMs with 16 vCPUs and 64 GiB RAM) and gha-aci-genoa-al4 (Azure Container Instances with SEV-SNP).
+Tests are run on two different testbeds for comparison: gha-vmss-d16av7-ci-azl4 (Standard_D16ads_v7 VMs with 16 vCPUs and 64 GiB RAM) and gha-aci-genoa-al4 (Azure Container Instances with SEV-SNP).
 The Virtual job runs in an Azure Linux 4 container, while the SNP job runs directly on the `gha-aci-genoa-al4` pool image, which is built from `tests/ci/ccf_caci_ci`.
 It is built with the repository root as the build context, for example `docker build -f tests/ci/ccf_caci_ci .`.
 Azure Linux 4 does not package the GitHub CLI used to restore previous perf artifacts, so both jobs install a pinned, checksum-verified release with `scripts/install_gh.sh`.
@@ -77,7 +80,7 @@ On development branches, where no final release of the version under development
 Upgrades from 7.x, which is only built for Azure Linux 3, are covered by [Cross-platform LTS](#cross-platform-lts).
 So is recovery from the ledger and snapshots of 7.x, in the `long` runs of the same workflow.
 
-The Virtual A, B, and C jobs target `gha-vmss-d16av7-ci`, `gha-vmss-d16av7-ci-b`, and `gha-vmss-d16av7-ci-c`, respectively, to distribute demand across the regional pools.
+The Virtual A, B, and C jobs target `gha-vmss-d16av7-ci-azl4`, `gha-vmss-d16av7-ci-b-azl4`, and `gha-vmss-d16av7-ci-c-azl4`, respectively, to distribute demand across the regional pools.
 
 End to end tests record each network's trace events, of every tag, and upload the capture with their logs.
 The Virtual B and C jobs also run with `CCF_CONSISTENCY_TRACE=1`, record consistency traces for each traced network, and upload them with their logs.
@@ -158,7 +161,7 @@ The jobs run in Azure Linux 4 containers, except for the Azure Linux 3 build in 
 
 - Runs daily on week days.
 - Can be manually run on a PR by setting `run-long-test` label, or via workflow dispatch.
-- VMSS jobs target `gha-vmss-d16av7-ci-c` to use pool C's larger runner capacity.
+- VMSS jobs target `gha-vmss-d16av7-ci-c-azl4` (pool C).
 - The `Long LTS` job calls [Cross-platform LTS](#cross-platform-lts) with `long` set, to test recovery from the previous LTS as well as the live upgrade.
 
 File: `long-test.yml`
@@ -180,7 +183,7 @@ File: `codeql-analysis.yml`
 Runs Lean verification for the repository, with each package checked in an isolated reusable-workflow job.
 All five packages (consensus, common, consistency, disaster-recovery, and kv) run in one matrix.
 Package checks and trace replays run directly on GitHub-hosted Ubuntu 26.04 runners, as does the lightweight final gate.
-Native trace captures build CCF, so they remain on `gha-vmss-d16av7-ci-c` with Azure Linux 4 containers.
+Native trace captures build CCF, so they remain on `gha-vmss-d16av7-ci-c-azl4` with Azure Linux 4 containers.
 Each matrix job caches its third-party dependency checkouts and build outputs, leanfmt and (for disaster-recovery and kv) Batteries, using GitHub Actions caching.
 Caches are isolated by package and runner architecture and invalidated by changes to the Ubuntu version, Lean toolchain, package and common dependency manifests/configuration, or reusable workflow.
 CCF package and common build outputs are not cached, and all verification steps still run.
@@ -261,7 +264,9 @@ The release therefore does not test that the RPM is reproducible, and does not p
 
 Python packages are built and published separately by the [OneBranch pipeline](../../.pipelines/README.md), without attestations.
 
-Release-build tests, installed-package tests, and the recovery benchmark use the latest released `ccf` Python package from PyPI. The release job sets `CCF_USE_RELEASED_PYTHON_PACKAGE=1`; normal development and CI tests continue to use the local package.
+Release-build tests, installed-package tests, and the recovery benchmark use the latest published `ccf` Python package from PyPI no newer than the CCF version under test, including prereleases.
+Older-major SDKs are eligible, but newer SDKs are not.
+The release job sets `CCF_USE_RELEASED_PYTHON_PACKAGE=1`; normal development and CI tests continue to use the local package.
 
 File: `release.yml`
 3rd party dependencies: None

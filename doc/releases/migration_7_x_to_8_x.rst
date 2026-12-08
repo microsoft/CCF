@@ -147,6 +147,15 @@ The following public C++ headers and compatibility APIs, deprecated in 7.x or ea
    * - Unused legacy aliases ``ccf::historical::CheckAvailability``, ``ccf::OpenIDJWKMetadataLegacy``, and ``ccf::JwtPublicSigningKeysMetadataLegacy``
      - ``ccf::historical::CheckHistoricalTxStatus``, ``ccf::OpenIDJWKMetadata``, and ``ccf::JwtPublicSigningKeysMetadata``
 
+Removed Deprecated Python SDK Compatibility APIs
+------------------------------------------------
+
+The deprecated ``ccf.cose.verify_receipt`` function has been removed.
+Use :py:func:`ccf.receipt.verify_cose` instead.
+
+The deprecated compatibility re-exports on ``ccf.ledger`` (``COSE_SIGNATURE_TX_TABLE_NAME``, ``SIGNATURE_TX_TABLE_NAME``, ``WELL_KNOWN_SINGLETON_TABLE_KEY``, ``InvalidRootException``, ``InvalidRootSignatureException``, ``InvalidRootCoseSignatureException``, ``UntrustedNodeException``, and ``spki_from_cert``) have also been removed.
+Import them from :py:mod:`ccf.signatures` instead.
+
 ML-DSA Service Identity
 -----------------------
 

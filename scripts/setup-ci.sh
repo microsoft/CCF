@@ -6,12 +6,6 @@ set -exo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 
-TDNF_OPTIONS=(-y)
-if [[ -n ${SOURCE_DATE_EPOCH:-} ]]; then
-    echo "Using SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}"
-    TDNF_OPTIONS+=("--snapshottime=$SOURCE_DATE_EPOCH")
-fi
-
 retry() {
     local description=$1
     shift
@@ -23,13 +17,25 @@ retry() {
 
     local attempt=1
     local delay
+    local max_attempts=5
+    local status
     while true; do
-        if "$@"; then
+        # Calling a function from an if condition disables errexit within it,
+        # so a later successful command can mask an earlier failure.
+        set +e
+        (
+            set -e
+            "$@"
+        )
+        status=$?
+        set -e
+
+        if (( status == 0 )); then
             return
         fi
 
-        if (( attempt == 3 )); then
-            echo "'$description' failed after 3 attempts"
+        if (( attempt == max_attempts )); then
+            echo "'$description' failed after $max_attempts attempts"
             return 1
         fi
 
@@ -45,26 +51,44 @@ retry() {
     done
 }
 
-install_dependencies() {
-    # Resolve and install all RPM dependencies in one transaction.
+install_source_control() {
+    # Source control and tools used by this script.
+    dnf -y install  \
+        git  \
+        ca-certificates  \
+        curl  \
+        tar  \
+        gzip
+}
+
+install_build_dependencies() {
+    # To build CCF. There is no build-essential meta-package, so the toolchain
+    # is listed explicitly. clang does not pull in llvm, which provides the
+    # llvm-symbolizer that sanitizer builds require at run time.
+    dnf -y install  \
+        gcc  \
+        gcc-c++  \
+        make  \
+        binutils  \
+        clang  \
+        llvm  \
+        cmake  \
+        ninja-build  \
+        patch  \
+        which  \
+        openssl  \
+        openssl-devel  \
+        libuv-devel  \
+        libcurl-devel  \
+        doxygen  \
+        clang-tools-extra-devel  \
+        rust  \
+        cargo  \
+        libstdc++-devel
+}
+
+install_test_dependencies() {
     local packages=(
-        # Source control
-        git
-        ca-certificates
-        # To build CCF
-        build-essential
-        clang
-        cmake
-        ninja-build
-        patch
-        which
-        openssl-devel
-        libuv-devel
-        curl-devel
-        doxygen
-        clang-tools-extra-devel
-        rust
-        libbacktrace-static
         # To run standard tests
         lldb
         expect
@@ -72,30 +96,46 @@ install_dependencies() {
         # Extra-dependency for CDDL schema checker
         rubygems
         # Release (extended) tests
-        procps
+        procps-ng
         # protocoltest
         bind-utils
-        # partitions test
-        iptables
         strace
-        # Node.js and npm from the same Azure Linux package repository
-        "nodejs >= 24"
-        nodejs-npm
-        # Packaging and Python
-        rpm-build
-        python3
+        # partitions test
+        iptables-nft
     )
-    tdnf "${TDNF_OPTIONS[@]}" install "${packages[@]}"
-}
-
-install_cddl() {
+    dnf -y install "${packages[@]}" &&
     gem install cddl
 }
 
-install_uv() {
+install_node() {
+    # The Azure Linux package repositories currently provide Node.js 22. The
+    # JS packages in this repository require Node.js >= 20.
+    dnf -y install  \
+        nodejs  \
+        nodejs-npm
+
+    local node_major
+    node_major="$(node --version | sed -E 's/^v([0-9]+).*/\1/')"
+    if (( node_major < 20 )); then
+        echo "Unsupported Node.js version $(node --version); expected >= 20" >&2
+        return 1
+    fi
+}
+
+install_packaging_and_python() {
+    local packages=(
+        # For packaging
+        rpm-build
+        # For end to end tests and scripts
+        python3
+        python3-devel
+    )
+    dnf -y install "${packages[@]}"
     bash "$SCRIPT_DIR/install_uv.sh" /usr/local/bin
 }
 
-retry "CI RPM dependencies" install_dependencies
-retry "CDDL installation" install_cddl
-retry "uv installation" install_uv
+retry "Source control dependencies" install_source_control
+retry "Build dependencies" install_build_dependencies
+retry "Test dependencies" install_test_dependencies
+retry "Node.js installation" install_node
+retry "Packaging and Python dependencies" install_packaging_and_python
