@@ -79,7 +79,10 @@ def test_keygenerator_mldsa(tmp_path, parameter_set, public_key_type, public_key
         args += ["--public-key-only"]
     subprocess.run(args, cwd=tmp_path, check=True, capture_output=True)
 
-    assert (tmp_path / "user0_privk.pem").exists()
+    identity_key = load_pem_private_key(
+        (tmp_path / "user0_privk.pem").read_bytes(), password=None
+    )
+    assert isinstance(identity_key.public_key(), public_key_type)
     if public_key_only:
         path = tmp_path / "user0_pubk.pem"
         key = load_pem_public_key(path.read_bytes())
@@ -89,13 +92,18 @@ def test_keygenerator_mldsa(tmp_path, parameter_set, public_key_type, public_key
         key = x509.load_pem_x509_certificate(path.read_bytes()).public_key()
         source = ["--cert", str(path)]
     assert isinstance(key, public_key_type)
+    assert key.public_bytes(
+        Encoding.Raw, PublicFormat.Raw
+    ) == identity_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     cli = subprocess.run(
         [sys.executable, "-m", "ccf.identity", *source],
         check=True,
         capture_output=True,
         text=True,
     )
-    assert cli.stdout.strip() == ccf.identity.did_key_from_public_key(key)
+    assert cli.stdout.strip() == ccf.identity.did_key_from_public_key(
+        identity_key.public_key()
+    )
 
     # Neither a conflicting nor an empty selection falls back to another key
     for invalid in (

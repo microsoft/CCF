@@ -1896,8 +1896,8 @@ class Network:
         cert_path = os.path.join(self.common_dir, f"{local_user_id}_cert.pem")
         key_path = os.path.join(self.common_dir, f"{local_user_id}_privk.pem")
         if id_format == "did:key":
-            service_user_id = infra.crypto.did_key_from_public_key_pem(
-                slurp_file(os.path.join(self.common_dir, f"{local_user_id}_pubk.pem"))
+            service_user_id = infra.crypto.did_key_from_private_key(
+                slurp_file(key_path)
             )
         else:
             with open(cert_path, encoding="utf-8") as c:

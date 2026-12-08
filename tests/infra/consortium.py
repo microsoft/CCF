@@ -496,14 +496,6 @@ class Consortium:
     def user_cert_path(self, user_id):
         return os.path.join(self.common_dir, f"{user_id}_cert.pem")
 
-    def user_did_key(self, user_id):
-        public_key_path = os.path.join(self.common_dir, f"{user_id}_pubk.pem")
-        if os.path.exists(public_key_path):
-            return infra.crypto.did_key_from_public_key_pem(slurp_file(public_key_path))
-        return infra.crypto.node_id_from_cert(
-            slurp_file(self.user_cert_path(user_id)), id_format="did:key"
-        )
-
     def add_user(self, remote_node, user_id, user_data=None, id_format="sha256"):
         proposal, careful_vote = self.make_proposal(
             "set_user",
@@ -512,7 +504,13 @@ class Consortium:
                 if id_format == "sha256"
                 else None
             ),
-            did_key=self.user_did_key(user_id) if id_format == "did:key" else None,
+            did_key=(
+                infra.crypto.did_key_from_private_key(
+                    slurp_file(os.path.join(self.common_dir, f"{user_id}_privk.pem"))
+                )
+                if id_format == "did:key"
+                else None
+            ),
             user_data=user_data,
         )
 

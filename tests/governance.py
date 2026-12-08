@@ -1314,25 +1314,12 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
     prefix = parameter_set.lower().replace("-", "_")
     unknown_caller = "Could not find matching user certificate"
 
-    def new_cert_identity(user, name, *validity_args):
-        # A further self-signed certificate for the key of a user. Issued by
-        # the openssl CLI, like the key, as it may have written the private key
-        # in an encoding specific to its providers.
+    def new_cert_identity(user, name, **cert_args):
         cert_path = os.path.join(network.common_dir, f"{user.local_id}_{name}_cert.pem")
-        infra.proc.ccall(
-            "openssl",
-            "req",
-            "-new",
-            "-x509",
-            "-key",
-            user.key_path,
-            "-out",
-            cert_path,
-            "-subj",
-            f"/CN={name}",
-            *(validity_args or ["-days", "10"]),
-            log_output=False,
-        ).check_returncode()
+        with open(user.key_path, encoding="ascii") as f:
+            priv_key_pem = f.read()
+        with open(cert_path, "w", encoding="ascii") as f:
+            f.write(infra.crypto.generate_cert(priv_key_pem, cn=name, **cert_args))
         return infra.clients.Identity(user.key_path, cert_path, name)
 
     def set_user(**enrollment):
@@ -1425,10 +1412,8 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
     expired = new_cert_identity(
         cert_user,
         "expired",
-        "-not_before",
-        "20200101000000Z",
-        "-not_after",
-        "20200111000000Z",
+        valid_from=datetime(2020, 1, 1, tzinfo=UTC),
+        validity_days=10,
     )
     with open(expired.cert, encoding="ascii") as f:
         expired_cert = f.read()
