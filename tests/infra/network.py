@@ -357,6 +357,7 @@ class Network:
             (str(node_id) in self.dbg_nodes) if self.dbg_nodes is not None else False
         )
 
+        default_host = isinstance(host, str) or host is None
         if isinstance(host, str):
             interface = infra.interfaces.RPCInterface()
             interface.parse_from_str(host)
@@ -364,6 +365,16 @@ class Network:
             host.rpc_interfaces[infra.interfaces.PRIMARY_RPC_INTERFACE] = interface
         elif host is None:
             host = infra.interfaces.HostSpec()
+
+        if (
+            default_host
+            and self.args is not None
+            and getattr(self.args, "node_to_node_tls", False)
+            and kwargs.get("version") is None
+        ):
+            host.node_to_node_tls_interface = infra.interfaces.NodeToNodeInterface(
+                host=host.get_primary_interface().host
+            )
 
         node = infra.node.Node(
             node_id,
