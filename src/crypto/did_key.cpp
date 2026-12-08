@@ -18,6 +18,15 @@ namespace ccf::crypto
     using namespace OpenSSL;
     constexpr std::string_view BASE58 =
       "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    constexpr std::array<int8_t, 128> BASE58_DECODE = []() {
+      std::array<int8_t, 128> table{};
+      table.fill(-1);
+      for (size_t i = 0; i < BASE58.size(); ++i)
+      {
+        table[static_cast<unsigned char>(BASE58[i])] = static_cast<int8_t>(i);
+      }
+      return table;
+    }();
     constexpr std::string_view PREFIX = "did:key:z";
     // The length of the longest supported did:key, for an ML-DSA-87 key
     constexpr size_t MAX_DID_SIZE = 3552;
@@ -152,6 +161,7 @@ namespace ccf::crypto
       }
       Unique_BN_CTX ctx;
       std::string result;
+      result.reserve(WORD_DIGITS << level);
       append_base58(result, value, level, ctx);
       result.erase(0, result.find_first_not_of(BASE58[0]));
       return result;
@@ -166,12 +176,14 @@ namespace ccf::crypto
         uint64_t word = 0;
         for (auto c : digits)
         {
-          const auto digit = BASE58.find(c);
-          if (digit == std::string_view::npos)
+          const auto uc = static_cast<unsigned char>(c);
+          const auto digit =
+            uc < BASE58_DECODE.size() ? BASE58_DECODE[uc] : int8_t{-1};
+          if (digit < 0)
           {
             throw std::invalid_argument("Invalid base58btc character");
           }
-          word = word * BASE58.size() + digit;
+          word = word * BASE58.size() + static_cast<uint64_t>(digit);
         }
         CHECK1(BN_set_word(out, word));
         return;
