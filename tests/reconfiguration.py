@@ -795,23 +795,14 @@ def test_issue_fake_join(network, args):
         # First, retrieve real quote from primary node
         own_quote = c.get("/node/quotes/self").body.json()
 
-        has_pq_identity = (
-            c.get("/node/network").body.json().get("pq_service_certificate") is not None
-        )
-        LOG.info(
-            f"Join without declaring ML-DSA support (service has ML-DSA identity: {has_pq_identity})"
-        )
+        LOG.info("Join without declaring ML-DSA support")
         req["quote_info"] = {"format": "OE_SGX_v1", "quote": "", "endorsements": ""}
         del req["mldsa_supported"]
         r = c.post("/node/join", body=req, validate_openapi=False)
-        if has_pq_identity:
-            # Rejected before the quote is even looked at
-            assert r.status_code == http.HTTPStatus.BAD_REQUEST, r
-            assert r.body.json()["error"]["code"] == "InvalidInput", r
-            assert "ML-DSA" in r.body.json()["error"]["message"], r
-        else:
-            assert r.status_code == http.HTTPStatus.UNAUTHORIZED, r
-            assert r.body.json()["error"]["code"] == "InvalidQuote", r
+        # Rejected before the quote is even looked at
+        assert r.status_code == http.HTTPStatus.BAD_REQUEST, r
+        assert r.body.json()["error"]["code"] == "InvalidInput", r
+        assert "ML-DSA" in r.body.json()["error"]["message"], r
         req["mldsa_supported"] = True
 
         LOG.info("Join with SGX dummy quote")
