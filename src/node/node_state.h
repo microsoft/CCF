@@ -250,6 +250,15 @@ namespace ccf
               latest_peer_snapshot->snapshot_name);
 
           std::lock_guard<ds::Mutex> guard(owner->lock);
+          if (
+            !owner->sm.check(NodeStartupState::pending) ||
+            owner->network.tables->get_readiness() ==
+              ccf::kv::StoreReadiness::Failed)
+          {
+            LOG_INFO_FMT(
+              "Discarding fetched snapshot: join is no longer pending");
+            return;
+          }
           owner->set_startup_snapshot(
             snapshot_seqno, std::move(latest_peer_snapshot->snapshot_data));
           owner->fetched_snapshot_path = dst_path;
