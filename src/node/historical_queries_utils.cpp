@@ -61,8 +61,8 @@ namespace ccf
     ccf::ds::Mutex service_endorsement_lock;
     ServiceEndorsementCaches service_endorsement_caches;
 
-    // The caller must hold service_endorsement_lock
-    ServiceEndorsementCaches& caches_of(const ccf::crypto::Pem& service_cert)
+    ServiceEndorsementCaches& caches_of_unsafe(
+      const ccf::crypto::Pem& service_cert)
     {
       if (service_endorsement_caches.service_cert != service_cert)
       {
@@ -76,7 +76,7 @@ namespace ccf
       const EndorsedIdentity& identity, const ccf::crypto::Pem& service_cert)
     {
       std::lock_guard<ccf::ds::Mutex> guard(service_endorsement_lock);
-      const auto& endorsements = caches_of(service_cert).endorsements;
+      const auto& endorsements = caches_of_unsafe(service_cert).endorsements;
       const auto it = endorsements.find(identity);
       if (it == endorsements.end())
       {
@@ -93,7 +93,7 @@ namespace ccf
       const ccf::crypto::Pem& service_cert)
     {
       std::lock_guard<ccf::ds::Mutex> guard(service_endorsement_lock);
-      return caches_of(service_cert)
+      return caches_of_unsafe(service_cert)
         .endorsements.emplace(identity, endorsement)
         .first->second;
     }
@@ -237,7 +237,7 @@ namespace ccf
           // again, so that only the first request pays for a long walk.
           std::lock_guard<ccf::ds::Mutex> guard(service_endorsement_lock);
           const auto& known_infos =
-            caches_of(current_service_cert).previous_service_infos;
+            caches_of_unsafe(current_service_cert).previous_service_infos;
           const auto known = known_infos.find(i);
           if (known != known_infos.end())
           {
@@ -268,7 +268,7 @@ namespace ccf
         if (hservice_info)
         {
           std::lock_guard<ccf::ds::Mutex> guard(service_endorsement_lock);
-          caches_of(current_service_cert)
+          caches_of_unsafe(current_service_cert)
             .previous_service_infos.insert_or_assign(i, *hservice_info);
         }
       } while (i > target_seqno || (i > 1 && !hservice_info));
