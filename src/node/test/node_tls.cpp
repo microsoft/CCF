@@ -17,7 +17,7 @@
 #include <csignal>
 #include <doctest/doctest.h>
 #include <filesystem>
-#include <format>
+#include <fmt/format.h>
 #include <future>
 #include <sys/socket.h>
 #include <thread>
@@ -421,7 +421,7 @@ TEST_CASE("NodeTLS accepts endorsed identities on separate purpose streams")
   sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
   auto replies = std::make_shared<Receiver>();
   sender.set_handler(replies);
-  const auto address = std::format("127.0.0.1:{}", f.node.port());
+  const auto address = fmt::format("127.0.0.1:{}", f.node.port());
   LoopRunner loop;
   const auto consensus = consensus_payload();
   const auto forwarding = forwarding_payload();
@@ -482,7 +482,7 @@ TEST_CASE("NodeTLS bounds callbacks only while establishing a purpose stream")
   Fixture f;
   TestNodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
   sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
-  const auto address = std::format("127.0.0.1:{}", f.node.port());
+  const auto address = fmt::format("127.0.0.1:{}", f.node.port());
   std::atomic<size_t> callbacks = 0;
   std::atomic<::tcp::ConnID> stream_id = 0;
   const auto payload = [&](uint8_t sequence) {
@@ -559,7 +559,7 @@ TEST_CASE("NodeTLS serializes submission before accepting a newer send")
   Fixture f;
   ccf::NodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
   sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
-  const auto address = std::format("127.0.0.1:{}", f.node.port());
+  const auto address = fmt::format("127.0.0.1:{}", f.node.port());
   std::promise<void> entered;
   auto first_entered = entered.get_future();
   std::promise<void> release;
@@ -626,7 +626,7 @@ TEST_CASE("NodeTLS discards pending callbacks on failed establishment or close")
     }
     TestNodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
     sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
-    const auto address = std::format("127.0.0.1:{}", f.node.port());
+    const auto address = fmt::format("127.0.0.1:{}", f.node.port());
     std::atomic<size_t> callbacks = 0;
     std::vector<std::future<void>> discarded;
     const size_t count = purpose == ccf::consensus_msg ? 1 : 10;
@@ -832,7 +832,7 @@ TEST_CASE("NodeTLS authenticates the expected outgoing peer identity")
   TestNodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
   sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
   ccf::NodeId wrong_peer{std::string(64, '0')};
-  const auto address = std::format("127.0.0.1:{}", f.node.port());
+  const auto address = fmt::format("127.0.0.1:{}", f.node.port());
   LoopRunner loop;
   send_frame(
     sender,
@@ -990,7 +990,7 @@ TEST_CASE("NodeTLS closes outgoing streams without replaying queued frames")
     {},
     {.record_budget = record_budget}};
   sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
-  const auto address = std::format("127.0.0.1:{}", observer.port());
+  const auto address = fmt::format("127.0.0.1:{}", observer.port());
   std::vector<uint8_t> initial;
   ::tcp::ConnID old_outgoing_id = 0;
   {
@@ -1073,7 +1073,7 @@ TEST_CASE("NodeTransportBridge retains peer registration across reconnects")
   auto tls = std::make_shared<ccf::NodeTLS>(
     "127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s);
   const auto directory = std::filesystem::temp_directory_path() /
-    std::format("node_transport_bridge_{}_{}", getpid(), tls->port());
+    fmt::format("node_transport_bridge_{}_{}", getpid(), tls->port());
 
   struct Cleanup
   {

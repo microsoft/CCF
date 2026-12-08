@@ -21,7 +21,7 @@ The existing ``network.node_to_node_interface`` remains required in this bridge 
 See :doc:`/operations/configuration` for configuration and :doc:`/releases/migration_7_x_to_8_x` for upgrade preparation.
 
 TLS authenticates existing service-endorsed node certificates, binds the peer node ID to the certificate's public key, and deliberately ignores certificate expiry as legacy channels do.
-Peers may use either SHA-256 or ``did:key`` node IDs in the same TLS network.
+Peers use the existing SHA-256 node IDs.
 Certificate renewal with unchanged keys updates future handshakes without reconnecting established streams.
 Consensus receives authenticated, normalized headers and ledger payloads only after TLS admission.
 Ledger encryption and integrity checks remain independent and unchanged.
@@ -34,7 +34,7 @@ The temporary :ccf_repo:`NodeChannelBridge </src/node/node_channel_bridge.h>` an
 Consensus and forwarded requests/responses use separate TLS connections on one listener.
 ALPN identifiers ``ccf-consensus/1`` and ``ccf-forwarding/1`` distinguish their protocols; other or absent ALPN is rejected.
 Each peer pair uses one duplex stream per purpose, allowing replies to authenticated unknown peers before their endpoint metadata has replicated.
-When both nodes dial, competing connections keep the connection initiated by the lower SHA-256 public-key ID, regardless of connection age or node ID representation.
+When both nodes dial, competing connections keep the connection initiated by the lower SHA-256 public-key ID, regardless of connection age.
 The losing connection is closed without flushing queued output; its pending sends and late assembled frames are discarded, and subsequent sends use the surviving stream.
 There is no ordering between forwarding and consensus streams.
 Forwarding remains supported without a separate enablement flag.

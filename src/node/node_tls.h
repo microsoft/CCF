@@ -178,8 +178,7 @@ namespace ccf
       if (
         (protocol != CONSENSUS_ALPN && protocol != FORWARDING_ALPN) ||
         (is_outgoing &&
-         (!connection.peer.has_value() ||
-          connection.peer.value() != peer ||
+         (!connection.peer.has_value() || connection.peer.value() != peer ||
           protocol != alpn(connection.purpose))))
       {
         LOG_FAIL_FMT("N2N TLS {}: peer identity or ALPN mismatch", id);
@@ -274,9 +273,7 @@ namespace ccf
           size = frame_size;
           const auto purpose = serialized::read<NodeMsgType>(data, size);
           const NodeId from(serialized::read<NodeId::Value>(data, size));
-          if (
-            purpose != connection.purpose ||
-            from != connection.peer)
+          if (purpose != connection.purpose || from != connection.peer)
           {
             throw std::logic_error(
               "N2N TLS frame identity or purpose mismatch");
