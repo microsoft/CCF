@@ -504,9 +504,11 @@ class Consortium:
                 if id_format == "sha256"
                 else None
             ),
+            # From the public key, as an ML-DSA private key written by the
+            # openssl CLI may use an encoding specific to its providers
             did_key=(
-                infra.crypto.did_key_from_private_key(
-                    slurp_file(os.path.join(self.common_dir, f"{user_id}_privk.pem"))
+                infra.crypto.did_key_from_public_key_pem(
+                    slurp_file(os.path.join(self.common_dir, f"{user_id}_pubk.pem"))
                 )
                 if id_format == "did:key"
                 else None

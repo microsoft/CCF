@@ -15,7 +15,9 @@ DIGEST_SHA256="sha256"
 RSA_SIZE=2048
 
 curve=""
+curve_set=false
 ml_dsa=""
+ml_dsa_set=false
 name=""
 generate_encryption_key=false
 public_key_only=false
@@ -46,10 +48,12 @@ while [ "$1" != "" ]; do
             ;;
         -c|--curve)
             curve="$2"
+            curve_set=true
             shift
             ;;
         --ml-dsa)
             ml_dsa="$2"
+            ml_dsa_set=true
             shift
             ;;
         -g|--gen-enc-key)
@@ -70,8 +74,10 @@ if [ -z "$name" ]; then
     exit 1
 fi
 
-if [ -n "$ml_dsa" ]; then
-    if [ -n "$curve" ]; then
+# ML-DSA signs the certificate itself, without a separate digest
+digest_args=()
+if "$ml_dsa_set"; then
+    if "$curve_set"; then
         echo "Error: --curve and --ml-dsa are mutually exclusive"
         exit 1
     fi
@@ -80,26 +86,25 @@ if [ -n "$ml_dsa" ]; then
         exit 1
     fi
 else
-    curve="${curve:-$DEFAULT_CURVE}"
+    if ! "$curve_set"; then
+        curve=$DEFAULT_CURVE
+    fi
     if ! [[ "$curve" =~ ^($SUPPORTED_CURVES)$ ]]; then
         echo "$curve curve is not in $SUPPORTED_CURVES"
         exit 1
     fi
-fi
-
-# ML-DSA signs the certificate itself, without a separate digest
-digest_args=()
-if [ "$curve" == "$DEFAULT_CURVE" ]; then
-    digest_args=(-"$DIGEST_SHA384")
-elif [ -n "$curve" ]; then
-    digest_args=(-"$DIGEST_SHA256")
+    if [ "$curve" == "$DEFAULT_CURVE" ]; then
+        digest_args=(-"$DIGEST_SHA384")
+    else
+        digest_args=(-"$DIGEST_SHA256")
+    fi
 fi
 
 cert="$name"_cert.pem
 privk="$name"_privk.pem
 
 echo "-- Generating identity key pair for participant \"$name\"..."
-if [ -n "$ml_dsa" ]; then
+if "$ml_dsa_set"; then
     echo "Identity ML-DSA parameter set: $ml_dsa"
     # Request the seed-only private key encoding of RFC 9881
     openssl genpkey -algorithm "$ml_dsa" -provparam ml-dsa.output_formats=seed-only -out "$privk"

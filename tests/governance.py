@@ -36,7 +36,6 @@ import js_compaction_conflict
 import memberclient
 import membership
 import suite.test_requirements as reqs
-from cryptography.hazmat.primitives.asymmetric import mldsa
 from infra.node import CCFVersion
 from infra.runner import ConcurrentRunner
 from loguru import logger as LOG
@@ -1299,9 +1298,13 @@ COSE_ALG_ES256 = -7
 def sdk_supports_mldsa_did_key():
     try:
         from ccf.identity import did_key_from_public_key
-
+        from cryptography.exceptions import UnsupportedAlgorithm
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+    except ImportError:
+        return False
+    try:
         did_key_from_public_key(mldsa.MLDSA44PrivateKey.generate().public_key())
-    except (ImportError, TypeError):
+    except (TypeError, UnsupportedAlgorithm):
         return False
     return True
 
@@ -1357,7 +1360,7 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
                 "openssl",
                 "s_client",
                 "-connect",
-                f"{primary.get_public_rpc_host()}:{primary.get_public_rpc_port()}",
+                primary.get_public_rpc_address(),
                 "-CAfile",
                 os.path.join(network.common_dir, "service_cert.pem"),
                 "-cert",
@@ -1372,6 +1375,7 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
             check=False,
         )
         trace = completed.stdout.decode(errors="replace")
+        assert completed.returncode == 0, f"Handshake failed:\n{trace}"
         sent = re.findall(
             r"^Sent TLS Record$(?:(?!TLS Record$).)*?"
             r"CertificateVerify, Length=\d+\s+"
@@ -1382,6 +1386,18 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
         assert [int(scheme, 16) for scheme in sent] == [
             MLDSA_TLS_SIGNATURE_SCHEMES[parameter_set]
         ], f"Unexpected client CertificateVerify: {sent}\n{trace}"
+
+    def expect_user_on_backup(identity):
+        # A backup authenticates the user itself to serve a read, from the
+        # enrollment that it replicated
+        with primary.client(identity) as c:
+            r = c.post("/app/log/private", {"id": 1, "msg": "ML-DSA user"})
+            assert r.status_code == http.HTTPStatus.OK, r
+        network.wait_for_all_nodes_to_commit(primary=primary)
+        with network.find_any_backup(primary=primary).client(identity) as c:
+            r = c.get("/app/log/private?id=1", allow_redirects=False)
+            assert r.status_code == http.HTTPStatus.OK, r
+            assert r.body.json()["msg"] == "ML-DSA user", r
 
     def expect_unauthorized(identity, reason):
         with primary.client(identity) as c:
@@ -1402,6 +1418,7 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
         cert_user.local_id, cert_user.service_id, impl_type=infra.clients.CurlClient
     )
     expect_mldsa_handshake(cert_user.local_id)
+    expect_user_on_backup(cert_user.local_id)
     # Only the enrolled certificate identifies the user, not its key
     expect_unauthorized(new_cert_identity(cert_user, "other"), unknown_caller)
     # An enrolled certificate must be within its validity period
@@ -1432,7 +1449,7 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
     first = new_cert_identity(did_user, "first")
     second = new_cert_identity(did_user, "second")
     expect_unauthorized(first, unknown_caller)
-    set_user(did_key=did_user.service_id)
+    network.consortium.add_user(primary, did_user.local_id, id_format="did:key")
     with primary.api_versioned_client(api_version=args.gov_api_version) as c:
         r = c.get(f"/gov/service/users/{did_user.service_id}")
         assert r.status_code == http.HTTPStatus.OK, r
@@ -1442,6 +1459,7 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
     expect_user(first, did_user.service_id)
     expect_user(second, did_user.service_id, impl_type=infra.clients.CurlClient)
     expect_mldsa_handshake(first)
+    expect_user_on_backup(first)
 
     # A certificate enrolled for the same key is an independent identity, which
     # takes precedence over the did:key
@@ -1454,9 +1472,11 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
     network.consortium.remove_user(primary, first_cert_id)
     expect_user(first, did_user.service_id)
 
-    # An ML-DSA key only authenticates over TLS. COSE Sign1 requests naming it
-    # are rejected before their signature is verified, whether they declare
-    # its ML-DSA algorithm or claim an ECDSA one.
+    # An ML-DSA key only authenticates over TLS. A COSE Sign1 request naming
+    # it and declaring its ML-DSA algorithm is rejected for that algorithm,
+    # before its signature is considered. One claiming an ECDSA algorithm
+    # cannot be verified with the ML-DSA key, and is rejected as any other
+    # invalid request rather than failing the node's request handling.
     for alg, reason in (
         (MLDSA_COSE_ALGS[parameter_set], "Unsupported algorithm"),
         (COSE_ALG_ES256, "Failed to validate COSE Sign1"),
@@ -1526,7 +1546,7 @@ if __name__ == "__main__":
             "mldsa_users",
             mldsa_user_tls_authentication,
             package="samples/apps/logging/logging",
-            nodes=infra.e2e_args.min_nodes(cr.args, f=0),
+            nodes=infra.e2e_args.min_nodes(cr.args, f=1),
         )
     else:
         LOG.warning(

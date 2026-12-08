@@ -99,10 +99,17 @@ def test_keygenerator_mldsa(tmp_path, parameter_set, public_key_type, public_key
     )
     assert cli.stdout.strip() == ccf.identity.did_key_from_public_key(key)
 
-    conflicting = subprocess.run(
-        [*args, "--curve", "secp256r1"], cwd=tmp_path, check=False, capture_output=True
-    )
-    assert conflicting.returncode != 0
+    # Neither a conflicting nor an empty selection falls back to another key
+    for invalid in (
+        [*args, "--curve", "secp256r1"],
+        [str(script), "--name", "user1", "--ml-dsa", ""],
+        [str(script), "--name", "user1", "--curve", ""],
+    ):
+        rejected = subprocess.run(
+            invalid, cwd=tmp_path, check=False, capture_output=True
+        )
+        assert rejected.returncode != 0
+    assert not (tmp_path / "user1_privk.pem").exists()
 
 
 def test_unsupported_key_types():
