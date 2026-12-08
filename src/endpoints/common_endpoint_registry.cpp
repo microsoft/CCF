@@ -22,37 +22,40 @@
 
 namespace ccf
 {
-  struct GetCommit
+  namespace
   {
-    using In = void;
-
-    struct Out
+    struct GetCommit
     {
-      ccf::TxID transaction_id;
-      std::vector<ccf::TxID> view_history;
-    };
-  };
+      using In = void;
 
-  struct GetTxStatus
-  {
-    struct Out
+      struct Out
+      {
+        ccf::TxID transaction_id;
+        std::vector<ccf::TxID> view_history;
+      };
+    };
+
+    struct GetTxStatus
     {
-      ccf::TxID transaction_id;
-      TxStatus status{};
+      struct Out
+      {
+        ccf::TxID transaction_id;
+        TxStatus status{};
+      };
     };
-  };
 
-  struct GetAPI
-  {
-    using Out = nlohmann::json;
-  };
+    struct GetAPI
+    {
+      using Out = nlohmann::json;
+    };
 
-  DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(GetCommit::Out);
-  DECLARE_JSON_REQUIRED_FIELDS(GetCommit::Out, transaction_id);
-  DECLARE_JSON_OPTIONAL_FIELDS(GetCommit::Out, view_history);
+    DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(GetCommit::Out);
+    DECLARE_JSON_REQUIRED_FIELDS(GetCommit::Out, transaction_id);
+    DECLARE_JSON_OPTIONAL_FIELDS(GetCommit::Out, view_history);
 
-  DECLARE_JSON_TYPE(GetTxStatus::Out);
-  DECLARE_JSON_REQUIRED_FIELDS(GetTxStatus::Out, transaction_id, status);
+    DECLARE_JSON_TYPE(GetTxStatus::Out);
+    DECLARE_JSON_REQUIRED_FIELDS(GetTxStatus::Out, transaction_id, status);
+  }
 
   static constexpr auto tx_id_param_key = "transaction_id";
   static constexpr auto view_history_param_key = "view_history";

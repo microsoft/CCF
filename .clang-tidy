@@ -1,11 +1,7 @@
 ---
-# The checks below introduced after clang-tidy 18 are disabled until their
-# existing findings are addressed: bugprone-nondeterministic-pointer-iteration-order,
-# cert-int09-c, cppcoreguidelines-use-enum-class, misc-use-internal-linkage,
-# modernize-use-designated-initializers, modernize-use-integer-sign-comparison,
-# modernize-use-ranges, modernize-use-scoped-lock, portability-avoid-pragma-once,
-# readability-enum-initial-value, readability-math-missing-parentheses,
-# readability-use-concise-preprocessor-directives, readability-use-std-min-max.
+# Checks introduced after clang-tidy 18 and still disabled below have existing
+# findings to address first. portability-avoid-pragma-once stays disabled, as
+# CCF headers use #pragma once by convention.
 Checks: >
   clang-diagnostic-*,
   clang-analyzer-*,
@@ -52,7 +48,6 @@ Checks: >
   -misc-include-cleaner,
   -misc-non-private-member-variables-in-classes,
   -misc-no-recursion,
-  -misc-use-internal-linkage,
   modernize-*,
   -modernize-use-trailing-return-type,
   -modernize-avoid-c-arrays,

@@ -13,51 +13,54 @@
 
 namespace nobuiltins
 {
-  struct NodeQuote
+  namespace
   {
-    ccf::QuoteFormat quote_format = ccf::QuoteFormat::insecure_virtual;
-    std::vector<uint8_t> quote;
-    std::vector<uint8_t> endorsements;
-  };
+    struct NodeQuote
+    {
+      ccf::QuoteFormat quote_format = ccf::QuoteFormat::insecure_virtual;
+      std::vector<uint8_t> quote;
+      std::vector<uint8_t> endorsements;
+    };
 
-  DECLARE_JSON_TYPE(NodeQuote);
-  DECLARE_JSON_REQUIRED_FIELDS(NodeQuote, quote_format, quote, endorsements);
+    DECLARE_JSON_TYPE(NodeQuote);
+    DECLARE_JSON_REQUIRED_FIELDS(NodeQuote, quote_format, quote, endorsements);
 
-  struct NodeSummary : public NodeQuote
-  {
-    ccf::View committed_view = {};
-    ccf::SeqNo committed_seqno = {};
+    struct NodeSummary : public NodeQuote
+    {
+      ccf::View committed_view = {};
+      ccf::SeqNo committed_seqno = {};
 
-    ccf::NodeId node_id;
-  };
+      ccf::NodeId node_id;
+    };
 
-  DECLARE_JSON_TYPE_WITH_BASE(NodeSummary, NodeQuote);
-  DECLARE_JSON_REQUIRED_FIELDS(
-    NodeSummary, committed_view, committed_seqno, node_id);
+    DECLARE_JSON_TYPE_WITH_BASE(NodeSummary, NodeQuote);
+    DECLARE_JSON_REQUIRED_FIELDS(
+      NodeSummary, committed_view, committed_seqno, node_id);
 
-  struct AllNodesSummary
-  {
-    std::map<std::string, NodeQuote> nodes;
-  };
+    struct AllNodesSummary
+    {
+      std::map<std::string, NodeQuote> nodes;
+    };
 
-  DECLARE_JSON_TYPE(AllNodesSummary);
-  DECLARE_JSON_REQUIRED_FIELDS(AllNodesSummary, nodes);
+    DECLARE_JSON_TYPE(AllNodesSummary);
+    DECLARE_JSON_REQUIRED_FIELDS(AllNodesSummary, nodes);
 
-  struct TransactionIDResponse
-  {
-    std::string transaction_id;
-  };
+    struct TransactionIDResponse
+    {
+      std::string transaction_id;
+    };
 
-  DECLARE_JSON_TYPE(TransactionIDResponse);
-  DECLARE_JSON_REQUIRED_FIELDS(TransactionIDResponse, transaction_id);
+    DECLARE_JSON_TYPE(TransactionIDResponse);
+    DECLARE_JSON_REQUIRED_FIELDS(TransactionIDResponse, transaction_id);
 
-  struct GetCommit
-  {
-    ccf::TxID transaction_id;
-  };
+    struct GetCommit
+    {
+      ccf::TxID transaction_id;
+    };
 
-  DECLARE_JSON_TYPE(GetCommit);
-  DECLARE_JSON_REQUIRED_FIELDS(GetCommit, transaction_id);
+    DECLARE_JSON_TYPE(GetCommit);
+    DECLARE_JSON_REQUIRED_FIELDS(GetCommit, transaction_id);
+  }
 
   // SNIPPET: registry_inheritance
   class NoBuiltinsRegistry : public ccf::BaseEndpointRegistry

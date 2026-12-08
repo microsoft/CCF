@@ -4,13 +4,12 @@
 #include "ccf/crypto/sha256_hash.h"
 
 #include "ccf/ds/hex.h"
+#include "crypto/openssl/hash.h"
 
 #include <format>
 
 namespace ccf::crypto
 {
-  extern void default_sha256(const std::span<const uint8_t>& data, uint8_t* h);
-
   Sha256Hash::Sha256Hash(const uint8_t* data, size_t size)
   {
     default_sha256(std::span<const uint8_t>(data, size), h.data());

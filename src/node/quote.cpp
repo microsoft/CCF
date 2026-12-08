@@ -20,6 +20,7 @@
 #include "crypto/cose_utils.h"
 #include "ds/internal_logger.h"
 #include "node/js_policy.h"
+#include "node/quote_verification.h"
 #include "pal/uvm_endorsements.h"
 
 #include <cstring>
@@ -29,101 +30,107 @@
 
 namespace ccf
 {
-  bool verify_enclave_measurement_against_uvm_endorsements(
-    ccf::kv::ReadOnlyTx& tx,
-    const pal::PlatformAttestationMeasurement& quote_measurement,
-    const std::vector<uint8_t>& uvm_endorsements)
+  namespace
   {
-    // Uses KV-defined roots of trust (did -> (feed, svn)) to verify the
-    // UVM measurement against endorsements in the quote.
-    std::vector<pal::UVMEndorsements> uvm_roots_of_trust_from_kv;
-    auto* uvmes = tx.ro<SNPUVMEndorsements>(Tables::NODE_SNP_UVM_ENDORSEMENTS);
-    if (uvmes != nullptr)
+    bool verify_enclave_measurement_against_uvm_endorsements(
+      ccf::kv::ReadOnlyTx& tx,
+      const pal::PlatformAttestationMeasurement& quote_measurement,
+      const std::vector<uint8_t>& uvm_endorsements)
     {
-      uvmes->foreach(
-        [&uvm_roots_of_trust_from_kv](
-          const DID& did, const FeedToEndorsementsDataMap& endorsements_map) {
-          for (const auto& [feed, data] : endorsements_map)
-          {
-            uvm_roots_of_trust_from_kv.push_back(
-              pal::UVMEndorsements{did, feed, data.svn});
-          }
-          return true;
-        });
+      // Uses KV-defined roots of trust (did -> (feed, svn)) to verify the
+      // UVM measurement against endorsements in the quote.
+      std::vector<pal::UVMEndorsements> uvm_roots_of_trust_from_kv;
+      auto* uvmes =
+        tx.ro<SNPUVMEndorsements>(Tables::NODE_SNP_UVM_ENDORSEMENTS);
+      if (uvmes != nullptr)
+      {
+        uvmes->foreach(
+          [&uvm_roots_of_trust_from_kv](
+            const DID& did, const FeedToEndorsementsDataMap& endorsements_map) {
+            for (const auto& [feed, data] : endorsements_map)
+            {
+              uvm_roots_of_trust_from_kv.push_back(
+                pal::UVMEndorsements{did, feed, data.svn});
+            }
+            return true;
+          });
+      }
+
+      try
+      {
+        auto uvm_endorsements_data =
+          verify_uvm_endorsements_against_roots_of_trust(
+            uvm_endorsements, quote_measurement, uvm_roots_of_trust_from_kv);
+        return true;
+      }
+      catch (const std::logic_error& e)
+      {
+        LOG_FAIL_FMT("Failed to verify UVM endorsements: {}", e.what());
+        return false;
+      }
     }
 
-    try
+    QuoteVerificationResult verify_enclave_measurement_against_store(
+      ccf::kv::ReadOnlyTx& tx,
+      const pal::PlatformAttestationMeasurement& quote_measurement,
+      const QuoteFormat& quote_format,
+      const std::optional<std::vector<uint8_t>>& uvm_endorsements =
+        std::nullopt)
     {
-      auto uvm_endorsements_data =
-        verify_uvm_endorsements_against_roots_of_trust(
-          uvm_endorsements, quote_measurement, uvm_roots_of_trust_from_kv);
-      return true;
-    }
-    catch (const std::logic_error& e)
-    {
-      LOG_FAIL_FMT("Failed to verify UVM endorsements: {}", e.what());
-      return false;
-    }
-  }
-
-  QuoteVerificationResult verify_enclave_measurement_against_store(
-    ccf::kv::ReadOnlyTx& tx,
-    const pal::PlatformAttestationMeasurement& quote_measurement,
-    const QuoteFormat& quote_format,
-    const std::optional<std::vector<uint8_t>>& uvm_endorsements = std::nullopt)
-  {
-    switch (quote_format)
-    {
-      case QuoteFormat::oe_sgx_v1:
+      switch (quote_format)
       {
-        if (!tx.ro<CodeIDs>(Tables::NODE_CODE_IDS)
-               ->has(pal::SgxAttestationMeasurement(quote_measurement)))
+        case QuoteFormat::oe_sgx_v1:
         {
-          return QuoteVerificationResult::FailedMeasurementNotFound;
-        }
-        break;
-      }
-      case QuoteFormat::insecure_virtual:
-      {
-        if (!tx.ro<VirtualMeasurements>(Tables::NODE_VIRTUAL_MEASUREMENTS)
-               ->has(pal::VirtualAttestationMeasurement(
-                 quote_measurement.data.begin(), quote_measurement.data.end())))
-        {
-          return QuoteVerificationResult::FailedMeasurementNotFound;
-        }
-        break;
-      }
-      case QuoteFormat::amd_sev_snp_v1:
-      {
-        // Check for UVM endorsements first as they provide better
-        // serviceability.
-        if (uvm_endorsements.has_value())
-        {
-          if (!verify_enclave_measurement_against_uvm_endorsements(
-                tx, quote_measurement, uvm_endorsements.value()))
-          {
-            return QuoteVerificationResult::FailedUVMEndorsementsNotFound;
-          }
-        }
-        else
-        {
-          if (!tx.ro<SnpMeasurements>(Tables::NODE_SNP_MEASUREMENTS)
-                 ->has(pal::SnpAttestationMeasurement(quote_measurement)))
+          if (!tx.ro<CodeIDs>(Tables::NODE_CODE_IDS)
+                 ->has(pal::SgxAttestationMeasurement(quote_measurement)))
           {
             return QuoteVerificationResult::FailedMeasurementNotFound;
           }
+          break;
         }
-        break;
+        case QuoteFormat::insecure_virtual:
+        {
+          if (!tx.ro<VirtualMeasurements>(Tables::NODE_VIRTUAL_MEASUREMENTS)
+                 ->has(pal::VirtualAttestationMeasurement(
+                   quote_measurement.data.begin(),
+                   quote_measurement.data.end())))
+          {
+            return QuoteVerificationResult::FailedMeasurementNotFound;
+          }
+          break;
+        }
+        case QuoteFormat::amd_sev_snp_v1:
+        {
+          // Check for UVM endorsements first as they provide better
+          // serviceability.
+          if (uvm_endorsements.has_value())
+          {
+            if (!verify_enclave_measurement_against_uvm_endorsements(
+                  tx, quote_measurement, uvm_endorsements.value()))
+            {
+              return QuoteVerificationResult::FailedUVMEndorsementsNotFound;
+            }
+          }
+          else
+          {
+            if (!tx.ro<SnpMeasurements>(Tables::NODE_SNP_MEASUREMENTS)
+                   ->has(pal::SnpAttestationMeasurement(quote_measurement)))
+            {
+              return QuoteVerificationResult::FailedMeasurementNotFound;
+            }
+          }
+          break;
+        }
+        default:
+        {
+          throw std::logic_error(std::format(
+            "Unexpected quote format {} when verifying quote against store",
+            std::to_underlying(quote_format)));
+        }
       }
-      default:
-      {
-        throw std::logic_error(std::format(
-          "Unexpected quote format {} when verifying quote against store",
-          std::to_underlying(quote_format)));
-      }
-    }
 
-    return QuoteVerificationResult::Verified;
+      return QuoteVerificationResult::Verified;
+    }
   }
 
   QuoteVerificationResult verify_quoted_node_public_key(
@@ -228,45 +235,49 @@ namespace ccf
     }
   }
 
-  QuoteVerificationResult verify_host_data_against_store(
-    ccf::kv::ReadOnlyTx& tx,
-    const QuoteInfo& quote_info,
-    std::optional<HostData>& host_data)
+  namespace
   {
-    if (
-      quote_info.format != QuoteFormat::amd_sev_snp_v1 &&
-      quote_info.format != QuoteFormat::insecure_virtual)
+    QuoteVerificationResult verify_host_data_against_store(
+      ccf::kv::ReadOnlyTx& tx,
+      const QuoteInfo& quote_info,
+      std::optional<HostData>& host_data)
     {
-      throw std::logic_error(
-        "Attempted to verify host data for an unsupported platform");
-    }
+      if (
+        quote_info.format != QuoteFormat::amd_sev_snp_v1 &&
+        quote_info.format != QuoteFormat::insecure_virtual)
+      {
+        throw std::logic_error(
+          "Attempted to verify host data for an unsupported platform");
+      }
 
-    host_data = AttestationProvider::get_host_data(quote_info);
-    if (!host_data.has_value())
-    {
-      return QuoteVerificationResult::FailedHostDataDigestNotFound;
-    }
+      host_data = AttestationProvider::get_host_data(quote_info);
+      if (!host_data.has_value())
+      {
+        return QuoteVerificationResult::FailedHostDataDigestNotFound;
+      }
 
-    bool accepted_policy = false;
+      bool accepted_policy = false;
 
-    if (quote_info.format == QuoteFormat::insecure_virtual)
-    {
-      auto* accepted_policies_table =
-        tx.ro<VirtualHostDataMap>(Tables::VIRTUAL_HOST_DATA);
-      accepted_policy = accepted_policies_table->contains(host_data.value());
-    }
-    else if (quote_info.format == QuoteFormat::amd_sev_snp_v1)
-    {
-      auto* accepted_policies_table = tx.ro<SnpHostDataMap>(Tables::HOST_DATA);
-      accepted_policy = accepted_policies_table->has(host_data.value());
-    }
+      if (quote_info.format == QuoteFormat::insecure_virtual)
+      {
+        auto* accepted_policies_table =
+          tx.ro<VirtualHostDataMap>(Tables::VIRTUAL_HOST_DATA);
+        accepted_policy = accepted_policies_table->contains(host_data.value());
+      }
+      else if (quote_info.format == QuoteFormat::amd_sev_snp_v1)
+      {
+        auto* accepted_policies_table =
+          tx.ro<SnpHostDataMap>(Tables::HOST_DATA);
+        accepted_policy = accepted_policies_table->has(host_data.value());
+      }
 
-    if (!accepted_policy)
-    {
-      return QuoteVerificationResult::FailedInvalidHostData;
-    }
+      if (!accepted_policy)
+      {
+        return QuoteVerificationResult::FailedInvalidHostData;
+      }
 
-    return QuoteVerificationResult::Verified;
+      return QuoteVerificationResult::Verified;
+    }
   }
 
   QuoteVerificationResult verify_tcb_version_against_store(
@@ -560,37 +571,41 @@ namespace ccf
     }
   }
 
-  QuoteVerificationResult verify_code_transparent_statement(
-    ccf::kv::ReadOnlyTx& tx,
-    const std::vector<uint8_t>& ts_raw,
-    const HostData& host_data,
-    std::shared_ptr<NetworkIdentitySubsystemInterface>
-      network_identity_subsystem)
+  namespace
   {
-    try
+    QuoteVerificationResult verify_code_transparent_statement(
+      ccf::kv::ReadOnlyTx& tx,
+      const std::vector<uint8_t>& ts_raw,
+      const HostData& host_data,
+      std::shared_ptr<NetworkIdentitySubsystemInterface>
+        network_identity_subsystem)
     {
-      auto parsed = tav::cbor::rethrow_with_msg(
-        [&]() { return tav::cbor::nondet_parse(ts_raw); },
-        "Transparent statement COSE envelope");
+      try
+      {
+        auto parsed = tav::cbor::rethrow_with_msg(
+          [&]() { return tav::cbor::nondet_parse(ts_raw); },
+          "Transparent statement COSE envelope");
 
-      const auto& cose_array = tav::cbor::rethrow_with_msg(
-        [&]() { return parsed.tag_at(ccf::cbor::tag::COSE_SIGN_1); },
-        "COSE_Sign1 tag");
+        const auto& cose_array = tav::cbor::rethrow_with_msg(
+          [&]() { return parsed.tag_at(ccf::cbor::tag::COSE_SIGN_1); },
+          "COSE_Sign1 tag");
 
-      auto phdr = verify_ts_signature_and_payload(cose_array, host_data);
+        auto phdr = verify_ts_signature_and_payload(cose_array, host_data);
 
-      auto receipt_inputs =
-        verify_ts_receipts(ts_raw, cose_array, network_identity_subsystem);
+        auto receipt_inputs =
+          verify_ts_receipts(ts_raw, cose_array, network_identity_subsystem);
 
-      apply_code_update_policy(tx, phdr, std::move(receipt_inputs));
+        apply_code_update_policy(tx, phdr, std::move(receipt_inputs));
+      }
+      catch (const std::exception& e)
+      {
+        LOG_FAIL_FMT(
+          "Failed to verify code transparent statement: {}", e.what());
+        return QuoteVerificationResult::FailedInvalidHostData;
+      }
+
+      return QuoteVerificationResult::Verified;
     }
-    catch (const std::exception& e)
-    {
-      LOG_FAIL_FMT("Failed to verify code transparent statement: {}", e.what());
-      return QuoteVerificationResult::FailedInvalidHostData;
-    }
-
-    return QuoteVerificationResult::Verified;
   }
 
   QuoteVerificationResult AttestationProvider::verify_quote_against_store(

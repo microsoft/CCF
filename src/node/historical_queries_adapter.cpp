@@ -479,166 +479,172 @@ namespace ccf::historical
     return HistoricalTxStatus::Valid;
   }
 
-  template <
-    class TQueryHandler,
-    class TEndpointFunction,
-    class TEndpointContext,
-    class TTxIDExtractor,
-    class TErrorHandler>
-  TEndpointFunction _adapter_v5(
-    const TQueryHandler& f,
-    ccf::AbstractNodeContext& node_context,
-    const CheckHistoricalTxStatus& available,
-    const TTxIDExtractor& extractor,
-    const TErrorHandler& ehandler,
-    ReceiptEndorsements endorsements)
+  namespace
   {
-    const auto requested = [endorsements](ReceiptEndorsements kind) {
-      return (std::to_underlying(endorsements) & std::to_underlying(kind)) != 0;
-    };
-    const auto x509_endorsements = requested(ReceiptEndorsements::X509);
-    const auto cose_endorsements = requested(ReceiptEndorsements::COSE);
+    template <
+      class TQueryHandler,
+      class TEndpointFunction,
+      class TEndpointContext,
+      class TTxIDExtractor,
+      class TErrorHandler>
+    TEndpointFunction _adapter_v5(
+      const TQueryHandler& f,
+      ccf::AbstractNodeContext& node_context,
+      const CheckHistoricalTxStatus& available,
+      const TTxIDExtractor& extractor,
+      const TErrorHandler& ehandler,
+      ReceiptEndorsements endorsements)
+    {
+      const auto requested = [endorsements](ReceiptEndorsements kind) {
+        return (std::to_underlying(endorsements) & std::to_underlying(kind)) !=
+          0;
+      };
+      const auto x509_endorsements = requested(ReceiptEndorsements::X509);
+      const auto cose_endorsements = requested(ReceiptEndorsements::COSE);
 
-    auto& state_cache = node_context.get_historical_state();
-    auto network_identity_subsystem =
-      node_context.get_subsystem<NetworkIdentitySubsystemInterface>();
+      auto& state_cache = node_context.get_historical_state();
+      auto network_identity_subsystem =
+        node_context.get_subsystem<NetworkIdentitySubsystemInterface>();
 
-    return [f,
-            &state_cache,
-            network_identity_subsystem,
-            available,
-            extractor,
-            ehandler,
-            x509_endorsements,
-            cose_endorsements](TEndpointContext& args) {
-      // Extract the requested transaction ID
-      ccf::TxID target_tx_id;
-      {
-        const auto tx_id_opt = extractor(args);
-        if (tx_id_opt.has_value())
+      return [f,
+              &state_cache,
+              network_identity_subsystem,
+              available,
+              extractor,
+              ehandler,
+              x509_endorsements,
+              cose_endorsements](TEndpointContext& args) {
+        // Extract the requested transaction ID
+        ccf::TxID target_tx_id;
         {
-          target_tx_id = tx_id_opt.value();
-        }
-        else
-        {
-          ehandler(
-            HistoricalQueryErrorCode::TransactionIdMissing,
-            "Could not extract Transaction Id",
-            args);
-          return;
-        }
-      }
-
-      // Check that the requested transaction ID is available
-      {
-        auto error_reason = std::format(
-          "Transaction {} is not available.", target_tx_id.to_str());
-        auto is_available =
-          available(target_tx_id.view, target_tx_id.seqno, error_reason);
-
-        switch (is_available)
-        {
-          case HistoricalTxStatus::Error:
+          const auto tx_id_opt = extractor(args);
+          if (tx_id_opt.has_value())
+          {
+            target_tx_id = tx_id_opt.value();
+          }
+          else
           {
             ehandler(
-              HistoricalQueryErrorCode::InternalError,
-              std::move(error_reason),
+              HistoricalQueryErrorCode::TransactionIdMissing,
+              "Could not extract Transaction Id",
               args);
             return;
           }
-          case HistoricalTxStatus::PendingOrUnknown:
+        }
+
+        // Check that the requested transaction ID is available
+        {
+          auto error_reason = std::format(
+            "Transaction {} is not available.", target_tx_id.to_str());
+          auto is_available =
+            available(target_tx_id.view, target_tx_id.seqno, error_reason);
+
+          switch (is_available)
           {
-            ehandler(
-              HistoricalQueryErrorCode::TransactionPending,
-              std::move(error_reason),
-              args);
-            return;
+            case HistoricalTxStatus::Error:
+            {
+              ehandler(
+                HistoricalQueryErrorCode::InternalError,
+                std::move(error_reason),
+                args);
+              return;
+            }
+            case HistoricalTxStatus::PendingOrUnknown:
+            {
+              ehandler(
+                HistoricalQueryErrorCode::TransactionPending,
+                std::move(error_reason),
+                args);
+              return;
+            }
+            case HistoricalTxStatus::Invalid:
+            {
+              ehandler(
+                HistoricalQueryErrorCode::TransactionInvalid,
+                std::move(error_reason),
+                args);
+              return;
+            }
+            case HistoricalTxStatus::Valid:
+            {
+              break;
+            }
           }
-          case HistoricalTxStatus::Invalid:
+        }
+
+        // If recovery in progress, prohibit any historical queries for previous
+        // epochs, because the service does not yet have access to the
+        // ledger secrets necessary to produce commit evidence.
+        auto service = args.tx.template ro<ccf::Service>(Tables::SERVICE);
+        auto active_service = service->get();
+        if (active_service && active_service->status != ServiceStatus::OPEN)
+        {
+          if (
+            active_service->current_service_create_txid &&
+            target_tx_id.view <
+              active_service->current_service_create_txid->view)
           {
+            auto reason = std::format(
+              "Historical transaction {} is not signed by the current service "
+              "identity key and cannot be retrieved until recovery is "
+              "complete.",
+              target_tx_id.to_str());
             ehandler(
               HistoricalQueryErrorCode::TransactionInvalid,
-              std::move(error_reason),
+              std::move(reason),
               args);
             return;
           }
-          case HistoricalTxStatus::Valid:
+        }
+
+        // We need a handle to determine whether this request is the 'same' as a
+        // previous one. For simplicity we use target_tx_id.seqno. This means we
+        // keep a lot of state around for old requests! It should be cleaned up
+        // manually
+        const auto historic_request_handle = target_tx_id.seqno;
+
+        // Get a state at the target version from the cache, if it is present
+        auto historical_state =
+          state_cache.get_state_at(historic_request_handle, target_tx_id.seqno);
+        try
+        {
+          if (
+            historical_state == nullptr ||
+            (x509_endorsements &&
+             !populate_service_endorsements(
+               args.tx,
+               historical_state,
+               state_cache,
+               network_identity_subsystem)) ||
+            (cose_endorsements &&
+             !populate_cose_service_endorsements(
+               args.tx, historical_state, network_identity_subsystem)))
           {
-            break;
+            auto reason = std::format(
+              "Historical transaction {} is not currently available.",
+              target_tx_id.to_str());
+            ehandler(
+              HistoricalQueryErrorCode::TransactionPartiallyReady,
+              std::move(reason),
+              args);
+            return;
           }
         }
-      }
-
-      // If recovery in progress, prohibit any historical queries for previous
-      // epochs, because the service does not yet have access to the
-      // ledger secrets necessary to produce commit evidence.
-      auto service = args.tx.template ro<ccf::Service>(Tables::SERVICE);
-      auto active_service = service->get();
-      if (active_service && active_service->status != ServiceStatus::OPEN)
-      {
-        if (
-          active_service->current_service_create_txid &&
-          target_tx_id.view < active_service->current_service_create_txid->view)
+        catch (const std::exception& e)
         {
           auto reason = std::format(
-            "Historical transaction {} is not signed by the current service "
-            "identity key and cannot be retrieved until recovery is complete.",
-            target_tx_id.to_str());
+            "Historical transaction {} failed with error: {}",
+            target_tx_id.to_str(),
+            e.what());
           ehandler(
-            HistoricalQueryErrorCode::TransactionInvalid,
-            std::move(reason),
-            args);
+            HistoricalQueryErrorCode::InternalError, std::move(reason), args);
           return;
         }
-      }
 
-      // We need a handle to determine whether this request is the 'same' as a
-      // previous one. For simplicity we use target_tx_id.seqno. This means we
-      // keep a lot of state around for old requests! It should be cleaned up
-      // manually
-      const auto historic_request_handle = target_tx_id.seqno;
-
-      // Get a state at the target version from the cache, if it is present
-      auto historical_state =
-        state_cache.get_state_at(historic_request_handle, target_tx_id.seqno);
-      try
-      {
-        if (
-          historical_state == nullptr ||
-          (x509_endorsements &&
-           !populate_service_endorsements(
-             args.tx,
-             historical_state,
-             state_cache,
-             network_identity_subsystem)) ||
-          (cose_endorsements &&
-           !populate_cose_service_endorsements(
-             args.tx, historical_state, network_identity_subsystem)))
-        {
-          auto reason = std::format(
-            "Historical transaction {} is not currently available.",
-            target_tx_id.to_str());
-          ehandler(
-            HistoricalQueryErrorCode::TransactionPartiallyReady,
-            std::move(reason),
-            args);
-          return;
-        }
-      }
-      catch (const std::exception& e)
-      {
-        auto reason = std::format(
-          "Historical transaction {} failed with error: {}",
-          target_tx_id.to_str(),
-          e.what());
-        ehandler(
-          HistoricalQueryErrorCode::InternalError, std::move(reason), args);
-        return;
-      }
-
-      // Call the provided handler
-      f(args, historical_state);
-    };
+        // Call the provided handler
+        f(args, historical_state);
+      };
+    }
   }
 
   ccf::endpoints::ReadOnlyEndpointFunction read_only_adapter_v4(
