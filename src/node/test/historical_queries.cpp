@@ -4865,6 +4865,30 @@ TEST_CASE("Service endorsements use the fetched identity history")
   }
 
   {
+    INFO("Renewing the service certificate renews the endorsement");
+    auto& identity = *subsystem->identity;
+    const auto previous_validity =
+      ccf::crypto::make_unique_verifier(identity.cert)->validity_period();
+    identity.set_certificate(identity.renew_certificate(
+      ccf::ds::to_x509_time_string(std::chrono::system_clock::now() - 48h),
+      certificate_validity_period_days));
+    const auto renewed_validity =
+      ccf::crypto::make_unique_verifier(identity.cert)->validity_period();
+    REQUIRE(renewed_validity != previous_validity);
+
+    auto historical_state = make_state();
+    REQUIRE(ccf::historical::populate_service_endorsements(
+      tx, historical_state, cache, subsystem));
+
+    const auto& endorsements = historical_state->receipt->service_endorsements;
+    REQUIRE(endorsements.has_value());
+    REQUIRE(endorsements->size() == 1);
+    CHECK(
+      ccf::crypto::make_unique_verifier(endorsements->front())
+        ->validity_period() == renewed_validity);
+  }
+
+  {
     INFO("An identity which did not sign the node certificate is not used");
     subsystem->trusted_keys[previous_service_from] = public_key_of(*later);
     auto historical_state = make_state();
