@@ -2268,6 +2268,58 @@ TEST_CASE(
     }
     CHECK(responder1->reply_count == 3);
   }
+
+  // 10. Destroying a forwarder with an outstanding timeout (both still queued
+  //     and already dequeued for execution) cancels pending work and emits no
+  //     reply when retained tasks execute.
+  {
+    struct AcceptingChannelProxy
+    {
+      bool send_encrypted(
+        const NodeId&,
+        const NodeMsgType&,
+        const std::vector<uint8_t>&,
+        const ForwardedCommandHeader_v3&)
+      {
+        return true;
+      }
+    };
+
+    // Case A: timeout still queued when forwarder is destroyed.
+    {
+      Forwarder<AcceptingChannelProxy> queued_forwarder(
+        responder1, std::make_shared<AcceptingChannelProxy>(), {});
+      auto ctx5 = ccf::make_rpc_context(session, req.build_request());
+      REQUIRE(queued_forwarder.forward_command(ctx5, nid0, {}, timeout));
+    }
+    ccf::tasks::tick(timeout);
+    while (auto task = ccf::tasks::get_main_job_board().get_task())
+    {
+      task->do_task();
+    }
+    CHECK(responder1->reply_count == 3);
+
+    // Case B: timeout already dequeued when forwarder is destroyed.
+    auto dequeued_forwarder =
+      std::make_unique<Forwarder<AcceptingChannelProxy>>(
+        responder1, std::make_shared<AcceptingChannelProxy>(), {});
+    auto ctx6 = ccf::make_rpc_context(session, req.build_request());
+    REQUIRE(dequeued_forwarder->forward_command(ctx6, nid0, {}, timeout));
+
+    ccf::tasks::tick(timeout);
+    auto dequeued_task = ccf::tasks::get_main_job_board().get_task();
+    REQUIRE(dequeued_task != nullptr);
+
+    dequeued_forwarder.reset();
+
+    CHECK(dequeued_task->is_cancelled());
+    dequeued_task->do_task();
+    auto basic_task =
+      std::dynamic_pointer_cast<ccf::tasks::BasicTask>(dequeued_task);
+    REQUIRE(basic_task != nullptr);
+    basic_task->do_task_implementation();
+    CHECK(responder1->reply_count == 3);
+  }
 }
 
 TEST_CASE(
