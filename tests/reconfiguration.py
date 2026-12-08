@@ -18,6 +18,7 @@ import ccf.signatures
 import infra.clients
 import infra.crypto
 import infra.e2e_args
+import infra.interfaces
 import infra.logging_app as app
 import infra.net
 import infra.network
@@ -120,35 +121,50 @@ def wait_for_reconfiguration_to_complete(network, timeout=10):
         assert time.time() <= end_time, "Reconfiguration did not complete in time"
 
 
-@reqs.description("Record inactive node-to-node TLS metadata when joining")
+@reqs.description("Preserve node-to-node TLS endpoint metadata when joining")
 def test_node_to_node_tls_metadata(network, args):
     primary, _ = network.find_primary()
-    endpoint = {
-        "bind_address": "not-resolved.invalid:0",
-        "published_address": "peer.example:8082",
-    }
-    new_node = network.create_node()
-    network.join_node(
-        new_node,
-        args.package,
-        args,
-        from_snapshot=False,
-        node_to_node_tls_interface=endpoint,
-    )
-    new_node.stop()
-    with primary.client() as c:
-        r = c.get(f"/node/network/nodes/{new_node.node_id}")
-        assert r.status_code == http.HTTPStatus.OK, r
-        join_seqno = r.body.json()["last_written"]
-
-    network.retire_node(primary, new_node)
-    network.create_and_wait_for_ledger_chunk(primary)
-    with primary.get_ledger_chunk_from_api(join_seqno) as ledger:
-        tables = ledger.get_transaction(join_seqno).get_public_domain().get_tables()
-        info = json.loads(
-            tables[ccf.ledger.NODES_TABLE_NAME][new_node.node_id.encode()]
+    for published_address in (
+        "peer.example:8082",
+        "peer.example:0",
+        "peer.example",
+        "[2001:db8::1]:0",
+    ):
+        new_node = network.create_node()
+        interface = infra.interfaces.NodeToNodeInterface(
+            host=new_node.n2n_interface.host, published_address=published_address
         )
-        assert info["node_to_node_tls_interface"] == endpoint, info
+        new_node.host.node_to_node_tls_interface = interface
+        network.join_node(
+            new_node,
+            args.package,
+            args,
+            from_snapshot=False,
+        )
+        new_node.stop()
+        with primary.client() as c:
+            r = c.get(f"/node/network/nodes/{new_node.node_id}")
+            assert r.status_code == http.HTTPStatus.OK, r
+            join_seqno = r.body.json()["last_written"]
+
+        network.retire_node(primary, new_node)
+        network.create_and_wait_for_ledger_chunk(primary)
+        published_host, published_port = infra.interfaces.split_netloc(
+            published_address
+        )
+        expected = deepcopy(interface)
+        assert interface.port != 0
+        expected.published_address = infra.interfaces.make_address(
+            published_host, published_port or interface.port
+        )
+        with primary.get_ledger_chunk_from_api(join_seqno) as ledger:
+            tables = ledger.get_transaction(join_seqno).get_public_domain().get_tables()
+            info = json.loads(
+                tables[ccf.ledger.NODES_TABLE_NAME][new_node.node_id.encode()]
+            )
+            assert info["node_to_node_tls_interface"] == (
+                infra.interfaces.NodeToNodeInterface.to_json(expected)
+            ), info
     return network
 
 
