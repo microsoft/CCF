@@ -514,7 +514,7 @@ namespace ccf
           }
           verification_info.endorsements.push_back(
             {ccf::kv::NoVersion,
-             {std::move(raw), key, *begin, *end, std::nullopt}});
+             {std::move(raw), key, *begin, end, std::nullopt}});
           key = endorsed_key;
         }
         std::reverse(
