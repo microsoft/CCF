@@ -4,7 +4,9 @@ module
 -- Licensed under the Apache 2.0 License.
 
 public import Consensus.Replay.Groups
-public import Lean.Data.Json
+
+import Lean.Data.Json.FromToJson.Basic
+import Lean.Data.Json.Printer
 
 public section
 

@@ -19,6 +19,7 @@ import infra.clients
 import infra.commit
 import infra.crypto
 import infra.e2e_args
+import infra.interfaces
 import infra.logging_app as app
 import infra.net
 import infra.network
@@ -122,35 +123,50 @@ def wait_for_reconfiguration_to_complete(network, timeout=10):
         assert time.time() <= end_time, "Reconfiguration did not complete in time"
 
 
-@reqs.description("Record inactive node-to-node TLS metadata when joining")
+@reqs.description("Preserve node-to-node TLS endpoint metadata when joining")
 def test_node_to_node_tls_metadata(network, args):
     primary, _ = network.find_primary()
-    endpoint = {
-        "bind_address": "not-resolved.invalid:0",
-        "published_address": "peer.example:8082",
-    }
-    new_node = network.create_node()
-    network.join_node(
-        new_node,
-        args.package,
-        args,
-        from_snapshot=False,
-        node_to_node_tls_interface=endpoint,
-    )
-    new_node.stop()
-    with primary.client() as c:
-        r = c.get(f"/node/network/nodes/{new_node.node_id}")
-        assert r.status_code == http.HTTPStatus.OK, r
-        join_seqno = r.body.json()["last_written"]
-
-    network.retire_node(primary, new_node)
-    network.create_and_wait_for_ledger_chunk(primary)
-    with primary.get_ledger_chunk_from_api(join_seqno) as ledger:
-        tables = ledger.get_transaction(join_seqno).get_public_domain().get_tables()
-        info = json.loads(
-            tables[ccf.ledger.NODES_TABLE_NAME][new_node.node_id.encode()]
+    for published_address in (
+        "peer.example:8082",
+        "peer.example:0",
+        "peer.example",
+        "[2001:db8::1]:0",
+    ):
+        new_node = network.create_node()
+        interface = infra.interfaces.NodeToNodeInterface(
+            host=new_node.n2n_interface.host, published_address=published_address
         )
-        assert info["node_to_node_tls_interface"] == endpoint, info
+        new_node.host.node_to_node_tls_interface = interface
+        network.join_node(
+            new_node,
+            args.package,
+            args,
+            from_snapshot=False,
+        )
+        new_node.stop()
+        with primary.client() as c:
+            r = c.get(f"/node/network/nodes/{new_node.node_id}")
+            assert r.status_code == http.HTTPStatus.OK, r
+            join_seqno = r.body.json()["last_written"]
+
+        network.retire_node(primary, new_node)
+        network.create_and_wait_for_ledger_chunk(primary)
+        published_host, published_port = infra.interfaces.split_netloc(
+            published_address
+        )
+        expected = deepcopy(interface)
+        assert interface.port != 0
+        expected.published_address = infra.interfaces.make_address(
+            published_host, published_port or interface.port
+        )
+        with primary.get_ledger_chunk_from_api(join_seqno) as ledger:
+            tables = ledger.get_transaction(join_seqno).get_public_domain().get_tables()
+            info = json.loads(
+                tables[ccf.ledger.NODES_TABLE_NAME][new_node.node_id.encode()]
+            )
+            assert info["node_to_node_tls_interface"] == (
+                infra.interfaces.NodeToNodeInterface.to_json(expected)
+            ), info
     return network
 
 
@@ -779,23 +795,14 @@ def test_issue_fake_join(network, args):
         # First, retrieve real quote from primary node
         own_quote = c.get("/node/quotes/self").body.json()
 
-        has_pq_identity = (
-            c.get("/node/network").body.json().get("pq_service_certificate") is not None
-        )
-        LOG.info(
-            f"Join without declaring ML-DSA support (service has ML-DSA identity: {has_pq_identity})"
-        )
+        LOG.info("Join without declaring ML-DSA support")
         req["quote_info"] = {"format": "OE_SGX_v1", "quote": "", "endorsements": ""}
         del req["mldsa_supported"]
         r = c.post("/node/join", body=req, validate_openapi=False)
-        if has_pq_identity:
-            # Rejected before the quote is even looked at
-            assert r.status_code == http.HTTPStatus.BAD_REQUEST, r
-            assert r.body.json()["error"]["code"] == "InvalidInput", r
-            assert "ML-DSA" in r.body.json()["error"]["message"], r
-        else:
-            assert r.status_code == http.HTTPStatus.UNAUTHORIZED, r
-            assert r.body.json()["error"]["code"] == "InvalidQuote", r
+        # Rejected before the quote is even looked at
+        assert r.status_code == http.HTTPStatus.BAD_REQUEST, r
+        assert r.body.json()["error"]["code"] == "InvalidInput", r
+        assert "ML-DSA" in r.body.json()["error"]["message"], r
         req["mldsa_supported"] = True
 
         LOG.info("Join with SGX dummy quote")

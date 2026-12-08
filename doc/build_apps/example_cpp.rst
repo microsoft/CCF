@@ -233,10 +233,12 @@ This app can then define its own endpoints from a blank slate. If it wants to pr
     :end-before: SNIPPET_END: get_quote_api_v1
     :dedent:
 
+For JavaScript applications hosted by a custom C++ registry, see :ref:`build_apps/js_app_bundle:Custom C++ Registries` for selecting which default endpoints to expose.
+
 Historical Queries
 ~~~~~~~~~~~~~~~~~~
 
-This sample demonstrates how to define a historical query endpoint with the help of :cpp:func:`ccf::historical::read_only_adapter_v4`.
+This sample demonstrates how to define a historical query endpoint with the help of :cpp:func:`ccf::historical::read_only_adapter_v5`.
 Most endpoints operate over the `current` state of the KV, but these historical queries operate over `old` state, specifically over the writes made by a previous transaction.
 The adapter handles extracting the target :term:`Transaction ID` from the user's request, and interacting with the :ref:`Historical Queries API <build_apps/api:Historical Queries>` to asynchronously fetch this entry from the ledger.
 The deserialised and verified transaction is then presented to the handler code below, which performs reads and constructs a response like any other handler.

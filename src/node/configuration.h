@@ -433,12 +433,18 @@ namespace ccf
   DECLARE_JSON_REQUIRED_FIELDS(CCFConfig::Observability::Fluentd, host, port);
   DECLARE_JSON_OPTIONAL_FIELDS_WITH_RENAMES(
     CCFConfig::Observability::Fluentd,
-    queue_capacity,
-    "queue_capacity",
+    max_queued_records,
+    "max_queued_records",
+    max_queued_bytes,
+    "max_queued_bytes",
+    max_record_bytes,
+    "max_record_bytes",
     delivery,
     "delivery",
     tag_prefix_allow_list,
-    "tag-prefix-allow-list");
+    "tag-prefix-allow-list",
+    drop_report_interval,
+    "drop_report_interval");
 
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(CCFConfig::Observability);
   DECLARE_JSON_REQUIRED_FIELDS(CCFConfig::Observability);

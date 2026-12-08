@@ -24,7 +24,7 @@ A trace has the records of a [trace of the implementation](../../lean/consensus/
 
 - `pid` identifies the process, by its ID and the time at which it started, and `m_ts` numbers the records of a trace from 0.
 - `msg` is the record: `{"cmd": ...}` for each command of the scenario, followed by the events which it caused.
-  An event has the `function` of `cft.h` which traces it, such as `recv_append_entries`, and what that function traces: the `state` of the node, a `packet`, the `configurations` of the node.
+  An event has `fn` for the function of `cft.h` which traces it, such as `recv_append_entries`, and what that function traces using the compact wire keys in [`cft_trace_msgpack.h`](../../src/consensus/aft/cft_trace_msgpack.h): `st` (the state of the node), `pkt` (a packet), `cfg` (the configurations of the node).
 
 A step of the model is one call of `cft.h`, which traces several events as it goes, some with the state of the node part of the way through.
 [`ModelDriver.lean`](ModelDriver.lean) writes those events from the state of the node before the step, the messages which the model sent in it, and the definitions of the model.

@@ -19,26 +19,6 @@ message(STATUS "CCF version = ${CCF_VERSION}")
 message(STATUS "CCF release version = ${CCF_RELEASE_VERSION}")
 message(STATUS "CCF version suffix = ${CCF_VERSION_SUFFIX}")
 
-string(
-  REGEX MATCH "^[0-9]+"
-  CCF_CXX_COMPILER_MAJOR_VERSION
-  "${CMAKE_CXX_COMPILER_VERSION}"
-)
-if(
-  CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
-  AND CCF_CXX_COMPILER_MAJOR_VERSION STREQUAL "21"
-)
-  set(
-    CCF_WARNING_ERROR_EXCEPTIONS
-    "$<$<COMPILE_LANGUAGE:CXX>:-Wno-error=deprecated-declarations>"
-    "$<$<COMPILE_LANGUAGE:CXX>:-Wno-error=#warnings>"
-  )
-  message(
-    STATUS
-    "Disabling -Werror for deprecated-declarations and #warnings with Clang ${CMAKE_CXX_COMPILER_VERSION}"
-  )
-endif()
-
 set(CCF_ENABLE_RELEASE_HARDENING_DEFAULT ON)
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   set(CCF_ENABLE_RELEASE_HARDENING_DEFAULT OFF)
@@ -132,11 +112,6 @@ option(BUILD_END_TO_END_TESTS "Build end to end tests" ON)
 option(COVERAGE "Enable coverage mapping" OFF)
 option(SHUFFLE_SUITE "Shuffle end to end test suite" OFF)
 option(LONG_TESTS "Enable long end-to-end tests" OFF)
-option(
-  TEST_MLDSA
-  "Run ML-DSA key tests, which require OpenSSL 3.5 or newer"
-  OFF
-)
 option(USE_SNMALLOC "Link against snmalloc" ON)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/snmalloc.cmake)
 
@@ -149,7 +124,7 @@ endif()
 
 # Must happen before tools.cmake is included
 if(CLANG_TIDY)
-  find_program(CLANG_TIDY_EXE NAMES "clang-tidy-18" "clang-tidy" REQUIRED)
+  find_program(CLANG_TIDY_EXE NAMES "clang-tidy" REQUIRED)
   message(STATUS "Using clang-tidy from: ${CLANG_TIDY_EXE}")
 endif()
 
@@ -398,18 +373,7 @@ add_ccf_static_library(
   LINK_LIBS ccf_threading
 )
 
-if(CCF_STACKTRACE_BACKEND_RESOLVED STREQUAL "STD")
-  target_compile_definitions(ccf_tasks PRIVATE CCF_STACKTRACE_USE_STD=1)
-  target_link_libraries(ccf_tasks PRIVATE ${CCF_STACKTRACE_SUPPORT_LIBRARY})
-else()
-  target_include_directories(ccf_tasks PRIVATE ${BACKTRACE_INCLUDE_DIR})
-  target_link_libraries(
-    ccf_tasks
-    PRIVATE
-      $<BUILD_INTERFACE:${BACKTRACE_LIBRARY}>
-      $<INSTALL_INTERFACE:backtrace>
-  )
-endif()
+target_link_libraries(ccf_tasks PRIVATE ${CCF_STACKTRACE_SUPPORT_LIBRARY})
 # Static-library private dependencies remain transitive link requirements.
 target_link_libraries(ccf_tasks PRIVATE ${CMAKE_DL_LIBS})
 
@@ -829,6 +793,12 @@ if(BUILD_TESTS)
     target_link_libraries(node_connections_test PRIVATE ccf_tasks uv)
 
     add_unit_test(
+      node_tls_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/node/test/node_tls.cpp
+    )
+    target_link_libraries(node_tls_test PRIVATE ccf_tasks uv)
+
+    add_unit_test(
       tcp_test
       ${CMAKE_CURRENT_SOURCE_DIR}/src/host/test/tcp_test.cpp
     )
@@ -870,12 +840,10 @@ if(BUILD_TESTS)
       crypto_test
       ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/crypto.cpp
     )
-    if(TEST_MLDSA)
-      target_sources(
-        crypto_test
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/mldsa.cpp
-      )
-    endif()
+    target_sources(
+      crypto_test
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/mldsa.cpp
+    )
     target_include_directories(crypto_test PRIVATE ${CCFCRYPTO_INC})
     target_link_libraries(crypto_test PRIVATE ccfcrypto)
 
@@ -1106,13 +1074,8 @@ if(BUILD_TESTS)
     )
     target_link_libraries(kp_cert_test PRIVATE ${CMAKE_THREAD_LIBS_INIT})
 
-    if(TEST_MLDSA)
-      add_test_bin(
-        pqtest
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/pqtest.cpp
-      )
-      target_link_libraries(pqtest PRIVATE ${CMAKE_THREAD_LIBS_INIT})
-    endif()
+    add_test_bin(pqtest ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/pqtest.cpp)
+    target_link_libraries(pqtest PRIVATE ${CMAKE_THREAD_LIBS_INIT})
 
     add_unit_test(
       channels_test
@@ -1393,14 +1356,12 @@ if(BUILD_TESTS)
     add_test_target(csr_test kp_cert_test)
     add_test_label(csr_test unit)
 
-    if(TEST_MLDSA)
-      add_test(
-        NAME pq_tls_test
-        COMMAND ${PYTHON} ${CMAKE_SOURCE_DIR}/tests/pqtest.py ./pqtest
-      )
-      add_test_target(pq_tls_test pqtest)
-      add_test_label(pq_tls_test unit)
-    endif()
+    add_test(
+      NAME pq_tls_test
+      COMMAND ${PYTHON} ${CMAKE_SOURCE_DIR}/tests/pqtest.py ./pqtest
+    )
+    add_test_target(pq_tls_test pqtest)
+    add_test_label(pq_tls_test unit)
 
     add_test(
       NAME versionifier_test
@@ -1470,6 +1431,20 @@ if(BUILD_TESTS)
       set(ADDITIONAL_RECOVERY_ARGS ${ADDITIONAL_RECOVERY_ARGS} --with-load)
     endif()
   endif()
+
+  add_e2e_test(
+    NAME n2n_tls_test
+    PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/n2n_tls.py
+    BUCKET bucket_a
+    BUILD_DEPENDS logging
+  )
+
+  add_e2e_test(
+    NAME n2n_transport_bridge_test
+    PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/n2n_transport_bridge.py
+    BUCKET bucket_a
+    BUILD_DEPENDS logging
+  )
 
   add_e2e_test(
     NAME recovery_test
@@ -1760,22 +1735,24 @@ if(BUILD_TESTS)
   )
 
   add_e2e_test(
-    NAME partitions
+    NAME partitions_consistency_tests
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/partitions_test.py
     LABEL partitions
     BUILD_DEPENDS logging
     DETECT_DEADLOCKS
     CONFIGURATIONS partitions
+    ADDITIONAL_ARGS --group-subset consistency-traced --node-to-node-tls
   )
 
-  # Azure Linux 3 installs iptables extensions outside the default search path.
-  if(EXISTS "/usr/lib/iptables")
-    set_property(
-      TEST partitions
-      APPEND
-      PROPERTY ENVIRONMENT "XTABLES_LIBDIR=/usr/lib/iptables"
-    )
-  endif()
+  add_e2e_test(
+    NAME partitions_ledger_tests
+    PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/partitions_test.py
+    LABEL partitions
+    BUILD_DEPENDS logging
+    DETECT_DEADLOCKS
+    CONFIGURATIONS partitions
+    ADDITIONAL_ARGS --group-subset untraced --node-to-node-tls
+  )
 
   add_e2e_test(
     NAME tls_stress_test
@@ -1801,6 +1778,13 @@ if(BUILD_TESTS)
     )
   endif()
 
+  add_ccf_app(
+    js_nobuiltins
+    SRCS
+      ${CCF_DIR}/src/js/test/registry_app.cpp
+      ${CCF_DIR}/samples/apps/main.cpp
+  )
+
   add_e2e_test(
     NAME schema_test
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/schema.py
@@ -1810,6 +1794,7 @@ if(BUILD_TESTS)
       logging_cose_only
       logging_cose_only_allow_join_dual
       nobuiltins
+      js_nobuiltins
     ADDITIONAL_ARGS
       --constitution
       ${CMAKE_SOURCE_DIR}/samples/constitutions/virtual/virtual_attestation_actions.js
@@ -1830,6 +1815,16 @@ if(BUILD_TESTS)
     LABEL snp
     BUILD_DEPENDS logging
     CONFIGURATIONS snp
+    ADDITIONAL_ARGS --regex ^platform$
+  )
+
+  add_e2e_test(
+    NAME snp_recovery_decision_protocol_tests
+    PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/amd_snp.py
+    LABEL snp
+    BUILD_DEPENDS logging
+    CONFIGURATIONS snp
+    ADDITIONAL_ARGS --regex ^recovery_decision_protocol$
   )
 
   list(APPEND LTS_TEST_ARGS --ccf-version ${CCF_VERSION})
@@ -1845,6 +1840,7 @@ if(BUILD_TESTS)
       NO_TRACE_CAPTURE
       ADDITIONAL_ARGS
         ${LTS_TEST_ARGS}
+        --node-to-node-tls
         --constitution
         ${CMAKE_SOURCE_DIR}/samples/constitutions/virtual/virtual_attestation_actions.js
     )

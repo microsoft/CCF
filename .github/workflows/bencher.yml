@@ -17,7 +17,7 @@ concurrency:
 jobs:
   benchmark_virtual:
     name: Benchmark Virtual
-    runs-on: [gha-vmss-d16av7-ci]
+    runs-on: [gha-vmss-d16av7-ci-azl4]
     container:
       image: mcr.microsoft.com/azurelinux/core:4
       # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
@@ -149,15 +149,16 @@ jobs:
 
   benchmark_snp:
     name: Benchmark SNP
-    runs-on: [gha-aci-genoa]
+    runs-on: [gha-aci-genoa-al4]
     steps:
-      - name: "Install gh"
-        shell: bash
-        run: tdnf -y install gh
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      # Azure Linux 4 does not package the GitHub CLI.
+      - name: "Install GitHub CLI"
+        shell: bash
+        run: bash scripts/install_gh.sh
 
       - name: "Machine info"
         shell: bash

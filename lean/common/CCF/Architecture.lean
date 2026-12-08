@@ -1,6 +1,6 @@
 module
 
-public import Lean
+public import Lean.Environment
 
 @[expose] public section
 

@@ -19,10 +19,18 @@ namespace ccf
     bool is_public = false;
     bool can_replicate_result = true;
     ccf::COSESignaturesConfig cose_signatures_config = {};
+    ExtendedState extended_state = {NodeStartupState::partOfNetwork, {}, {}};
+    ccf::kv::Version last_recovered_signed_idx = ccf::kv::NoVersion;
+    ccf::kv::Version startup_snapshot_seqno = 0;
+    std::function<void()> on_state = nullptr;
 
     ExtendedState state() override
     {
-      return {NodeStartupState::partOfNetwork, {}, {}};
+      if (on_state != nullptr)
+      {
+        on_state();
+      }
+      return extended_state;
     }
 
     bool is_in_initialised_state() const override
@@ -77,7 +85,7 @@ namespace ccf
 
     ccf::kv::Version get_last_recovered_signed_idx() override
     {
-      return ccf::kv::NoVersion;
+      return last_recovered_signed_idx;
     }
 
     SessionMetrics get_session_metrics() override
@@ -99,7 +107,7 @@ namespace ccf
 
     ccf::kv::Version get_startup_snapshot_seqno() override
     {
-      return 0;
+      return startup_snapshot_seqno;
     }
 
     void initiate_private_recovery(ccf::kv::Tx& tx) override

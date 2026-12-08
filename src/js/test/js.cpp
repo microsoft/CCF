@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 License.
 #include "ccf/crypto/ec_key_pair.h"
 #include "ccf/ds/x509_time_fmt.h"
+#include "ccf/endpoints/common_auth_policies.h"
 #include "ccf/js/common_context.h"
 #include "ccf/js/core/wrapped_value.h"
 #include "ccf/js/extensions/ccf/consensus.h"
@@ -26,6 +27,7 @@
 #include "node/rpc/http_rpc_context.h"
 #include "node/rpc/test/node_stub.h"
 #include "node/tx_receipt_impl.h"
+#include "service/tables/signatures.h"
 
 #include <format>
 
@@ -37,6 +39,26 @@
 #include <malloc.h>
 #include <mutex>
 #include <random>
+#include <type_traits>
+
+namespace registry_compatibility
+{
+  class BaseRegistry : public ccf::js::BaseDynamicJSEndpointRegistry
+  {
+  public:
+    BaseRegistry(ccf::AbstractNodeContext& context) :
+      BaseDynamicJSEndpointRegistry(context)
+    {}
+  };
+
+  class AuditedRegistry : public ccf::js::DynamicJSEndpointRegistry
+  {
+  public:
+    AuditedRegistry(ccf::AbstractNodeContext& context) :
+      DynamicJSEndpointRegistry(context)
+    {}
+  };
+}
 
 using namespace ccf::js;
 
@@ -512,6 +534,44 @@ TEST_CASE("Check KV Map access")
     }
   }
 
+  for (const auto access :
+       {TxAccess::APP_RO, TxAccess::APP_RW, TxAccess::GOV_RO, TxAccess::GOV_RW})
+  {
+    CAPTURE(access);
+    for (const auto* table :
+         {ccf::Tables::SIGNATURES,
+          ccf::Tables::COSE_SIGNATURES,
+          ccf::Tables::SERIALISED_MERKLE_TREE})
+    {
+      CAPTURE(table);
+      CHECK(check_kv_map_access(access, table) == KVAccessPermissions::ILLEGAL);
+      CHECK(
+        check_kv_map_access(
+          access, table, extensions::kvhelpers::KVSource::CurrentTx) ==
+        KVAccessPermissions::ILLEGAL);
+      CHECK(
+        check_kv_map_access(
+          access, table, extensions::kvhelpers::KVSource::Historical) ==
+        KVAccessPermissions::READ_ONLY);
+    }
+
+    for (const auto* table :
+         {"public:ccf.internal.table",
+          "public:ccf.internal.signatures_other",
+          "public:ccf.internal.signatures.nested",
+          "public:ccf.internal.cose_signatures_other",
+          "public:ccf.internal.tree_other"})
+    {
+      CAPTURE(table);
+      CHECK(
+        check_kv_map_access(access, table) == KVAccessPermissions::READ_ONLY);
+      CHECK(
+        check_kv_map_access(
+          access, table, extensions::kvhelpers::KVSource::Historical) ==
+        KVAccessPermissions::READ_ONLY);
+    }
+  }
+
   {
     INFO("Every permission is described accurately");
     REQUIRE(
@@ -578,10 +638,14 @@ using KVMap = ccf::kv::untyped::Map;
 
 // Returns an error message if the JS script throws.
 std::optional<std::string> run_kv_script(
-  ccf::kv::Tx& tx, TxAccess access, const std::string& body)
+  ccf::kv::Tx& tx,
+  TxAccess access,
+  const std::string& body,
+  ccf::js::NamespaceRestriction namespace_restriction = {})
 {
   ccf::js::core::Context ctx(access);
-  ctx.add_extension(std::make_shared<ccf::js::extensions::KvExtension>(&tx));
+  ctx.add_extension(std::make_shared<ccf::js::extensions::KvExtension>(
+    &tx, std::move(namespace_restriction)));
 
   const auto module = std::format("export function run() {{\n{}\n}}", body);
   auto func = ctx.get_exported_function(module, "run", "/test/kv_script");
@@ -634,6 +698,110 @@ TEST_CASE("Interpreter cache without a clearing override")
     cache.clear_cached_interpreters(),
     "Interpreter cache does not support clearing",
     std::logic_error);
+}
+
+TEST_CASE_TEMPLATE(
+  "JS registry instantiations and legacy subclass constructors link",
+  Registry,
+  registry_compatibility::BaseRegistry,
+  registry_compatibility::AuditedRegistry,
+  BaseDynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry>,
+  DynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry>,
+  BaseDynamicJSEndpointRegistryT<ccf::CommonEndpointRegistry>,
+  DynamicJSEndpointRegistryT<ccf::CommonEndpointRegistry>)
+{
+  ccf::AbstractNodeContext context;
+  context.install_subsystem(std::make_shared<ccf::StubNodeStateCache>());
+  context.install_subsystem(std::make_shared<InterpreterCache>(1));
+  if constexpr (std::is_base_of_v<ccf::UserEndpointRegistry, Registry>)
+  {
+    [[maybe_unused]] Registry registry(context);
+  }
+  else
+  {
+    [[maybe_unused]] Registry registry(
+      context, default_js_registry_kv_prefix, "app");
+  }
+}
+
+TEST_CASE("JS registry without built-ins dispatches JS and native endpoints")
+{
+  ccf::AbstractNodeContext context;
+  context.install_subsystem(std::make_shared<ccf::StubNodeStateCache>());
+  context.install_subsystem(std::make_shared<InterpreterCache>(1));
+  const std::string prefix = "custom";
+  DynamicJSEndpointRegistryT<ccf::BaseEndpointRegistry> registry(
+    context, "public:test", prefix);
+  registry.init_handlers();
+  registry
+    .make_endpoint(
+      "/native",
+      HTTP_GET,
+      [](auto& ctx) { ctx.rpc_ctx->set_response_status(HTTP_STATUS_ACCEPTED); },
+      ccf::no_auth_required)
+    .install();
+
+  ccf::kv::Store store;
+  Bundle bundle;
+  auto& properties = bundle.metadata.endpoints["/js/{id}"]["GET"];
+  properties.js_module = "/handler.js";
+  properties.js_function = "handler";
+  properties.mode = ccf::endpoints::Mode::ReadOnly;
+  properties.authn_policies = {"no_auth"};
+  bundle.modules.push_back(
+    {"/handler.js",
+     "export function handler(request) { return {body: request.params.id}; }"});
+  auto tx = store.create_tx();
+  REQUIRE(
+    registry.install_custom_endpoints_v1(tx, bundle) == ccf::ApiResult::OK);
+
+  auto make_rpc_context = [](const std::string& path) {
+    return std::make_shared<http::HttpRpcContext>(
+      std::make_shared<ccf::SessionContext>(0, std::vector<uint8_t>{}),
+      HTTP_GET,
+      path,
+      ccf::http::HeaderMap{},
+      std::vector<uint8_t>{});
+  };
+  for (const auto* path : {"/tx", "/commit", "/receipt", "/api"})
+  {
+    INFO(path);
+    auto rpc_ctx = make_rpc_context(path);
+    CHECK(registry.find_endpoint(tx, *rpc_ctx) == nullptr);
+    CHECK(registry.get_allowed_verbs(tx, *rpc_ctx).empty());
+  }
+
+  for (const auto* path : {"/native", "/js/42"})
+  {
+    auto rpc_ctx = make_rpc_context(path);
+    auto endpoint = registry.find_endpoint(tx, *rpc_ctx);
+    REQUIRE(endpoint != nullptr);
+    CHECK(
+      endpoint->full_uri_path ==
+      (std::string_view(path) == "/native" ? "/custom/native" :
+                                             "/custom/js/{id}"));
+    CHECK(registry.get_allowed_verbs(tx, *rpc_ctx).contains(HTTP_GET));
+    ccf::endpoints::EndpointContext endpoint_ctx(rpc_ctx, tx);
+    registry.execute_endpoint(endpoint, endpoint_ctx);
+    if (std::string_view(path) == "/native")
+    {
+      CHECK(rpc_ctx->get_response_status() == HTTP_STATUS_ACCEPTED);
+    }
+    else
+    {
+      CHECK(rpc_ctx->get_response_status() == HTTP_STATUS_OK);
+      CHECK(rpc_ctx->get_response_body() == std::vector<uint8_t>{'4', '2'});
+    }
+  }
+
+  nlohmann::json document;
+  REQUIRE(
+    registry.generate_openapi_document_v1(
+      tx, "Test", "Registry base selection", "1.0", document) ==
+    ccf::ApiResult::OK);
+  CHECK(document["paths"].contains("/custom/native"));
+  CHECK(document["paths"].contains("/custom/js/{id}"));
+  CHECK_FALSE(document["paths"].contains("/custom/tx"));
 }
 
 TEST_CASE("JS registry namespace restrictions")
@@ -2423,6 +2591,144 @@ Object.defineProperty(run, "name", {value: "\u1234".repeat(128 * 1024)});
   REQUIRE(trace->contains("/heap-backtrace.js:"));
 }
 
+TEST_CASE(
+  "QuickJS checks the stack limit when calling built-in iterators directly")
+{
+  // next() on a chain of iterator helpers recurses through the path which calls
+  // built-in iterators directly, so that path must check the stack limit as a
+  // function call does. This chain fits on the native stack, but is far deeper
+  // than a 64 KiB limit allows.
+  ccf::js::core::Context ctx(TxAccess::APP_RO);
+  JS_UpdateStackTop(ctx.runtime());
+  const auto func = ctx.get_exported_function(
+    R"(
+export function run() {
+  let iterator = [1].values();
+  for (let i = 0; i < 2000; i++) {
+    iterator = iterator.drop(0);
+  }
+  return JSON.stringify(iterator.next());
+}
+)",
+    "run",
+    "/iterator-chain.js");
+
+  ccf::JSRuntimeOptions options;
+  options.max_stack_bytes = 64 * 1024;
+  const auto result = ctx.call_with_rt_options(
+    func, {}, options, ccf::js::core::RuntimeLimitsPolicy::NONE);
+  REQUIRE(result.is_exception());
+  REQUIRE(ctx.error_message().first == "InternalError: stack overflow");
+}
+
+TEST_CASE("QuickJS array functions poll for interrupts on array-like objects")
+{
+  // CCF enforces the execution time limit through the interrupt handler, which
+  // QuickJS calls once every 10,000 polls. These functions go through the
+  // missing elements of an array-like object without calling a function, so
+  // their loops must poll, including the loop in which reduce() and
+  // reduceRight() look for a first element when they get no initial value.
+  // The handler is first called when the script starts, so stopping on its
+  // second call stops the loop.
+  const auto stop_on_second_call = [](JSRuntime*, void* opaque) -> int {
+    return ++*static_cast<size_t*>(opaque) >= 2 ? 1 : 0;
+  };
+
+  struct Call
+  {
+    std::string function;
+    std::string arguments;
+  };
+
+  const Call calls[] = {
+    {"every", "() => true"},
+    {"some", "() => false"},
+    {"forEach", "() => {}"},
+    {"map", "(x) => x"},
+    {"filter", "() => true"},
+    {"reduce", "() => 0, 0"},
+    {"reduce", "() => 0"},
+    {"reduceRight", "() => 0, 0"},
+    {"reduceRight", "() => 0"},
+    {"includes", "1"},
+    {"indexOf", "1"},
+    {"lastIndexOf", "1"}};
+
+  for (const auto& call : calls)
+  {
+    INFO("Call: ", call.function, "(", call.arguments, ")");
+    size_t handler_calls = 0;
+    JSRuntime* rt = JS_NewRuntime();
+    REQUIRE(rt != nullptr);
+    JSContext* ctx = JS_NewContext(rt);
+    REQUIRE(ctx != nullptr);
+    JS_SetInterruptHandler(rt, stop_on_second_call, &handler_calls);
+
+    std::string script = "Array.prototype.";
+    script += call.function;
+    script += ".call({ length: 1000000 }, ";
+    script += call.arguments;
+    script += ");";
+    JSValue result = JS_Eval(
+      ctx, script.c_str(), script.size(), "interrupt.js", JS_EVAL_TYPE_GLOBAL);
+    JS_SetInterruptHandler(rt, nullptr, nullptr);
+    CHECK(JS_IsException(result));
+    CHECK(handler_calls == 2);
+    JS_FreeValue(ctx, result);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+  }
+}
+
+TEST_CASE("QuickJS limits the variables that a direct eval can use")
+{
+  // A direct eval gets the variables of its calling function, and of the
+  // functions and modules around it, through indexes stored on 16 bits. So
+  // that it never uses the wrong variables, it throws when these variables
+  // would need more than 65,534 indexes, the limit that QuickJS applies to the
+  // variables of a function. The inner function sees its own parameters and,
+  // through its closure, those of the outer function. Parameters compile
+  // faster than declared variables, and capturing the outer ones is quadratic,
+  // so the outer function has few. Calling the inner function puts its 60,000
+  // parameters on the stack, about 940 KiB of the default 1 MiB stack limit.
+  const auto parameters = [](char prefix, size_t count) {
+    std::string list;
+    for (size_t i = 0; i < count; ++i)
+    {
+      if (i > 0)
+      {
+        list += ",";
+      }
+      list += prefix;
+      list += std::to_string(i);
+    }
+    return list;
+  };
+  const auto evaluate = [&](size_t outer_count, size_t inner_count) {
+    ccf::js::core::Context ctx(TxAccess::APP_RW);
+    const auto script = "(() => { const outer = function (" +
+      parameters('o', outer_count) + ") { return function (" +
+      parameters('v', inner_count) +
+      ") { return eval('[o0, v0].join()'); }; };"
+      "try { return outer('outer')('inner'); }"
+      " catch (e) { return e.name + ': ' + e.message; } })()";
+    JSValue result = JS_Eval(
+      ctx, script.c_str(), script.size(), "eval.js", JS_EVAL_TYPE_GLOBAL);
+    REQUIRE_FALSE(JS_IsException(result));
+    const char* text = JS_ToCString(ctx, result);
+    REQUIRE(text != nullptr);
+    std::string outcome(text);
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, result);
+    return outcome;
+  };
+
+  CHECK(evaluate(5000, 60000) == "outer,inner");
+  const std::string rejection = "SyntaxError: too many closure variables used";
+  CHECK(evaluate(6000, 60000).substr(0, rejection.size()) == rejection);
+}
+
 TEST_CASE("Context::to_str preserves embedded NUL bytes")
 {
   ccf::js::core::Context ctx(TxAccess::APP_RW);
@@ -2799,6 +3105,8 @@ namespace
   public:
     size_t tx_creations = 0;
 
+    CountingStore() : ccf::kv::Store(true) {}
+
     std::unique_ptr<ccf::kv::ReadOnlyTx> create_read_only_tx_ptr() override
     {
       ++tx_creations;
@@ -2815,6 +3123,245 @@ namespace
       nullptr,
       ccf::NodeId("test-node"),
       std::nullopt);
+  }
+
+  std::vector<uint8_t> make_test_signature_transaction(ccf::kv::Store& store)
+  {
+    const auto txid = store.next_txid().value();
+    auto tx = store.create_reserved_tx(txid);
+    tx.wo<ccf::Signatures>(ccf::Tables::SIGNATURES)
+      ->put(ccf::PrimarySignature(ccf::NodeId("test-node"), txid.seqno));
+    tx.wo<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES)
+      ->put(ccf::IdentityType::CLASSICAL, {1, 2, 3});
+    tx.wo<ccf::SerialisedMerkleTree>(ccf::Tables::SERIALISED_MERKLE_TREE)
+      ->put({4, 5, 6});
+    auto info = tx.commit_reserved();
+    REQUIRE(info.success == ccf::kv::CommitResult::SUCCESS);
+    return std::move(info.data);
+  }
+
+  constexpr auto signature_table_test_prelude = R"JS(
+const signatureTables = [
+  "public:ccf.internal.signatures",
+  "public:ccf.internal.cose_signatures",
+  "public:ccf.internal.tree"
+];
+const key = new ArrayBuffer(8);
+const value = new Uint8Array([118]).buffer;
+function expectTypeError(operation, ...fragments) {
+  try {
+    operation();
+  } catch (e) {
+    if (!(e instanceof TypeError) ||
+        fragments.some(fragment => !e.message.includes(fragment))) {
+      throw new Error(`Unexpected error: ${e}`);
+    }
+    return;
+  }
+  throw new Error(`Operation was permitted: ${fragments.join(", ")}`);
+}
+function readOperations(donor) {
+  return [
+    ["get", target => donor.get.call(target, key)],
+    ["has", target => donor.has.call(target, key)],
+    ["getVersionOfPreviousWrite",
+     target => donor.getVersionOfPreviousWrite.call(target, key)],
+    ["forEach", target => donor.forEach.call(target, () => {})],
+    ["size", target =>
+      Object.getOwnPropertyDescriptor(donor, "size").get.call(target)]
+  ];
+}
+function writeOperations(donor) {
+  return [
+    ["set", target => donor.set.call(target, key, value)],
+    ["delete", target => donor.delete.call(target, key)],
+    ["clear", target => donor.clear.call(target)]
+  ];
+}
+)JS";
+}
+
+TEST_CASE("Current JS signature table handles deny every operation")
+{
+  NamespaceRestriction namespace_restriction;
+  SUBCASE("Default namespace policy") {}
+  SUBCASE("A namespace callback cannot grant signature table access")
+  {
+    namespace_restriction = [](const std::string&, std::string&) {
+      return KVAccessPermissions::READ_WRITE;
+    };
+  }
+
+  for (const bool populated : {false, true})
+  {
+    CAPTURE(populated);
+    ccf::kv::Store store;
+    store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+    if (populated)
+    {
+      make_test_signature_transaction(store);
+    }
+
+    for (const auto access :
+         {TxAccess::APP_RO,
+          TxAccess::APP_RW,
+          TxAccess::GOV_RO,
+          TxAccess::GOV_RW})
+    {
+      CAPTURE(access);
+      auto tx = store.create_tx();
+      const auto body = std::string(signature_table_test_prelude) + R"JS(
+for (const table of signatureTables) {
+  const handle = ccf.kv[table];
+  for (const [, operation] of [
+    ...readOperations(handle), ...writeOperations(handle)
+  ]) {
+    expectTypeError(() => operation(handle), table, "inaccessible");
+  }
+}
+for (const table of [
+  "public:ccf.internal.table",
+  "public:ccf.internal.signatures_other",
+  "public:ccf.internal.cose_signatures.nested",
+  "public:ccf.internal.tree_other"
+]) {
+  const handle = ccf.kv[table];
+  for (const [, operation] of readOperations(handle)) {
+    operation(handle);
+  }
+  for (const [, operation] of writeOperations(handle)) {
+    expectTypeError(() => operation(handle), table, "read-only");
+  }
+}
+)JS";
+      const auto error = run_kv_script(tx, access, body, namespace_restriction);
+      CHECK_MESSAGE(!error.has_value(), error.value_or(""));
+      for (const auto* table :
+           {ccf::Tables::SIGNATURES,
+            ccf::Tables::COSE_SIGNATURES,
+            ccf::Tables::SERIALISED_MERKLE_TREE})
+      {
+        CHECK(
+          (store.get_map(store.current_version(), table) != nullptr) ==
+          populated);
+      }
+    }
+  }
+}
+
+TEST_CASE("Historical JS signature table handles retain read-only access")
+{
+  bool restricted = false;
+  SUBCASE("Permitted historical reads") {}
+  SUBCASE("Namespace restrictions can deny historical signature reads")
+  {
+    restricted = true;
+  }
+
+  for (const bool populated : {false, true})
+  {
+    CAPTURE(populated);
+    ccf::kv::Store source;
+    source.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+    auto historical_store = std::make_shared<ccf::kv::Store>(true);
+    historical_store->set_encryptor(
+      std::make_shared<ccf::kv::NullTxEncryptor>());
+    if (populated)
+    {
+      const auto data = make_test_signature_transaction(source);
+      REQUIRE(
+        historical_store->deserialize(data)->apply() ==
+        ccf::kv::ApplyResult::PASS_SIGNATURE);
+    }
+
+    auto state = std::make_shared<ccf::historical::State>(
+      historical_store, make_test_receipt(), ccf::TxID{1, 1});
+    for (const auto access :
+         {TxAccess::APP_RO,
+          TxAccess::APP_RW,
+          TxAccess::GOV_RO,
+          TxAccess::GOV_RW})
+    {
+      CAPTURE(access);
+      ccf::js::core::Context ctx(access);
+      auto tx = source.create_tx();
+      ctx.add_extension(std::make_shared<ccf::js::extensions::KvExtension>(
+        &tx, [restricted](const std::string& name, std::string& explanation) {
+          if (restricted && ccf::kv::is_signature_table(name))
+          {
+            explanation = "Restricted test signature table";
+            return KVAccessPermissions::ILLEGAL;
+          }
+          return KVAccessPermissions::READ_WRITE;
+        }));
+      auto historical =
+        std::make_shared<ccf::js::extensions::HistoricalExtension>(nullptr);
+      ctx.add_extension(historical);
+      auto js_state = historical->create_historical_state_object(ctx, state);
+      REQUIRE_FALSE(js_state.is_exception());
+      REQUIRE(ctx.get_global_obj().set("testState", std::move(js_state)) == 1);
+
+      const auto script = std::format(
+                            "const populated = {};\nconst restricted = {};\n",
+                            populated,
+                            restricted) +
+        signature_table_test_prelude + R"JS(
+export function run() {
+  for (const table of signatureTables) {
+    const handle = testState.kv[table];
+    if (restricted) {
+      for (const [name, operation] of [
+        ...readOperations(handle), ...writeOperations(handle)
+      ]) {
+        expectTypeError(
+          () => operation(handle), table, "Restricted test signature table");
+      }
+      continue;
+    }
+    if (handle.size !== (populated ? 1 : 0)) {
+      throw new Error(`Unexpected size for ${table}`);
+    }
+    if (handle.has(key) !== populated ||
+        (handle.get(key) !== undefined) !== populated ||
+        (handle.getVersionOfPreviousWrite(key) !== undefined) !== populated) {
+      throw new Error(`Unexpected singleton lookup for ${table}`);
+    }
+    let seen = 0;
+    handle.forEach((value, entryKey) => {
+      const storedValue = handle.get(entryKey);
+      if (!handle.has(entryKey) || value.byteLength === 0 ||
+          storedValue === undefined ||
+          handle.getVersionOfPreviousWrite(entryKey) !== 1) {
+        throw new Error(`Unreadable historical entry for ${table}`);
+      }
+      const bytes = new Uint8Array(value);
+      const storedBytes = new Uint8Array(storedValue);
+      if (bytes.length !== storedBytes.length ||
+          !bytes.every((byte, i) => byte === storedBytes[i])) {
+        throw new Error(`Mismatched historical value for ${table}`);
+      }
+      seen++;
+    });
+    if (seen !== handle.size) {
+      throw new Error(`Unexpected iteration count for ${table}`);
+    }
+    for (const [, operation] of writeOperations(handle)) {
+      expectTypeError(() => operation(handle), table, "read-only");
+    }
+  }
+}
+)JS";
+      auto func = ctx.get_exported_function(
+        script, "run", "/test/historical-signature-tables.js");
+      const auto result = ctx.call_with_rt_options(
+        func, {}, std::nullopt, ccf::js::core::RuntimeLimitsPolicy::NONE);
+      if (result.is_exception())
+      {
+        const auto [reason, trace] = ctx.error_message();
+        FAIL_CHECK(reason);
+      }
+      CHECK(JS_HasException(ctx) == 0);
+    }
   }
 }
 

@@ -8,6 +8,7 @@
 #include "ccf/odata_error.h"
 #include "ccf/rust_ffi.h"
 #include "kv/compacted_version_conflict.h"
+#include "kv/map_access_denied.h"
 
 #include <memory>
 #include <optional>
@@ -310,6 +311,10 @@ namespace
       {
         ctx->compacted_version_conflict = e;
         return CCF_RUST_INTERNAL_ERROR;
+      }
+      catch (const ccf::kv::MapAccessDenied&)
+      {
+        return CCF_RUST_ACCESS_DENIED;
       }
     });
   }

@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 
 import cbor2
 import ccf.ledger
+import ccf.receipt
 import ccf.signatures
 import ccf.tx_id
 import infra.checker
@@ -38,6 +39,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.x509 import load_pem_x509_certificate
 from e2e_logging import (
     fetch_and_verify_cose_receipt,
+    fetch_cose_receipt,
+    get_pq_service_key,
     get_service_key,
     test_cose_receipt_schema,
     verify_receipt,
@@ -70,17 +73,86 @@ def get_and_verify_historical_receipt(network, ref_msg):
     return ref_msg
 
 
-def query_endorsements_chain(node, txid):
+def query_endorsements_chain(node, txid, identity_type=None, user="user0"):
+    path = "/log/public/cose_endorsements"
+    if identity_type is not None:
+        path += f"?identity_type={identity_type}"
     for _ in range(10):
-        with node.client("user0") as cli:
+        with node.client(user) as cli:
             response = cli.get(
-                "/log/public/cose_endorsements",
+                path,
                 headers={infra.clients.CCF_TX_ID_HEADER: str(txid)},
             )
             if response.status_code != http.HTTPStatus.ACCEPTED:
                 return response
         time.sleep(0.1)
     return response
+
+
+def endorsed_service_key(endorsements, service_key):
+    """Return the key a COSE endorsements chain, newest first, endorses last
+    from service_key, and the first and last transaction IDs of its epoch."""
+    key = service_key
+    begin = end = None
+    for endorsement in endorsements:
+        phdr, _, payload = verify_cose_sign1_with_key(
+            key.public_bytes(
+                serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            ),
+            endorsement,
+        )
+        claims = phdr["ccf.v1"]
+        begin = ccf.tx_id.TxID.from_str(claims["epoch.start.txid"])
+        end = ccf.tx_id.TxID.from_str(claims["epoch.end.txid"])
+        key = serialization.load_der_public_key(payload)
+    return key, begin, end
+
+
+def verify_cose_receipts_with_endorsements(node, txids, identity_type, service_key):
+    """Verify the COSE receipts of txids through their endorsements chains.
+    Return, by transaction, its chain length, if any, and whether it has a
+    receipt."""
+    results = {}
+    with node.client("user0") as client:
+        for txid in txids:
+            response = query_endorsements_chain(node, txid, identity_type)
+            if response.status_code == http.HTTPStatus.NOT_FOUND:
+                # Signed by the current service identity
+                signing_key = service_key
+                chain_length = None
+            else:
+                assert response.status_code == http.HTTPStatus.OK, response
+                endorsements = [
+                    base64.b64decode(e) for e in response.body.json()["endorsements"]
+                ]
+                chain_length = len(endorsements)
+                signing_key, begin, end = endorsed_service_key(
+                    endorsements, service_key
+                )
+                assert begin.seqno <= txid.seqno <= end.seqno, (txid, begin, end)
+
+            r = fetch_cose_receipt(client, txid, identity_type)
+            if r.status_code == http.HTTPStatus.NOT_FOUND:
+                results[str(txid)] = (chain_length, False)
+                continue
+            assert r.status_code == http.HTTPStatus.OK, r
+            receipt = r.body.data()
+            # The claims digest is taken from the leaf, [write set digest, commit
+            # evidence, claims digest], whose commit evidence names txid
+            _, uhdr, _, _ = cbor2.loads(receipt).value
+            leaf = cbor2.loads(uhdr[396][-1][0])[1]
+            assert leaf[1].startswith(f"ce:{txid}:"), (txid, leaf[1])
+            ccf.receipt.verify_cose(receipt, signing_key, leaf[2])
+            r = client.get(
+                "/log/public/verify_cose_receipt",
+                receipt,
+                headers={"Content-Type": "application/cose"},
+            )
+            assert r.status_code == http.HTTPStatus.NO_CONTENT, r
+            results[str(txid)] = (chain_length, True)
+    LOG.info(f"Verified {identity_type} receipts and endorsements: {results}")
+    return results
 
 
 def validate_endorsement_schema(endorsement, *, temp_dir):
@@ -1355,6 +1427,17 @@ def test_recover_service_with_wrong_identity(network, args):
             response = query_endorsements_chain(primary, tx)
             assert response.status_code == http.HTTPStatus.NOT_FOUND, response
 
+        classical = verify_cose_receipts_with_endorsements(
+            primary, txids, "CLASSICAL", cert.public_key()
+        )
+        assert any(has_receipt for _, has_receipt in classical.values()), classical
+        # Every service of this ledger had a PQ identity, so every receipt
+        # has a PQ counterpart, endorsed through as many recoveries
+        pq = verify_cose_receipts_with_endorsements(
+            primary, txids, "PQ", get_pq_service_key(recovered_network)
+        )
+        assert pq == classical, (pq, classical)
+
         return recovered_network
 
 
@@ -1515,6 +1598,11 @@ def run_recover_service_from_files(
                 skip_cert_chain_checks=True,
             )
 
+        pq_service_key = get_pq_service_key(network)
+        with primary.client() as client:
+            recovered_service_create_txid = ccf.tx_id.TxID.from_str(
+                client.get("/node/network").body.json()["current_service_create_txid"]
+            )
         for view, seqno in test_cose_receipts_at or []:
             with primary.client() as client:
                 for _ in range(10):
@@ -1544,6 +1632,22 @@ def run_recover_service_from_files(
                         ), f"Failed to get COSE receipt for tx {view}.{seqno} with response {r.status_code} {r.body.text()}"
                 else:
                     assert False, f"Failed to get a receipt for tx {view}.{seqno}"
+
+                # The services of the recovered ledger had no PQ identity, so
+                # only transactions of the recovered service have PQ receipts
+                txid = ccf.tx_id.TxID(view, seqno)
+                r = fetch_cose_receipt(client, txid, "PQ")
+                if seqno >= recovered_service_create_txid.seqno:
+                    assert r.status_code == http.HTTPStatus.OK, r
+                    _, uhdr, _, _ = cbor2.loads(r.body.data()).value
+                    leaf = cbor2.loads(uhdr[396][-1][0])[1]
+                    ccf.receipt.verify_cose(r.body.data(), pq_service_key, leaf[2])
+                else:
+                    assert r.status_code == http.HTTPStatus.NOT_FOUND, r
+                r = query_endorsements_chain(
+                    primary, txid, "PQ", user=new_user_local_id
+                )
+                assert r.status_code == http.HTTPStatus.NOT_FOUND, r
 
         pq_service_cert = network.get_pq_service_certificate()
 
@@ -3213,7 +3317,7 @@ def run_recovery_partial_when_ledger_gap(args):
         network.start_and_open(args)
 
         # S1 is live. Capture an S1-era txid (after the issue) so we
-        # can later prove a receipt for it cannot be served in
+        # can later prove its endorsement chain cannot be served in
         # Partial mode.
         network.txs.issue(network, number_txs=2)
         _, msg = network.txs.get_last_tx(priv=True)
@@ -3260,7 +3364,7 @@ def run_recovery_partial_when_ledger_gap(args):
         # e_S1 from the moved chunk and settles in Partial. The
         # validated suffix is then exactly three trusted keys -- S2
         # endorsed by e_S2, S3 endorsed by e_S3 (the fresh entry S4
-        # just wrote), and S4 itself -- and a historical receipt for
+        # just wrote), and S4 itself -- and the endorsement chain for
         # any S1-era seqno must return an error from the historical
         # adapter (seqno below the validated suffix).
         writes = _find_endorsement_write_chunks(committed_ledger_dirs)
@@ -3384,52 +3488,88 @@ def run_recovery_partial_when_ledger_gap(args):
                     f"  got: {sorted(got_kids)}"
                 )
 
-                # User-visible Partial-vs-Done discriminator. A
-                # receipt for an S2/S3/S4-era seqno must be served
-                # successfully (the chain reader returns a valid sub-
-                # chain or an empty chain for current-service
-                # seqnos), but a receipt for an S1-era seqno must
-                # fail because the historical adapter cannot
-                # determine the endorsement chain for any seqno below
+                # User-visible Partial-vs-Done discriminator. The
+                # endorsement chain for an S2/S3-era seqno must be
+                # served successfully (the chain reader returns a valid
+                # sub-chain), but the chain for an S1-era seqno must fail
+                # because it cannot be determined for any seqno below
                 # the validated suffix.
-                def poll_receipt(txid, timeout=10):
+                def poll(get, timeout=10):
                     deadline = time.time() + timeout
                     rc = None
                     while time.time() < deadline:
-                        with primary.client() as cli:
-                            rc = cli.get(f"/node/receipt/cose?transaction_id={txid}")
+                        rc = get()
                         if rc.status_code != http.HTTPStatus.ACCEPTED:
                             return rc
                         time.sleep(0.2)
                     return rc
 
+                def poll_receipt(txid, identity_type):
+                    def get():
+                        with primary.client() as cli:
+                            return cli.get(
+                                f"/node/receipt/cose?transaction_id={txid}"
+                                f"&identity_type={identity_type}"
+                            )
+
+                    return poll(get)
+
+                def poll_endorsements(txid):
+                    def get():
+                        with primary.client("user0") as cli:
+                            return cli.get(
+                                "/log/public/cose_endorsements",
+                                headers={infra.clients.CCF_TX_ID_HEADER: str(txid)},
+                            )
+
+                    return poll(get)
+
                 for label, txid in (
                     ("S2", s2_era_txid),
                     ("S3", s3_era_txid),
-                    ("S4", s4_era_txid),
                 ):
-                    rc = poll_receipt(txid)
+                    rc = poll_endorsements(txid)
                     assert rc.status_code == http.HTTPStatus.OK, (
-                        f"Receipt fetch for {label}-era {txid} failed: "
+                        f"Endorsements fetch for {label}-era {txid} failed: "
                         f"{rc.status_code} {rc.body!r}"
                     )
-                    LOG.info(f"Receipt for {label}-era {txid} -> 200 OK")
+                    LOG.info(f"Endorsements for {label}-era {txid} -> 200 OK")
 
-                rc_s1 = poll_receipt(s1_era_txid)
+                rc_s1 = poll_endorsements(s1_era_txid)
                 assert rc_s1.status_code != http.HTTPStatus.OK, (
-                    f"Receipt fetch for S1-era {s1_era_txid} unexpectedly "
+                    f"Endorsements fetch for S1-era {s1_era_txid} unexpectedly "
                     f"succeeded; subsystem appears to be in Done, not "
                     f"Partial. Response: {rc_s1.status_code} {rc_s1.body!r}"
                 )
                 LOG.info(
-                    f"Receipt for S1-era {s1_era_txid} -> {rc_s1.status_code} "
+                    f"Endorsements for S1-era {s1_era_txid} -> {rc_s1.status_code} "
                     "as expected (seqno below validated suffix)"
                 )
 
+                # COSE receipts do not carry the endorsement chain, and
+                # are served for every era whose ledger is available,
+                # for each identity type.
+                for identity_type in ("CLASSICAL", "PQ"):
+                    for label, txid in (
+                        ("S2", s2_era_txid),
+                        ("S3", s3_era_txid),
+                        ("S4", s4_era_txid),
+                    ):
+                        rc = poll_receipt(txid, identity_type)
+                        assert rc.status_code == http.HTTPStatus.OK, (
+                            f"{identity_type} receipt fetch for {label}-era "
+                            f"{txid} failed: {rc.status_code} {rc.body!r}"
+                        )
+                        LOG.info(
+                            f"{identity_type} receipt for {label}-era {txid} "
+                            "-> 200 OK"
+                        )
+
                 LOG.success(
                     "Subsystem settled in Partial with exactly three "
-                    "validated trusted keys (S2 + S3 + S4); receipts "
-                    "serve for S2/S3/S4 seqnos and fail for S1 seqnos; "
+                    "validated trusted keys (S2 + S3 + S4); endorsement "
+                    "chains serve for S2/S3 seqnos and fail for S1 "
+                    "seqnos, receipts serve for S2/S3/S4 seqnos; "
                     "the missing ledger chunk did not block node "
                     "startup."
                 )

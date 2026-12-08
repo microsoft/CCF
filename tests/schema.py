@@ -7,6 +7,7 @@ import os
 import e2e_operations
 import e2e_tutorial
 import infra.checker
+import infra.consistency_trace
 import infra.e2e_args
 import infra.network
 import infra.openapi
@@ -162,7 +163,7 @@ def run(args):
 
         return True
 
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes
     ) as network:
         network.start_and_open(args)
@@ -259,10 +260,14 @@ def run(args):
 
 
 def run_nobuiltins(args):
-    with infra.network.network(
+    with infra.consistency_trace.recording(args), infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
+        if args.package == "js_nobuiltins":
+            nobuiltins.test_js_endpoints(network, args)
+        else:
+            nobuiltins.test_native_endpoints(network, args)
         nobuiltins.test_nobuiltins_endpoints(network, args)
 
 
@@ -310,6 +315,16 @@ if __name__ == "__main__":
         run_nobuiltins,
         package="samples/apps/nobuiltins/nobuiltins",
         nodes=infra.e2e_args.min_nodes(cr.args, f=1),
+    )
+
+    cr.add(
+        "js_nobuiltins",
+        run_nobuiltins,
+        package="js_nobuiltins",
+        js_app_bundle=None,
+        nodes=infra.e2e_args.min_nodes(cr.args, f=0),
+        initial_user_count=0,
+        initial_member_count=1,
     )
 
     cr.add(

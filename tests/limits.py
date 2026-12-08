@@ -5,6 +5,7 @@ import http
 
 import infra.checker
 import infra.clients
+import infra.consistency_trace
 import infra.crypto
 import infra.e2e_args
 import infra.jwt_issuer
@@ -51,7 +52,7 @@ def run_transaction_size_limit_checks(args):
     # service creation, and than any governance transaction, but smaller than
     # the oversized request used by the test
     new_args.ledger_max_transaction_bytes = "512KB"
-    with infra.network.network(
+    with infra.consistency_trace.recording(new_args), infra.network.network(
         new_args.nodes,
         new_args.binary_dir,
         new_args.debug_nodes,

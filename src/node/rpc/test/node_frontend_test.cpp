@@ -6,7 +6,6 @@
 #include "ccf/crypto/verifier.h"
 #include "crypto/certs.h"
 #include "crypto/openssl/hash.h"
-#include "crypto/openssl/mldsa_support.h"
 #include "ds/internal_logger.h"
 #include "frontend_test_infra.h"
 #include "kv/null_encryptor.h"
@@ -21,6 +20,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <latch>
 #include <limits>
@@ -634,6 +634,323 @@ TEST_CASE("Self certificate authentication")
   CHECK(error_reason.contains("before certificate's Not Before"));
 }
 
+TEST_CASE("Node state is explicitly nontransactional metadata")
+{
+  class MinimalNodeState : public ccf::AbstractNodeState
+  {
+    ccf::CCFConfig config = {};
+    nlohmann::json node_data = nullptr;
+
+  public:
+    void transition_service_to_open(
+      ccf::kv::Tx&, AbstractGovernanceEffects::ServiceIdentities) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    bool rekey_ledger(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    void trigger_recovery_shares_refresh(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    void trigger_ledger_chunk(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    void trigger_snapshot(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    [[nodiscard]] bool is_in_initialised_state() const override
+    {
+      return false;
+    }
+
+    [[nodiscard]] bool is_part_of_public_network() const override
+    {
+      return false;
+    }
+
+    [[nodiscard]] bool is_primary() const override
+    {
+      return false;
+    }
+
+    bool can_replicate() override
+    {
+      return false;
+    }
+
+    std::optional<ccf::NodeId> get_primary() override
+    {
+      return std::nullopt;
+    }
+
+    [[nodiscard]] bool is_reading_public_ledger() const override
+    {
+      return false;
+    }
+
+    [[nodiscard]] bool is_reading_private_ledger() const override
+    {
+      return false;
+    }
+
+    [[nodiscard]] bool is_part_of_network() const override
+    {
+      return false;
+    }
+
+    ccf::kv::Version get_last_recovered_signed_idx() override
+    {
+      return 0;
+    }
+
+    void initiate_private_recovery(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    ExtendedState state() override
+    {
+      return {NodeStartupState::uninitialized, std::nullopt, std::nullopt};
+    }
+
+    QuoteVerificationResult verify_quote(
+      ccf::kv::ReadOnlyTx&,
+      const QuoteInfo&,
+      const std::vector<uint8_t>&,
+      pal::PlatformAttestationMeasurement&,
+      const std::optional<std::vector<uint8_t>>&,
+      std::shared_ptr<NetworkIdentitySubsystemInterface>) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    ccf::kv::Version get_startup_snapshot_seqno() override
+    {
+      return 0;
+    }
+
+    SessionMetrics get_session_metrics() override
+    {
+      return {};
+    }
+
+    ccf::crypto::Pem get_self_signed_certificate() override
+    {
+      return {};
+    }
+
+    const ccf::COSESignaturesConfig& get_cose_signatures_config() override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    RecoveryDecisionProtocolSubsystem& get_recovery_decision_protocol() override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    void shuffle_sealed_shares(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    [[nodiscard]] const ccf::CCFConfig& get_node_config() const override
+    {
+      return config;
+    }
+
+    [[nodiscard]] const nlohmann::json& get_node_data() const override
+    {
+      return node_data;
+    }
+
+    ccf::crypto::Pem get_network_cert() override
+    {
+      return {};
+    }
+
+    void stop_notice() override {}
+
+    bool has_received_stop_notice() override
+    {
+      return false;
+    }
+
+    bool is_member_frontend_open() override
+    {
+      return false;
+    }
+
+    bool is_user_frontend_open() override
+    {
+      return false;
+    }
+
+    [[nodiscard]] bool is_accessible_to_members() const override
+    {
+      return false;
+    }
+
+    std::shared_ptr<ccf::kv::Store> get_store() override
+    {
+      return nullptr;
+    }
+  };
+
+  class RollbackingStore : public ccf::kv::Store
+  {
+  public:
+    std::function<void()> on_signature_lookup = nullptr;
+
+    std::shared_ptr<ccf::kv::AbstractMap> get_map(
+      ccf::kv::Version version, const std::string& name) override
+    {
+      if (name == Tables::SIGNATURES && on_signature_lookup != nullptr)
+      {
+        auto callback = std::exchange(on_signature_lookup, nullptr);
+        callback();
+      }
+      return ccf::kv::Store::get_map(version, name);
+    }
+  };
+
+  NetworkState network;
+  auto store = std::make_shared<RollbackingStore>();
+  network.tables = store;
+  network.tables->set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+  auto consensus = std::make_shared<ccf::kv::test::PrimaryStubConsensus>();
+  network.tables->set_consensus(consensus);
+  network.tables->initialise_term(2);
+
+  auto publish_signature = [&](ccf::kv::Version reported_seqno) {
+    const auto txid = network.tables->next_txid().value();
+    auto tx = network.tables->create_reserved_tx(txid);
+    tx.wo<ccf::Signatures>(Tables::SIGNATURES)
+      ->put(
+        ccf::PrimarySignature(ccf::kv::test::PrimaryNodeId, reported_seqno));
+    tx.wo<ccf::SerialisedMerkleTree>(Tables::SERIALISED_MERKLE_TREE)->put({});
+    auto info = tx.commit_reserved();
+    REQUIRE(info.success == ccf::kv::CommitResult::SUCCESS);
+    REQUIRE(
+      network.tables->commit(
+        txid,
+        std::make_unique<ccf::kv::MovePendingTx>(
+          std::move(info.data),
+          std::move(info.claims_digest),
+          std::move(info.commit_evidence_digest),
+          std::move(info.hooks)),
+        true) == ccf::kv::CommitResult::SUCCESS);
+  };
+
+  // Record a higher signed seqno in the KV so pre-readiness checks fail if
+  // they accidentally read from the store instead of node progress metadata.
+  constexpr ccf::kv::Version kv_signed_seqno = 99;
+  publish_signature(kv_signed_seqno);
+
+  MinimalNodeState node_state;
+  StubNodeContext context;
+  context.install_subsystem(std::make_shared<NodeConfigurationSubsystem>(
+    node_state, NodeConfigurationSubsystem::InterfaceRegexes{}));
+  TestNodeRpcFrontend frontend(network, context);
+  frontend.open();
+
+  ::http::Request request("state", HTTP_GET);
+  auto session = std::make_shared<ccf::SessionContext>(
+    ccf::InvalidSessionId, std::vector<uint8_t>{});
+  auto rpc_ctx = ccf::make_rpc_context(session, request.build_request());
+  const auto endpoint =
+    frontend.get_node_endpoints().find_endpoint_without_kv(*rpc_ctx);
+  REQUIRE(endpoint != nullptr);
+  CHECK(
+    endpoint->execution_mode == ccf::endpoints::EndpointExecutionMode::Command);
+  CHECK(
+    endpoint->properties.forwarding_required ==
+    ccf::endpoints::ForwardingRequired::Never);
+  CHECK(endpoint->authn_policies.empty());
+
+  for (const auto readiness :
+       {ccf::kv::StoreReadiness::Unavailable,
+        ccf::kv::StoreReadiness::InstallingSnapshot})
+  {
+    network.tables->set_readiness(readiness);
+    context.node_operation->extended_state = {
+      NodeStartupState::readingPublicLedger, std::nullopt, std::nullopt};
+
+    for (const auto& [recovered, startup, expected] : std::vector<
+           std::tuple<ccf::kv::Version, ccf::kv::Version, ccf::kv::Version>>{
+           {25, 10, 25}, {10, 40, 40}})
+    {
+      context.node_operation->last_recovered_signed_idx = recovered;
+      context.node_operation->startup_snapshot_seqno = startup;
+
+      const auto response =
+        frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
+      REQUIRE(response.status == HTTP_STATUS_OK);
+      CHECK_FALSE(response.headers.contains(ccf::http::headers::CCF_TX_ID));
+
+      const auto out = parse_response_body<GetState::Out>(response);
+      CHECK(out.state == NodeStartupState::readingPublicLedger);
+      CHECK(out.startup_seqno == startup);
+      CHECK(out.last_signed_seqno == expected);
+    }
+  }
+
+  network.tables->set_readiness(ccf::kv::StoreReadiness::Ready);
+  context.node_operation->extended_state = {
+    NodeStartupState::partOfNetwork, std::nullopt, std::nullopt};
+  context.node_operation->last_recovered_signed_idx = 0;
+  context.node_operation->startup_snapshot_seqno = 10;
+
+  const auto response =
+    frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
+  REQUIRE(response.status == HTTP_STATUS_OK);
+  CHECK_FALSE(response.headers.contains(ccf::http::headers::CCF_TX_ID));
+  const auto out = parse_response_body<GetState::Out>(response);
+  CHECK(out.state == NodeStartupState::partOfNetwork);
+  CHECK(out.startup_seqno == 10);
+  CHECK(out.last_signed_seqno == kv_signed_seqno);
+
+  // Regression: if readiness flips to Ready after RpcFrontend enters
+  // process_command_without_kv(), a concurrent rollback during get_state()'s
+  // signature lookup throws CompactedVersionConflict (not a std::exception).
+  // The frontend must catch and retry it rather than terminating the node.
+  constexpr ccf::kv::Version post_rollback_seqno = 105;
+  bool transitioned_to_ready = false;
+  bool rollback_triggered = false;
+  network.tables->set_readiness(ccf::kv::StoreReadiness::Unavailable);
+  context.node_operation->on_state = [&]() {
+    transitioned_to_ready = true;
+    network.tables->set_readiness(ccf::kv::StoreReadiness::Ready);
+    context.node_operation->on_state = nullptr;
+  };
+  store->on_signature_lookup = [&]() {
+    rollback_triggered = true;
+    network.tables->rollback({2, 0}, 3);
+    consensus->view_history.rollback(0);
+    consensus->flush();
+    publish_signature(post_rollback_seqno);
+  };
+
+  const auto raced_response =
+    frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
+  CHECK(transitioned_to_ready);
+  CHECK(rollback_triggered);
+  REQUIRE(raced_response.status == HTTP_STATUS_OK);
+  CHECK_FALSE(raced_response.headers.contains(ccf::http::headers::CCF_TX_ID));
+  const auto raced_out = parse_response_body<GetState::Out>(raced_response);
+  CHECK(raced_out.last_signed_seqno == post_rollback_seqno);
+}
+
 TEST_CASE("Pending-node cleanup uses renewed client certificates")
 {
   NetworkState network;
@@ -727,7 +1044,7 @@ TEST_CASE("Add a node to an opening service")
     JoinNetworkNodeToNode::In join_input;
     join_input.id_format = id_format;
     join_input.public_encryption_key = node_public_encryption_key;
-    join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    join_input.mldsa_supported = true;
     const auto response =
       frontend_process(frontend, join_input, "join", caller);
 
@@ -741,15 +1058,11 @@ TEST_CASE("Add a node to an opening service")
   auto tx = network.tables->create_tx();
 
   INFO("A service with an ML-DSA identity only admits ML-DSA capable nodes");
-  REQUIRE(
-    network.identity->pq_cert.has_value() == ccf::crypto::mldsa_supported());
-  // Without ML-DSA the service has no such identity, and the main flow below
-  // shows that a joiner declaring no support is then accepted
-  if (ccf::crypto::mldsa_supported())
+  REQUIRE(network.identity->pq_cert.has_value());
   {
     auto pk_der = node_kp->public_key_der();
     const NodeId joiner_node_id = ccf::crypto::Sha256Hash(pk_der).hex_str();
-    // Nodes of this build without ML-DSA, and nodes that predate the field
+    // Nodes that declare no ML-DSA support, and nodes that predate the field
     const std::vector<std::optional<bool>> incapable = {false, std::nullopt};
     for (const auto& declared : incapable)
     {
@@ -766,12 +1079,48 @@ TEST_CASE("Add a node to an opening service")
     }
   }
 
+  const NodeId tls_peer{std::string(64, '1')};
+  const std::map<NodeId, std::string> expected_tls_addresses{
+    {tls_peer, "tls-peer.example:8082"}};
+  {
+    auto peers_tx = network.tables->create_tx();
+    auto* peers = peers_tx.rw(network.nodes);
+    const auto add_peer = [peers, &node_public_encryption_key](
+                            const NodeId& id,
+                            NodeStatus status,
+                            const std::optional<std::string>& tls_address) {
+      NodeInfo info;
+      info.encryption_pub_key = node_public_encryption_key;
+      info.status = status;
+      info.node_to_node_interface.published_address =
+        std::format("{}.example:8081", id.value());
+      if (tls_address.has_value())
+      {
+        info.node_to_node_tls_interface = NodeInfoNetwork::NodeToNodeInterface{
+          "localhost:8082", tls_address.value()};
+      }
+      peers->put(id, info);
+    };
+    add_peer(
+      tls_peer, NodeStatus::TRUSTED, expected_tls_addresses.at(tls_peer));
+    add_peer(NodeId{std::string(64, '2')}, NodeStatus::TRUSTED, std::nullopt);
+    add_peer(
+      NodeId{std::string(64, '3')},
+      NodeStatus::PENDING,
+      "pending-peer.example:8082");
+    add_peer(
+      NodeId{std::string(64, '4')},
+      NodeStatus::RETIRED,
+      "retired-peer.example:8082");
+    REQUIRE(peers_tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+
   INFO("Add first node which should be trusted straight away");
   {
     JoinNetworkNodeToNode::In join_input;
     join_input.id_format = id_format;
     join_input.public_encryption_key = node_public_encryption_key;
-    join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    join_input.mldsa_supported = true;
     // Join input does not include CSR (1.x)
     join_input.certificate_signing_request = std::nullopt;
 
@@ -785,6 +1134,9 @@ TEST_CASE("Add a node to an opening service")
     CHECK(response.network_info.has_value());
     CHECK(response.network_info->identity == *network.identity.get());
     CHECK(response.network_info->public_only == false);
+    CHECK(
+      response.network_info->node_to_node_tls_addresses ==
+      expected_tls_addresses);
     // No endorsed certificate since no CSR was passed in
     CHECK(response.network_info->endorsed_certificate == std::nullopt);
 
@@ -819,7 +1171,7 @@ TEST_CASE("Add a node to an opening service")
     check_error_message(
       response, "cannot be identified in the requested format");
     auto verify_tx = network.tables->create_tx();
-    CHECK(verify_tx.ro(network.nodes)->size() == 1);
+    CHECK(verify_tx.ro(network.nodes)->size() == 5);
   }
 
   INFO("Adding the same node should return the same result");
@@ -832,7 +1184,7 @@ TEST_CASE("Add a node to an opening service")
     JoinNetworkNodeToNode::In join_input;
     join_input.id_format = id_format;
     join_input.public_encryption_key = node_public_encryption_key;
-    join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    join_input.mldsa_supported = true;
 
     const auto replacement =
       node_kp->self_sign("CN=Replacement", valid_from, valid_to);
@@ -849,6 +1201,9 @@ TEST_CASE("Add a node to an opening service")
       response.network_info->ledger_secrets,
       network.ledger_secrets->get(tx, up_to_ledger_secret_seqno));
     CHECK(response.network_info->identity == *network.identity.get());
+    CHECK(
+      response.network_info->node_to_node_tls_addresses ==
+      expected_tls_addresses);
   }
 
   INFO(
@@ -862,7 +1217,7 @@ TEST_CASE("Add a node to an opening service")
     // Network node info is empty (same as before)
     JoinNetworkNodeToNode::In join_input;
     join_input.public_encryption_key = node_public_encryption_key;
-    join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    join_input.mldsa_supported = true;
 
     auto http_response =
       frontend_process(frontend, join_input, "join", new_caller);
@@ -974,7 +1329,7 @@ TEST_CASE("Add a node to an open service")
   JoinNetworkNodeToNode::In join_input;
   join_input.id_format = id_format;
   join_input.public_encryption_key = node_public_encryption_key;
-  join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+  join_input.mldsa_supported = true;
   join_input.certificate_signing_request = node_kp->create_csr("CN=Joiner");
 
   INFO("Add node once service is open");
@@ -1008,7 +1363,7 @@ TEST_CASE("Add a node to an open service")
     // Network node info is empty (same as before)
     JoinNetworkNodeToNode::In other_join_input;
     other_join_input.public_encryption_key = node_public_encryption_key;
-    other_join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    other_join_input.mldsa_supported = true;
 
     auto http_response =
       frontend_process(frontend, other_join_input, "join", new_caller);
@@ -1089,7 +1444,7 @@ TEST_CASE("Add a node to an open service")
     JoinNetworkNodeToNode::In expired_join_input;
     expired_join_input.public_encryption_key =
       ccf::crypto::make_ec_key_pair()->public_key_pem();
-    expired_join_input.mldsa_supported = ccf::crypto::mldsa_supported();
+    expired_join_input.mldsa_supported = true;
     expired_join_input.certificate_signing_request =
       expired_node_kp->create_csr("CN=Expired Joiner");
     expired_join_input.node_info_network.node_to_node_interface

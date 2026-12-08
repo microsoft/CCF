@@ -92,7 +92,7 @@ namespace ccf
       bool timeout,
       recovery_decision_protocol::AdvanceTrace& trace);
 
-    recovery_decision_protocol::IAmOpenRequest& get_iamopen_request(
+    const recovery_decision_protocol::IAmOpenRequest& get_iamopen_request(
       kv::ReadOnlyTx& tx);
 
     // A handler execution is recorded here, and logged by trace_committed_step
@@ -116,7 +116,7 @@ namespace ccf
     void stop_timers();
 
     // Steady state operations
-    recovery_decision_protocol::RequestNodeInfo& get_node_info(
+    const recovery_decision_protocol::RequestNodeInfo& get_node_info(
       kv::ReadOnlyTx& tx);
     void send_gossip_unsafe(kv::ReadOnlyTx& tx);
     void send_vote_unsafe(

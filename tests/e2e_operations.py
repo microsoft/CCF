@@ -32,6 +32,7 @@ import ccf.signatures
 import ccf.split_ledger
 import infra.commit
 import infra.concurrency
+import infra.consistency_trace
 import infra.crypto
 import infra.e2e_args
 import infra.interfaces
@@ -634,13 +635,16 @@ def run_manual_snapshot_tests(const_args):
     )
     args.snapshot_time_interval = "0s"
 
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-        txs=app.LoggingTxs("user0"),
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+            txs=app.LoggingTxs("user0"),
+        ) as network,
+    ):
         network.start_and_open(args)
 
         # These bounded, read-only checks must keep the explicitly requested
@@ -658,12 +662,15 @@ def run_forced_snapshot_while_opening(const_args):
     args.label = f"{args.label}_opening_snapshot"
     args.snapshot_tx_interval = 10000
 
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+        ) as network,
+    ):
         # Note: start() rather than start_and_open() intentionally leaves
         # the service in the Opening state for test_forced_snapshot_while_opening
         network.start(args)
@@ -1859,6 +1866,8 @@ def test_ledger_chunk_redirect_gap(network, args):
 
     with new_node.client(interface_name=infra.interfaces.PRIMARY_RPC_INTERFACE) as c:
         r = c.get("/node/state")
+        assert r.status_code == http.HTTPStatus.OK, r
+        assert infra.clients.CCF_TX_ID_HEADER not in r.headers, r.headers
         startup_seqno = r.body.json()["startup_seqno"]
         # The new node should have started from a snapshot taken after the commit at the start of the test
         assert (
@@ -1953,13 +1962,16 @@ def run_file_operations(args):
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             txs = app.LoggingTxs("user0")
-            with infra.network.network(
-                args.nodes,
-                args.binary_dir,
-                args.debug_nodes,
-                pdb=args.pdb,
-                txs=txs,
-            ) as network:
+            with (
+                infra.consistency_trace.recording(args),
+                infra.network.network(
+                    args.nodes,
+                    args.binary_dir,
+                    args.debug_nodes,
+                    pdb=args.pdb,
+                    txs=txs,
+                ) as network,
+            ):
                 args.common_read_only_ledger_dir = tmp_dir
                 network.start_and_open(args, service_data_json_file=ntf.name)
 
@@ -1986,14 +1998,17 @@ def run_file_operations(args):
 
 
 def run_ledger_chunk_download(args):
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-        txs=app.LoggingTxs("user0"),
-        check_file_invariants=False,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+            txs=app.LoggingTxs("user0"),
+            check_file_invariants=False,
+        ) as network,
+    ):
         network.start_and_open(args)
         # Issue enough transactions to create multiple ledger chunks
         network.txs.issue(network, number_txs=10)
@@ -2004,13 +2019,16 @@ def run_ledger_chunk_download(args):
 
 
 def run_committed_ledger_prefix_download(args):
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-        txs=app.LoggingTxs("user0"),
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+            txs=app.LoggingTxs("user0"),
+        ) as network,
+    ):
         network.start_and_open(args)
         test_committed_ledger_prefix_access(network, args)
 
@@ -2018,12 +2036,15 @@ def run_committed_ledger_prefix_download(args):
 def run_tls_san_checks(const_args):
     args = copy.deepcopy(const_args)
     args.label += "_tls_san"
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+        ) as network,
+    ):
         network.start_and_open(args)
         network.verify_service_certificate_validity_period(
             args.initial_service_cert_validity_days
@@ -2093,12 +2114,15 @@ def run_tls_san_join_mismatch(const_args):
     target_spec.get_file_serving_interface().host = file_serving_host
     args.subject_alt_names = [f"iPAddress:{primary_host}"]
 
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+        ) as network,
+    ):
         network.start_and_open(args)
 
         LOG.info(
@@ -2138,12 +2162,15 @@ def run_config_timeout_check(const_args):
     args = copy.deepcopy(const_args)
     args.nodes = infra.e2e_args.nodes(args, 1)
     args.label += "_config_timeout"
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+        ) as network,
+    ):
         network.start_and_open(args)
     # This is relatively direct test to make sure the config timeout feature
     # works as intended. It is difficult to do with the existing framework
@@ -2210,12 +2237,15 @@ def run_sighup_check(const_args):
     args = copy.deepcopy(const_args)
     args.nodes = infra.e2e_args.nodes(args, 1)
     args.label += "_sighup_check"
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+        ) as network,
+    ):
         network.start_and_open(args)
         network.nodes[0].remote.remote.hangup()
         time.sleep(5)
@@ -2248,9 +2278,12 @@ def run_runtime_lifecycle_checks(args):
         "cleanup iteration(s)",
     )
 
-    with infra.network.network(
-        args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
+        ) as network,
+    ):
         network.start_and_open(args)
         node = network.nodes[0]
         node.stop()
@@ -2562,14 +2595,76 @@ def run_limit_config_checks(args):
                         in output
                     )
 
+    for tls_enabled in (False, True):
+        for limit in (None, 0, 1, 2, 23726566, 23726567):
+            config = copy.deepcopy(base)
+            if tls_enabled:
+                config["network"]["node_to_node_tls_interface"] = {
+                    "bind_address": "127.0.0.1:0"
+                }
+            if limit is not None:
+                config["node_to_node_message_limit"] = limit
+            valid = not tls_enabled or limit in (None, 2, 23726566)
+            with tempfile.NamedTemporaryFile(mode="w+") as temp_config:
+                json.dump(config, temp_config)
+                temp_config.flush()
+                for flags in (["--check"],) if valid else (["--check"], []):
+                    result = infra.proc.ccall(
+                        args.package, f"--config={temp_config.name}", *flags
+                    )
+                    if valid:
+                        assert result.returncode == 0, result
+                    else:
+                        assert result.returncode != 0, result
+                        assert (
+                            b"TLS sending-key record budget must be between 2 and 23726566"
+                            in result.stdout + result.stderr
+                        ), result
+
+        for timeout, valid in (
+            (None, True),
+            ("0ms", False),
+            ("999us", False),
+            ("1ms", True),
+            ("4294967295ms", True),
+            ("4294967296ms", not tls_enabled),
+        ):
+            config = copy.deepcopy(base)
+            if tls_enabled:
+                config["network"]["node_to_node_tls_interface"] = {
+                    "bind_address": "127.0.0.1:0"
+                }
+            if timeout is not None:
+                config["client_connection_timeout"] = timeout
+            with tempfile.NamedTemporaryFile(mode="w+") as temp_config:
+                json.dump(config, temp_config)
+                temp_config.flush()
+                for flags in (["--check"],) if valid else (["--check"], []):
+                    result = infra.proc.ccall(
+                        args.package, f"--config={temp_config.name}", *flags
+                    )
+                    if valid:
+                        assert result.returncode == 0, result
+                    else:
+                        assert result.returncode != 0, result
+                        expected_error = (
+                            b"TCP user timeout must fit a positive uint32"
+                            if timeout == "4294967296ms"
+                            else b"client_connection_timeout must be at least 1ms"
+                        )
+                        assert expected_error in result.stdout + result.stderr, result
+
 
 def run_preopen_readiness_check(args):
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+        ) as network,
+    ):
         network.start(args)
         primary, _ = network.find_primary()
         with primary.client() as c:
@@ -2586,12 +2681,15 @@ def run_preopen_readiness_check(args):
 
 
 def run_pid_file_check(args):
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+        ) as network,
+    ):
         network.start_and_open(args)
         LOG.info("Check that pid file exists")
         node = network.nodes[0]
@@ -2620,12 +2718,15 @@ def run_max_uncommitted_tx_count(const_args):
     args = copy.deepcopy(const_args)
     args.nodes = infra.e2e_args.nodes(args, 2)
     args.label += "_max_uncommitted_tx"
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+        ) as network,
+    ):
         uncommitted_cap = 20
         network.per_node_args_override[0] = {
             "max_uncommitted_tx_count": uncommitted_cap
@@ -2681,12 +2782,15 @@ def run_service_subject_name_check(args):
         assert node_cert.subject == cert.subject, (node_cert.subject, cert.subject)
         return cert.subject
 
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+        ) as network,
+    ):
         network.start_and_open(
             args,
             service_subject_name="CN=https://this.test.service,O=CCF User",
@@ -2822,13 +2926,16 @@ def run_cose_only_mode_upgrade(args):
     nargs = copy.deepcopy(args)
     nargs.nodes = infra.e2e_args.max_nodes(nargs, f=0)
 
-    with infra.network.network(
-        nargs.nodes,
-        nargs.binary_dir,
-        nargs.debug_nodes,
-        pdb=nargs.pdb,
-        txs=app.LoggingTxs("user0"),
-    ) as network:
+    with (
+        infra.consistency_trace.recording(nargs),
+        infra.network.network(
+            nargs.nodes,
+            nargs.binary_dir,
+            nargs.debug_nodes,
+            pdb=nargs.pdb,
+            txs=app.LoggingTxs("user0"),
+        ) as network,
+    ):
         network.start_and_open(nargs)
 
         primary, _ = network.find_nodes()
@@ -2941,12 +3048,15 @@ def run_cose_signatures_config_check(args):
     nargs = copy.deepcopy(args)
     nargs.nodes = infra.e2e_args.max_nodes(nargs, f=0)
 
-    with infra.network.network(
-        nargs.nodes,
-        nargs.binary_dir,
-        nargs.debug_nodes,
-        pdb=nargs.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(nargs),
+        infra.network.network(
+            nargs.nodes,
+            nargs.binary_dir,
+            nargs.debug_nodes,
+            pdb=nargs.pdb,
+        ) as network,
+    ):
         network.start_and_open(
             nargs,
             cose_signatures_issuer="test.issuer.example.com",
@@ -3002,12 +3112,15 @@ def run_late_mounted_ledger_check(args):
     nargs = copy.deepcopy(args)
     nargs.nodes = infra.e2e_args.min_nodes(nargs, f=0)
 
-    with infra.network.network(
-        nargs.nodes,
-        nargs.binary_dir,
-        nargs.debug_nodes,
-        pdb=nargs.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(nargs),
+        infra.network.network(
+            nargs.nodes,
+            nargs.binary_dir,
+            nargs.debug_nodes,
+            pdb=nargs.pdb,
+        ) as network,
+    ):
         network.start_and_open(
             nargs,
         )
@@ -3136,13 +3249,16 @@ def run_late_mounted_ledger_check(args):
 
 
 def run_empty_ledger_dir_check(args):
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-        check_file_invariants=False,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+            check_file_invariants=False,
+        ) as network,
+    ):
         LOG.info("Check that empty ledger directory is handled correctly")
         with tempfile.TemporaryDirectory() as tmp_dir:
             LOG.debug(f"Using {tmp_dir} as ledger directory")
@@ -4551,13 +4667,16 @@ def _run_backup_snapshot_download(
     args.label += label_suffix
     args.snapshot_tx_interval = snapshot_tx_interval
     args.nodes = infra.e2e_args.max_nodes(args, f=0)
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-        txs=app.LoggingTxs("user0"),
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+            txs=app.LoggingTxs("user0"),
+        ) as network,
+    ):
         network.start_and_open(args, backup_snapshot_fetch_enabled=True)
         for test in tests:
             test(network, args)
@@ -4614,12 +4733,15 @@ def run_propose_request_vote(const_args):
     # use a high timeout to hedge against flaky nodes which pause for seconds
     # In most cases this should not matter as the propose_request_vote will cause the election quickly
     args.election_timeout_ms = 20000
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+        ) as network,
+    ):
         LOG.info("Start a network")
         network.start_and_open(args, ignore_first_sigterm=True)
         network.wait_for_node_commit_sync(timeout=16)
@@ -4665,13 +4787,16 @@ def run_time_based_snapshotting(const_args):
         inner_args = copy.deepcopy(args)
         inner_args.snapshot_min_tx_interval = min_tx_interval
         inner_args.label += label
-        with infra.network.network(
-            inner_args.nodes,
-            inner_args.binary_dir,
-            inner_args.debug_nodes,
-            pdb=inner_args.pdb,
-            txs=app.LoggingTxs("user0"),
-        ) as net:
+        with (
+            infra.consistency_trace.recording(inner_args),
+            infra.network.network(
+                inner_args.nodes,
+                inner_args.binary_dir,
+                inner_args.debug_nodes,
+                pdb=inner_args.pdb,
+                txs=app.LoggingTxs("user0"),
+            ) as net,
+        ):
             net.start_and_open(inner_args)
             yield net
 
@@ -4778,13 +4903,16 @@ def run_snapshot_persistence_across_primary_failure(const_args):
     args.snapshot_time_interval = f"{snapshot_interval_ms}ms"
     args.snapshot_min_tx_interval = 0
 
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-        txs=app.LoggingTxs("user0"),
-    ) as net:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+            txs=app.LoggingTxs("user0"),
+        ) as net,
+    ):
         net.start_and_open(args)
 
         start_time = time.time()
@@ -4847,6 +4975,9 @@ def run_snp_tests(args):
     run_recovery_local_unsealing(args, recovery_f=1, suffix="_unsealing_with_f_equal_1")
     run_recovery_unsealing_validate_audit(args)
     run_error_message_on_failure_to_read_aci_sec_context(args)
+
+
+def run_snp_recovery_decision_protocol_tests(args):
     run_recovery_decision_protocol(args)
     run_recovery_decision_protocol_timeout_path(args)
     run_recovery_decision_protocol_multiple_timeout(args)
@@ -4991,13 +5122,16 @@ def run_max_retained_snapshot_files(const_args):
     args.files_cleanup_max_snapshots = 3
     args.files_cleanup_interval = "1s"
 
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-        txs=app.LoggingTxs("user0"),
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+            txs=app.LoggingTxs("user0"),
+        ) as network,
+    ):
         network.start_and_open(args)
         test_max_retained_snapshot_files(network, args)
 
@@ -5067,13 +5201,16 @@ def run_backup_snapshot_cleanup(const_args):
     args.files_cleanup_interval = "1s"
     args.nodes = infra.e2e_args.max_nodes(args, f=0)
 
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-        txs=app.LoggingTxs("user0"),
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+            txs=app.LoggingTxs("user0"),
+        ) as network,
+    ):
         network.start_and_open(args, backup_snapshot_fetch_enabled=True)
         test_backup_snapshot_cleanup(network, args)
 
@@ -5189,13 +5326,16 @@ def run_max_committed_ledger_chunk_files(const_args):
     with tempfile.TemporaryDirectory() as tmp_dir:
         args.common_read_only_ledger_dir = tmp_dir
 
-        with infra.network.network(
-            args.nodes,
-            args.binary_dir,
-            args.debug_nodes,
-            pdb=args.pdb,
-            txs=app.LoggingTxs("user0"),
-        ) as network:
+        with (
+            infra.consistency_trace.recording(args),
+            infra.network.network(
+                args.nodes,
+                args.binary_dir,
+                args.debug_nodes,
+                pdb=args.pdb,
+                txs=app.LoggingTxs("user0"),
+            ) as network,
+        ):
             network.start_and_open(args)
 
             # Copy all existing committed chunks to read-only dir so they can be pruned
@@ -5522,13 +5662,16 @@ def run_post_snapshot_chunk_retention(const_args):
     with tempfile.TemporaryDirectory() as tmp_dir:
         args.common_read_only_ledger_dir = tmp_dir
 
-        with infra.network.network(
-            args.nodes,
-            args.binary_dir,
-            args.debug_nodes,
-            pdb=args.pdb,
-            txs=app.LoggingTxs("user0"),
-        ) as network:
+        with (
+            infra.consistency_trace.recording(args),
+            infra.network.network(
+                args.nodes,
+                args.binary_dir,
+                args.debug_nodes,
+                pdb=args.pdb,
+                txs=app.LoggingTxs("user0"),
+            ) as network,
+        ):
             network.start_and_open(args)
 
             primary, _ = network.find_primary()
@@ -5601,14 +5744,17 @@ def run_ledger_chunk_cleanup_tests(const_args):
     with tempfile.TemporaryDirectory() as tmp_dir:
         args.common_read_only_ledger_dir = tmp_dir
 
-        with infra.network.network(
-            args.nodes,
-            args.binary_dir,
-            args.debug_nodes,
-            pdb=args.pdb,
-            txs=app.LoggingTxs("user0"),
-            check_file_invariants=False,
-        ) as network:
+        with (
+            infra.consistency_trace.recording(args),
+            infra.network.network(
+                args.nodes,
+                args.binary_dir,
+                args.debug_nodes,
+                pdb=args.pdb,
+                txs=app.LoggingTxs("user0"),
+                check_file_invariants=False,
+            ) as network,
+        ):
             network.start_and_open(args)
             # These tests intentionally produce [fail] log lines when chunks
             # are kept because no matching read-only copy exists, or because
@@ -5665,13 +5811,16 @@ def run_pending_node_expiration(const_args):
     args.nodes = infra.e2e_args.min_nodes(args, f=1)
     args.pending_node_timeout = "10s"
 
-    with infra.network.network(
-        args.nodes,
-        args.binary_dir,
-        args.debug_nodes,
-        pdb=args.pdb,
-        txs=app.LoggingTxs("user0"),
-    ) as network:
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes,
+            args.binary_dir,
+            args.debug_nodes,
+            pdb=args.pdb,
+            txs=app.LoggingTxs("user0"),
+        ) as network,
+    ):
         network.start_and_open(args)
         test_pending_node_expiration(network, args)
 

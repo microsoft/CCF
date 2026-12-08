@@ -8,7 +8,6 @@
 #include "ccf/crypto/verifier.h"
 #include "crypto/certs.h"
 #include "crypto/openssl/ec_key_pair.h"
-#include "crypto/openssl/mldsa_support.h"
 
 #include <openssl/crypto.h>
 #include <optional>
@@ -143,11 +142,6 @@ namespace ccf
       const std::string& valid_from,
       size_t validity_period_days)
     {
-      if (!ccf::crypto::mldsa_supported())
-      {
-        return;
-      }
-
       auto pq_key_pair = ccf::crypto::make_mldsa_key_pair(pq_parameter_set);
       pq_priv_key = pq_key_pair->private_key_pem();
       pq_cert = ccf::crypto::create_self_signed_cert(

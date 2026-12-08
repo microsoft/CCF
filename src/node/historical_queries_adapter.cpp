@@ -207,15 +207,36 @@ namespace ccf
   std::optional<SerialisedCoseEndorsements> describe_cose_endorsements_v1(
     const TxReceiptImpl& receipt)
   {
-    return receipt.cose_endorsements;
+    return describe_cose_endorsements_v2(receipt, IdentityType::CLASSICAL);
   }
 
   std::optional<SerialisedCoseSignature> describe_cose_signature_v1(
     const TxReceiptImpl& receipt)
   {
-    // This API exposes a single signature, so it returns the CLASSICAL one.
-    const auto signature =
-      receipt.cose_signatures.find(IdentityType::CLASSICAL);
+    return describe_cose_signature_v2(receipt, IdentityType::CLASSICAL);
+  }
+
+  std::optional<SerialisedCoseReceipt> describe_cose_receipt_v1(
+    const TxReceiptImpl& receipt)
+  {
+    return describe_cose_receipt_v2(receipt, IdentityType::CLASSICAL);
+  }
+
+  std::optional<SerialisedCoseEndorsements> describe_cose_endorsements_v2(
+    const TxReceiptImpl& receipt, IdentityType identity_type)
+  {
+    const auto endorsements = receipt.cose_endorsements.find(identity_type);
+    if (endorsements == receipt.cose_endorsements.end())
+    {
+      return std::nullopt;
+    }
+    return endorsements->second;
+  }
+
+  std::optional<SerialisedCoseSignature> describe_cose_signature_v2(
+    const TxReceiptImpl& receipt, IdentityType identity_type)
+  {
+    const auto signature = receipt.cose_signatures.find(identity_type);
     if (signature == receipt.cose_signatures.end())
     {
       return std::nullopt;
@@ -223,10 +244,10 @@ namespace ccf
     return signature->second;
   }
 
-  std::optional<SerialisedCoseReceipt> describe_cose_receipt_v1(
-    const TxReceiptImpl& receipt)
+  std::optional<SerialisedCoseReceipt> describe_cose_receipt_v2(
+    const TxReceiptImpl& receipt, IdentityType identity_type)
   {
-    auto signature = describe_cose_signature_v1(receipt);
+    auto signature = describe_cose_signature_v2(receipt, identity_type);
     if (!signature.has_value())
     {
       return std::nullopt;
@@ -464,13 +485,20 @@ namespace ccf::historical
     class TEndpointContext,
     class TTxIDExtractor,
     class TErrorHandler>
-  TEndpointFunction _adapter_v4(
+  TEndpointFunction _adapter_v5(
     const TQueryHandler& f,
     ccf::AbstractNodeContext& node_context,
     const CheckHistoricalTxStatus& available,
     const TTxIDExtractor& extractor,
-    const TErrorHandler& ehandler)
+    const TErrorHandler& ehandler,
+    ReceiptEndorsements endorsements)
   {
+    const auto requested = [endorsements](ReceiptEndorsements kind) {
+      return (std::to_underlying(endorsements) & std::to_underlying(kind)) != 0;
+    };
+    const auto x509_endorsements = requested(ReceiptEndorsements::X509);
+    const auto cose_endorsements = requested(ReceiptEndorsements::COSE);
+
     auto& state_cache = node_context.get_historical_state();
     auto network_identity_subsystem =
       node_context.get_subsystem<NetworkIdentitySubsystemInterface>();
@@ -480,7 +508,9 @@ namespace ccf::historical
             network_identity_subsystem,
             available,
             extractor,
-            ehandler](TEndpointContext& args) {
+            ehandler,
+            x509_endorsements,
+            cose_endorsements](TEndpointContext& args) {
       // Extract the requested transaction ID
       ccf::TxID target_tx_id;
       {
@@ -575,13 +605,15 @@ namespace ccf::historical
       {
         if (
           historical_state == nullptr ||
-          (!populate_service_endorsements(
-            args.tx,
-            historical_state,
-            state_cache,
-            network_identity_subsystem)) ||
-          !populate_cose_service_endorsements(
-            args.tx, historical_state, network_identity_subsystem))
+          (x509_endorsements &&
+           !populate_service_endorsements(
+             args.tx,
+             historical_state,
+             state_cache,
+             network_identity_subsystem)) ||
+          (cose_endorsements &&
+           !populate_cose_service_endorsements(
+             args.tx, historical_state, network_identity_subsystem)))
         {
           auto reason = std::format(
             "Historical transaction {} is not currently available.",
@@ -616,11 +648,13 @@ namespace ccf::historical
     const ReadOnlyTxIDExtractor& extractor,
     const ReadOnlyErrorHandler& ehandler)
   {
-    return _adapter_v4<
-      HandleReadOnlyHistoricalQuery,
-      ccf::endpoints::ReadOnlyEndpointFunction,
-      ccf::endpoints::ReadOnlyEndpointContext>(
-      f, node_context, available, extractor, ehandler);
+    return read_only_adapter_v5(
+      f,
+      node_context,
+      available,
+      ReceiptEndorsements::All,
+      extractor,
+      ehandler);
   }
 
   ccf::endpoints::EndpointFunction read_write_adapter_v4(
@@ -630,10 +664,42 @@ namespace ccf::historical
     const TxIDExtractor& extractor,
     const ErrorHandler& ehandler)
   {
-    return _adapter_v4<
+    return read_write_adapter_v5(
+      f,
+      node_context,
+      available,
+      ReceiptEndorsements::All,
+      extractor,
+      ehandler);
+  }
+
+  ccf::endpoints::ReadOnlyEndpointFunction read_only_adapter_v5(
+    const HandleReadOnlyHistoricalQuery& f,
+    ccf::AbstractNodeContext& node_context,
+    const CheckHistoricalTxStatus& available,
+    ReceiptEndorsements endorsements,
+    const ReadOnlyTxIDExtractor& extractor,
+    const ReadOnlyErrorHandler& ehandler)
+  {
+    return _adapter_v5<
+      HandleReadOnlyHistoricalQuery,
+      ccf::endpoints::ReadOnlyEndpointFunction,
+      ccf::endpoints::ReadOnlyEndpointContext>(
+      f, node_context, available, extractor, ehandler, endorsements);
+  }
+
+  ccf::endpoints::EndpointFunction read_write_adapter_v5(
+    const HandleReadWriteHistoricalQuery& f,
+    ccf::AbstractNodeContext& node_context,
+    const CheckHistoricalTxStatus& available,
+    ReceiptEndorsements endorsements,
+    const TxIDExtractor& extractor,
+    const ErrorHandler& ehandler)
+  {
+    return _adapter_v5<
       HandleReadWriteHistoricalQuery,
       ccf::endpoints::EndpointFunction,
       ccf::endpoints::EndpointContext>(
-      f, node_context, available, extractor, ehandler);
+      f, node_context, available, extractor, ehandler, endorsements);
   }
 }

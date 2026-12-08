@@ -27,11 +27,23 @@
                 "description": "Collector TCP port, as a decimal string between 1 and 65535",
                 "examples": ["24224"]
               },
-              "queue_capacity": {
+              "max_queued_records": {
                 "type": "integer",
                 "minimum": 1,
                 "default": 4096,
-                "description": "Maximum queued records per node thread for this sink, not bytes. Memory use grows with queue capacity, thread count and sink count. Both policies drop new records when full, when a record exceeds 1 MiB, or when record allocation fails"
+                "description": "Maximum queued records per node thread for this sink. Both policies drop new records when the queue is full or when record allocation fails. See also ``max_queued_bytes``"
+              },
+              "max_queued_bytes": {
+                "type": "string",
+                "pattern": "^[0-9]+([KkMmGgTtPp]?[Bb])?$",
+                "default": "10MB",
+                "description": "Hard limit (size string) on queued encoded record bytes per node thread for this sink. Memory use grows with this limit, thread count and sink count"
+              },
+              "max_record_bytes": {
+                "type": "string",
+                "pattern": "^[0-9]+([KkMmGgTtPp]?[Bb])?$",
+                "default": "1MB",
+                "description": "Maximum size (size string) of a single encoded record for this sink. Must be greater than zero and less than half of ``max_queued_bytes``. Larger records are dropped under either policy"
               },
               "delivery": {
                 "type": "string",
@@ -47,6 +59,12 @@
                 "default": ["ccf.log"],
                 "description": "Export events whose tags start with any listed literal, case-sensitive prefix. Omitting this field selects ccf.log. A list containing the empty string selects every tag; an empty list selects none. No dot-boundary requirement, wildcards or regular expressions. See :ref:`observability_export` for examples and delivery behaviour",
                 "examples": [["ccf.log"], ["ccf"], ["ccf.cft"]]
+              },
+              "drop_report_interval": {
+                "type": "string",
+                "default": "1min",
+                "description": "Minimum time (time string) between drop reports for this sink. Must be greater than zero. See :ref:`observability_export` for report format and behaviour",
+                "examples": ["1min", "1h"]
               }
             },
             "required": ["host", "port"]
@@ -264,7 +282,7 @@
                     "type": "string",
                     "enum": ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"],
                     "default": "ML-DSA-65",
-                    "description": "ML-DSA parameter set of the ML-DSA service certificate. Ignored on nodes built without ML-DSA support."
+                    "description": "ML-DSA parameter set of the ML-DSA service certificate."
                   },
                   "cose_signatures": {
                     "type": "object",
@@ -439,7 +457,7 @@
                     "type": "string",
                     "enum": ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"],
                     "default": "ML-DSA-65",
-                    "description": "ML-DSA parameter set of the ML-DSA service certificate. Ignored on nodes built without ML-DSA support."
+                    "description": "ML-DSA parameter set of the ML-DSA service certificate."
                   },
                   "previous_service_identity_file": {
                     "type": "string",
@@ -817,7 +835,7 @@
     "client_connection_timeout": {
       "type": "string",
       "default": "2000ms",
-      "description": "Maximum duration after which unestablished client connections will be marked as timed out and either re-established or discarded"
+      "description": "TCP user timeout for node-to-node connections: maximum duration transmitted data may remain unacknowledged or blocked by a zero receive window. Must be at least 1ms and, when TLS is enabled, fit an unsigned 32-bit millisecond value"
     },
     "idle_connection_timeout": {
       "type": ["string", "null"],
@@ -877,7 +895,7 @@
     "node_to_node_message_limit": {
       "type": "integer",
       "default": 23726566,
-      "description": "Cap at which node-to-node message channels will be closed, and a new channel will be created. Can be used to limit use of single cryptographic key",
+      "description": "Per-key usage limit for node-to-node communication. Legacy channels count messages and establish a new channel; TLS connections count outgoing encrypted records and update the sending key. When TLS is enabled, must be between 2 and 23726566",
       "minimum": 0
     },
     "historical_cache_soft_limit": {

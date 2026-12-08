@@ -7,6 +7,23 @@ import ccf.ledger
 import pytest
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "COSE_SIGNATURE_TX_TABLE_NAME",
+        "InvalidRootCoseSignatureException",
+        "InvalidRootException",
+        "InvalidRootSignatureException",
+        "SIGNATURE_TX_TABLE_NAME",
+        "UntrustedNodeException",
+        "WELL_KNOWN_SINGLETON_TABLE_KEY",
+        "spki_from_cert",
+    ],
+)
+def test_deprecated_signature_reexports_are_removed(name):
+    assert not hasattr(ccf.ledger, name)
+
+
 def test_committed_prefix_filename_range():
     """Committed-prefix names expose their closed sequence-number range."""
     assert ccf.ledger.range_from_filename("ledger_42-100.committed_prefix") == (42, 100)

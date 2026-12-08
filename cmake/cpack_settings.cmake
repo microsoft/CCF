@@ -31,19 +31,14 @@ set(CCF_RPM_DEPENDENCIES "openssl-devel >= ${OPENSSL_MINIMAL_VERSION}")
 # + build toolchain
 set(
   CCF_RPM_DEPENDENCIES
-  "${CCF_RPM_DEPENDENCIES}, cmake >= 3.21, build-essential >= 3.0, clang >= ${CLANG_MINIMAL_VERSION}, ninja-build >= 1.11.1"
+  "${CCF_RPM_DEPENDENCIES}, cmake >= 3.21, gcc, gcc-c++, make, binutils, clang >= ${CLANG_MINIMAL_VERSION}, ninja-build >= 1.11.1"
 )
 # + runtime dependencies
 set(
   CCF_RPM_DEPENDENCIES
   "${CCF_RPM_DEPENDENCIES}, libuv-devel >= ${LIBUV_MINIMAL_VERSION}, libcurl-devel >= ${CURL_MINIMAL_VERSION}"
 )
-if(CCF_STACKTRACE_BACKEND_RESOLVED STREQUAL "LIBBACKTRACE")
-  string(
-    APPEND CCF_RPM_DEPENDENCIES
-    ", libbacktrace-static >= ${LIBBACKTRACE_MINIMAL_VERSION}"
-  )
-elseif(CCF_STACKTRACE_SUPPORT_LIBRARY MATCHES "^stdc\\+\\+")
+if(CCF_STACKTRACE_SUPPORT_LIBRARY MATCHES "^stdc\\+\\+")
   string(APPEND CCF_RPM_DEPENDENCIES ", libstdc++-devel")
 endif()
 # + alter name

@@ -66,7 +66,9 @@ namespace ccf::kv
     // Always <= version: rollback() clamps it.
     Version last_committable = 0;
 
-    Version rollback_count = 0;
+    // Written only under version_lock; atomic so check_rollback_count() can
+    // read it without contending on version_lock.
+    std::atomic<Version> rollback_count = 0;
 
     std::unordered_map<Version, std::tuple<std::unique_ptr<PendingTx>, bool>>
       pending_txs;
@@ -1015,6 +1017,24 @@ namespace ccf::kv
       }
     }
 
+    LocalWritePermit acquire_local_write_permit() override
+    {
+      auto c = get_consensus();
+      if (c == nullptr)
+      {
+        return {std::shared_lock<ccf::ds::SharedMutex>{}, true};
+      }
+      auto permit = c->acquire_local_write_permit();
+      permit.set_owner(c);
+      return permit;
+    }
+
+    [[nodiscard]] bool local_writes_enabled() override
+    {
+      auto c = get_consensus();
+      return c == nullptr || c->local_writes_enabled();
+    }
+
     void initialise_term(Term t) override
     {
       // Note: This should only be called once, when the store is first
@@ -1184,6 +1204,19 @@ namespace ccf::kv
         txid.seqno,
         (globally_committable ? " globally_committable" : ""));
 
+      // Held from admission until the batch is published to the history and
+      // chunker, so that consensus cannot discard local state between this
+      // check and publication. It is released before calling consensus.
+      auto permit = c->acquire_local_write_permit();
+      if (!permit.allows_writes())
+      {
+        LOG_DEBUG_FMT(
+          "Refusing to commit {} because this node does not accept local "
+          "writes",
+          txid.seqno);
+        return CommitResult::FAIL_NO_REPLICATE;
+      }
+
       BatchVector batch;
       Version previous_last_replicated = 0;
       Version next_last_replicated = 0;
@@ -1283,25 +1316,40 @@ namespace ccf::kv
             txid.seqno);
         }
 
-        if (h)
-        {
-          h->append_entry(
-            ccf::entry_leaf(
-              *data_shared, commit_evidence_digest_, claims_digest_),
-            replication_view);
-        }
+        auto leaf = h ?
+          std::optional<ccf::crypto::Sha256Hash>(ccf::entry_leaf(
+            *data_shared, commit_evidence_digest_, claims_digest_)) :
+          std::nullopt;
 
-        if (chunker)
         {
           std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
           // A rollback can only discard this batch's writes by truncating,
           // which requires its target to be below `version` and therefore
           // increments rollback_count. A rollback that does not truncate
           // leaves the writes intact, but may still move the term on, which
-          // consensus will reject - so both are checked here.
+          // consensus will reject - so both are checked here. Consensus does
+          // not roll back while local writes are accepted, so this only
+          // happens when the Store is rolled back directly.
           if (
-            previous_rollback_count == rollback_count &&
-            replication_view == term_of_next_version)
+            previous_rollback_count != rollback_count ||
+            replication_view != term_of_next_version)
+          {
+            LOG_DEBUG_FMT(
+              "Batch for commit of {}.{} was rolled back at {}",
+              txid.view,
+              txid.seqno,
+              previous_last_replicated + offset);
+            return CommitResult::FAIL_NO_REPLICATE;
+          }
+
+          // Published under version_lock, so that a rollback either discards
+          // these or prevents them from being published.
+          if (leaf.has_value())
+          {
+            h->append_entry(leaf.value(), replication_view);
+          }
+
+          if (chunker)
           {
             chunker->append_entry_size(data_shared->size());
           }
@@ -1322,6 +1370,13 @@ namespace ccf::kv
 
         offset++;
       }
+
+      // Consensus takes the role lock exclusively under its own lock, so this
+      // must not be held across a call which takes that lock. If this node
+      // stops being primary before replicate() runs, consensus discards the
+      // batch as it does so, and refuses it here, or by its old term if it has
+      // since been re-elected.
+      permit.release();
 
       if (c->replicate(batch, replication_view))
       {
@@ -1415,13 +1470,21 @@ namespace ccf::kv
 
     bool check_rollback_count(Version count) override
     {
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
-      return rollback_count == count;
+      return rollback_count.load() == count;
     }
 
     std::optional<std::tuple<Version, Version>> next_version(
-      Term expected_commit_term) override
+      Term expected_commit_term, const LocalWritePermit& permit) override
     {
+      if (!permit.allows_writes())
+      {
+        KV_TRACE(trace::local_result("no_replicate", 0));
+        LOG_DEBUG_FMT(
+          "Refusing to assign a version to a transaction because this node "
+          "does not accept local writes");
+        return std::nullopt;
+      }
+
       std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
       // If rollback updates the term before this lock is acquired, reject the
       // transaction before map writes are applied. If version allocation wins
@@ -1440,16 +1503,22 @@ namespace ccf::kv
       Version v = next_version_unsafe();
       KV_TRACE(trace::apply(this, v, term_of_next_version));
 
-      return std::make_tuple(v, rollback_count);
+      return std::make_tuple(v, rollback_count.load());
     }
 
-    TxID next_txid() override
+    std::optional<TxID> next_txid() override
     {
       KV_TRACE(trace::unsupported(this, "reserved transaction ID"));
+      auto permit = acquire_local_write_permit();
+      if (!permit.allows_writes())
+      {
+        return std::nullopt;
+      }
+
       std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
       next_version_unsafe();
 
-      return {term_of_next_version, version};
+      return TxID{term_of_next_version, version};
     }
 
     size_t committable_gap() override
@@ -1592,19 +1661,46 @@ namespace ccf::kv
       }
     }
 
+    std::pair<Version, Version> materialised_read_state() override
+    {
+      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      // Consensus may compact synchronously in replicate(), before
+      // last_replicated is advanced. Both versions are complete prefixes.
+      return {
+        std::max(last_replicated, compacted.load()), rollback_count.load()};
+    }
+
     ReadOnlyTx create_read_only_tx() override
     {
+      if (is_historical)
+      {
+        return create_read_only_tx_at_replicated_state();
+      }
       return {this};
     }
 
     std::unique_ptr<ReadOnlyTx> create_read_only_tx_ptr() override
     {
+      if (is_historical)
+      {
+        return std::make_unique<ReadOnlyTx>(
+          this, BaseTx::MaterialisedReadOnlyTag{});
+      }
       return std::make_unique<ReadOnlyTx>(this);
     }
 
     TxDiff create_tx_diff() override
     {
+      if (is_historical)
+      {
+        return {this, BaseTx::MaterialisedReadOnlyTag{}};
+      }
       return {this};
+    }
+
+    ReadOnlyTx create_read_only_tx_at_replicated_state()
+    {
+      return {this, BaseTx::MaterialisedReadOnlyTag{}};
     }
 
     CommittableTx create_tx()
@@ -1620,7 +1716,7 @@ namespace ccf::kv
     ReservedTx create_reserved_tx(const TxID& tx_id)
     {
       std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
-      return {this, term_of_last_version, tx_id, rollback_count};
+      return {this, term_of_last_version, tx_id, rollback_count.load()};
     }
 
     bool apply_tx_flags(

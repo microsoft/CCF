@@ -613,7 +613,7 @@ namespace ccf
       // The history can be initialised after a snapshot has been applied by
       // deserialising the tree in the signatures table and then applying the
       // hash of the transaction at which the snapshot was taken
-      auto tx = store.create_read_only_tx();
+      auto tx = store.create_read_only_tx_at_replicated_state();
       auto* tree_h = tx.template ro<ccf::SerialisedMerkleTree>(
         ccf::Tables::SERIALISED_MERKLE_TREE);
       auto tree = tree_h->get();
@@ -661,7 +661,7 @@ namespace ccf
 
     bool verify_root_signatures(ccf::kv::Version version) override
     {
-      auto tx = store.create_read_only_tx();
+      auto tx = store.create_read_only_tx_at_replicated_state();
 
       // Since COSE signatures have not always been emitted, it is possible in a
       // mixed-service to see an _old_ COSE signature (by reading from the KV)
@@ -807,7 +807,15 @@ namespace ccf
           std::format("No endorsed certificate set to emit signature"));
       }
 
-      auto txid = store.next_txid();
+      // Refused if this node has stopped being primary, or completed
+      // retirement, since the caller checked, so do not sign.
+      auto next_txid = store.next_txid();
+      if (!next_txid.has_value())
+      {
+        LOG_DEBUG_FMT("Not signing because local writes are disabled");
+        return;
+      }
+      const auto txid = next_txid.value();
 
       LOG_DEBUG_FMT("Signed at {} in view: {}", txid.seqno, txid.view);
 

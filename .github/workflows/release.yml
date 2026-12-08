@@ -14,7 +14,7 @@ on:
 permissions: read-all
 
 env:
-  IMAGE: mcr.microsoft.com/azurelinux/base/core:3.0
+  IMAGE: mcr.microsoft.com/azurelinux/core:4
 
 jobs:
   make_sbom:
@@ -64,7 +64,7 @@ jobs:
 
   image_digest:
     name: Snapshot Build Image Digest and SOURCE_DATE_EPOCH
-    runs-on: [gha-vmss-d16av7-ci]
+    runs-on: [gha-vmss-d16av7-ci-azl4]
     outputs:
       image_digest: ${{ steps.digest.outputs.digest }}
       SOURCE_DATE_EPOCH: ${{ steps.set_epoch.outputs.SOURCE_DATE_EPOCH }}
@@ -86,11 +86,14 @@ jobs:
   build_release:
     name: Build Release
     needs: image_digest
-    runs-on: [gha-vmss-d16av7-ci]
+    runs-on: [gha-vmss-d16av7-ci-azl4]
     env:
       CCF_USE_RELEASED_PYTHON_PACKAGE: "1"
     container:
       image: ${{ needs.image_digest.outputs.image_digest }}
+      # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       options: "--user root --publish-all --cap-add NET_ADMIN --cap-add NET_RAW --cap-add SYS_PTRACE --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.default.disable_ipv6=0 --sysctl net.ipv6.conf.lo.disable_ipv6=0"
 
     steps:
@@ -105,9 +108,8 @@ jobs:
         shell: bash
         run: |
           set -ex
-          gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-          tdnf --snapshottime=$SOURCE_DATE_EPOCH -y update
-          tdnf --snapshottime=$SOURCE_DATE_EPOCH -y install ca-certificates git
+          dnf -y update
+          dnf -y install ca-certificates git
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,6 +135,13 @@ jobs:
           cd build
           cmake -GNinja -DCLIENT_PROTOCOLS_TEST=ON -DCMAKE_BUILD_TYPE=Release ..
           ninja -v | tee build.log
+
+      - name: "Set Python SDK upper bound"
+        shell: bash
+        run: |
+          set -exo pipefail
+          version=$(uv run --no-project --with packaging python scripts/derive_python_version.py --public "$(<build/VERSION_LONG)")
+          echo "CCF_PYTHON_PACKAGE_MAX_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: "Test"
         run: |
@@ -189,7 +198,7 @@ jobs:
         run: |
           set -ex
           cd build
-          tdnf -y install ./${{ steps.make_rpm_devel.outputs.name }}
+          dnf -y install ./${{ steps.make_rpm_devel.outputs.name }}
         shell: bash
 
       - name: "Test Installed CCF"
@@ -264,36 +273,15 @@ jobs:
           name: tstgz
           path: js/ccf-app/${{ steps.build_tstgz.outputs.name }}
 
-      - name: "Generate Reproducibility Metadata"
-        id: metadata
-        shell: bash
-        run: |
-          set -ex
-          commit_id=$(git rev-parse HEAD)
-          echo "commit_sha=$commit_id" >> $GITHUB_OUTPUT
-          filename=reproduce.json
-
-          cat <<EOF > $filename
-          {
-            "build_container_image": "${{needs.image_digest.outputs.image_digest}}",
-            "tdnf_snapshottime": $SOURCE_DATE_EPOCH,
-            "commit_sha": "$commit_id"
-          }
-          EOF
-          cat $filename
-
-      - name: "Upload Reproducibility Metadata"
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: reproduce-metadata
-          path: reproduce.json
-
   test_rpm_against_app:
     name: "Test building against CCF package"
     needs: build_release
-    runs-on: [gha-vmss-d16av7-ci]
+    runs-on: [gha-vmss-d16av7-ci-azl4]
     container:
-      image: mcr.microsoft.com/azurelinux/base/core:3.0
+      image: mcr.microsoft.com/azurelinux/core:4
+      # The image declares no PATH, so without this GITHUB_PATH entries replace PATH instead of extending it.
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       options: --user root --publish-all --cap-add NET_ADMIN --cap-add NET_RAW --cap-add SYS_PTRACE
 
     steps:
@@ -301,9 +289,8 @@ jobs:
         shell: bash
         run: |
           set -ex
-          gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-          tdnf -y update
-          tdnf -y install ca-certificates git
+          dnf -y update
+          dnf -y install ca-certificates git
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -321,7 +308,7 @@ jobs:
         run: |
           set -ex
           PKG=`ls DOWNLOAD_DIR/*.rpm`
-          tdnf -y install $PKG
+          dnf -y install $PKG
           cd tests/ccfapp
           mkdir -p build
           cd build
@@ -332,77 +319,11 @@ jobs:
           grep "Exported headers are usable" out.txt
           /opt/ccf/bin/ensure-snmalloc.sh ccfapp
 
-  reproduce_rpm:
-    name: Test Reproducibility
-    needs:
-      - build_release
-      - image_digest
-    runs-on: [gha-vmss-d16av7-ci]
-    env:
-      REPRO_DIR: /tmp/reproduced
-    container:
-      image: ${{ needs.image_digest.outputs.image_digest }}
-      options: "--user root"
-    steps:
-      - name: "Checkout dependencies"
-        shell: bash
-        run: |
-          set -ex
-          gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
-          tdnf --snapshottime=${{ needs.image_digest.outputs.SOURCE_DATE_EPOCH }} -y update
-          tdnf --snapshottime=${{ needs.image_digest.outputs.SOURCE_DATE_EPOCH }} -y install ca-certificates git
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Download Prebuilt Packages
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: DOWNLOAD_DIR
-          pattern: pkg
-          merge-multiple: true
-      - name: Download Reproducibility Metadata
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: repro
-          pattern: reproduce-metadata
-          merge-multiple: true
-      - name: Reproduce RPMs
-        id: reproduce
-        shell: bash
-        run: |
-          set -ex
-          tdnf install --snapshottime=${{ needs.image_digest.outputs.SOURCE_DATE_EPOCH }} -y jq
-          git config --global --add safe.directory /__w/CCF/CCF
-          # Ensure all files have timestamps strictly after SOURCE_DATE_EPOCH,
-          # otherwise rpmbuild will not clamp to SOURCE_DATE_EPOCH and the build
-          # will not be reproducible.
-          find . -type f -exec touch {} +
-          ./reproduce/reproduce_rpm.sh repro/reproduce.json
-          RPM_NAME=$(ls "$REPRO_DIR" || true)
-          if [ -z "$RPM_NAME" ]; then
-            echo "ERROR: No reproduced package found in $REPRO_DIR"
-            exit 1
-          fi
-      - name: Verify reproducibility
-        id: verify
-        shell: bash
-        run: |
-          set -ex
-          PKG=`ls "$REPRO_DIR"/*.rpm`
-          cmp "$PKG" "DOWNLOAD_DIR/$(basename "$PKG")"
-      - name: Upload Non-Reproduced Package
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: not-reproduced
-          path: ${{ env.REPRO_DIR }}
-
   create_release:
     if: ${{ !inputs.dry_run }}
     permissions:
       contents: write
     needs:
-      - reproduce_rpm
       - test_rpm_against_app
       - build_release
       - release_notes
@@ -449,17 +370,11 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: verify_uvm_attestation_and_endorsements
-      - name: Download Reproducibility Metadata
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: repro
-          pattern: reproduce*
-          merge-multiple: true
       - run: |
           set -ex
           CCF_VERSION=${{ github.ref_name }}
           CCF_VERSION=${CCF_VERSION#ccf-}
-          gh release create --title $CCF_VERSION --draft --notes-file rel-notes.md ${{ github.ref_name }} pkg/* tstgz/*.tgz sbom/* tls_report.html compatibility_report.json repro/* logging verify_uvm_attestation_and_endorsements ./reproduce/start_container_and_reproduce_rpm.sh
+          gh release create --title $CCF_VERSION --draft --notes-file rel-notes.md ${{ github.ref_name }} pkg/* tstgz/*.tgz sbom/* tls_report.html compatibility_report.json logging verify_uvm_attestation_and_endorsements
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

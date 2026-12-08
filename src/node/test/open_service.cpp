@@ -6,7 +6,6 @@
 #include "ccf/crypto/rsa_key_pair.h"
 #include "ccf/service/tables/members.h"
 #include "ccf/service/tables/nodes.h"
-#include "crypto/openssl/mldsa_support.h"
 #include "kv/null_encryptor.h"
 #include "kv/test/stub_consensus.h"
 #include "node/encryptor.h"
@@ -31,7 +30,6 @@ namespace
     std::shared_ptr<ccf::kv::Store> store;
     std::shared_ptr<ccf::LedgerSecrets> ledger_secrets;
     std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> service_key;
-    // nullptr on builds without ML-DSA, whose services are classical-only
     ccf::crypto::MLDSAKeyPairPtr pq_service_key;
     ccf::crypto::Pem service_cert;
     ccf::MemberId member_id;
@@ -61,14 +59,10 @@ namespace
       valid_from, certificate_validity_period_days);
     ts.service_cert =
       ts.service_key->self_sign("CN=Test Service", valid_from, valid_to);
-    std::optional<ccf::crypto::Pem> pq_service_cert = std::nullopt;
-    if (ccf::crypto::mldsa_supported())
-    {
-      ts.pq_service_key = ccf::crypto::make_mldsa_key_pair(
-        ccf::crypto::MLDSAParameterSet::ML_DSA_65);
-      pq_service_cert =
-        ts.pq_service_key->self_sign("CN=Test Service", valid_from, valid_to);
-    }
+    ts.pq_service_key = ccf::crypto::make_mldsa_key_pair(
+      ccf::crypto::MLDSAParameterSet::ML_DSA_65);
+    const std::optional<ccf::crypto::Pem> pq_service_cert =
+      ts.pq_service_key->self_sign("CN=Test Service", valid_from, valid_to);
 
     auto tx = ts.store->create_tx();
 

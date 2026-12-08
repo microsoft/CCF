@@ -322,6 +322,22 @@ namespace loggingapp
         max_historical_range_seqnos_per_page);
     }
 
+    static std::optional<ccf::IdentityType> parse_identity_type_or_set_error(
+      ccf::endpoints::ReadOnlyEndpointContext& ctx)
+    {
+      std::string error_reason;
+      const auto identity_type = ccf::identity_type_from_query(
+        ccf::http::parse_query(ctx.rpc_ctx->get_request_query()), error_reason);
+      if (!identity_type.has_value())
+      {
+        ctx.rpc_ctx->set_error(
+          HTTP_STATUS_BAD_REQUEST,
+          ccf::errors::InvalidQueryParameterValue,
+          std::move(error_reason));
+      }
+      return identity_type;
+    }
+
     // Build a COSE receipt (signature + Merkle inclusion proof) from a
     // historical receipt. Returns nullopt and sets an error on ctx if the
     // receipt cannot be constructed.
@@ -1970,9 +1986,15 @@ namespace loggingapp
     {
       auto historical_tx = historical_state->store->create_read_only_tx();
 
+      const auto identity_type = parse_identity_type_or_set_error(ctx);
+      if (!identity_type.has_value())
+      {
+        return;
+      }
+
       assert(historical_state->receipt);
-      auto endorsements =
-        describe_cose_endorsements_v1(*historical_state->receipt);
+      auto endorsements = describe_cose_endorsements_v2(
+        *historical_state->receipt, identity_type.value());
       if (!endorsements.has_value())
       {
         ctx.rpc_ctx->set_error(
@@ -2024,8 +2046,15 @@ namespace loggingapp
     {
       auto historical_tx = historical_state->store->create_read_only_tx();
 
+      const auto identity_type = parse_identity_type_or_set_error(ctx);
+      if (!identity_type.has_value())
+      {
+        return;
+      }
+
       assert(historical_state->receipt);
-      auto signature = describe_cose_signature_v1(*historical_state->receipt);
+      auto signature = describe_cose_signature_v2(
+        *historical_state->receipt, identity_type.value());
       if (!signature.has_value())
       {
         ctx.rpc_ctx->set_error(
@@ -2045,9 +2074,16 @@ namespace loggingapp
       ccf::endpoints::ReadOnlyEndpointContext& ctx,
       ccf::historical::StatePtr historical_state)
     {
+      const auto identity_type = parse_identity_type_or_set_error(ctx);
+      if (!identity_type.has_value())
+      {
+        return;
+      }
+
       assert(historical_state->receipt);
 
-      auto cose_receipt = describe_cose_receipt_v1(*historical_state->receipt);
+      auto cose_receipt = describe_cose_receipt_v2(
+        *historical_state->receipt, identity_type.value());
       if (!cose_receipt.has_value())
       {
         ctx.rpc_ctx->set_error(
@@ -2218,7 +2254,7 @@ namespace loggingapp
         "recording messages at client-specified IDs. It demonstrates most of "
         "the features available to CCF apps.";
 
-      openapi_info.document_version = "2.8.6";
+      openapi_info.document_version = "2.8.7";
     };
 
     void init_handlers() override
@@ -2582,8 +2618,11 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/private/historical",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
-          get_historical, context, is_tx_committed),
+        ccf::historical::read_only_adapter_v5(
+          get_historical,
+          context,
+          is_tx_committed,
+          ccf::historical::ReceiptEndorsements::None),
         auth_policies)
         .set_auto_schema<void, LoggingGetHistorical::Out>()
         .add_query_parameter<size_t>("id")
@@ -2614,8 +2653,11 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/private/historical_receipt",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
-          get_historical_with_receipt, context, is_tx_committed),
+        ccf::historical::read_only_adapter_v5(
+          get_historical_with_receipt,
+          context,
+          is_tx_committed,
+          ccf::historical::ReceiptEndorsements::X509),
         auth_policies)
         .set_auto_schema<void, LoggingGetReceipt::Out>()
         .add_query_parameter<size_t>("id")
@@ -2632,8 +2674,11 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/public/historical_receipt",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
-          get_historical_with_receipt_and_claims, context, is_tx_committed),
+        ccf::historical::read_only_adapter_v5(
+          get_historical_with_receipt_and_claims,
+          context,
+          is_tx_committed,
+          ccf::historical::ReceiptEndorsements::X509),
         auth_policies)
         .set_auto_schema<void, LoggingGetReceipt::Out>()
         .add_query_parameter<size_t>("id")
@@ -2721,10 +2766,15 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/public/cose_endorsements",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
-          get_cose_endorsements, context, is_tx_committed),
+        ccf::historical::read_only_adapter_v5(
+          get_cose_endorsements,
+          context,
+          is_tx_committed,
+          ccf::historical::ReceiptEndorsements::COSE),
         auth_policies)
         .set_auto_schema<void, LoggingGetCoseEndorsements::Out>()
+        .add_query_parameter<ccf::IdentityType>(
+          ccf::IDENTITY_TYPE_QUERY_PARAM, ccf::endpoints::OptionalParameter)
         .set_redirection_strategy(ccf::endpoints::RedirectionStrategy::None)
         .install();
 
@@ -2749,10 +2799,15 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/public/cose_signature",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
-          get_cose_signature, context, is_tx_committed),
+        ccf::historical::read_only_adapter_v5(
+          get_cose_signature,
+          context,
+          is_tx_committed,
+          ccf::historical::ReceiptEndorsements::None),
         auth_policies)
         .set_auto_schema<void, LoggingGetCoseSignature::Out>()
+        .add_query_parameter<ccf::IdentityType>(
+          ccf::IDENTITY_TYPE_QUERY_PARAM, ccf::endpoints::OptionalParameter)
         .set_redirection_strategy(ccf::endpoints::RedirectionStrategy::None)
         .install();
 
@@ -2764,10 +2819,15 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/public/cose_receipt",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
-          get_cose_receipt, context, is_tx_committed),
+        ccf::historical::read_only_adapter_v5(
+          get_cose_receipt,
+          context,
+          is_tx_committed,
+          ccf::historical::ReceiptEndorsements::None),
         ccf::no_auth_required)
         .set_auto_schema<void, void>()
+        .add_query_parameter<ccf::IdentityType>(
+          ccf::IDENTITY_TYPE_QUERY_PARAM, ccf::endpoints::OptionalParameter)
         .set_redirection_strategy(ccf::endpoints::RedirectionStrategy::None)
         .install();
 
@@ -2817,8 +2877,11 @@ namespace loggingapp
       make_read_only_endpoint(
         "/log/transparent_statement",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v4(
-          get_transparent_statement, context, is_tx_committed),
+        ccf::historical::read_only_adapter_v5(
+          get_transparent_statement,
+          context,
+          is_tx_committed,
+          ccf::historical::ReceiptEndorsements::None),
         ccf::no_auth_required)
         .set_auto_schema<void, void>()
         .set_redirection_strategy(ccf::endpoints::RedirectionStrategy::None)

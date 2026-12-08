@@ -1,15 +1,13 @@
 # Copyright (c) Microsoft Corporation. All rights reserved.
 # Licensed under the Apache 2.0 License.
 
-ARG BASE_IMAGE=mcr.microsoft.com/azurelinux/base/core:3.0
+ARG BASE_IMAGE=mcr.microsoft.com/azurelinux/core:4
 FROM ${BASE_IMAGE}
 
-# Trust Microsoft-signed packages
-RUN gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY  \
-    && tdnf -y update
+RUN dnf -y update
 
 # Basic dev deps, helps smoothly install VSCode server and enables Codespaces SSH.
-RUN tdnf -y install build-essential openssh-server \
+RUN dnf -y install gcc gcc-c++ make binutils gawk tar gzip ca-certificates git curl openssh-server \
     && sed -i '1iPermitRootLogin prohibit-password\nPasswordAuthentication no\nPubkeyAuthentication yes' /etc/ssh/sshd_config
 
 COPY start_sshd.sh /usr/local/share/start_sshd.sh

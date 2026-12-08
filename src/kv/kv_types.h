@@ -10,6 +10,7 @@
 #include "ccf/ds/hex.h"
 #include "ccf/ds/join.h"
 #include "ccf/ds/json.h"
+#include "ccf/ds/locking.h"
 #include "ccf/ds/net_address.h"
 #include "ccf/ds/nonstd.h"
 #include "ccf/entity_id.h"
@@ -36,12 +37,14 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <shared_mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace ccf
@@ -66,17 +69,23 @@ namespace ccf::kv
     {
       std::string hostname;
       std::string port;
+      std::optional<std::string> tls_address = std::nullopt;
 
       NodeInfo() = default;
 
-      NodeInfo(std::string hostname_, std::string port_) :
+      NodeInfo(
+        std::string hostname_,
+        std::string port_,
+        std::optional<std::string> tls_address_ = std::nullopt) :
         hostname(std::move(hostname_)),
-        port(std::move(port_))
+        port(std::move(port_)),
+        tls_address(std::move(tls_address_))
       {}
 
       bool operator==(const NodeInfo& other) const
       {
-        return hostname == other.hostname && port == other.port;
+        return hostname == other.hostname && port == other.port &&
+          tls_address == other.tls_address;
       }
     };
 
@@ -90,6 +99,10 @@ namespace ccf::kv
   inline void to_json(nlohmann::json& j, const Configuration::NodeInfo& ni)
   {
     j["address"] = ccf::make_net_address(ni.hostname, ni.port);
+    if (ni.tls_address)
+    {
+      j["tls_address"] = *ni.tls_address;
+    }
   }
 
   inline void from_json(const nlohmann::json& j, Configuration::NodeInfo& ni)
@@ -98,6 +111,9 @@ namespace ccf::kv
     const auto& [h, p] = ccf::split_net_address(addr);
     ni.hostname = h;
     ni.port = p;
+    ni.tls_address = j.contains("tls_address") ?
+      std::make_optional(j.at("tls_address").get<std::string>()) :
+      std::nullopt;
   }
 
   inline std::string schema_name(const Configuration::NodeInfo* /*unused*/)
@@ -114,6 +130,8 @@ namespace ccf::kv
     schema["properties"] = nlohmann::json::object();
     schema["properties"]["address"] = nlohmann::json::object();
     schema["properties"]["address"]["$ref"] = "#/components/schemas/string";
+    schema["properties"]["tls_address"] = {
+      {"$ref", "#/components/schemas/string"}};
   }
 
   enum class LeadershipState : uint8_t
@@ -446,6 +464,72 @@ namespace ccf::kv
     virtual const ccf::COSESignaturesConfig& get_cose_signatures_config() = 0;
   };
 
+  // A shared hold on consensus's role lock. While it is held, consensus cannot
+  // switch between accepting and refusing local writes, so a local writer can
+  // apply, or publish, its writes without a concurrent demotion discarding them
+  // underneath it. Writers must check allows_writes(); a refused commit returns
+  // CommitResult::FAIL_NO_REPLICATE. A permit from
+  // consensus which does not fence local writes allows them without holding
+  // any lock.
+  class LocalWritePermit
+  {
+  private:
+    // Keeps the owner of the lock alive until the guard has released it.
+    std::shared_ptr<void> owner;
+    std::shared_lock<ccf::ds::SharedMutex> guard;
+    bool writable = false;
+
+  public:
+    LocalWritePermit() = default;
+
+    LocalWritePermit(
+      std::shared_lock<ccf::ds::SharedMutex>&& guard_, bool writable_) :
+      guard(std::move(guard_)),
+      writable(writable_)
+    {}
+
+    LocalWritePermit(LocalWritePermit&& other) noexcept :
+      owner(std::move(other.owner)),
+      guard(std::move(other.guard)),
+      writable(std::exchange(other.writable, false))
+    {}
+
+    LocalWritePermit& operator=(LocalWritePermit&& other) noexcept
+    {
+      if (this != &other)
+      {
+        release();
+        guard = std::move(other.guard);
+        owner = std::move(other.owner);
+        writable = std::exchange(other.writable, false);
+      }
+      return *this;
+    }
+
+    LocalWritePermit(const LocalWritePermit&) = delete;
+    LocalWritePermit& operator=(const LocalWritePermit&) = delete;
+    ~LocalWritePermit() = default;
+
+    void set_owner(std::shared_ptr<void> owner_)
+    {
+      owner = std::move(owner_);
+    }
+
+    [[nodiscard]] bool allows_writes() const
+    {
+      return writable;
+    }
+
+    void release()
+    {
+      writable = false;
+      if (guard.owns_lock())
+      {
+        guard.unlock();
+      }
+    }
+  };
+
   class Consensus : public ConfigurableConsensus
   {
   public:
@@ -512,6 +596,24 @@ namespace ccf::kv
     {}
 
     virtual void nominate_successor() {}
+
+    // Acquires the role lock shared, if this fences local writes against
+    // changes of role. A local writer holds a permit while it applies its
+    // writes, and Store::commit() holds another while it publishes them to the
+    // history, so the writer must release its own first. A holder must neither
+    // acquire another permit, including through next_txid() or
+    // Store::commit(), nor call into consensus in a way that takes its
+    // lock, such as replicate(), or it may deadlock with a role change.
+    virtual LocalWritePermit acquire_local_write_permit()
+    {
+      return {std::shared_lock<ccf::ds::SharedMutex>{}, true};
+    }
+
+    // Only stable while the caller holds a permit.
+    virtual bool local_writes_enabled()
+    {
+      return true;
+    }
 
     ccf::TxStatus evaluate_tx_status(
       ccf::View target_view, ccf::SeqNo target_seqno)
@@ -832,13 +934,23 @@ namespace ccf::kv
     virtual void lock_map_set() = 0;
     virtual void unlock_map_set() = 0;
 
+    // Acquires a permit from consensus, see Consensus. A Store without
+    // consensus returns one which allows local writes without holding a lock.
+    virtual LocalWritePermit acquire_local_write_permit() = 0;
+    // Returns nullopt if the permit does not allow local writes, or if the
+    // commit term has moved on from expected_commit_term.
     virtual std::optional<std::tuple<Version, Version>> next_version(
-      Term expected_commit_term) = 0;
-    virtual ccf::TxID next_txid() = 0;
+      Term expected_commit_term, const LocalWritePermit& permit) = 0;
+    // Reserves the next TxID, or returns nullopt if this Store does not
+    // currently accept local writes.
+    virtual std::optional<ccf::TxID> next_txid() = 0;
+    // Only stable while the caller holds a permit.
+    [[nodiscard]] virtual bool local_writes_enabled() = 0;
 
     virtual Version current_version() = 0;
     virtual ccf::TxID current_txid() = 0;
     virtual std::pair<ccf::TxID, Term> current_txid_and_commit_term() = 0;
+    virtual std::pair<Version, Version> materialised_read_state() = 0;
 
     virtual Version compacted_version() = 0;
     virtual Term commit_view() = 0;

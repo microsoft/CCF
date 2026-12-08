@@ -5,6 +5,132 @@ The authoritative release notes are on [GitHub Releases](https://github.com/micr
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/) and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [8.0.0-dev2]
+
+[8.0.0-dev2]: https://github.com/microsoft/CCF/releases/tag/ccf-8.0.0-dev2
+
+### Removed
+
+- Building CCF on Azure Linux 3 is no longer supported: OpenSSL 3.5 or newer and C++23 `std::stacktrace` are now required, and the `CCF_STACKTRACE_BACKEND` and `TEST_MLDSA` CMake options are removed.
+  See [development setup](doc/contribute/build_setup.rst) for the Azure Linux 4 environment. (#8931)
+- Live KV access to `public:ccf.internal.signatures`, `public:ccf.internal.cose_signatures` and `public:ccf.internal.tree` has been removed across C++, Rust and JavaScript contexts, and `GET /node/state` is now non-transactional without `x-ms-ccf-transaction-id` while remaining available during recovery.
+  See the [7.x to 8.x migration guide](doc/releases/migration_7_x_to_8_x.rst#signature-transaction-tables). (#8490)
+
+### Fixed
+
+- Fixed graceful shutdown when `ignore_first_sigterm` is enabled in the [node configuration](doc/host_config_schema/host_config.json): a second `SIGTERM` now triggers graceful shutdown instead of immediate process termination, and repeated `SIGTERM` or `SIGHUP` signals during shutdown no longer terminate the node abruptly. (#8937)
+- A primary that steps down no longer races local transactions, signatures or snapshot evidence against incoming replication, which could cause the node to reject valid entries or diverge from the service's ledger. (#8921)
+
+## [8.0.0-dev1]
+
+[8.0.0-dev1]: https://github.com/microsoft/CCF/releases/tag/ccf-8.0.0-dev1
+
+### Added
+
+- CCF supports opt-in `did:key` node IDs and certificate-free member/user enrollment with `did_key`, including COSE signing with `--signing-did-key` and key generation with `keygenerator.sh --public-key-only`.
+  See [Identity IDs](doc/architecture/cryptography.rst#identity-ids) and the [migration guide](doc/governance/migrating_identity_ids.rst) for compatibility and migration guidance. (#8602)
+- Fluentd sinks now accept `max_queued_bytes` (hard size-string limit on queued encoded record bytes per node thread, default `"10MB"`) and `max_record_bytes` (size-string limit on a single encoded record, default `"1MB"`, must be less than half of `max_queued_bytes`).
+  Records for a full queue are now dropped before they are formatted or encoded; see [node configuration](doc/operations/configuration.rst#observability-export). (#8833)
+- JavaScript endpoint registries now support selecting their C++ base registry, including `ccf::BaseEndpointRegistry` to omit common endpoints such as `/app/tx`.
+  See [Custom C++ Registries](doc/build_apps/js_app_bundle.rst#custom-c-registries) for the supported bases and constructor arguments. (#8907)
+- Nodes can opt into mutually authenticated TLS 1.3 for consensus and request forwarding while interoperating with legacy-only peers.
+  The `client_connection_timeout` setting now requires at least 1ms for both transports; see [node-to-node configuration](doc/operations/configuration.rst#node-to-node-tls) and the [upgrade preparation guide](doc/releases/migration_7_x_to_8_x.rst#node-to-node-tls). (#8785)
+- `ccf::NetworkIdentitySubsystemInterface` now serves the PQ endorsement chain and trusted ML-DSA service keys through `get_cose_endorsements_chain_pq(seqno)`, `get_trusted_identity_for_pq(seqno)` and `get_trusted_keys_pq()`; see the [C++ API reference](doc/build_apps/api.rst#network-identity).
+  Identity history fetching now stops the node if the PQ chain is inconsistent with the classical one, or if the self-endorsement at which either chain ends is invalid. (#8789)
+- Every signature transaction of a service with an ML-DSA identity carries an ML-DSA COSE signature in `public:ccf.internal.cose_signatures` next to the classical one, and nodes replaying the ledger verify every COSE signature and require one for each identity in `public:ccf.gov.service.signing_identities`.
+  See the [built-in maps reference](doc/audit/builtin_maps.rst) and the [7.x to 8.x migration guide](doc/releases/migration_7_x_to_8_x.rst#ml-dsa-service-identity). (#8790)
+- COSE receipts can be requested for the PQ service identity with the `identity_type=PQ` query parameter of `GET /node/receipt/cose`, and `ccf::describe_cose_receipt_v2`, `describe_cose_signature_v2` and `describe_cose_endorsements_v2` describe a receipt for a given identity type.
+  `ccf.receipt.verify_cose` verifies ML-DSA receipts; see [COSE receipt verification](doc/use_apps/verify_tx.rst#cose-receipt-verification). (#8791)
+
+### Changed
+
+- Consensus protocol trace records exported under `ccf.cft` now use compact 2-3 character MessagePack map keys (such as `fn`, `st`, `pkt`, `id`, `vw`, `li`, `ci`, `ls`, `ms`, and `cis`) instead of verbose field names, as defined in [cft_trace_msgpack.h](src/consensus/aft/cft_trace_msgpack.h).
+  Collectors and replayers consuming `ccf.cft` records described in [observability export](doc/operations/configuration.rst#observability-export) must read the compact keys; the outer trace envelope (`pid`, `m_ts`, `msg`) and `ccf.log` schema are unchanged. (#8905)
+- Renamed the experimental Fluentd sink configuration option `observability.fluentd[].queue_capacity` to `max_queued_records` (and `ccf::FluentdConfig::queue_capacity` to `max_queued_records`).
+  The old `queue_capacity` key is ignored; replace it with `max_queued_records` when upgrading (see [node configuration](doc/operations/configuration.rst#observability-export)). (#8833)
+- The C++ SDK breaks public-header dependency cycles by relocating transaction, endpoint and base64 headers, moving base64 functions from `ccf::crypto` to `ccf::ds`, and dropping some transitive includes.
+  See the [migration guide](doc/releases/migration_7_x_to_8_x.rst#public-c-headers) for replacement includes. (#8810)
+- The QuickJS check macros in `ccf/js/checks.h` now use the `CCF_JS_` prefix to avoid name collisions.
+  See the [migration guide](doc/releases/migration_7_x_to_8_x.rst#public-c-headers) for the replacement names. (#8813)
+- CCF release packages are now built on Azure Linux 4, and the `ccf_devel` RPM package requires `gcc`, `gcc-c++`, `make` and `binutils` instead of `build-essential`.
+  Releases built on Azure Linux 4 do not yet publish `reproduce.json`, see [Reproducible Build](doc/audit/reproducible_build.rst). (#8903)
+- `sandbox.sh` and `start_network.py` now wait for each node's `/node/ready/app` endpoint instead of `/app/commit`, so they can also start applications that don't install the built-in `/app` endpoints.
+  See [Running CCF Applications](doc/build_apps/run_app.rst). (#8828)
+- CCF uses `std::format` and no longer ships `{fmt}` headers or `ccf/ds/enum_formatter.h`.
+  See [C++ formatting](doc/build_apps/logging.rst#c-formatting) for toolchain requirements and application migration guidance. (#8368)
+- A templated URL component which is the last one in its path segment can now contain the literal which follows it, so `/{id}:action` matches `/a:b:action` with `id` set to `a:b`.
+  Such requests previously did not match the endpoint. (#8602)
+
+### Removed
+
+- Removed deprecated public C++ compatibility headers (`ccf/node/cose_signatures_config.h`, `ccf/service/reconfiguration_type.h`, `ccf/pal/locking.h`, `ccf/pal/mem.h`, and `ccf/endpoints/authentication/js.h`) and deprecated C++ APIs including `BaseEndpointRegistry::get_untrusted_host_time_v1()` and legacy SEV-SNP attestation structs and overloads.
+  See the [7.x to 8.x migration guide](doc/releases/migration_7_x_to_8_x.rst#removed-deprecated-c-headers-and-apis) for replacements. (#8876)
+- Built-in HTTP/2 server support has been removed, so built-in HTTP RPC interfaces now use HTTP/1.1.
+  See [node configuration](doc/operations/configuration.rst). (#8536)
+- The `ccf/node/configuration.h` header and its `ccf::CCFConfig` type are no longer part of the public API.
+  `ccf::NodeConfigurationInterface::get()` and `ccf::NodeConfigurationState` have been removed; applications should call `ccf::NodeConfigurationInterface::get_node_data()` to read the operator-provided node data. (#8855)
+- The C++ SDK no longer installs private headers under `ccf/_private/`; use `ccf/js/checks.h` for the QuickJS check macros.
+  See the [migration guide](doc/releases/migration_7_x_to_8_x.rst#public-c-headers) for include path changes. (#8811)
+- The disaster recovery trace viewer and the replayer's `--dump` option have been removed.
+  The [command-line replayer](lean/disaster-recovery/replayer/README.md) still validates recorded recovery traces. (#8820)
+
+### Fixed
+
+- A node now rejects an [`accepted_endpoints`](doc/operations/configuration.rst) pattern that isn't a valid regular expression when it validates its configuration, including with `--check`, and builds the patterns at startup instead of on its first requests, so that concurrent first requests no longer race and fail.
+  The patterns now also apply when an application reads the node configuration from its constructor, which used to make the node ignore them. (#8839)
+- An unwrap that fails its integrity check with `ccf::crypto::ckm_aes_key_unwrap_pad()` or `ccf::crypto::ckm_rsa_aes_key_unwrap()`, and so with `ccf.crypto.unwrapKey` for `AES-KWP` or `RSA-OAEP-AES-KWP`, no longer writes 8 bytes past the end of the output buffer with OpenSSL releases that lack [the upstream fix](https://github.com/openssl/openssl/pull/30663), such as OpenSSL 3.3 and 3.5.
+  See [Key Wrapping](doc/build_apps/crypto.rst#key-wrapping). (#8829)
+- The Fluentd exporter configured by [`observability.fluentd`](doc/operations/configuration.rst#observability-export) no longer wakes every millisecond while idle or while a collector is unreachable, which cost about 1% of request throughput in benchmarks.
+  Reconnecting to a restarted collector can take up to about 130 ms longer. (#8724)
+- The Fluentd exporter configured by [`observability.fluentd`](doc/operations/configuration.rst#observability-export) now drops re-entrant same-thread emissions instead of corrupting the active record, releases oversized per-thread encoding buffers after spikes, and bounds send retries on an in-flight record after reconnecting so repeated collector disconnects cannot block subsequent queued records. (#8851)
+- A node which rolls back an uncommitted reconfiguration transaction now stops tracking the nodes which only that transaction added, where a primary previously continued to send them `AppendEntries` and to list them in `GET /node/consensus`.
+  See [Reconfiguration](doc/architecture/consensus/index.rst#reconfiguration). (#8824)
+- Fixed request retries when `CompactedVersionConflict` is thrown during KV-backed endpoint lookup.
+  See [transaction semantics](doc/build_apps/kv/kv_how_to.rst#transaction-semantics). (#8814)
+- `GET` and `HEAD` requests to `/node/ledger_chunk?since=<seqno>` no longer wait for the ledger writer's lock to locate a committed chunk, for example while another chunk is being flushed to disk.
+  If no committed chunk contains the requested sequence number, the optional [`include_committed_prefix=true` fallback](doc/operations/ledger_snapshot.rst#download-endpoints) can still wait for the writer. (#8804)
+- The JavaScript engine includes upstream QuickJS fixes: calling `next()` on a long chain of iterator helpers throws an `InternalError` at the stack limit instead of crashing the node, and the execution time limit stops array functions such as `indexOf()` and `every()` called on an array-like object with a large `length` and no elements.
+  A direct `eval()` also throws a `SyntaxError` when QuickJS would need more than 65,534 indexes for the variables of its calling function and of the functions and modules around it, rather than risk reading and writing the wrong variables. (#8912)
+- Recovery authenticates local snapshot receipts before reading and hashing snapshot bodies, avoiding full reads of candidates that cannot authenticate against the configured previous service identity.
+  See [recovery](doc/operations/recovery.rst). (#8772)
+- Where a recovered node previously delayed serving ledger chunks committed during recovery until a subsequent chunk was committed, `GET` and `HEAD` requests to `/node/ledger_chunk?since=<seqno>` now correctly serve them as soon as the recovered service opens.
+  See [Ledger download endpoints](doc/operations/ledger_snapshot.rst#download-endpoints) for details. (#8898)
+- A node running the recovery decision protocol now requests its restart to join another node only once the transaction recording that decision has globally committed, so a node that opens the service while an `IAmOpen` message is being handled is no longer restarted.
+  Further `IAmOpen` messages received while already joining are now rejected with `400 Bad Request` (`InvalidNodeState`) rather than overwriting the chosen node; see [Recovery Decision Protocol](doc/operations/recovery.rst#recovery-decision-protocol). (#8888)
+- Nodes now refuse a consensus configuration with no trusted nodes before writing the transaction to the ledger or adopting it, where a service could previously record a configuration after which nothing could be committed.
+  A primary asked to replicate such a transaction stops with a fatal error; see [Removing an Existing Node](doc/governance/common_member_operations.rst#removing-an-existing-node). (#8822)
+- Retiring primaries exclude all peers whose retirement is confirmed in the same transaction before nominating a successor, independently of node identifier order.
+  See [CCF consensus protocol](doc/architecture/consensus/index.rst#extensions-for-omission-faults). (#8846)
+- `ccf.cose.verify_cose_sign1_mldsa` now rejects malformed CBOR, duplicate map keys, and trailing data in standalone COSE messages. See [COSE receipt verification](doc/use_apps/verify_tx.rst#cose-receipt-verification). (#8926)
+
+### Dependencies
+
+- The `ccf` Python package now requires `cryptography` 49 or later, up from 46, for the ML-DSA support needed to verify post-quantum service signatures. (#8896)
+- Update QuickJS to upstream commit `e585640ffa2cf88ce7c2d587583c6fe15928ec2f`, with fixes and language improvements since the 2026-06-04 release.
+  Previously compiled JavaScript bytecode is ignored until the [bytecode cache is refreshed](doc/build_apps/js_app_bundle.rst#bytecode-cache). (#8816)
+- CCF application RPM packages now require `libcurl` instead of `curl`, allowing minimal Azure Linux images with `libcurl-minimal` to satisfy the runtime dependency without installing the `curl` CLI.
+  The `ccf_devel` RPM package now requires `libcurl-devel` instead of `curl-devel`. (#8842)
+- Update the exported Valijson headers from 1.1.4 to [1.1.5](https://github.com/tristanpenman/valijson/releases/tag/v1.1.5), adding JSON Pointer and regex formats and fixing nested property-name validation, date/IPv6 formats, and integer conversion bounds.
+  See [C++ application schema validation](doc/build_apps/example_cpp.rst#api-schema) for format behavior. (#8868)
+
+## [8.0.0-dev0]
+
+[8.0.0-dev0]: https://github.com/microsoft/CCF/releases/tag/ccf-8.0.0-dev0
+
+### Added
+
+- Services with an ML-DSA identity endorse the ML-DSA identity of the previous service when they open, or their own when the previous service had none, in `previous_service_identity_endorsement[PQ]` next to the classical endorsement; see the [built-in maps reference](doc/audit/builtin_maps.rst). (#8788)
+
+### Changed
+
+- Records exported to Fluentd now name the process identifier `pid` instead of `process_id`, and the per-process sequence number `m_ts` instead of `h_ts`, in the trace envelope described in [node configuration](doc/operations/configuration.rst).
+  Collectors that read `process_id` or the envelope's `h_ts`, which 7.x releases since 7.0.21 emit, must read `pid` and `m_ts` instead. (#8735)
+
+### Fixed
+
+- TLS connections now retry sending `close_notify` when socket backpressure delays graceful closure, preventing peers from reporting an unexpected EOF after receiving all application data.
+  See [TLS connection closing](doc/architecture/tls_internals.rst#closing). (#8758)
+
 ## [7.0.25]
 
 [7.0.25]: https://github.com/microsoft/CCF/releases/tag/ccf-7.0.25
