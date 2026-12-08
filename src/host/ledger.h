@@ -26,6 +26,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <sys/types.h>
 #include <system_error>
@@ -600,7 +601,7 @@ namespace asynchost
             max_size.value());
           return {0, 0};
         }
-        size_t to_ = from + (to - from) / 2;
+        size_t to_ = from + ((to - from) / 2);
         LOG_TRACE_FMT(
           "Requesting ledger entries from {} to {} in file {} but size {} > "
           "max size {}: now requesting up to {}",
@@ -1202,15 +1203,11 @@ namespace asynchost
         return files.end();
       }
 
-      auto f = std::upper_bound(
-        files.begin(),
-        files.end(),
-        idx,
-        [](size_t idx, const std::shared_ptr<LedgerFile>& f) {
-          return (idx <= f->get_last_idx());
+      // First file whose last index is not before idx
+      return std::ranges::lower_bound(
+        files, idx, {}, [](const std::shared_ptr<LedgerFile>& f) {
+          return f->get_last_idx();
         });
-
-      return f;
     }
 
     std::shared_ptr<LedgerFile> get_file_from_cache(size_t idx)
@@ -1297,12 +1294,13 @@ namespace asynchost
       if (!read_cache_only)
       {
         // First, check if the file is in the list of files open for writing
-        auto f = std::upper_bound(
-          files.rbegin(),
-          files.rend(),
+        // Latest file whose start index is not after idx
+        auto f = std::ranges::lower_bound(
+          std::ranges::reverse_view(files),
           idx,
-          [](size_t idx, const std::shared_ptr<LedgerFile>& f) {
-            return idx >= f->get_start_idx();
+          std::ranges::greater{},
+          [](const std::shared_ptr<LedgerFile>& f) {
+            return f->get_start_idx();
           });
 
         if (f != files.rend() && idx <= (*f)->get_last_idx())
@@ -1350,10 +1348,7 @@ namespace asynchost
       // During recovery or other low-knowledge batch operations, we might
       // request entries past the end of the ledger - truncate to the true end
       // here.
-      if (to > last_idx)
-      {
-        to = last_idx;
-      }
+      to = std::min(to, last_idx);
 
       LedgerReadResult rr;
       rr.end_idx = to;
@@ -1645,10 +1640,7 @@ namespace asynchost
 
         const auto main_ledger_dir_last_idx =
           get_latest_file(false)->get_last_idx();
-        if (main_ledger_dir_last_idx > last_idx)
-        {
-          last_idx = main_ledger_dir_last_idx;
-        }
+        last_idx = std::max(main_ledger_dir_last_idx, last_idx);
       }
       else
       {

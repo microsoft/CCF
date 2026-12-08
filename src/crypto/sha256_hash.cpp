@@ -5,6 +5,7 @@
 
 #include "ccf/ds/hex.h"
 
+#include <algorithm>
 #include <format>
 
 namespace ccf::crypto
@@ -31,8 +32,8 @@ namespace ccf::crypto
   Sha256Hash::Sha256Hash(const Sha256Hash& left, const Sha256Hash& right)
   {
     std::vector<uint8_t> data(left.h.size() + right.h.size());
-    std::copy(left.h.begin(), left.h.end(), data.begin());
-    std::copy(right.h.begin(), right.h.end(), data.begin() + left.h.size());
+    std::ranges::copy(left.h, data.begin());
+    std::ranges::copy(right.h, data.begin() + left.h.size());
     default_sha256(data, h.data());
   }
 
@@ -41,12 +42,9 @@ namespace ccf::crypto
   {
     std::vector<uint8_t> data(
       first.h.size() + second.h.size() + third.h.size());
-    std::copy(first.h.begin(), first.h.end(), data.begin());
-    std::copy(second.h.begin(), second.h.end(), data.begin() + first.h.size());
-    std::copy(
-      third.h.begin(),
-      third.h.end(),
-      data.begin() + first.h.size() + second.h.size());
+    std::ranges::copy(first.h, data.begin());
+    std::ranges::copy(second.h, data.begin() + first.h.size());
+    std::ranges::copy(third.h, data.begin() + first.h.size() + second.h.size());
     default_sha256(data, h.data());
   }
 
@@ -71,7 +69,7 @@ namespace ccf::crypto
   Sha256Hash Sha256Hash::from_span(const std::span<const uint8_t, SIZE>& sp)
   {
     Sha256Hash digest;
-    std::copy(sp.begin(), sp.end(), digest.h.begin());
+    std::ranges::copy(sp, digest.h.begin());
     return digest;
   }
 

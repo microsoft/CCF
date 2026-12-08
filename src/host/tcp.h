@@ -113,6 +113,8 @@ namespace asynchost
     {
       {
         std::unique_lock<ccf::ds::Mutex> guard(pending_resolve_requests_mtx);
+        // Each request is updated independently, so the order is irrelevant
+        // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
         for (const auto& req : pending_resolve_requests)
         {
           // The UV request objects can stay, but if there are any references

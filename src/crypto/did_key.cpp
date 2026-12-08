@@ -9,6 +9,7 @@
 #include <openssl/core_names.h>
 #include <openssl/params.h>
 #include <stdexcept>
+#include <utility>
 
 namespace ccf::crypto
 {
@@ -58,13 +59,13 @@ namespace ccf::crypto
       while (BN_is_zero(value) == 0)
       {
         const auto digit = BN_div_word(value, BASE58.size());
-        if (digit == static_cast<BN_ULONG>(-1))
+        if (digit == std::numeric_limits<BN_ULONG>::max())
         {
           throw std::runtime_error("Failed to encode base58: " + first_error());
         }
         result.push_back(BASE58[digit]);
       }
-      std::reverse(result.begin(), result.end());
+      std::ranges::reverse(result);
       return result;
     }
 

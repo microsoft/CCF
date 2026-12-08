@@ -744,11 +744,11 @@ namespace ccf::kv
       }
       if (!header.empty())
       {
-        std::copy(header.begin(), header.end(), serialised_header.begin());
+        std::ranges::copy(header, serialised_header.begin());
       }
       if (!output.empty())
       {
-        std::copy(output.begin(), output.end(), cipher.begin());
+        std::ranges::copy(output, cipher.begin());
       }
       return true;
     }
@@ -812,7 +812,7 @@ namespace ccf::kv
       {
         return false;
       }
-      std::copy(plain.begin(), plain.end(), data.begin());
+      std::ranges::copy(plain, data.begin());
       return true;
     }
 

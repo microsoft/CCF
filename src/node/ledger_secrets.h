@@ -71,11 +71,7 @@ namespace ccf
       // ledger_secrets contains two keys for version 0 and 10 then the key
       // associated with version 0 is used for version [0..9] and version 10 for
       // versions 10+)
-      auto search = std::upper_bound(
-        ledger_secrets.begin(),
-        ledger_secrets.end(),
-        version,
-        [](auto a, const auto& b) { return b.first > a; });
+      auto search = ledger_secrets.upper_bound(version);
 
       if (search == ledger_secrets.begin())
       {
