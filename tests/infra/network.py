@@ -1869,14 +1869,25 @@ class Network:
             statistics["old_node_removal_committed"] = datetime.now(UTC).isoformat()
         self.nodes.remove(node_to_retire)
 
-    def create_user(self, local_user_id, curve, record=True, id_format="sha256"):
+    def create_user(
+        self,
+        local_user_id,
+        curve,
+        record=True,
+        id_format="sha256",
+        mldsa_parameter_set=None,
+    ):
+        key_args = (
+            ["--ml-dsa", mldsa_parameter_set]
+            if mldsa_parameter_set is not None
+            else ["--curve", f"{curve.name}"]
+        )
         identity_args = ["--public-key-only"] if id_format == "did:key" else []
         infra.proc.ccall(
             self.key_generator,
             "--name",
             local_user_id,
-            "--curve",
-            f"{curve.name}",
+            *key_args,
             *identity_args,
             path=self.common_dir,
             log_output=False,
@@ -1885,8 +1896,10 @@ class Network:
         cert_path = os.path.join(self.common_dir, f"{local_user_id}_cert.pem")
         key_path = os.path.join(self.common_dir, f"{local_user_id}_privk.pem")
         if id_format == "did:key":
-            service_user_id = infra.crypto.did_key_from_private_key(
-                slurp_file(key_path)
+            # From the public key, as an ML-DSA private key written by the
+            # openssl CLI may use an encoding specific to its providers
+            service_user_id = infra.crypto.did_key_from_public_key_pem(
+                slurp_file(os.path.join(self.common_dir, f"{local_user_id}_pubk.pem"))
             )
         else:
             with open(cert_path, encoding="utf-8") as c:

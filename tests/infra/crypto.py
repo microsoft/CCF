@@ -375,6 +375,12 @@ def did_key_from_private_key(pem: str) -> str:
     return did_key_from_public_key(key.public_key())
 
 
+def did_key_from_public_key_pem(pem: str) -> str:
+    from ccf.identity import did_key_from_public_key
+
+    return did_key_from_public_key(load_pem_public_key(pem.encode("ascii")))
+
+
 def node_id_from_cert(pem: str, id_format: str = "sha256") -> str:
     if id_format == "sha256":
         return compute_public_key_der_hash_hex_from_pem(pem)
