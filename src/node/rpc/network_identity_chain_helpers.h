@@ -25,17 +25,7 @@ namespace ccf
     ccf::kv::Version write_version = ccf::kv::NoVersion;
     ccf::CoseEndorsement endorsement;
 
-    bool operator==(const CollectedCoseEndorsement& other) const
-    {
-      return write_version == other.write_version &&
-        endorsement.endorsement == other.endorsement.endorsement &&
-        endorsement.endorsing_key == other.endorsement.endorsing_key &&
-        endorsement.endorsement_epoch_begin ==
-        other.endorsement.endorsement_epoch_begin &&
-        endorsement.endorsement_epoch_end ==
-        other.endorsement.endorsement_epoch_end &&
-        endorsement.previous_version == other.endorsement.previous_version;
-    }
+    bool operator==(const CollectedCoseEndorsement&) const = default;
   };
 
   DECLARE_JSON_TYPE(CollectedCoseEndorsement);
