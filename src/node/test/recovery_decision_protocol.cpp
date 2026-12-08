@@ -40,6 +40,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <uv.h>
 #include <vector>
@@ -90,6 +91,19 @@ namespace ccf
       NodeState& ns)
     {
       return ns.node_sign_kp;
+    }
+
+    static void set_join_snapshot(NodeState& ns, bool fetched)
+    {
+      ns.startup_snapshot_info =
+        std::make_unique<StartupSnapshotInfo>(1, std::vector<uint8_t>{});
+      ns.startup_snapshot_fetched = fetched;
+    }
+
+    static void complete_join(
+      NodeState& ns, JoinNetworkNodeToNode::Out& response)
+    {
+      ns.complete_join_unsafe(response);
     }
   };
 }
@@ -505,6 +519,84 @@ namespace
   {
     return nlohmann::json::parse(resp.body);
   }
+}
+
+TEST_CASE("Trusted join responses require snapshot verification material")
+{
+  for (const auto public_only : {false, true})
+  {
+    for (const std::string_view snapshot_source : {"none", "local", "fetched"})
+    {
+      CAPTURE(public_only);
+      CAPTURE(snapshot_source);
+      RecoveryDecisionProtocolFixture fix;
+      if (snapshot_source != "none")
+      {
+        RecoveryDecisionProtocolTestAccess::set_join_snapshot(
+          *fix.node_state, snapshot_source == "fetched");
+      }
+
+      JoinNetworkNodeToNode::Out response;
+      response.node_status = NodeStatus::TRUSTED;
+      response.network_info.emplace();
+      response.network_info->identity = *fix.network.identity;
+      response.network_info->public_only = public_only;
+      const auto* identity = fix.network.identity.get();
+      const auto version = fix.network.tables->current_version();
+
+      CHECK_THROWS_WITH_AS(
+        RecoveryDecisionProtocolTestAccess::complete_join(
+          *fix.node_state, response),
+        "Expected snapshot verification info in join response",
+        std::logic_error);
+      CHECK(fix.network.identity.get() == identity);
+      CHECK(fix.network.tables->current_version() == version);
+      CHECK(
+        fix.network.tables->get_readiness() == ccf::kv::StoreReadiness::Ready);
+      CHECK_FALSE(fix.node_state->is_part_of_network());
+    }
+  }
+}
+
+TEST_CASE(
+  "Join response verification fields are required only with network info")
+{
+  for (const auto status : {NodeStatus::PENDING, NodeStatus::RETIRED})
+  {
+    const nlohmann::json response = {{"node_status", status}};
+    const auto parsed = response.get<JoinNetworkNodeToNode::Out>();
+    CHECK(parsed.node_status == status);
+    CHECK_FALSE(parsed.network_info.has_value());
+  }
+
+  JoinNetworkNodeToNode::Out response;
+  response.node_status = NodeStatus::TRUSTED;
+  response.network_info.emplace();
+  response.network_info->identity = *make_network_identity();
+  response.network_info->snapshot_verification_info = SnapshotVerificationInfo{
+    make_self_signed_cert(ccf::crypto::make_ec_key_pair(), "CN=Anchor"), {}};
+  const nlohmann::json complete = response;
+  for (const auto* field : {"trust_anchor", "endorsements"})
+  {
+    CAPTURE(field);
+    auto missing = complete;
+    missing["network_info"]["snapshot_verification_info"].erase(field);
+    CHECK_THROWS_AS(
+      missing.get<JoinNetworkNodeToNode::Out>(), ccf::JsonParseError);
+    auto null_field = complete;
+    null_field["network_info"]["snapshot_verification_info"][field] = nullptr;
+    CHECK_THROWS_AS(
+      null_field.get<JoinNetworkNodeToNode::Out>(), std::exception);
+  }
+
+  auto null_material = complete;
+  null_material["network_info"]["snapshot_verification_info"] = nullptr;
+  auto parsed = null_material.get<JoinNetworkNodeToNode::Out>();
+  RecoveryDecisionProtocolFixture fix;
+  CHECK_THROWS_WITH_AS(
+    RecoveryDecisionProtocolTestAccess::complete_join(*fix.node_state, parsed),
+    "Expected snapshot verification info in join response",
+    std::logic_error);
 }
 
 TEST_CASE("Location equality comparison")
