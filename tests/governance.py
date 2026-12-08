@@ -1524,15 +1524,20 @@ if __name__ == "__main__":
             "Skipping did:key regressions: the installed SDK lacks did:key support"
         )
 
-    assert (
-        sdk_supports_mldsa_did_key()
-    ), "The installed SDK lacks ML-DSA did:key support"
-    cr.add(
-        "mldsa_users",
-        mldsa_user_tls_authentication,
-        package="samples/apps/logging/logging",
-        nodes=infra.e2e_args.min_nodes(cr.args, f=1),
-    )
+    if sdk_supports_mldsa_did_key():
+        cr.add(
+            "mldsa_users",
+            mldsa_user_tls_authentication,
+            package="samples/apps/logging/logging",
+            nodes=infra.e2e_args.min_nodes(cr.args, f=1),
+        )
+    else:
+        assert (
+            os.environ.get("CCF_USE_RELEASED_PYTHON_PACKAGE") == "1"
+        ), "The installed SDK lacks ML-DSA did:key support"
+        LOG.warning(
+            "Skipping ML-DSA user regressions: the released SDK lacks ML-DSA did:key support"
+        )
 
     cr.add(
         "single_node",
