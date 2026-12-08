@@ -497,8 +497,6 @@ class Consortium:
         return os.path.join(self.common_dir, f"{user_id}_cert.pem")
 
     def user_did_key(self, user_id):
-        # From public material, as an ML-DSA private key written by the openssl
-        # CLI may use an encoding specific to its providers
         public_key_path = os.path.join(self.common_dir, f"{user_id}_pubk.pem")
         if os.path.exists(public_key_path):
             return infra.crypto.did_key_from_public_key_pem(slurp_file(public_key_path))

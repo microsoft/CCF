@@ -106,8 +106,7 @@ privk="$name"_privk.pem
 echo "-- Generating identity key pair for participant \"$name\"..."
 if "$ml_dsa_set"; then
     echo "Identity ML-DSA parameter set: $ml_dsa"
-    # Request the seed-only private key encoding of RFC 9881
-    openssl genpkey -algorithm "$ml_dsa" -provparam ml-dsa.output_formats=seed-only -out "$privk"
+    openssl genpkey -algorithm "$ml_dsa" -out "$privk"
 else
     echo "Identity curve: $curve"
     openssl ecparam -out "$privk" -name "$curve" -genkey

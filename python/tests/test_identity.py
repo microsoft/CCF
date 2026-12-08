@@ -79,8 +79,6 @@ def test_keygenerator_mldsa(tmp_path, parameter_set, public_key_type, public_key
         args += ["--public-key-only"]
     subprocess.run(args, cwd=tmp_path, check=True, capture_output=True)
 
-    # The encoding of an ML-DSA private key depends on the providers of the
-    # openssl CLI, so only the public outputs are loaded here
     assert (tmp_path / "user0_privk.pem").exists()
     if public_key_only:
         path = tmp_path / "user0_pubk.pem"

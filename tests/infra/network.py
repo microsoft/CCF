@@ -1896,8 +1896,6 @@ class Network:
         cert_path = os.path.join(self.common_dir, f"{local_user_id}_cert.pem")
         key_path = os.path.join(self.common_dir, f"{local_user_id}_privk.pem")
         if id_format == "did:key":
-            # From the public key, as an ML-DSA private key written by the
-            # openssl CLI may use an encoding specific to its providers
             service_user_id = infra.crypto.did_key_from_public_key_pem(
                 slurp_file(os.path.join(self.common_dir, f"{local_user_id}_pubk.pem"))
             )
