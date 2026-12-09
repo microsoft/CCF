@@ -474,18 +474,22 @@ namespace ccf::js::extensions
 
 namespace ccf::js
 {
-  JSClassExoticMethods kv_historical_exotic_methods = {
-    .get_own_property = extensions::js_historical_kv_lookup,
-    .get_own_property_names = {},
-    .delete_property = {},
-    .define_own_property = {},
-    .has_property = {},
-    .get_property = {},
-    .set_property = {},
-    .get_prototype = {},
-    .set_prototype = {},
-    .is_extensible = {},
-    .prevent_extensions = {}};
+  namespace
+  {
+    JSClassExoticMethods kv_historical_exotic_methods = {
+      .get_own_property = extensions::js_historical_kv_lookup,
+      .get_own_property_names = {},
+      .delete_property = {},
+      .define_own_property = {},
+      .has_property = {},
+      .get_property = {},
+      .set_property = {},
+      .get_prototype = {},
+      .set_prototype = {},
+      .is_extensible = {},
+      .prevent_extensions = {}};
+  }
+
   JSClassDef kv_historical_class_def = {
     .class_name = "Read-only Historical KV Tables",
     .finalizer = {},

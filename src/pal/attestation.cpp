@@ -8,6 +8,7 @@
 #include "ccf/pal/attestation_sev_snp.h"
 #include "ccf/pal/sev_snp_cpuid.h"
 #include "ds/internal_logger.h"
+#include "pal/vcek_cert.h"
 
 #include <cstdint>
 #include <format>
@@ -71,42 +72,45 @@ namespace ccf::pal
       j["report_data"].get<std::vector<uint8_t>>());
   }
 
-  std::optional<long> get_integer_from_cert_extensions(
-    const ccf::crypto::OpenSSL::Unique_X509& x509, const std::string& oid)
+  namespace
   {
-    ccf::crypto::OpenSSL::Unique_ASN1_OBJECT target(
-      OBJ_txt2obj(oid.c_str(), 1));
-
-    size_t ext_loc = X509_get_ext_by_OBJ(x509, target, -1);
-    if (ext_loc < 0)
+    std::optional<long> get_integer_from_cert_extensions(
+      const ccf::crypto::OpenSSL::Unique_X509& x509, const std::string& oid)
     {
-      LOG_FAIL_FMT("TCB version OID {} not present in VCEK certificate", oid);
-      return std::nullopt;
-    }
+      ccf::crypto::OpenSSL::Unique_ASN1_OBJECT target(
+        OBJ_txt2obj(oid.c_str(), 1));
 
-    X509_EXTENSION* ext = X509_get_ext(x509, ext_loc);
-    if (ext == nullptr)
-    {
-      throw std::logic_error(std::format(
-        "Expected TCB version OID {} present but could not fetch extension "
-        "at index {} in VCEK certificate",
-        oid,
-        ext_loc));
-    }
+      size_t ext_loc = X509_get_ext_by_OBJ(x509, target, -1);
+      if (ext_loc < 0)
+      {
+        LOG_FAIL_FMT("TCB version OID {} not present in VCEK certificate", oid);
+        return std::nullopt;
+      }
 
-    ASN1_OCTET_STRING* data = X509_EXTENSION_get_data(ext);
-    if (data == nullptr)
-    {
-      throw std::logic_error((std::format(
-        "Expected TCB version OID {} present but no data in VCEK certificate",
-        oid)));
-    }
-    int len = ASN1_STRING_length(data);
-    const unsigned char* p = ASN1_STRING_get0_data(data);
+      X509_EXTENSION* ext = X509_get_ext(x509, ext_loc);
+      if (ext == nullptr)
+      {
+        throw std::logic_error(std::format(
+          "Expected TCB version OID {} present but could not fetch extension "
+          "at index {} in VCEK certificate",
+          oid,
+          ext_loc));
+      }
 
-    Unique_ASN1_INTEGER ai(
-      d2i_ASN1_INTEGER(nullptr, &p, len), ASN1_INTEGER_free);
-    return ASN1_INTEGER_get(ai);
+      ASN1_OCTET_STRING* data = X509_EXTENSION_get_data(ext);
+      if (data == nullptr)
+      {
+        throw std::logic_error((std::format(
+          "Expected TCB version OID {} present but no data in VCEK certificate",
+          oid)));
+      }
+      int len = ASN1_STRING_length(data);
+      const unsigned char* p = ASN1_STRING_get0_data(data);
+
+      Unique_ASN1_INTEGER ai(
+        d2i_ASN1_INTEGER(nullptr, &p, len), ASN1_INTEGER_free);
+      return ASN1_INTEGER_get(ai);
+    }
   }
 
 #define TCB_OID_PREFIX "1.3.6.1.4.1.3704.1.3."
@@ -128,67 +132,70 @@ namespace ccf::pal
     (TCB)->FIELD = static_cast<uint8_t>(val_##FIELD.value()); \
   } while (0)
 
-  std::optional<snp::TcbVersionRaw> get_milan_genoa_tcb_from_cert(
-    const crypto::Pem& vcek_leaf_cert)
+  namespace
   {
-    // From "Versioned Chip Endorsement Key (VCEK) Certificate and KDS Interface
-    // Specification"
-    // https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/specifications/57230.pdf
-    //
-    // Table 10 VCEK Certificate Extensions for Family 19h
-    // 1.3.6.1.4.1.3704.1.3.1 blSPL
-    // 1.3.6.1.4.1.3704.1.3.2 teeSPL
-    // 1.3.6.1.4.1.3704.1.3.4 spl_4
-    // 1.3.6.1.4.1.3704.1.3.5 spl_5
-    // 1.3.6.1.4.1.3704.1.3.6 spl_6
-    // 1.3.6.1.4.1.3704.1.3.7 spl_7
-    // 1.3.6.1.4.1.3704.1.3.3 snpSPL
-    // 1.3.6.1.4.1.3704.1.3.8 ucodeSPL
+    std::optional<snp::TcbVersionRaw> get_milan_genoa_tcb_from_cert(
+      const crypto::Pem& vcek_leaf_cert)
+    {
+      // From "Versioned Chip Endorsement Key (VCEK) Certificate and KDS
+      // Interface Specification"
+      // https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/specifications/57230.pdf
+      //
+      // Table 10 VCEK Certificate Extensions for Family 19h
+      // 1.3.6.1.4.1.3704.1.3.1 blSPL
+      // 1.3.6.1.4.1.3704.1.3.2 teeSPL
+      // 1.3.6.1.4.1.3704.1.3.4 spl_4
+      // 1.3.6.1.4.1.3704.1.3.5 spl_5
+      // 1.3.6.1.4.1.3704.1.3.6 spl_6
+      // 1.3.6.1.4.1.3704.1.3.7 spl_7
+      // 1.3.6.1.4.1.3704.1.3.3 snpSPL
+      // 1.3.6.1.4.1.3704.1.3.8 ucodeSPL
 
-    snp::TcbVersionRaw raw;
-    auto* tcb = raw.as_milan_genoa();
+      snp::TcbVersionRaw raw;
+      auto* tcb = raw.as_milan_genoa();
 
-    ccf::crypto::OpenSSL::Unique_BIO mem_bio(vcek_leaf_cert);
-    ccf::crypto::OpenSSL::Unique_X509 x509(mem_bio, true);
+      ccf::crypto::OpenSSL::Unique_BIO mem_bio(vcek_leaf_cert);
+      ccf::crypto::OpenSSL::Unique_X509 x509(mem_bio, true);
 
-    RETRIEVE_TCB_FIELD(tcb, boot_loader, "1"); // blSPL
-    RETRIEVE_TCB_FIELD(tcb, tee, "2"); // teeSPL
-    RETRIEVE_TCB_FIELD(tcb, snp, "3"); // snpSPL
-    RETRIEVE_TCB_FIELD(tcb, microcode, "8"); // ucodeSPL
-    return raw;
-  }
+      RETRIEVE_TCB_FIELD(tcb, boot_loader, "1"); // blSPL
+      RETRIEVE_TCB_FIELD(tcb, tee, "2"); // teeSPL
+      RETRIEVE_TCB_FIELD(tcb, snp, "3"); // snpSPL
+      RETRIEVE_TCB_FIELD(tcb, microcode, "8"); // ucodeSPL
+      return raw;
+    }
 
-  std::optional<snp::TcbVersionRaw> get_turin_tcb_from_cert(
-    const crypto::Pem& vcek_leaf_cert)
-  {
-    // From "Versioned Chip Endorsement Key (VCEK) Certificate and KDS Interface
-    // Specification"
-    // https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/specifications/57230.pdf
-    //
-    // Table 11 VCEK Certificate Extensions for Family 1Ah (Turin)
-    // 1.3.6.1.4.1.3704.1.3.9 fmcSPL
-    // 1.3.6.1.4.1.3704.1.3.1 blSPL
-    // 1.3.6.1.4.1.3704.1.3.2 teeSPL
-    // 1.3.6.1.4.1.3704.1.3.3 snpSPL
-    // 1.3.6.1.4.1.3704.1.3.5 spl_5
-    // 1.3.6.1.4.1.3704.1.3.6 spl_6
-    // 1.3.6.1.4.1.3704.1.3.7 spl_7
-    // 1.3.6.1.4.1.3704.1.3.8 ucodeSPL
+    std::optional<snp::TcbVersionRaw> get_turin_tcb_from_cert(
+      const crypto::Pem& vcek_leaf_cert)
+    {
+      // From "Versioned Chip Endorsement Key (VCEK) Certificate and KDS
+      // Interface Specification"
+      // https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/specifications/57230.pdf
+      //
+      // Table 11 VCEK Certificate Extensions for Family 1Ah (Turin)
+      // 1.3.6.1.4.1.3704.1.3.9 fmcSPL
+      // 1.3.6.1.4.1.3704.1.3.1 blSPL
+      // 1.3.6.1.4.1.3704.1.3.2 teeSPL
+      // 1.3.6.1.4.1.3704.1.3.3 snpSPL
+      // 1.3.6.1.4.1.3704.1.3.5 spl_5
+      // 1.3.6.1.4.1.3704.1.3.6 spl_6
+      // 1.3.6.1.4.1.3704.1.3.7 spl_7
+      // 1.3.6.1.4.1.3704.1.3.8 ucodeSPL
 
-    ccf::crypto::OpenSSL::Unique_BIO mem_bio(vcek_leaf_cert);
-    ccf::crypto::OpenSSL::Unique_X509 x509(mem_bio, true);
+      ccf::crypto::OpenSSL::Unique_BIO mem_bio(vcek_leaf_cert);
+      ccf::crypto::OpenSSL::Unique_X509 x509(mem_bio, true);
 
-    snp::TcbVersionRaw raw;
-    auto* tcb = raw.as_turin();
+      snp::TcbVersionRaw raw;
+      auto* tcb = raw.as_turin();
 
-    // Table 11 mapping
-    RETRIEVE_TCB_FIELD(tcb, fmc, "9"); // fmcSPL
-    RETRIEVE_TCB_FIELD(tcb, boot_loader, "1"); // blSPL
-    RETRIEVE_TCB_FIELD(tcb, tee, "2"); // teeSPL
-    RETRIEVE_TCB_FIELD(tcb, snp, "3"); // snpSPL
-    RETRIEVE_TCB_FIELD(tcb, microcode, "8"); // ucodeSPL
+      // Table 11 mapping
+      RETRIEVE_TCB_FIELD(tcb, fmc, "9"); // fmcSPL
+      RETRIEVE_TCB_FIELD(tcb, boot_loader, "1"); // blSPL
+      RETRIEVE_TCB_FIELD(tcb, tee, "2"); // teeSPL
+      RETRIEVE_TCB_FIELD(tcb, snp, "3"); // snpSPL
+      RETRIEVE_TCB_FIELD(tcb, microcode, "8"); // ucodeSPL
 
-    return raw;
+      return raw;
+    }
   }
 
 #undef RETRIEVE_TCB_FIELD

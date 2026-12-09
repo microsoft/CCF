@@ -34,40 +34,44 @@
 
 namespace ccf::sealing
 {
-  crypto::GcmCipher aes_gcm_sealing(
-    std::span<const uint8_t> raw_key,
-    std::span<const uint8_t> plaintext,
-    const std::span<uint8_t>& aad)
+  namespace
   {
-    ccf::crypto::check_supported_aes_key_size(raw_key.size() * 8);
-    auto key = ccf::crypto::make_key_aes_gcm(raw_key);
-
-    crypto::GcmCipher cipher(plaintext.size());
-    cipher.hdr.set_random_iv();
-
-    key->encrypt(cipher.hdr.iv, plaintext, aad, cipher.cipher, cipher.hdr.tag);
-    return cipher;
-  }
-
-  std::vector<uint8_t> aes_gcm_unsealing(
-    std::span<const uint8_t> raw_key,
-    std::vector<uint8_t> sealed_text,
-    std::span<const uint8_t> aad)
-  {
-    ccf::crypto::check_supported_aes_key_size(raw_key.size() * 8);
-    auto key = ccf::crypto::make_key_aes_gcm(raw_key);
-
-    crypto::GcmCipher cipher;
-    cipher.deserialise(sealed_text);
-
-    std::vector<uint8_t> plaintext;
-    if (!key->decrypt(
-          cipher.hdr.get_iv(), cipher.hdr.tag, cipher.cipher, aad, plaintext))
+    crypto::GcmCipher aes_gcm_sealing(
+      std::span<const uint8_t> raw_key,
+      std::span<const uint8_t> plaintext,
+      const std::span<uint8_t>& aad)
     {
-      throw std::logic_error("Failed to decrypt sealed data");
+      ccf::crypto::check_supported_aes_key_size(raw_key.size() * 8);
+      auto key = ccf::crypto::make_key_aes_gcm(raw_key);
+
+      crypto::GcmCipher cipher(plaintext.size());
+      cipher.hdr.set_random_iv();
+
+      key->encrypt(
+        cipher.hdr.iv, plaintext, aad, cipher.cipher, cipher.hdr.tag);
+      return cipher;
     }
 
-    return plaintext;
+    std::vector<uint8_t> aes_gcm_unsealing(
+      std::span<const uint8_t> raw_key,
+      std::vector<uint8_t> sealed_text,
+      std::span<const uint8_t> aad)
+    {
+      ccf::crypto::check_supported_aes_key_size(raw_key.size() * 8);
+      auto key = ccf::crypto::make_key_aes_gcm(raw_key);
+
+      crypto::GcmCipher cipher;
+      cipher.deserialise(sealed_text);
+
+      std::vector<uint8_t> plaintext;
+      if (!key->decrypt(
+            cipher.hdr.get_iv(), cipher.hdr.tag, cipher.cipher, aad, plaintext))
+      {
+        throw std::logic_error("Failed to decrypt sealed data");
+      }
+
+      return plaintext;
+    }
   }
 
   std::vector<uint8_t> derive_snp_sealing_key(
@@ -111,35 +115,38 @@ namespace ccf::sealing
     return res;
   }
 
-  EncryptedSealedSharesMap compute_encrypted_sealed_shares(
-    ccf::kv::Tx& tx, const SharedLedgerSecretWrappingKey& ls_wrapping_key)
+  namespace
   {
-    EncryptedSealedSharesMap encrypted_sealed_shares;
-
-    auto trusted_nodes_info = InternalTablesAccess::get_trusted_nodes(tx);
-    auto* sealed_recovery_keys =
-      tx.ro<SealedRecoveryKeys>(Tables::SEALED_RECOVERY_KEYS);
-
+    EncryptedSealedSharesMap compute_encrypted_sealed_shares(
+      ccf::kv::Tx& tx, const SharedLedgerSecretWrappingKey& ls_wrapping_key)
     {
-      std::vector<uint8_t> sealed_share_serialised(
-        ccf::crypto::sharing::Share::serialised_size);
-      ls_wrapping_key.get_full_share_serialised(sealed_share_serialised);
+      EncryptedSealedSharesMap encrypted_sealed_shares;
 
-      for (const auto& [node_id, node_info] : trusted_nodes_info)
+      auto trusted_nodes_info = InternalTablesAccess::get_trusted_nodes(tx);
+      auto* sealed_recovery_keys =
+        tx.ro<SealedRecoveryKeys>(Tables::SEALED_RECOVERY_KEYS);
+
       {
-        auto sealed_recovery_key = sealed_recovery_keys->get(node_id);
-        if (sealed_recovery_key.has_value())
+        std::vector<uint8_t> sealed_share_serialised(
+          ccf::crypto::sharing::Share::serialised_size);
+        ls_wrapping_key.get_full_share_serialised(sealed_share_serialised);
+
+        for (const auto& [node_id, node_info] : trusted_nodes_info)
         {
-          auto node_enc_pubk =
-            ccf::crypto::make_rsa_public_key(sealed_recovery_key->pubkey);
-          encrypted_sealed_shares[node_id] =
-            node_enc_pubk->rsa_oaep_wrap(sealed_share_serialised);
+          auto sealed_recovery_key = sealed_recovery_keys->get(node_id);
+          if (sealed_recovery_key.has_value())
+          {
+            auto node_enc_pubk =
+              ccf::crypto::make_rsa_public_key(sealed_recovery_key->pubkey);
+            encrypted_sealed_shares[node_id] =
+              node_enc_pubk->rsa_oaep_wrap(sealed_share_serialised);
+          }
         }
+        OPENSSL_cleanse(
+          sealed_share_serialised.data(), sealed_share_serialised.size());
       }
-      OPENSSL_cleanse(
-        sealed_share_serialised.data(), sealed_share_serialised.size());
+      return encrypted_sealed_shares;
     }
-    return encrypted_sealed_shares;
   }
 
   void shuffle_sealed_shares(
@@ -154,16 +161,19 @@ namespace ccf::sealing
        latest_ledger_secret->previous_secret_stored_version});
   }
 
-  crypto::RSAKeyPairPtr unseal_recovery_key(
-    std::span<uint8_t> derived_key, const SealedRecoveryKey& sealed_key)
+  namespace
   {
-    std::span<const uint8_t> aad(
-      sealed_key.pubkey.data(), sealed_key.pubkey.size());
+    crypto::RSAKeyPairPtr unseal_recovery_key(
+      std::span<uint8_t> derived_key, const SealedRecoveryKey& sealed_key)
+    {
+      std::span<const uint8_t> aad(
+        sealed_key.pubkey.data(), sealed_key.pubkey.size());
 
-    auto plain = aes_gcm_unsealing(derived_key, sealed_key.ciphertext, aad);
-    crypto::Pem pem(plain.data(), plain.size());
+      auto plain = aes_gcm_unsealing(derived_key, sealed_key.ciphertext, aad);
+      crypto::Pem pem(plain.data(), plain.size());
 
-    return crypto::make_rsa_key_pair(pem);
+      return crypto::make_rsa_key_pair(pem);
+    }
   }
 
   std::optional<LedgerSecretPtr> unseal_share(

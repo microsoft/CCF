@@ -202,163 +202,168 @@ namespace ccf
     }
   }
 
-  pal::UVMEndorsements verify_uvm_endorsements(
-    const std::vector<uint8_t>& uvm_endorsements_raw,
-    const pal::PlatformAttestationMeasurement& uvm_measurement,
-    const std::vector<pal::UVMEndorsements>& uvm_roots_of_trust,
-    bool enforce_uvm_roots_of_trust)
+  namespace
   {
-    UvmEndorsementsProtectedHeader phdr{};
-    std::string sevsnpvm_guest_svn;
-
-    try
+    pal::UVMEndorsements verify_uvm_endorsements(
+      const std::vector<uint8_t>& uvm_endorsements_raw,
+      const pal::PlatformAttestationMeasurement& uvm_measurement,
+      const std::vector<pal::UVMEndorsements>& uvm_roots_of_trust,
+      bool enforce_uvm_roots_of_trust)
     {
-      std::tie(phdr, sevsnpvm_guest_svn) =
-        cose::decode_protected_header_with_cwt(uvm_endorsements_raw);
-    }
-    // Since ContainerPlat 0.2.10, UVM endorsements carry SVN in CWT claims,
-    // alongside ISS and SUB(feed), so on decoding failure fallback to legacy.
-    catch (const tav::Exception&)
-    {
-      phdr = cose::decode_protected_header(uvm_endorsements_raw);
-    }
+      UvmEndorsementsProtectedHeader phdr{};
+      std::string sevsnpvm_guest_svn;
 
-    if (!(cose::is_rsa_alg(phdr.alg) || cose::is_ecdsa_alg(phdr.alg)))
-    {
-      throw std::logic_error(std::format(
-        "Signature algorithm {} is not one of expected: RSA, ECDSA", phdr.alg));
-    }
-
-    std::vector<std::string> pem_chain;
-    pem_chain.reserve(phdr.x5_chain.size());
-    for (auto const& c : phdr.x5_chain)
-    {
-      pem_chain.emplace_back(ccf::crypto::cert_der_to_pem(c).str());
-    }
-
-    const auto& did = phdr.iss;
-
-    ccf::crypto::Pem pubk;
-    const auto jwk = ccf::parse_json_safe(
-      didx509::resolve_jwk(pem_chain, did, true /* ignore time */));
-    const auto generic_jwk = jwk.get<ccf::crypto::JsonWebKey>();
-    switch (generic_jwk.kty)
-    {
-      case ccf::crypto::JsonWebKeyType::RSA:
+      try
       {
-        auto rsa_jwk = jwk.get<ccf::crypto::JsonWebKeyRSAPublic>();
-        pubk = ccf::crypto::make_rsa_public_key(rsa_jwk)->public_key_pem();
-        break;
+        std::tie(phdr, sevsnpvm_guest_svn) =
+          cose::decode_protected_header_with_cwt(uvm_endorsements_raw);
       }
-      case ccf::crypto::JsonWebKeyType::EC:
+      // Since ContainerPlat 0.2.10, UVM endorsements carry SVN in CWT claims,
+      // alongside ISS and SUB(feed), so on decoding failure fallback to legacy.
+      catch (const tav::Exception&)
       {
-        auto ec_jwk = jwk.get<ccf::crypto::JsonWebKeyECPublic>();
-        pubk = ccf::crypto::make_ec_public_key(ec_jwk)->public_key_pem();
-        break;
+        phdr = cose::decode_protected_header(uvm_endorsements_raw);
       }
-      case ccf::crypto::JsonWebKeyType::OKP:
+
+      if (!(cose::is_rsa_alg(phdr.alg) || cose::is_ecdsa_alg(phdr.alg)))
       {
         throw std::logic_error(std::format(
-          "Unsupported public key type ({}) for DID {}",
-          std::to_underlying(generic_jwk.kty),
-          did));
-      }
-    }
-
-    auto raw_payload =
-      cose::verify_uvm_endorsements_signature(pubk, uvm_endorsements_raw);
-
-    std::string sevsnpvm_launch_measurement{};
-    if (sevsnpvm_guest_svn.empty())
-    {
-      if (phdr.content_type != cose::value::CT_JSON)
-      {
-        throw std::logic_error(std::format(
-          "Unexpected payload content type {}, expected {}",
-          phdr.content_type,
-          cose::value::CT_JSON));
+          "Signature algorithm {} is not one of expected: RSA, ECDSA",
+          phdr.alg));
       }
 
-      auto payload = ccf::parse_json_safe(raw_payload);
-      sevsnpvm_launch_measurement =
-        payload["x-ms-sevsnpvm-launchmeasurement"].get<std::string>();
-      auto sevsnpvm_guest_svn_obj = payload["x-ms-sevsnpvm-guestsvn"];
-      if (sevsnpvm_guest_svn_obj.is_string())
+      std::vector<std::string> pem_chain;
+      pem_chain.reserve(phdr.x5_chain.size());
+      for (auto const& c : phdr.x5_chain)
       {
-        sevsnpvm_guest_svn = sevsnpvm_guest_svn_obj.get<std::string>();
-        size_t uintval = 0;
-        auto result = std::from_chars(
-          sevsnpvm_guest_svn.data(),
-          sevsnpvm_guest_svn.data() + sevsnpvm_guest_svn.size(),
-          uintval);
-        if (result.ec != std::errc())
+        pem_chain.emplace_back(ccf::crypto::cert_der_to_pem(c).str());
+      }
+
+      const auto& did = phdr.iss;
+
+      ccf::crypto::Pem pubk;
+      const auto jwk = ccf::parse_json_safe(
+        didx509::resolve_jwk(pem_chain, did, true /* ignore time */));
+      const auto generic_jwk = jwk.get<ccf::crypto::JsonWebKey>();
+      switch (generic_jwk.kty)
+      {
+        case ccf::crypto::JsonWebKeyType::RSA:
+        {
+          auto rsa_jwk = jwk.get<ccf::crypto::JsonWebKeyRSAPublic>();
+          pubk = ccf::crypto::make_rsa_public_key(rsa_jwk)->public_key_pem();
+          break;
+        }
+        case ccf::crypto::JsonWebKeyType::EC:
+        {
+          auto ec_jwk = jwk.get<ccf::crypto::JsonWebKeyECPublic>();
+          pubk = ccf::crypto::make_ec_public_key(ec_jwk)->public_key_pem();
+          break;
+        }
+        case ccf::crypto::JsonWebKeyType::OKP:
         {
           throw std::logic_error(std::format(
-            "Unable to parse sevsnpvm_guest_svn value {} to unsigned in UVM "
-            "endorsements "
-            "payload",
-            sevsnpvm_guest_svn));
+            "Unsupported public key type ({}) for DID {}",
+            std::to_underlying(generic_jwk.kty),
+            did));
         }
       }
-      else if (sevsnpvm_guest_svn_obj.is_number_unsigned())
+
+      auto raw_payload =
+        cose::verify_uvm_endorsements_signature(pubk, uvm_endorsements_raw);
+
+      std::string sevsnpvm_launch_measurement{};
+      if (sevsnpvm_guest_svn.empty())
       {
-        sevsnpvm_guest_svn =
-          std::to_string(sevsnpvm_guest_svn_obj.get<size_t>());
+        if (phdr.content_type != cose::value::CT_JSON)
+        {
+          throw std::logic_error(std::format(
+            "Unexpected payload content type {}, expected {}",
+            phdr.content_type,
+            cose::value::CT_JSON));
+        }
+
+        auto payload = ccf::parse_json_safe(raw_payload);
+        sevsnpvm_launch_measurement =
+          payload["x-ms-sevsnpvm-launchmeasurement"].get<std::string>();
+        auto sevsnpvm_guest_svn_obj = payload["x-ms-sevsnpvm-guestsvn"];
+        if (sevsnpvm_guest_svn_obj.is_string())
+        {
+          sevsnpvm_guest_svn = sevsnpvm_guest_svn_obj.get<std::string>();
+          size_t uintval = 0;
+          auto result = std::from_chars(
+            sevsnpvm_guest_svn.data(),
+            sevsnpvm_guest_svn.data() + sevsnpvm_guest_svn.size(),
+            uintval);
+          if (result.ec != std::errc())
+          {
+            throw std::logic_error(std::format(
+              "Unable to parse sevsnpvm_guest_svn value {} to unsigned in UVM "
+              "endorsements "
+              "payload",
+              sevsnpvm_guest_svn));
+          }
+        }
+        else if (sevsnpvm_guest_svn_obj.is_number_unsigned())
+        {
+          sevsnpvm_guest_svn =
+            std::to_string(sevsnpvm_guest_svn_obj.get<size_t>());
+        }
+        else
+        {
+          throw std::logic_error(std::format(
+            "Unexpected type {} for sevsnpvm_guest_svn in UVM endorsements "
+            "payload, expected string or unsigned integer",
+            sevsnpvm_guest_svn_obj.type_name()));
+        }
       }
       else
       {
-        throw std::logic_error(std::format(
-          "Unexpected type {} for sevsnpvm_guest_svn in UVM endorsements "
-          "payload, expected string or unsigned integer",
-          sevsnpvm_guest_svn_obj.type_name()));
+        if (phdr.content_type != cose::value::CT_OCTET_STREAM)
+        {
+          throw std::logic_error(std::format(
+            "Unexpected payload content type {}, expected {}",
+            phdr.content_type,
+            cose::value::CT_OCTET_STREAM));
+        }
+
+        sevsnpvm_launch_measurement =
+          ccf::ds::to_hex(raw_payload.begin(), raw_payload.end());
       }
-    }
-    else
-    {
-      if (phdr.content_type != cose::value::CT_OCTET_STREAM)
+
+      if (sevsnpvm_launch_measurement != uvm_measurement.hex_str())
       {
         throw std::logic_error(std::format(
-          "Unexpected payload content type {}, expected {}",
-          phdr.content_type,
-          cose::value::CT_OCTET_STREAM));
+          "Launch measurement in UVM endorsements payload {} is not equal "
+          "to UVM attestation measurement {}",
+          sevsnpvm_launch_measurement,
+          uvm_measurement.hex_str()));
       }
 
-      sevsnpvm_launch_measurement =
-        ccf::ds::to_hex(raw_payload.begin(), raw_payload.end());
-    }
-
-    if (sevsnpvm_launch_measurement != uvm_measurement.hex_str())
-    {
-      throw std::logic_error(std::format(
-        "Launch measurement in UVM endorsements payload {} is not equal "
-        "to UVM attestation measurement {}",
+      LOG_INFO_FMT(
+        "Successfully verified endorsements for attested measurement {} "
+        "against "
+        "{}, feed {}, svn {}",
         sevsnpvm_launch_measurement,
-        uvm_measurement.hex_str()));
+        did,
+        phdr.feed,
+        sevsnpvm_guest_svn);
+
+      pal::UVMEndorsements end{did, phdr.feed, sevsnpvm_guest_svn};
+
+      if (
+        enforce_uvm_roots_of_trust &&
+        !matches_uvm_roots_of_trust(end, uvm_roots_of_trust))
+      {
+        throw std::logic_error(std::format(
+          "UVM endorsements did {}, feed {}, svn {} "
+          "do not match any of the known UVM roots of trust",
+          end.did,
+          end.feed,
+          end.svn));
+      }
+
+      return end;
     }
-
-    LOG_INFO_FMT(
-      "Successfully verified endorsements for attested measurement {} against "
-      "{}, feed {}, svn {}",
-      sevsnpvm_launch_measurement,
-      did,
-      phdr.feed,
-      sevsnpvm_guest_svn);
-
-    pal::UVMEndorsements end{did, phdr.feed, sevsnpvm_guest_svn};
-
-    if (
-      enforce_uvm_roots_of_trust &&
-      !matches_uvm_roots_of_trust(end, uvm_roots_of_trust))
-    {
-      throw std::logic_error(std::format(
-        "UVM endorsements did {}, feed {}, svn {} "
-        "do not match any of the known UVM roots of trust",
-        end.did,
-        end.feed,
-        end.svn));
-    }
-
-    return end;
   }
 
   namespace pal
