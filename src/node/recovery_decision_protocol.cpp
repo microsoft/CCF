@@ -788,8 +788,8 @@ namespace ccf
       node_info_cache = recovery_decision_protocol::RequestNodeInfo{
         .quote_info = node_info_opt->quote_info,
         .location = get_location(),
-        .service_cert_der =
-          ccf::crypto::cert_pem_to_der(node_state->network.identity->cert),
+        .service_cert_der = ccf::crypto::cert_pem_to_der(
+          node_state->network.identity->locked_certs().cert),
       };
     }
     return node_info_cache.value();

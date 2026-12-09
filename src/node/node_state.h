@@ -363,7 +363,7 @@ namespace ccf
             return;
           }
 
-          service_cert = owner->network.identity->cert.raw();
+          service_cert = owner->network.identity->locked_certs().cert.raw();
         }
 
         LOG_INFO_FMT(
@@ -1743,7 +1743,7 @@ namespace ccf
     // install the primary's.
     void check_pq_service_identity() const
     {
-      if (!network.identity->pq_cert.has_value())
+      if (!network.identity->locked_certs().pq_cert.has_value())
       {
         throw std::logic_error("No ML-DSA service identity was created");
       }
@@ -1824,10 +1824,11 @@ namespace ccf
           initiate_quote_generation();
 
           LOG_INFO_FMT("Created new node {}", self);
+          const auto certs = network.identity->locked_certs();
           return {
             .self_signed_node_cert = new_self_signed_node_cert,
-            .service_cert = network.identity->cert,
-            .pq_service_cert = network.identity->pq_cert};
+            .service_cert = certs.cert,
+            .pq_service_cert = certs.pq_cert};
         }
         case StartType::Join:
         {
@@ -1873,10 +1874,11 @@ namespace ccf
           initiate_quote_generation();
 
           LOG_INFO_FMT("Created recovery node {}", self);
+          const auto certs = network.identity->locked_certs();
           return {
             .self_signed_node_cert = new_self_signed_node_cert,
-            .service_cert = network.identity->cert,
-            .pq_service_cert = network.identity->pq_cert};
+            .service_cert = certs.cert,
+            .pq_service_cert = certs.pq_cert};
         }
         default:
         {
@@ -3457,13 +3459,15 @@ namespace ccf
       create_params.node_id = self;
       create_params.certificate_signing_request = node_sign_kp->create_csr(
         config.node_certificate.subject_name, subject_alt_names);
+      const ccf::crypto::Pem service_cert =
+        network.identity->locked_certs().cert;
       create_params.node_endorsed_certificate =
         ccf::crypto::create_endorsed_cert(
           create_params.certificate_signing_request,
           startup_time,
           config.node_certificate.initial_validity_days,
           network.identity->priv_key,
-          network.identity->cert);
+          service_cert);
 
       // Even though endorsed certificate is updated on (global) hook, history
       // requires it to generate signatures
@@ -3471,8 +3475,8 @@ namespace ccf
         create_params.node_endorsed_certificate);
 
       create_params.public_key = node_sign_kp->public_key_pem();
-      create_params.service_cert = network.identity->cert;
-      create_params.pq_service_cert = network.identity->pq_cert;
+      create_params.service_cert = service_cert;
+      create_params.pq_service_cert = network.identity->locked_certs().pq_cert;
       create_params.quote_info = quote_info;
       create_params.public_encryption_key = node_encrypt_kp->public_key_pem();
       create_params.measurement = node_measurement;
@@ -3893,8 +3897,13 @@ namespace ccf
         std::to_underlying(w->status),
         w->cert.str());
 
-      network.identity->set_certificate(w->cert);
-      network.identity->set_pq_certificate(w->pq_cert);
+      {
+        // Both certificates are replaced under one lock, so that a reader
+        // never sees those of two different renewals
+        auto certs = network.identity->locked_certs_mut();
+        certs.cert = w->cert;
+        certs.pq_cert = w->pq_cert;
+      }
       if (w->status == ServiceStatus::OPEN)
       {
         recovered_service_opening = RecoveredServiceOpening::Committed;
@@ -4030,8 +4039,10 @@ namespace ccf
       // consensus/node-to-node channels are initialised, use it (i.e. join).
       // Otherwise, specify it later, on endorsed certificate table hook (i.e.
       // start or recover).
+      const ccf::crypto::Pem service_cert =
+        network.identity->locked_certs().cert;
       n2n_channels->initialize(
-        self, network.identity->cert, node_sign_kp, endorsed_node_certificate_);
+        self, service_cert, node_sign_kp, endorsed_node_certificate_);
     }
 
     void setup_history()

@@ -429,12 +429,14 @@ namespace ccf
           // node certificate and use it verbatim in endorsed certificate
           auto [valid_from, valid_to] =
             ccf::crypto::make_verifier(node_der)->validity_period();
+          const ccf::crypto::Pem service_cert =
+            this->network.identity->locked_certs().cert;
           endorsed_certificate = ccf::crypto::create_endorsed_cert(
             in.certificate_signing_request.value(),
             valid_from,
             valid_to,
             this->network.identity->priv_key,
-            this->network.identity->cert);
+            service_cert);
 
           node_endorsed_certificates->put(
             joining_node_id, {endorsed_certificate.value()});
@@ -467,7 +469,7 @@ namespace ccf
       }
 
       SnapshotVerificationInfo verification_info{
-        .trust_anchor = network.identity->cert, .endorsements = {}};
+        .trust_anchor = info.identity.locked_certs().cert, .endorsements = {}};
       const auto service = tx.ro(network.service)->get();
       if (
         in.startup_seqno.has_value() && in.startup_seqno.value() != 0 &&
