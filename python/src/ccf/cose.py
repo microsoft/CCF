@@ -85,6 +85,17 @@ COSE_ALG_ML_DSA_44 = -48
 COSE_ALG_ML_DSA_65 = -49
 COSE_ALG_ML_DSA_87 = -50
 
+_MLDSA_PRIVATE_KEYS = (
+    mldsa.MLDSA44PrivateKey,
+    mldsa.MLDSA65PrivateKey,
+    mldsa.MLDSA87PrivateKey,
+)
+_MLDSA_PUBLIC_KEYS = (
+    mldsa.MLDSA44PublicKey,
+    mldsa.MLDSA65PublicKey,
+    mldsa.MLDSA87PublicKey,
+)
+
 # Digest algorithm and JSON Web Algorithm name for each supported COSE
 # signature algorithm (RFC 9053, section 2.1).
 _COSE_ALG_HASHES: dict[int, type[hashes.HashAlgorithm]] = {
@@ -186,7 +197,7 @@ def decode_cbor(encoded: bytes, *, name: str = "CBOR") -> Any:
     return result
 
 
-def default_algorithm_for_key(key: CertificatePublicKeyTypes) -> int:
+def default_algorithm_for_key(key: PublicKeyTypes) -> int:
     """
     Get the default algorithm for a given key, based on its
     type and parameters.
@@ -200,6 +211,12 @@ def default_algorithm_for_key(key: CertificatePublicKeyTypes) -> int:
             return cwt.enums.COSEAlgs.ES512
         else:
             raise NotImplementedError("unsupported curve")
+    elif isinstance(key, mldsa.MLDSA44PublicKey):
+        return COSE_ALG_ML_DSA_44
+    elif isinstance(key, mldsa.MLDSA65PublicKey):
+        return COSE_ALG_ML_DSA_65
+    elif isinstance(key, mldsa.MLDSA87PublicKey):
+        return COSE_ALG_ML_DSA_87
     else:
         raise NotImplementedError("unsupported key type")
 
@@ -236,16 +253,27 @@ def create_cose_sign1(
 ) -> bytes:
     """Sign a request using its enrolled identity format for the protected kid."""
     _, kid = _signing_identity(cert_pem, did_key)
+    priv_key = load_pem_private_key(key_priv_pem.encode("ascii"), password=None)
     if (
         did_key is not None
-        and did_key_from_public_key(
-            load_pem_private_key(
-                key_priv_pem.encode("ascii"), password=None
-            ).public_key()
-        )
-        != did_key
+        and did_key_from_public_key(priv_key.public_key()) != did_key
     ):
         raise ValueError("Signing key does not match did_key")
+    if isinstance(priv_key, _MLDSA_PRIVATE_KEYS):
+        alg = default_algorithm_for_key(priv_key.public_key())
+        protected_header: dict[Any, Any] = {
+            int(cwt.COSEHeaders.ALG): alg,
+            int(cwt.COSEHeaders.KID): kid,
+        }
+        protected_header.update(additional_protected_header or {})
+        protected_header = cwt.utils.sort_keys_for_deterministic_encoding(
+            protected_header
+        )
+        phdr_encoded = cbor2.dumps(protected_header)
+        tbs = cbor2.dumps(["Signature1", phdr_encoded, b"", payload])
+        sig = priv_key.sign(tbs)
+        msg = cbor2.CBORTag(_COSE_SIGN1_TAG, [phdr_encoded, {}, payload, sig])
+        return cbor2.dumps(msg)
     cose_ctx = cwt.COSE.new(alg_auto_inclusion=True, deterministic_header=True)
     cose_key = cwt.COSEKey.from_pem(key_priv_pem, kid=kid)
     # kid is passed explicitly in the protected header, because kid_auto_inclusion
@@ -289,9 +317,13 @@ def create_cose_sign1_prepare(
 
     Select the same identity, a certificate or a did_key, as the finish step.
     The digest is computed with the hash function of the signing algorithm
-    implied by the identity's public key.
+    implied by the identity's public key. Only ECDSA keys are supported.
     """
     public_key, kid = _signing_identity(cert_pem, did_key)
+    if _is_mldsa_key(public_key):
+        raise NotImplementedError(
+            "Offline COSE Sign1 prepare/finish is not supported for ML-DSA keys"
+        )
     alg = default_algorithm_for_key(public_key)
 
     protected_header: dict[str | int, Any] = {
@@ -317,8 +349,15 @@ def create_cose_sign1_finish(
     *,
     did_key: str | None = None,
 ) -> bytes:
-    """Assemble an externally signed request with its enrolled identity format."""
+    """Assemble an externally signed request with its enrolled identity format.
+
+    Only ECDSA keys are supported.
+    """
     public_key, kid = _signing_identity(cert_pem, did_key)
+    if _is_mldsa_key(public_key):
+        raise NotImplementedError(
+            "Offline COSE Sign1 prepare/finish is not supported for ML-DSA keys"
+        )
     alg = default_algorithm_for_key(public_key)
     if signature is None:
         raise ValueError("A signature is required")
@@ -347,8 +386,21 @@ def verify_cose_sign1_with_cert(
     payload: bytes | None = None,
 ) -> tuple[dict[str | int, Any], dict[str | int, Any], bytes]:
     """Verify a COSE Sign1 message and return its headers and payload."""
-    cose_ctx = cwt.COSE.new()
     cert_pem = certificate.decode()
+    public_key = load_pem_x509_certificate(cert_pem.encode("ascii")).public_key()
+    if _is_mldsa_key(public_key):
+        expected_kid = (
+            key_fingerprint_from_cert(cert_pem).encode("ascii")
+            if use_key
+            else cert_fingerprint(cert_pem)
+        )
+        return verify_cose_sign1_mldsa(
+            public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo),
+            cose_sign1,
+            payload,
+            expected_kid=expected_kid,
+        )
+    cose_ctx = cwt.COSE.new()
     cose_key = cwt.COSEKey.from_pem(
         cert_pem,
         kid=(
@@ -362,25 +414,26 @@ def verify_cose_sign1_with_cert(
 
 def _is_mldsa_key(key: PublicKeyTypes) -> bool:
     """Return whether key is an ML-DSA public key."""
-    return isinstance(
-        key, (mldsa.MLDSA44PublicKey, mldsa.MLDSA65PublicKey, mldsa.MLDSA87PublicKey)
-    )
+    return isinstance(key, _MLDSA_PUBLIC_KEYS)
 
 
 def verify_cose_sign1_mldsa(
-    spki_der: bytes, cose_sign1: bytes, payload: bytes | None = None
+    spki_der: bytes,
+    cose_sign1: bytes,
+    payload: bytes | None = None,
+    *,
+    expected_kid: bytes | None = None,
 ) -> tuple[dict[str | int, Any], dict[str | int, Any], bytes]:
     """Verify an ML-DSA (RFC 9964) COSE Sign1 message with a DER public key,
-    and return its headers and payload."""
+    and return its headers and payload.
+
+    When ``expected_kid`` is omitted, any present ``kid`` header must match
+    the SHA-256 hex digest of ``spki_der`` (ASCII-encoded).
+    """
     key = load_der_public_key(spki_der)
-    if isinstance(key, mldsa.MLDSA44PublicKey):
-        alg = COSE_ALG_ML_DSA_44
-    elif isinstance(key, mldsa.MLDSA65PublicKey):
-        alg = COSE_ALG_ML_DSA_65
-    elif isinstance(key, mldsa.MLDSA87PublicKey):
-        alg = COSE_ALG_ML_DSA_87
-    else:
+    if not isinstance(key, _MLDSA_PUBLIC_KEYS):
         raise TypeError("Key is not an ML-DSA public key")
+    alg = default_algorithm_for_key(key)
 
     message = decode_cbor(cose_sign1, name="COSE Sign1 CBOR")
     if type(message) is not cbor2.CBORTag or message.tag != _COSE_SIGN1_TAG:
@@ -405,11 +458,16 @@ def verify_cose_sign1_mldsa(
     kid = protected.get(
         int(cwt.COSEHeaders.KID), unprotected.get(int(cwt.COSEHeaders.KID))
     )
-    expected_kid = hashlib.sha256(
-        key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-    ).hexdigest()
-    if kid is not None and kid != expected_kid.encode("ascii"):
-        raise ValueError(f"Message is not signed by the expected key {expected_kid}")
+    if expected_kid is None:
+        expected_kid = (
+            hashlib.sha256(
+                key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+            )
+            .hexdigest()
+            .encode("ascii")
+        )
+    if kid is not None and kid != expected_kid:
+        raise ValueError(f"Message is not signed by the expected key {expected_kid!r}")
 
     if payload is None:
         if type(message_payload) is not bytes:
@@ -443,6 +501,29 @@ def verify_cose_sign1_with_key(
     return cose_ctx.decode_with_headers(cose_sign1, cose_key, detached_payload=payload)
 
 
+def verify_cose_sign1_with_did_key(
+    did_key: str,
+    cose_sign1: bytes,
+    payload: bytes | None = None,
+) -> tuple[dict[str | int, Any], dict[str | int, Any], bytes]:
+    """Verify a COSE Sign1 message signed by a did:key identity."""
+    public_key = public_key_from_did_key(did_key)
+    kid = did_key.encode("ascii")
+    if _is_mldsa_key(public_key):
+        return verify_cose_sign1_mldsa(
+            public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo),
+            cose_sign1,
+            payload,
+            expected_kid=kid,
+        )
+    cose_ctx = cwt.COSE.new()
+    key_pem = public_key.public_bytes(
+        Encoding.PEM, PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
+    cose_key = cwt.COSEKey.from_pem(key_pem, kid=kid)
+    return cose_ctx.decode_with_headers(cose_sign1, cose_key, detached_payload=payload)
+
+
 _SIGN_DESCRIPTION = """Create and sign a COSE Sign1 message for CCF governance
 
 Note that this tool writes binary COSE Sign1 to standard output.
@@ -458,7 +539,7 @@ _PREPARE_DESCRIPTION = """Create the pre-hashed, to-be-signed digest for a CCF g
 This is a partial version of ccf_cose_sign1, modified for the purposes of offline signing, for example with AKV.
 
 Unlike ccf_cose_sign1, this does not take a signing key, but returns a JSON object containing a signing algorithm,
-and a base64-encoded digest. This can be passed directly to AKV for signing.
+and a base64-encoded digest. This can be passed directly to AKV for signing. Only ECDSA keys are supported.
 """
 
 _FINISH_DESCRIPTION = """Create a COSE Sign1 message for CCF governance with an externally provided signature.
@@ -469,6 +550,8 @@ This is done intentionally to facilitate passing the output directly to curl,
 without having to create and read a temporary file on disk. For example:
 
 ccf_cose_sign1_finish --content ... | curl http://... -H 'Content-Type: application/cose' --data-binary @-
+
+Only ECDSA keys are supported.
 """
 
 

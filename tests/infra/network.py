@@ -739,6 +739,7 @@ class Network:
             gov_api_version=args.gov_api_version,
         )
         member_id_format = kwargs.pop("member_id_format", "sha256")
+        member_mldsa_parameter_set = kwargs.pop("member_mldsa_parameter_set", None)
 
         for i in range(mc):
             member_data = None
@@ -761,10 +762,15 @@ class Network:
 
             self.consortium.add_member(
                 self.consortium.generate_new_member(
-                    curve=args.participants_curve,
+                    curve=(
+                        None
+                        if member_mldsa_parameter_set is not None
+                        else args.participants_curve
+                    ),
                     recovery_role=recovery_role,
                     member_data=member_data,
                     id_format=member_id_format,
+                    mldsa_parameter_set=member_mldsa_parameter_set,
                 )
             )
 

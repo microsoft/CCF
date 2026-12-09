@@ -221,6 +221,7 @@ class Member:
         authenticate_session=True,
         gov_api_impl=None,
         id_format="sha256",
+        mldsa_parameter_set=None,
     ):
         self.common_dir = common_dir
         self.local_id = local_id
@@ -254,14 +255,18 @@ class Member:
             self.member_info["recovery_role"] = "Owner"
 
         if key_generator is not None:
-            assert curve is not None
+            assert (curve is None) != (
+                mldsa_parameter_set is None
+            ), "Specify exactly one of curve or mldsa_parameter_set"
 
             key_generator_args = [
                 "--name",
                 self.local_id,
-                "--curve",
-                f"{curve.name}",
             ]
+            if mldsa_parameter_set is not None:
+                key_generator_args += ["--ml-dsa", mldsa_parameter_set]
+            else:
+                key_generator_args += ["--curve", f"{curve.name}"]
             if id_format == "did:key":
                 key_generator_args += ["--public-key-only"]
 
