@@ -26,7 +26,6 @@
 #include <list>
 #include <map>
 #include <memory>
-#include <ranges>
 #include <string>
 #include <sys/types.h>
 #include <system_error>
@@ -1203,11 +1202,17 @@ namespace asynchost
         return files.end();
       }
 
-      // First file whose last index is not before idx
-      return std::ranges::lower_bound(
-        files, idx, {}, [](const std::shared_ptr<LedgerFile>& f) {
-          return f->get_last_idx();
+      // The comparator is heterogeneous, which std::ranges does not accept
+      // NOLINTNEXTLINE(modernize-use-ranges)
+      auto f = std::upper_bound(
+        files.begin(),
+        files.end(),
+        idx,
+        [](size_t idx, const std::shared_ptr<LedgerFile>& f) {
+          return (idx <= f->get_last_idx());
         });
+
+      return f;
     }
 
     std::shared_ptr<LedgerFile> get_file_from_cache(size_t idx)
@@ -1294,13 +1299,14 @@ namespace asynchost
       if (!read_cache_only)
       {
         // First, check if the file is in the list of files open for writing
-        // Latest file whose start index is not after idx
-        auto f = std::ranges::lower_bound(
-          std::ranges::reverse_view(files),
+        // The comparator is heterogeneous, which std::ranges does not accept
+        // NOLINTNEXTLINE(modernize-use-ranges)
+        auto f = std::upper_bound(
+          files.rbegin(),
+          files.rend(),
           idx,
-          std::ranges::greater{},
-          [](const std::shared_ptr<LedgerFile>& f) {
-            return f->get_start_idx();
+          [](size_t idx, const std::shared_ptr<LedgerFile>& f) {
+            return idx >= f->get_start_idx();
           });
 
         if (f != files.rend() && idx <= (*f)->get_last_idx())
