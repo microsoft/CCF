@@ -82,7 +82,7 @@ namespace ccf::cose
 
   struct CcfCoseReceiptPhdr
   {
-    int alg{};
+    int64_t alg{};
     std::vector<uint8_t> kid;
     CwtClaims cwt{};
     CcfClaims ccf{};
@@ -512,6 +512,9 @@ namespace ccf::cose
     auto phdr = rethrow_with_msg(
       [&]() { return nondet_parse(phdr_raw.as_bytes()); },
       "Parse protected header");
+
+    rethrow_with_msg(
+      [&]() { (void)cose_envelope.array_at(3).as_bytes(); }, "Parse signature");
 
     CcfCoseReceipt receipt;
 

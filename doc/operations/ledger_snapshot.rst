@@ -219,8 +219,22 @@ Time-based snapshotting can also be enabled with ``snapshots.time_interval``. Wh
 
 .. warning:: Setting ``snapshots.min_tx_count`` lower than ``2`` while ``snapshots.time_interval`` is greater than ``0s`` can lead to repeated time-based snapshots even when there are no new application writes. This is because the snapshot itself generates two transactions.
 
-To guarantee that the identity of the primary node that generated the snapshot can be verified offline, the SHA-256 digest of the snapshot (i.e. evidence) is recorded in the :ref:`audit/builtin_maps:``snapshot_evidence``` table. The snapshot evidence will be signed by the primary node on the next signature transaction (see :ref:`operations/configuration:``ledger_signatures```).
-A COSE receipt of that signature is appended to the snapshot file, and is verified before a node joins or recovers from the snapshot.
+To guarantee that the identity of the primary node that generated the snapshot can be verified offline, the SHA-256 digest of the snapshot (i.e. evidence) is recorded in the :ref:`audit/builtin_maps:``snapshot_evidence``` table.
+The snapshot evidence will be signed by the primary node on the next signature transaction (see :ref:`operations/configuration:``ledger_signatures```).
+The COSE receipts of that signature, one per service signing identity, are appended to the snapshot file as a CBOR map from identity type (``0`` for ``CLASSICAL``, ``1`` for ``PQ``) to a byte string containing the COSE receipt:
+
+.. code-block:: text
+
+    snapshot-receipts = {
+      0 => bstr .cbor COSE_Sign1_Tagged,   ; CLASSICAL
+      ? 1 => bstr .cbor COSE_Sign1_Tagged, ; PQ
+    }
+
+The ``CLASSICAL`` receipt is always present, and the ``PQ`` receipt is present when the service has an ML-DSA identity.
+A node verifies the ``CLASSICAL`` receipt before it joins or recovers from the snapshot, and requires any ``PQ`` receipt to be a receipt of the same snapshot evidence under the same signed root, without verifying its signature.
+``ccf.ledger.Snapshot`` in the Python package verifies every receipt against the service certificates recorded in the snapshot.
+These certificates are part of the snapshot and not an independent trust anchor, and the map itself is not signed: a verifier which requires ``PQ`` evidence must check that the ``PQ`` receipt is present, and establish trust in the service identity separately.
+Snapshots written by 7.x releases carry a single COSE receipt of the ``CLASSICAL`` identity rather than a map, and are still accepted; 7.x nodes and Python packages do not accept snapshots written by this release.
 Snapshots written by 6.x and earlier releases carry a JSON receipt instead; these releases are out of support and nodes reject their snapshots, as do ``ccf.ledger.Snapshot`` and ``read_ledger.py --snapshot`` in the Python package.
 
 .. warning:: A service running 6.x reaches this release through a 7.0 release up to 7.0.24, which accepts JSON receipts and writes COSE receipts.

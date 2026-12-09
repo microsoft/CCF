@@ -228,6 +228,12 @@ def test_forced_snapshot(network, args):
     snapshot_path = primary.wait_for_snapshot(hwm_pre_proposal + 1)
     with ccf.ledger.Snapshot(snapshot_path) as snapshot:
         assert snapshot.get_public_domain().get_seqno() > hwm_pre_proposal
+        # The snapshot carries a verified receipt of every service signing
+        # identity
+        expected_receipts = {ccf.signatures.IdentityType.CLASSICAL}
+        if network.get_pq_service_certificate() is not None:
+            expected_receipts.add(ccf.signatures.IdentityType.PQ)
+        assert set(snapshot.get_receipts()) == expected_receipts, snapshot_path
 
     # Do not issue another transaction after this call. The snapshot request
     # must make all preceding transactions available in a committed chunk even
