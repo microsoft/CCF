@@ -620,6 +620,24 @@ namespace ccf
 #endif
     }
 
+    // Public key of an operator-supplied ML-DSA certificate
+    static std::vector<uint8_t> mldsa_certificate_public_key_der(
+      const std::vector<uint8_t>& cert, const std::string& description)
+    {
+      try
+      {
+        auto key_der = ccf::crypto::public_key_der_from_cert(
+          ccf::crypto::cert_pem_to_der(ccf::crypto::Pem(cert)));
+        std::ignore = ccf::crypto::make_mldsa_public_key(key_der);
+        return key_der;
+      }
+      catch (const std::exception& e)
+      {
+        throw std::logic_error(std::format(
+          "The {} is not an ML-DSA certificate: {}", description, e.what()));
+      }
+    }
+
     // Verifies the receipts of a recovery snapshot under the configured
     // previous service identities, either directly or through the
     // endorsements in the public ledger suffix, which are returned for the
@@ -1104,6 +1122,46 @@ namespace ccf
       if (!resp.network_info.has_value())
       {
         throw std::logic_error("Expected network info in join response");
+      }
+
+      if (startup_inputs.join_pq_service_cert.has_value())
+      {
+        // The service signs with the ML-DSA key in the response, which must be
+        // the one the operator expects
+        std::string mismatch = "the service has no ML-DSA identity";
+        try
+        {
+          const auto& pq_priv_key = resp.network_info->identity.pq_priv_key;
+          if (
+            pq_priv_key.has_value() &&
+            ccf::crypto::make_mldsa_key_pair(pq_priv_key.value())
+                ->public_key_der() ==
+              mldsa_certificate_public_key_der(
+                startup_inputs.join_pq_service_cert.value(),
+                "ML-DSA service certificate"))
+          {
+            mismatch.clear();
+          }
+          else if (pq_priv_key.has_value())
+          {
+            mismatch = "the service has another ML-DSA identity";
+          }
+        }
+        catch (const std::exception& e)
+        {
+          mismatch = e.what();
+        }
+        if (!mismatch.empty())
+        {
+          LOG_FAIL_FMT(
+            "Service does not match the configured ML-DSA service "
+            "certificate: {}",
+            mismatch);
+          network.tables->set_readiness(ccf::kv::StoreReadiness::Failed);
+          runtime_control.report_fatal_error(
+            "Service does not match the configured ML-DSA service certificate");
+          return;
+        }
       }
 
       if (startup_snapshot_info)
@@ -1875,6 +1933,12 @@ namespace ccf
               "Service data is ignored for start type {}",
               std::to_underlying(config.command.type));
           }
+          if (startup_inputs.join_pq_service_cert.has_value())
+          {
+            std::ignore = mldsa_certificate_public_key_der(
+              startup_inputs.join_pq_service_cert.value(),
+              "ML-DSA service certificate");
+          }
           initiate_quote_generation();
 
           LOG_INFO_FMT("Created join node {}", self);
@@ -1895,20 +1959,9 @@ namespace ccf
             startup_inputs.previous_service_identity.value());
           if (startup_inputs.previous_pq_service_identity.has_value())
           {
-            try
-            {
-              ccf::crypto::make_mldsa_public_key(
-                ccf::crypto::public_key_der_from_cert(
-                  ccf::crypto::cert_pem_to_der(ccf::crypto::Pem(
-                    startup_inputs.previous_pq_service_identity.value()))));
-            }
-            catch (const std::exception& e)
-            {
-              throw std::logic_error(std::format(
-                "The previous PQ service identity is not an ML-DSA "
-                "certificate: {}",
-                e.what()));
-            }
+            std::ignore = mldsa_certificate_public_key_der(
+              startup_inputs.previous_pq_service_identity.value(),
+              "previous PQ service identity");
           }
 
           network.identity = std::make_unique<ccf::NetworkIdentity>(

@@ -140,6 +140,8 @@ namespace ccf
       std::nullopt;
     // Join only
     std::vector<uint8_t> join_service_cert;
+    // Join only, and optional
+    std::optional<std::vector<uint8_t>> join_pq_service_cert = std::nullopt;
     // Recover only
     std::optional<std::vector<uint8_t>> previous_service_identity =
       std::nullopt;
@@ -185,6 +187,14 @@ namespace ccf
       {
         inputs.join_service_cert = read_startup_file(
           config.command.service_certificate_file, "service certificate");
+
+        const auto& pq_cert_file =
+          config.command.join.pq_service_certificate_file;
+        if (pq_cert_file.has_value())
+        {
+          inputs.join_pq_service_cert = read_startup_file(
+            pq_cert_file.value(), "ML-DSA service certificate");
+        }
         break;
       }
       case StartType::Recover:

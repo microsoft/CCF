@@ -540,7 +540,20 @@ TEST_CASE("Startup inputs are resolved by start type")
     CHECK(inputs.service_data.is_null());
     CHECK_FALSE(inputs.genesis_info.has_value());
     CHECK(inputs.join_service_cert == bytes("service certificate"));
+    CHECK_FALSE(inputs.join_pq_service_cert.has_value());
     CHECK_FALSE(inputs.previous_service_identity.has_value());
+
+    join_config.command.join.pq_service_certificate_file =
+      write_test_file(dir, "pq_service_cert.pem", "PQ service certificate");
+    CHECK(
+      resolve(join_config, StartType::Join).join_pq_service_cert ==
+      bytes("PQ service certificate"));
+    join_config.command.join.pq_service_certificate_file = missing_file;
+    CHECK(
+      logic_error_message(
+        [&]() { resolve_startup_inputs(join_config, StartType::Join); }) ==
+      std::format(
+        "Could not read ML-DSA service certificate from {}", missing_file));
   }
 
   {

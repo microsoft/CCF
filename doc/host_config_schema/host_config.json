@@ -424,6 +424,10 @@
                     "type": ["string", "null"],
                     "default": null,
                     "description": "Path to a SCITT Transparent Statement over the attested host_data of the node"
+                  },
+                  "pq_service_certificate_file": {
+                    "type": "string",
+                    "description": "Path to the ML-DSA certificate (PEM) of the existing service to join. If set, the node only joins a service with that ML-DSA identity"
                   }
                 },
                 "required": ["target_rpc_address"],

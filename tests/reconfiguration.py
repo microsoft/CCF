@@ -10,7 +10,7 @@ import tempfile
 import time
 from contextlib import ExitStack
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from shutil import copy, rmtree
 
 import ccf.ledger
@@ -27,6 +27,10 @@ import infra.proc
 import infra.proposal
 import infra.utils
 import suite.test_requirements as reqs
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import mldsa
+from cryptography.hazmat.primitives.serialization import Encoding
+from cryptography.x509.oid import NameOID
 from governance_history import check_signatures
 from infra.checker import check_can_progress
 from infra.snp import SNP_SUPPORT
@@ -166,6 +170,62 @@ def test_node_to_node_tls_metadata(network, args):
             assert info["node_to_node_tls_interface"] == (
                 infra.interfaces.NodeToNodeInterface.to_json(expected)
             ), info
+    return network
+
+
+@reqs.description("Adding a node with a target ML-DSA service certificate")
+def test_add_node_pq_service_cert(network, args):
+    # The ML-DSA certificate of another service
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Other service")])
+    key = mldsa.MLDSA65PrivateKey.generate()
+    other_cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(datetime.now(UTC))
+        .not_valid_after(datetime.now(UTC) + timedelta(days=1))
+        .sign(key, None)
+    )
+    other_cert_path = os.path.join(network.common_dir, "other_pq_service_cert.pem")
+    with open(other_cert_path, "wb") as f:
+        f.write(other_cert.public_bytes(Encoding.PEM))
+
+    # The node learns the identity of the service once it is trusted
+    primary, _ = network.find_primary()
+    new_node = network.create_node()
+    network.join_node(
+        new_node,
+        args.package,
+        args,
+        join_pq_service_certificate_file=other_cert_path,
+        from_snapshot=False,
+    )
+    network.consortium.trust_node(
+        primary,
+        new_node.node_id,
+        valid_from=datetime.now(UTC),
+        timeout=args.ledger_recovery_timeout,
+    )
+    assert new_node.remote.check_done(
+        timeout=args.ledger_recovery_timeout
+    ), "Node joined a service with another ML-DSA identity"
+    assert new_node.check_log_for_error_message(
+        "Service does not match the configured ML-DSA service certificate: "
+        "the service has another ML-DSA identity"
+    )
+    network.retire_node(primary, new_node)
+    new_node.stop()
+
+    new_node = network.create_node()
+    network.join_node(
+        new_node,
+        args.package,
+        args,
+        join_pq_service_certificate_file=network.pq_cert_path,
+    )
+    network.trust_node(new_node, args)
     return network
 
 
@@ -1255,6 +1315,7 @@ def run_all(args, ipv6=False):
 
         test_add_as_many_pending_nodes(network, args)
         test_add_node_invalid_service_cert(network, args)
+        test_add_node_pq_service_cert(network, args)
         test_add_node(network, args, copy_snapshot=False, fetch_recent_snapshot=False)
         test_add_node(network, args, copy_snapshot=False, fetch_recent_snapshot=True)
         test_add_node(network, args, copy_snapshot=True, fetch_recent_snapshot=False)

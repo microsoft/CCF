@@ -1,0 +1,2 @@
+Nodes now verify the `PQ` receipt of the snapshot they join or recover from: joining nodes against the ML-DSA service identity in the join response, and recovering nodes against the certificate in the new `command.recover.previous_pq_service_identity_file`.
+The new `command.join.pq_service_certificate_file` restricts a joining node to a service with that ML-DSA identity; see [Snapshot Generation](doc/operations/ledger_snapshot.rst#snapshot-generation).

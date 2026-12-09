@@ -55,7 +55,8 @@
       "target_rpc_address": "{{ target_rpc_address }}",
       "follow_redirect": {{ follow_redirect|tojson }},
       "fetch_recent_snapshot": {{ fetch_recent_snapshot|tojson }}{% if host_data_transparent_statement_path %},
-      "host_data_transparent_statement_path": {{ host_data_transparent_statement_path|tojson }}{% endif %}
+      "host_data_transparent_statement_path": {{ host_data_transparent_statement_path|tojson }}{% endif %}{% if join_pq_service_certificate_file %},
+      "pq_service_certificate_file": {{ join_pq_service_certificate_file|tojson }}{% endif %}
     },
     "recover": {
       "initial_service_certificate_validity_days": {{ initial_service_cert_validity_days }},
