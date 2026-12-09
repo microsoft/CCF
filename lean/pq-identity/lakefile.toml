@@ -1,0 +1,19 @@
+name = "pq_identity"
+version = "0.1.0"
+moreLeanArgs = ["-DwarningAsError=true"]
+leanOptions = { autoImplicit = false }
+builtinLint = true
+defaultTargets = ["PqIdentity"]
+
+[[require]]
+name = "ccf_common"
+path = "../common"
+copy = false
+
+[[require]]
+name = "leanfmt"
+git = "https://github.com/duckki/leanfmt.git"
+rev = "65d69c8dc2dfd0aa69fd4132d48f38b7af9a57ef" # v0.4.5
+
+[[lean_lib]]
+name = "PqIdentity"
