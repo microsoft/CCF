@@ -463,6 +463,38 @@ namespace ccf
       }
 
       SnapshotVerificationInfo verification_info{network.identity->cert, {}};
+      const auto pq_key_pair = network.identity->get_pq_key_pair();
+      if (pq_key_pair != nullptr && network.identity->pq_cert.has_value())
+      {
+        verification_info.pq =
+          SnapshotIdentityChain{network.identity->pq_cert.value(), {}};
+      }
+
+      // The chain is newest first, starting with the endorsement signed by
+      // key
+      const auto collect =
+        [](ccf::CoseEndorsementsChain&& chain, std::vector<uint8_t> key) {
+          std::vector<CollectedCoseEndorsement> collected;
+          for (auto& raw : chain)
+          {
+            auto endorsed_key = verify_cose_endorsement_signature(raw, key);
+            const auto [from, to] =
+              ccf::crypto::extract_cose_endorsement_validity(raw);
+            const auto begin = ccf::TxID::from_str(from);
+            const auto end = ccf::TxID::from_str(to);
+            if (!begin.has_value() || !end.has_value())
+            {
+              throw std::logic_error("Invalid snapshot endorsement epoch");
+            }
+            collected.push_back(
+              {ccf::kv::NoVersion,
+               {std::move(raw), std::move(key), *begin, end, std::nullopt}});
+            key = std::move(endorsed_key);
+          }
+          std::reverse(collected.begin(), collected.end());
+          return collected;
+        };
+
       const auto service = tx.ro(network.service)->get();
       if (
         in.startup_seqno.has_value() && in.startup_seqno.value() != 0 &&
@@ -500,26 +532,32 @@ namespace ccf
             in.startup_seqno.value());
           return;
         }
-        auto key = network.identity->get_key_pair()->public_key_der();
-        for (auto& raw : endorsements.value())
+        verification_info.endorsements = collect(
+          std::move(endorsements.value()),
+          network.identity->get_key_pair()->public_key_der());
+
+        if (verification_info.pq.has_value())
         {
-          const auto endorsed_key = verify_cose_endorsement_signature(raw, key);
-          const auto [from, to] =
-            ccf::crypto::extract_cose_endorsement_validity(raw);
-          const auto begin = ccf::TxID::from_str(from);
-          const auto end = ccf::TxID::from_str(to);
-          if (!begin.has_value() || !end.has_value())
+          auto pq_endorsements =
+            identity_subsystem->get_cose_endorsements_chain_pq(
+              in.startup_seqno.value());
+          if (pq_endorsements.has_value())
           {
-            throw std::logic_error("Invalid snapshot endorsement epoch");
+            verification_info.pq->endorsements = collect(
+              std::move(pq_endorsements.value()),
+              pq_key_pair->public_key_der());
           }
-          verification_info.endorsements.push_back(
-            {ccf::kv::NoVersion,
-             {std::move(raw), key, *begin, end, std::nullopt}});
-          key = endorsed_key;
+          else
+          {
+            // The service had no PQ identity at that seqno, or its
+            // endorsements were not all fetched
+            LOG_INFO_FMT(
+              "PQ snapshot endorsement chain does not cover joining node at "
+              "{}",
+              in.startup_seqno.value());
+            verification_info.pq.reset();
+          }
         }
-        std::reverse(
-          verification_info.endorsements.begin(),
-          verification_info.endorsements.end());
       }
       info.snapshot_verification_info = std::move(verification_info);
     }

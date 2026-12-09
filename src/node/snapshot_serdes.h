@@ -214,7 +214,8 @@ namespace ccf
         endorsed_key != previous_endorsing_key)
       {
         throw std::logic_error(std::format(
-          "Collected endorsement at {} does not endorse the preceding service "
+          "Collected endorsement at {} does not endorse the preceding "
+          "service "
           "identity",
           write_version));
       }
@@ -411,6 +412,8 @@ namespace ccf
     // COSE_Sign1 receipt of the CLASSICAL identity, which authenticates the
     // snapshot
     std::vector<uint8_t> classical_receipt;
+    // COSE_Sign1 receipt of the PQ identity, if the snapshot has one
+    std::optional<std::vector<uint8_t>> pq_receipt;
     // Root signed by every receipt
     std::vector<uint8_t> merkle_root;
     // Snapshot digest claimed by every receipt
@@ -426,8 +429,7 @@ namespace ccf
   // Decodes the receipts of a snapshot and checks that they are receipts of
   // the same evidence in the same signed tree, each of the algorithm family
   // of its identity type. No signature is verified here: the caller verifies
-  // the CLASSICAL one. Nodes hold no trusted PQ identity when they select a
-  // snapshot, so the PQ signature is carried for verifiers which do.
+  // the CLASSICAL one, and the PQ one when it holds a trusted PQ identity.
   static DecodedSnapshotReceipts decode_snapshot_receipts(
     std::span<const uint8_t> raw)
   {
@@ -474,8 +476,15 @@ namespace ccf
       throw std::logic_error("Snapshot has no receipts");
     }
 
+    std::optional<std::vector<uint8_t>> pq_receipt = std::nullopt;
+    if (const auto it = receipts.find(IdentityType::PQ); it != receipts.end())
+    {
+      pq_receipt = std::move(it->second);
+    }
+
     return {
       std::move(receipts.at(IdentityType::CLASSICAL)),
+      std::move(pq_receipt),
       std::move(reference->merkle_root),
       ccf::crypto::Sha256Hash::from_span(
         std::span(reference->claims_digest)
@@ -524,6 +533,32 @@ namespace ccf
     }
   }
 
+  // Verifies a snapshot receipt under the service identity which the
+  // endorsements reach back to at snapshot_seqno, starting from trust_anchor
+  static void verify_snapshot_receipt_signature(
+    std::span<const uint8_t> receipt,
+    std::span<const uint8_t> merkle_root,
+    const ccf::crypto::Pem& trust_anchor,
+    const std::vector<CollectedCoseEndorsement>& endorsements,
+    ccf::kv::Version snapshot_seqno,
+    IdentityType identity_type)
+  {
+    const auto key = ccf::crypto::public_key_der_from_cert(
+      ccf::crypto::cert_pem_to_der(trust_anchor));
+    const auto snapshot_signer_key =
+      validate_snapshot_endorsement_chain(endorsements, key, snapshot_seqno);
+
+    const auto verifier =
+      ccf::crypto::make_cose_verifier_from_key(snapshot_signer_key);
+    if (!verifier->verify_detached(receipt, merkle_root))
+    {
+      throw std::logic_error(std::format(
+        "{} snapshot receipt signature verification failed under the "
+        "join response's trusted snapshot service identity",
+        identity_type));
+    }
+  }
+
   static void verify_snapshot(
     const SnapshotSegments& segments,
     const SnapshotVerificationInfo& verification_info,
@@ -531,20 +566,33 @@ namespace ccf
   {
     const auto receipts = decode_snapshot_receipts(segments.receipt);
     verify_snapshot_digest(segments.header_and_body, receipts.claims_digest);
-    const auto key = ccf::crypto::public_key_der_from_cert(
-      ccf::crypto::cert_pem_to_der(verification_info.trust_anchor));
-    const auto snapshot_signer_key = validate_snapshot_endorsement_chain(
-      verification_info.endorsements, key, snapshot_seqno);
+    verify_snapshot_receipt_signature(
+      receipts.classical_receipt,
+      receipts.merkle_root,
+      verification_info.trust_anchor,
+      verification_info.endorsements,
+      snapshot_seqno,
+      IdentityType::CLASSICAL);
 
-    const auto verifier =
-      ccf::crypto::make_cose_verifier_from_key(snapshot_signer_key);
-    if (!verifier->verify_detached(
-          receipts.classical_receipt, receipts.merkle_root))
+    if (!receipts.pq_receipt.has_value())
     {
-      throw std::logic_error(
-        "Snapshot receipt signature verification failed under the "
-        "join response's trusted snapshot service identity");
+      return;
     }
+    if (!verification_info.pq.has_value())
+    {
+      LOG_INFO_FMT(
+        "No trusted PQ service identity for the snapshot at {}: its PQ "
+        "receipt signature is not verified",
+        snapshot_seqno);
+      return;
+    }
+    verify_snapshot_receipt_signature(
+      receipts.pq_receipt.value(),
+      receipts.merkle_root,
+      verification_info.pq->trust_anchor,
+      verification_info.pq->endorsements,
+      snapshot_seqno,
+      IdentityType::PQ);
   }
 
   static void deserialise_snapshot(
