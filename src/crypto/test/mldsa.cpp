@@ -878,6 +878,53 @@ TEST_CASE("ML-DSA raw public keys")
   }
 }
 
+TEST_CASE("ML-DSA AKP JSON Web Keys")
+{
+  for (const auto& info : PARAMETER_SETS)
+  {
+    SUBCASE(info.name)
+    {
+      auto key = make_mldsa_key_pair(info.id);
+      const auto public_key = make_mldsa_public_key(key->public_key_der());
+      const auto jwk = public_key->public_key_jwk("my_kid");
+      const nlohmann::json j = jwk;
+      CHECK(j["kty"] == "AKP");
+      CHECK(j["alg"] == info.name);
+      CHECK(j["kid"] == "my_kid");
+      CHECK(j["pub"].get<std::string>().find('=') == std::string::npos);
+      CHECK(ccf::ds::raw_from_b64url(jwk.pub) == key->public_key_raw());
+
+      const auto imported = make_mldsa_public_key(j.get<JsonWebKeyAKPPublic>());
+      CHECK(imported->get_parameter_set() == info.id);
+      CHECK(imported->public_key_der() == key->public_key_der());
+      CHECK(imported->verify(message, key->sign(message)));
+
+      auto wrong_kty = jwk;
+      wrong_kty.kty = JsonWebKeyType::EC;
+      CHECK_THROWS_AS(
+        (void)make_mldsa_public_key(wrong_kty), std::invalid_argument);
+
+      auto wrong_alg = jwk;
+      wrong_alg.alg = info.id == MLDSAParameterSet::ML_DSA_44 ?
+        MLDSAParameterSet::ML_DSA_65 :
+        MLDSAParameterSet::ML_DSA_44;
+      CHECK_THROWS_AS(
+        (void)make_mldsa_public_key(wrong_alg), std::invalid_argument);
+
+      auto not_b64 = jwk;
+      not_b64.pub = "!" + not_b64.pub;
+      CHECK_THROWS_AS(
+        (void)make_mldsa_public_key(not_b64), std::invalid_argument);
+
+      auto truncated = jwk;
+      truncated.pub.resize(truncated.pub.size() - 4);
+      CHECK_THROWS_AS(
+        (void)make_mldsa_public_key(truncated), std::invalid_argument);
+      ERR_clear_error();
+    }
+  }
+}
+
 TEST_CASE("ML-DSA AKP COSE_Key")
 {
   using namespace tav::cbor;

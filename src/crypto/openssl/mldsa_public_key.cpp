@@ -3,6 +3,7 @@
 
 #include "ccf/crypto/mldsa_public_key.h"
 
+#include "ccf/ds/base64.h"
 #include "crypto/openssl/mldsa.h"
 #include "crypto/openssl/mldsa_public_key.h"
 #include "ds/internal_logger.h"
@@ -119,6 +120,18 @@ namespace ccf::crypto
     return raw;
   }
 
+  JsonWebKeyAKPPublic MLDSAPublicKey_OpenSSL::public_key_jwk(
+    const std::optional<std::string>& kid) const
+  {
+    JsonWebKeyAKPPublic jwk;
+    jwk.kty = JsonWebKeyType::AKP;
+    jwk.kid = kid;
+    jwk.alg = get_parameter_set();
+    jwk.pub =
+      ccf::ds::b64url_from_raw(public_key_raw(), false /* with_padding */);
+    return jwk;
+  }
+
   bool MLDSAPublicKey_OpenSSL::verify(
     std::span<const uint8_t> contents,
     std::span<const uint8_t> signature,
@@ -191,5 +204,25 @@ namespace ccf::crypto
     std::span<const uint8_t> raw_public_key, MLDSAParameterSet parameter_set)
   {
     return MLDSAPublicKey_OpenSSL::from_raw(raw_public_key, parameter_set);
+  }
+
+  MLDSAPublicKeyPtr make_mldsa_public_key(const JsonWebKeyAKPPublic& jwk)
+  {
+    if (jwk.kty != JsonWebKeyType::AKP)
+    {
+      throw std::invalid_argument(
+        "Cannot construct ML-DSA public key from non-AKP JWK");
+    }
+    std::vector<uint8_t> raw;
+    try
+    {
+      raw = ccf::ds::raw_from_b64url(jwk.pub);
+    }
+    catch (const std::exception& e)
+    {
+      throw std::invalid_argument(
+        std::format("AKP JWK public key is not base64url: {}", e.what()));
+    }
+    return MLDSAPublicKey_OpenSSL::from_raw(raw, jwk.alg);
   }
 }
