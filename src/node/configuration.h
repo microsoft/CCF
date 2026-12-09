@@ -328,6 +328,10 @@ namespace ccf
         ccf::crypto::MLDSAParameterSet service_mldsa_parameter_set =
           ccf::crypto::MLDSAParameterSet::ML_DSA_65;
         std::string previous_service_identity_file;
+        // Certificate of the previous ML-DSA service identity. If unset, the
+        // PQ receipt of the recovery snapshot is not verified.
+        std::optional<std::string> previous_pq_service_identity_file =
+          std::nullopt;
         bool operator==(const Recover&) const = default;
       };
 
@@ -521,7 +525,8 @@ namespace ccf
     CCFConfig::Command::Recover,
     initial_service_certificate_validity_days,
     service_mldsa_parameter_set,
-    previous_service_identity_file);
+    previous_service_identity_file,
+    previous_pq_service_identity_file);
 
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(CCFConfig::Command);
   DECLARE_JSON_REQUIRED_FIELDS(CCFConfig::Command, type);

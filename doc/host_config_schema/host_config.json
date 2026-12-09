@@ -462,6 +462,10 @@
                   "previous_service_identity_file": {
                     "type": "string",
                     "description": "Path to the previous service certificate (PEM) file"
+                  },
+                  "previous_pq_service_identity_file": {
+                    "type": "string",
+                    "description": "Path to the previous ML-DSA service certificate (PEM) file. If set, the node verifies the ``PQ`` receipt of the snapshot it recovers from against it. If unset, the signature of that receipt is not verified"
                   }
                 },
                 "required": ["previous_service_identity_file"],

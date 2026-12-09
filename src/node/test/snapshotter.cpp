@@ -792,18 +792,38 @@ TEST_CASE(
     REQUIRE(
       nlohmann::json(scan.endorsements.front().endorsement) ==
       nlohmann::json(fixture.endorsement));
+    REQUIRE(scan.pq_endorsements.size() == 2);
+    REQUIRE(scan.pq_endorsements.front().write_version == 1);
+    REQUIRE(scan.pq_endorsements.back().write_version == 2);
   }
 
-  SUBCASE("Duplicate classical writes in an entry are rejected")
+  SUBCASE("A PQ self-endorsement starts a new PQ chain")
   {
+    const auto endorsed = fixture.entry(1, {ccf::IdentityType::PQ});
+    fixture.endorsement.previous_version = std::nullopt;
+    const auto self_endorsed =
+      fixture.entry(2, {ccf::IdentityType::CLASSICAL, ccf::IdentityType::PQ});
+    fixture.endorsement.previous_version = 2;
     write_ledger_file(
       path,
-      {fixture.entry(
-        1, {ccf::IdentityType::CLASSICAL, ccf::IdentityType::CLASSICAL})});
-    REQUIRE_THROWS_WITH_AS(
-      fixture.scan(),
-      "Invalid previous service identity endorsement table write",
-      std::logic_error);
+      {endorsed, self_endorsed, fixture.entry(3, {ccf::IdentityType::PQ})});
+    const auto scan = fixture.scan();
+    REQUIRE(scan.endorsements.size() == 1);
+    REQUIRE(scan.pq_endorsements.size() == 1);
+    REQUIRE(scan.pq_endorsements.front().write_version == 3);
+  }
+
+  SUBCASE("Duplicate writes in an entry are rejected for either identity")
+  {
+    for (const auto identity :
+         {ccf::IdentityType::CLASSICAL, ccf::IdentityType::PQ})
+    {
+      write_ledger_file(path, {fixture.entry(1, {identity, identity})});
+      REQUIRE_THROWS_WITH_AS(
+        fixture.scan(),
+        "Invalid previous service identity endorsement table write",
+        std::logic_error);
+    }
   }
 
   SUBCASE(

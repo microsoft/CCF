@@ -143,6 +143,9 @@ namespace ccf
     // Recover only
     std::optional<std::vector<uint8_t>> previous_service_identity =
       std::nullopt;
+    // Recover only, and optional
+    std::optional<std::vector<uint8_t>> previous_pq_service_identity =
+      std::nullopt;
   };
 
   // Reads each input required by start_type exactly once, throwing if any
@@ -199,6 +202,17 @@ namespace ccf
           "Reading previous service identity from {}", identity_file);
         inputs.previous_service_identity =
           read_startup_file(identity_file, "previous service identity");
+
+        const auto& pq_identity_file =
+          config.command.recover.previous_pq_service_identity_file;
+        if (pq_identity_file.has_value())
+        {
+          LOG_INFO_FMT(
+            "Reading previous PQ service identity from {}",
+            pq_identity_file.value());
+          inputs.previous_pq_service_identity = read_startup_file(
+            pq_identity_file.value(), "previous PQ service identity");
+        }
         break;
       }
       default:

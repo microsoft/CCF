@@ -573,6 +573,7 @@ namespace ccf
     std::unique_ptr<StartupSnapshotInfo> startup_snapshot_info = nullptr;
     std::optional<std::filesystem::path> fetched_snapshot_path = std::nullopt;
     std::vector<CollectedCoseEndorsement> recovery_snapshot_endorsements;
+    std::vector<CollectedCoseEndorsement> recovery_snapshot_pq_endorsements;
     bool recovery_snapshot_endorsements_from_scan = false;
     std::optional<SnapshotVerificationInfo> snapshot_verification_info =
       std::nullopt;
@@ -619,72 +620,117 @@ namespace ccf
 #endif
     }
 
+    // Verifies the receipts of a recovery snapshot under the configured
+    // previous service identities, either directly or through the
+    // endorsements in the public ledger suffix, which are returned for the
+    // identities which needed them.
     ccf::crypto::Sha256Hash verify_recovery_snapshot_receipt_unsafe(
       std::span<const uint8_t> receipt_bytes,
       ccf::kv::Version snapshot_seqno,
-      std::vector<CollectedCoseEndorsement>& endorsements)
+      RecoverySnapshotLedgerScan& endorsements)
     {
       if (!startup_inputs.previous_service_identity.has_value())
       {
         throw std::logic_error("No previous service identity is configured");
       }
 
-      const ccf::crypto::Pem target_identity(
-        *startup_inputs.previous_service_identity);
       const auto receipts = decode_snapshot_receipts(receipt_bytes);
-      const auto& claims_digest = receipts.claims_digest;
+      std::optional<RecoverySnapshotLedgerScan> scan = std::nullopt;
 
-      std::string direct_verification_error;
-      try
-      {
+      // Returns the endorsements which were needed, if any
+      const auto verify = [&](
+                            IdentityType identity_type,
+                            const ccf::crypto::Pem& target_identity,
+                            std::span<const uint8_t> receipt) {
+        std::string direct_verification_error;
+        try
+        {
+          const auto verifier =
+            ccf::crypto::make_cose_verifier_from_pem_cert(target_identity);
+          if (verifier->verify_detached(receipt, receipts.merkle_root))
+          {
+            LOG_INFO_FMT(
+              "Recovery snapshot at {} is directly signed by the configured "
+              "previous {} service identity",
+              snapshot_seqno,
+              identity_type);
+            return std::vector<CollectedCoseEndorsement>{};
+          }
+          direct_verification_error =
+            "Previous service identity does not match the service identity "
+            "that signed the snapshot";
+        }
+        catch (const std::exception& e)
+        {
+          direct_verification_error = e.what();
+        }
+
+        LOG_INFO_FMT(
+          "Recovery snapshot at {} is not directly signed by the configured "
+          "previous {} service identity ({}); scanning the public ledger "
+          "suffix for COSE endorsements",
+          snapshot_seqno,
+          identity_type,
+          direct_verification_error);
+
+        if (!scan.has_value())
+        {
+          scan = scan_recovery_snapshot_ledger_files(
+            config.ledger, network.tables->get_encryptor(), snapshot_seqno);
+        }
+        const auto& collected = identity_type == IdentityType::CLASSICAL ?
+          scan->endorsements :
+          scan->pq_endorsements;
+        const auto target_key = ccf::crypto::public_key_der_from_cert(
+          ccf::crypto::cert_pem_to_der(target_identity));
+        const auto snapshot_signer_key =
+          validate_recovery_snapshot_endorsement_chain(
+            collected, target_key, snapshot_seqno);
         const auto verifier =
-          ccf::crypto::make_cose_verifier_from_pem_cert(target_identity);
-        if (verifier->verify_detached(
-              receipts.classical_receipt, receipts.merkle_root))
+          ccf::crypto::make_cose_verifier_from_key(snapshot_signer_key);
+        if (!verifier->verify_detached(receipt, receipts.merkle_root))
+        {
+          throw std::logic_error(std::format(
+            "{} snapshot receipt signature verification failed under the "
+            "endorsed snapshot service identity",
+            identity_type));
+        }
+        LOG_INFO_FMT(
+          "Validated {} recovery snapshot {} endorsement(s) in memory",
+          collected.size(),
+          identity_type);
+        return collected;
+      };
+
+      endorsements.endorsements = verify(
+        IdentityType::CLASSICAL,
+        ccf::crypto::Pem(*startup_inputs.previous_service_identity),
+        receipts.classical_receipt);
+
+      if (receipts.pq_receipt.has_value())
+      {
+        if (startup_inputs.previous_pq_service_identity.has_value())
+        {
+          endorsements.pq_endorsements = verify(
+            IdentityType::PQ,
+            ccf::crypto::Pem(*startup_inputs.previous_pq_service_identity),
+            receipts.pq_receipt.value());
+        }
+        else
         {
           LOG_INFO_FMT(
-            "Recovery snapshot at {} is directly signed by the configured "
-            "previous service identity",
+            "No previous PQ service identity is configured: the PQ receipt "
+            "signature of the recovery snapshot at {} is not verified",
             snapshot_seqno);
-          return claims_digest;
         }
-        direct_verification_error =
-          "Previous service identity does not match the service identity that "
-          "signed the snapshot";
-      }
-      catch (const std::exception& e)
-      {
-        direct_verification_error = e.what();
       }
 
-      LOG_INFO_FMT(
-        "Recovery snapshot at {} is not directly signed by the configured "
-        "previous service identity ({}); scanning the public ledger suffix "
-        "for COSE endorsements",
-        snapshot_seqno,
-        direct_verification_error);
-
-      auto scan = scan_recovery_snapshot_ledger_files(
-        config.ledger, network.tables->get_encryptor(), snapshot_seqno);
-      const auto target_key = ccf::crypto::public_key_der_from_cert(
-        ccf::crypto::cert_pem_to_der(target_identity));
-      const auto snapshot_signer_key =
-        validate_recovery_snapshot_endorsement_chain(
-          scan.endorsements, target_key, snapshot_seqno);
-      const auto verifier =
-        ccf::crypto::make_cose_verifier_from_key(snapshot_signer_key);
-      if (!verifier->verify_detached(
-            receipts.classical_receipt, receipts.merkle_root))
+      if (scan.has_value() && endorsements.pq_endorsements.empty())
       {
-        throw std::logic_error(
-          "Snapshot receipt signature verification failed under the "
-          "endorsed snapshot service identity");
+        // Not needed by this snapshot, but joining nodes may hold older ones
+        endorsements.pq_endorsements = std::move(scan->pq_endorsements);
       }
-      LOG_INFO_FMT(
-        "Validated {} recovery snapshot endorsement(s) in memory",
-        scan.endorsements.size());
-      endorsements = std::move(scan.endorsements);
-      return claims_digest;
+      return receipts.claims_digest;
     }
 
     void find_local_startup_snapshot()
@@ -712,7 +758,7 @@ namespace ccf
           {
             std::ifstream input(snapshot_path, std::ios::binary);
             const auto receipt_bytes = read_snapshot_receipt(input);
-            std::vector<CollectedCoseEndorsement> endorsements;
+            RecoverySnapshotLedgerScan endorsements;
             const auto claims_digest = verify_recovery_snapshot_receipt_unsafe(
               receipt_bytes, snapshot_seqno, endorsements);
             auto snapshot_data = files::slurp(snapshot_path, true);
@@ -725,7 +771,10 @@ namespace ccf
             verify_snapshot_digest(segments.header_and_body, claims_digest);
             verify_snapshot_seqno(
               segments, network.tables->get_encryptor(), snapshot_seqno);
-            recovery_snapshot_endorsements = std::move(endorsements);
+            recovery_snapshot_endorsements =
+              std::move(endorsements.endorsements);
+            recovery_snapshot_pq_endorsements =
+              std::move(endorsements.pq_endorsements);
             recovery_snapshot_endorsements_from_scan =
               !recovery_snapshot_endorsements.empty();
             startup_snapshot_info = std::make_unique<StartupSnapshotInfo>(
@@ -1844,6 +1893,23 @@ namespace ccf
           }
           ccf::crypto::Pem previous_service_identity_cert(
             startup_inputs.previous_service_identity.value());
+          if (startup_inputs.previous_pq_service_identity.has_value())
+          {
+            try
+            {
+              ccf::crypto::make_mldsa_public_key(
+                ccf::crypto::public_key_der_from_cert(
+                  ccf::crypto::cert_pem_to_der(ccf::crypto::Pem(
+                    startup_inputs.previous_pq_service_identity.value()))));
+            }
+            catch (const std::exception& e)
+            {
+              throw std::logic_error(std::format(
+                "The previous PQ service identity is not an ML-DSA "
+                "certificate: {}",
+                e.what()));
+            }
+          }
 
           network.identity = std::make_unique<ccf::NetworkIdentity>(
             ccf::crypto::make_verifier(previous_service_identity_cert)
@@ -2304,6 +2370,31 @@ namespace ccf
                   {*version, *endorsement});
               }
             }
+
+            const auto pq_version =
+              endorsements->get_version_of_previous_write(IdentityType::PQ);
+            if (
+              pq_version.has_value() && *pq_version > startup_seqno &&
+              (recovery_snapshot_pq_endorsements.empty() ||
+               *pq_version >
+                 recovery_snapshot_pq_endorsements.back().write_version))
+            {
+              const auto pq_endorsement = endorsements->get(IdentityType::PQ);
+              if (pq_endorsement.has_value())
+              {
+                if (is_self_endorsement(*pq_endorsement))
+                {
+                  // A service which introduces the PQ identity starts a new
+                  // chain, which does not reach back to earlier snapshots
+                  recovery_snapshot_pq_endorsements.clear();
+                }
+                else
+                {
+                  recovery_snapshot_pq_endorsements.push_back(
+                    {*pq_version, *pq_endorsement});
+                }
+              }
+            }
           }
 
           ccf::kv::Term sig_view = resolve_latest_sig_view(tx);
@@ -2532,6 +2623,12 @@ namespace ccf
       snapshot_verification_info = SnapshotVerificationInfo{
         ccf::crypto::Pem(*startup_inputs.previous_service_identity),
         std::move(recovery_snapshot_endorsements)};
+      if (startup_inputs.previous_pq_service_identity.has_value())
+      {
+        snapshot_verification_info->pq = SnapshotIdentityChain{
+          ccf::crypto::Pem(*startup_inputs.previous_pq_service_identity),
+          std::move(recovery_snapshot_pq_endorsements)};
+      }
 
       setup_consensus(true);
       auto_refresh_jwt_keys();

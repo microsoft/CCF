@@ -141,6 +141,7 @@ TEST_CASE("Node configuration retains operator file paths")
         {"host_data_transparent_statement_path", "not-loaded/statement.cose"}}},
       {"recover",
        {{"previous_service_identity_file", "not-loaded/previous.pem"},
+        {"previous_pq_service_identity_file", "not-loaded/previous_pq.pem"},
         {"initial_service_certificate_validity_days", 13},
         {"service_mldsa_parameter_set", "ML-DSA-44"}}}}}};
 
@@ -199,6 +200,9 @@ TEST_CASE("Node configuration retains operator file paths")
   CHECK(
     config.command.recover.previous_service_identity_file ==
     "not-loaded/previous.pem");
+  CHECK(
+    config.command.recover.previous_pq_service_identity_file ==
+    "not-loaded/previous_pq.pem");
   CHECK(config.command.recover.initial_service_certificate_validity_days == 13);
   CHECK(
     config.command.recover.service_mldsa_parameter_set ==
@@ -506,6 +510,23 @@ TEST_CASE("Startup inputs are resolved by start type")
     CHECK_FALSE(inputs.genesis_info.has_value());
     CHECK(inputs.join_service_cert.empty());
     CHECK(inputs.previous_service_identity == bytes("previous identity"));
+    CHECK_FALSE(inputs.previous_pq_service_identity.has_value());
+
+    auto pq_config = config;
+    pq_config.command.recover.previous_pq_service_identity_file =
+      write_test_file(dir, "previous_pq_identity.pem", "previous PQ identity");
+    CHECK(
+      resolve(pq_config, StartType::Recover).previous_pq_service_identity ==
+      bytes("previous PQ identity"));
+    CHECK_FALSE(resolve(pq_config, StartType::Join)
+                  .previous_pq_service_identity.has_value());
+
+    pq_config.command.recover.previous_pq_service_identity_file = missing_file;
+    CHECK(
+      logic_error_message(
+        [&]() { resolve_startup_inputs(pq_config, StartType::Recover); }) ==
+      std::format(
+        "Could not read previous PQ service identity from {}", missing_file));
   }
 
   {

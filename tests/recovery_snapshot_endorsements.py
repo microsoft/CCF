@@ -221,9 +221,8 @@ def run_recovery_snapshot_endorsements(args):
         # Nodes authenticate a snapshot by its CLASSICAL receipt, whose final
         # COSE_Sign1 array element is the signature byte string.
         with ccf.ledger.Snapshot(source_snapshot_path) as source_snapshot:
-            classical_receipt = source_snapshot.get_receipts()[
-                ccf.signatures.IdentityType.CLASSICAL
-            ]
+            source_receipts = source_snapshot.get_receipts()
+        classical_receipt = source_receipts[ccf.signatures.IdentityType.CLASSICAL]
         classical_receipt_offset = source_snapshot_bytes.rindex(classical_receipt)
         invalid_signature = bytearray(source_snapshot_bytes)
         invalid_signature[classical_receipt_offset + len(classical_receipt) - 1] ^= 1
@@ -235,6 +234,19 @@ def run_recovery_snapshot_endorsements(args):
             "wb",
         ) as snapshot_file:
             snapshot_file.write(invalid_signature)
+
+        # The PQ receipt is last in the file, and ends with its signature.
+        assert ccf.signatures.IdentityType.PQ in source_receipts
+        invalid_pq_signature = bytearray(source_snapshot_bytes)
+        invalid_pq_signature[-1] ^= 1
+        with open(
+            os.path.join(
+                source_snapshots_dir,
+                f"snapshot_{newest_seqno}_{newest_seqno + 3}.committed",
+            ),
+            "wb",
+        ) as snapshot_file:
+            snapshot_file.write(invalid_pq_signature)
 
         first_recovery, first_args = _recover_and_open(
             initial_network, args, f"{args.label}_identity_1"
@@ -281,10 +293,14 @@ def run_recovery_snapshot_endorsements(args):
             ) in logs
             assert "does not match receipt claim" in logs
             assert f"{malformed_snapshot_name} cannot be verified" in logs
-            assert (
-                "Snapshot receipt signature verification failed under the "
-                "endorsed snapshot service identity"
-            ) in logs
+            for identity_type in ("CLASSICAL", "PQ"):
+                assert (
+                    f"{identity_type} snapshot receipt signature verification "
+                    "failed under the endorsed snapshot service identity"
+                ) in logs, identity_type
+                assert (
+                    f"recovery snapshot {identity_type} endorsement(s) in memory"
+                ) in logs, identity_type
             assert "but its file name claims" in logs
             _assert_node_snapshot_unchanged(
                 valid_primary, snapshot_name, snapshot_digest
@@ -312,7 +328,9 @@ def run_recovery_snapshot_endorsements(args):
                     snapshots_dir=snapshots_dir,
                 )
                 node.wait_for_node_to_join(timeout=args.ledger_recovery_timeout)
-                assert "using join response endorsements" in _logs(node)
+                logs = _logs(node)
+                assert "using join response endorsements" in logs
+                assert "PQ receipt signature is not verified" not in logs
 
             join(valid_attempt, join_snapshots_dir)
 
@@ -377,6 +395,33 @@ def run_recovery_snapshot_endorsements(args):
             )
             logs = _logs(invalid_joiner)
             assert "Failed to verify startup snapshot" in logs
+            assert "Node has now joined the network" not in logs
+
+            corrupt_pq_snapshots_dir = os.path.join(
+                valid_attempt.common_dir, "join_snapshot_invalid_pq_signature"
+            )
+            os.makedirs(corrupt_pq_snapshots_dir)
+            with open(os.path.join(corrupt_pq_snapshots_dir, snapshot_name), "wb") as f:
+                f.write(invalid_pq_signature)
+            invalid_pq_joiner = valid_attempt.create_node()
+            valid_attempt.setup_join_node(
+                invalid_pq_joiner,
+                args.package,
+                args,
+                recovery=True,
+                copy_ledger=False,
+                from_snapshot=True,
+                snapshots_dir=corrupt_pq_snapshots_dir,
+            )
+            invalid_pq_joiner.complete_join()
+            assert invalid_pq_joiner.remote.check_done(
+                timeout=args.ledger_recovery_timeout
+            )
+            logs = _logs(invalid_pq_joiner)
+            assert (
+                "Failed to verify startup snapshot: PQ snapshot receipt signature "
+                "verification failed"
+            ) in logs
             assert "Node has now joined the network" not in logs
         finally:
             _stop_incomplete_recovery(valid_attempt)
