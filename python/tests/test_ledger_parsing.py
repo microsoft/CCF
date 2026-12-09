@@ -1255,7 +1255,7 @@ class TestSnapshotReceipts:
             # Receipt not in a byte string
             b"\xa1\x00" + classical,
             # Duplicate key
-            b"\xa2" + valid[1:] + valid[1:],
+            b"\xa4" + valid[1:] + valid[1:],
             valid + b"\x00",
             valid[:-1],
         ]:
