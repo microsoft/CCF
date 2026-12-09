@@ -2522,6 +2522,13 @@ def run_configuration_file_checks(args):
                     assert result.returncode == 0, result
                 else:
                     assert result.returncode != 0, result
+                    expected_path = (
+                        f"network.rpc_interfaces.{interface_name}.{field}"
+                        if interface == "rpc"
+                        else f"network.{interface}.{field}"
+                    )
+                    output = result.stdout + result.stderr
+                    assert f"Invalid {expected_path}:".encode() in output, result
 
         for accepted_endpoints, valid in (
             (["/node/.*"], True),
