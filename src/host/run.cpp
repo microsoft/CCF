@@ -656,7 +656,7 @@ namespace ccf
     // See https://gcc.gnu.org/bugzilla/show_bug.cgi?id=77704
     // This workaround is from the mailing list - avoid unprotected lazy
     // initialisation by eagerly initialising every value now.
-#if defined(__GLIBCXX__)
+#ifdef __GLIBCXX__
     {
       const auto& ct(std::use_facet<std::ctype<char>>(std::locale()));
 

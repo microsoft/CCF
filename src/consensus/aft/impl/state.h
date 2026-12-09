@@ -10,6 +10,7 @@
 #include "ds/internal_logger.h"
 #include "kv/kv_types.h"
 
+#include <algorithm>
 #include <atomic>
 #include <deque>
 #include <format>
@@ -60,7 +61,7 @@ namespace aft
 
     [[nodiscard]] ccf::View view_at(ccf::kv::Version idx) const
     {
-      auto it = upper_bound(views.begin(), views.end(), idx);
+      auto it = std::ranges::upper_bound(views, idx);
 
       // Indices before the version of the first view are unknown
       if (it == views.begin())
@@ -110,7 +111,7 @@ namespace aft
     [[nodiscard]] std::vector<ccf::kv::Version> get_history_until(
       ccf::kv::Version idx = std::numeric_limits<ccf::kv::Version>::max()) const
     {
-      return {views.begin(), std::upper_bound(views.begin(), views.end(), idx)};
+      return {views.begin(), std::ranges::upper_bound(views, idx)};
     }
 
     // view should be non-zero as views start at one in here
@@ -126,7 +127,7 @@ namespace aft
 
     void rollback(ccf::kv::Version idx)
     {
-      auto it = upper_bound(views.begin(), views.end(), idx);
+      auto it = std::ranges::upper_bound(views, idx);
       views.erase(it, views.end());
       LOG_DEBUG_FMT(
         "Resulting views from rollback: {}", ccf::ds::join(views, ", "));

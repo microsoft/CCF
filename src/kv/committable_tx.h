@@ -11,6 +11,7 @@
 #include "kv_serialiser.h"
 #include "kv_types.h"
 
+#include <algorithm>
 #include <list>
 
 namespace ccf::kv
@@ -84,10 +85,9 @@ namespace ccf::kv
 
     [[nodiscard]] bool has_writes() const
     {
-      return std::any_of(
-        all_changes.begin(), all_changes.end(), [](const auto& it) {
-          return it.second.changeset->has_writes();
-        });
+      return std::ranges::any_of(all_changes, [](const auto& it) {
+        return it.second.changeset->has_writes();
+      });
     }
 
     size_t projected_serialised_size(const ccf::ClaimsDigest& claims_digest_)

@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
-#if defined(__clang__)
+#ifdef __clang__
 #  define CCF_THREAD_SAFETY_ATTRIBUTE(attribute) __attribute__((attribute))
 #else
 #  define CCF_THREAD_SAFETY_ATTRIBUTE(attribute)

@@ -5,6 +5,7 @@
 #include "ccf/http_query.h"
 #include "ccf/json_handler.h"
 
+#include <algorithm>
 #include <format>
 #include <string>
 
@@ -12,12 +13,12 @@ namespace ccf::gov::endpoints
 {
   enum class ApiVersion : uint8_t
   {
-    preview_v1,
+    preview_v1 = 0,
     MIN = preview_v1,
 
-    v1,
+    v1 = 1,
 
-    Latest,
+    Latest = 2,
   };
 
   static constexpr std::pair<ApiVersion, char const*> api_version_strings[] = {
@@ -84,10 +85,10 @@ namespace ccf::gov::endpoints
       return std::nullopt;
     }
 
-    const auto* const it = std::find_if(
-      std::begin(api_version_strings),
-      std::end(api_version_strings),
-      [&qit](const auto& p) { return p.second == qit->second; });
+    const auto* const it =
+      std::ranges::find_if(api_version_strings, [&qit](const auto& p) {
+        return p.second == qit->second;
+      });
     if (
       it == std::end(api_version_strings) ||
       !is_api_version_accepted(it->first, min_accepted))

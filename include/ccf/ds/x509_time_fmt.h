@@ -132,8 +132,8 @@ namespace ccf::ds
 
           if (rs >= 8)
           {
-            auto offset_secs = oh * 3600 +
-              (oh < 0 ? -static_cast<int>(om) : static_cast<int>(om)) * 60;
+            auto offset_secs = (oh * 3600) +
+              ((oh < 0 ? -static_cast<int>(om) : static_cast<int>(om)) * 60);
             tt -= offset_secs;
           }
 

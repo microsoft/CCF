@@ -183,7 +183,7 @@ namespace ccf::crypto
           {
             throw std::invalid_argument("Invalid base58btc character");
           }
-          word = word * BASE58.size() + static_cast<uint64_t>(digit);
+          word = (word * BASE58.size()) + static_cast<uint64_t>(digit);
         }
         CHECK1(BN_set_word(out, word));
         return;

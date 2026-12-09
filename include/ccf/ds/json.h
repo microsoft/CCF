@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <format>
 #include <sstream>
+#include <utility>
 
 namespace ccf
 {
@@ -65,7 +66,7 @@ namespace ccf
       using E = nlohmann::json::parse_event_t;
       if (
         (event == E::object_start || event == E::array_start) &&
-        static_cast<size_t>(depth) >= max_depth)
+        std::cmp_greater_equal(depth, max_depth))
       {
         throw JsonTooDeep{max_depth};
       }

@@ -95,7 +95,7 @@ namespace ccf::crypto
     }
     if (!output.empty())
     {
-      std::copy(output.begin(), output.end(), cipher.begin());
+      std::ranges::copy(output, cipher.begin());
     }
   }
 
@@ -118,7 +118,7 @@ namespace ccf::crypto
     }
     if (!output.empty())
     {
-      std::copy(output.begin(), output.end(), cipher.begin());
+      std::ranges::copy(output, cipher.begin());
     }
   }
 
@@ -136,14 +136,14 @@ namespace ccf::crypto
     std::vector<uint8_t> output;
     if (!decrypt(iv, tag, cipher, aad, output))
     {
-      std::fill(plain.begin(), plain.end(), 0);
+      std::ranges::fill(plain, 0);
       return false;
     }
     if (output.size() != plain.size())
     {
       throw std::logic_error("Unexpected AES-GCM plaintext size");
     }
-    std::copy(output.begin(), output.end(), plain.begin());
+    std::ranges::copy(output, plain.begin());
     return true;
   }
 

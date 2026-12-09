@@ -2590,7 +2590,7 @@ namespace aft
           }
         }
 
-        sort(match.begin(), match.end());
+        std::ranges::sort(match);
         auto confirmed = match.at((match.size() - 1) / 2);
 
         lowest_confirmed = std::min(lowest_confirmed, confirmed);

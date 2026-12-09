@@ -600,7 +600,7 @@ namespace asynchost
             max_size.value());
           return {0, 0};
         }
-        size_t to_ = from + (to - from) / 2;
+        size_t to_ = from + ((to - from) / 2);
         LOG_TRACE_FMT(
           "Requesting ledger entries from {} to {} in file {} but size {} > "
           "max size {}: now requesting up to {}",
@@ -1202,6 +1202,8 @@ namespace asynchost
         return files.end();
       }
 
+      // The comparator is heterogeneous, which std::ranges does not accept
+      // NOLINTNEXTLINE(modernize-use-ranges)
       auto f = std::upper_bound(
         files.begin(),
         files.end(),
@@ -1297,6 +1299,8 @@ namespace asynchost
       if (!read_cache_only)
       {
         // First, check if the file is in the list of files open for writing
+        // The comparator is heterogeneous, which std::ranges does not accept
+        // NOLINTNEXTLINE(modernize-use-ranges)
         auto f = std::upper_bound(
           files.rbegin(),
           files.rend(),
@@ -1350,10 +1354,7 @@ namespace asynchost
       // During recovery or other low-knowledge batch operations, we might
       // request entries past the end of the ledger - truncate to the true end
       // here.
-      if (to > last_idx)
-      {
-        to = last_idx;
-      }
+      to = std::min(to, last_idx);
 
       LedgerReadResult rr;
       rr.end_idx = to;
@@ -1645,10 +1646,7 @@ namespace asynchost
 
         const auto main_ledger_dir_last_idx =
           get_latest_file(false)->get_last_idx();
-        if (main_ledger_dir_last_idx > last_idx)
-        {
-          last_idx = main_ledger_dir_last_idx;
-        }
+        last_idx = std::max(main_ledger_dir_last_idx, last_idx);
       }
       else
       {
