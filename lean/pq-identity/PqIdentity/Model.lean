@@ -18,6 +18,6 @@ abbrev transitionSystem (config : Config) : CCF.TransitionSystem where
   State := State
   Action := Action
   init state := config.nodes.Nodup ∧ state = initialState config
-  step := step config
+  step := step
 
 end PqIdentity.Model

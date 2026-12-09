@@ -113,9 +113,6 @@ deriving DecidableEq, Repr
 structure Config where
   /-- The initial configuration. -/
   nodes : List NodeId
-  /-- Whether a key holder may send the private key to a node that was retired from the
-  configuration while its retirement is not committed yet. -/
-  releaseToRetiring : Bool
 deriving DecidableEq, Repr
 
 /-- Nondeterministic choices are explicit inputs. -/
@@ -149,6 +146,9 @@ inductive Action where
   | abandon
   /-- The primary emits a signature transaction. -/
   | sign
+  /-- The primary, finding the identity active without holding its private key, steps
+  down. -/
+  | stepDown
 deriving DecidableEq, Repr
 
 end PqIdentity.Model

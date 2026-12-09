@@ -17,7 +17,6 @@ structure Invariant (state : State) : Prop where
   wireHybrid : ∀ transfer ∈ state.wire, transfer.group = .hybrid
   wireTrusted : ∀ transfer ∈ state.wire, Entry.trust transfer.target ∈ state.ledger
   trustedLogged : ∀ node ∈ state.trusted, Entry.trust node ∈ state.ledger
-  retiringLogged : ∀ node ∈ state.retiring, Entry.trust node ∈ state.ledger
   ackersHold : ∀ node ∈ state.acks, node ∉ state.crashed -> node ∈ state.holders
   provenance
     : ∀ node ∈ state.holders,
@@ -50,7 +49,11 @@ structure Invariant (state : State) : Prop where
           -> primary ∉ state.crashed
           -> primary ∉ state.holders
           -> primary ∈ state.retiring
-              ∧ ∃ voter ∈ voters, voter ∈ state.trusted ∧ voter ∉ state.unstarted
+              ∧ voters.Nodup
+              ∧ (∀ voter ∈ voters,
+                  (voter ∈ state.trusted ∨ voter ∈ state.retiring)
+                  ∧ voter ∉ state.unstarted)
+              ∧ state.trusted.length < 2 * configurationVotes state.trusted voters
 
 theorem mem_append_singleton {entry added : Entry} {ledger : List Entry}
     (member : entry ∈ ledger ++ [added]) (distinct : entry ≠ added)
@@ -102,7 +105,6 @@ theorem invariant_init {config : Config} : Invariant (initialState config) where
   trustedLogged := by
     intro node member
     exact List.mem_map.mpr ⟨node, member, rfl⟩
-  retiringLogged := by simp [initialState]
   ackersHold := by simp [initialState]
   provenance := by simp [initialState]
   currentFresh := by simp [initialState, Phase.key?]
@@ -127,25 +129,27 @@ theorem signer_holds {state : State} {primary : NodeId} {voters : List NodeId}
   cases same
   exact can.2.2 active
 
-theorem invariant_step {config : Config} {state next : State} {action : Action}
-    (inv : Invariant state) (enabled : step config state action = some next)
+theorem invariant_step {state next : State} {action : Action} (inv : Invariant state)
+    (enabled : step state action = some next)
     : Invariant next := by
   cases action with
   | elect node voters =>
-      obtain ⟨member, _, live, majority, rfl⟩ := elect_some enabled
+      obtain ⟨member, nodup, live, majority, rfl⟩ := elect_some enabled
       exact {
         inv with
           primaryQuorum := by
             intro active primary chosen found _ keyless
             cases found
             obtain ⟨status, alive, started⟩ := live node member
-            refine ⟨?_, ?_⟩
-            · rcases status with inTrusted | inRetiring
-              · exact absurd (inv.membersHold active node inTrusted started alive) keyless
-              · exact inRetiring
-            · have positive : 0 < configurationVotes state.trusted voters := by omega
-              obtain ⟨voter, inside, isTrusted⟩ := List.countP_pos_iff.mp positive
-              exact ⟨voter, inside, by simpa using isTrusted, (live voter inside).2.2⟩
+            refine ⟨
+              ?_,
+              nodup,
+              fun voter inside => ⟨(live voter inside).1, (live voter inside).2.2⟩,
+              majority
+            ⟩
+            rcases status with inTrusted | inRetiring
+            · exact absurd (inv.membersHold active node inTrusted started alive) keyless
+            · exact inRetiring
       }
   | crash node =>
       obtain rfl := crash_some enabled
@@ -189,9 +193,6 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
             rcases List.mem_cons.mp inside with rfl | old
             · simp
             · exact List.mem_append_left _ (inv.trustedLogged member old)
-          retiringLogged :=
-            fun member inside =>
-              List.mem_append_left _ (inv.retiringLogged member inside)
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
@@ -228,14 +229,18 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
                   live
           primaryQuorum := by
             intro active primary voters found live absent
-            obtain ⟨inRetiring, voter, inside, isTrusted, voterStarted⟩ :=
+            obtain ⟨inRetiring, nodup, eligible, majority⟩ :=
               inv.primaryQuorum active primary voters found live absent
             exact ⟨
               inRetiring,
-              voter,
-              inside,
-              isTrusted,
-              fun unstarted => voterStarted (List.mem_filter.mp unstarted).1
+              nodup,
+              fun voter inside =>
+                ⟨
+                  (eligible voter inside).1,
+                  fun unstarted =>
+                    (eligible voter inside).2 (List.mem_filter.mp unstarted).1
+                ⟩,
+              majority
             ⟩
       }
   | retire node =>
@@ -249,11 +254,6 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
             fun other inside =>
               List.mem_append_left _
                 (inv.trustedLogged other (List.mem_filter.mp inside).1)
-          retiringLogged := by
-            intro other inside
-            rcases List.mem_cons.mp inside with rfl | old
-            · exact List.mem_append_left _ (inv.trustedLogged other member)
-            · exact List.mem_append_left _ (inv.retiringLogged other old)
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
@@ -281,10 +281,6 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
           trustedLogged :=
             fun other inside =>
               List.mem_append_left _ (inv.trustedLogged other inside)
-          retiringLogged :=
-            fun other inside =>
-              List.mem_append_left _
-                (inv.retiringLogged other (List.mem_filter.mp inside).1)
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
@@ -309,9 +305,6 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
           trustedLogged :=
             fun member inside =>
               List.mem_append_left _ (inv.trustedLogged member inside)
-          retiringLogged :=
-            fun member inside =>
-              List.mem_append_left _ (inv.retiringLogged member inside)
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
@@ -333,9 +326,6 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
         trustedLogged :=
           fun member inside =>
             List.mem_append_left _ (inv.trustedLogged member inside)
-        retiringLogged :=
-          fun member inside =>
-            List.mem_append_left _ (inv.retiringLogged member inside)
         ackersHold := by simp
         provenance := by
           intro holder held key current
@@ -364,7 +354,7 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
         primaryQuorum := by simp [Phase.isActive]
       }
   | send source target group =>
-      obtain ⟨key, current, _, _, mayReceive, _, hybrid, rfl⟩ := send_some enabled
+      obtain ⟨key, current, _, _, trusted, _, hybrid, rfl⟩ := send_some enabled
       exact {
         inv with
           wireHybrid := by
@@ -378,9 +368,7 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
             rcases List.mem_append.mp sent with old | new
             · exact inv.wireTrusted transfer old
             · obtain rfl := List.mem_singleton.mp new
-              rcases mayReceive with inTrusted | ⟨_, inRetiring⟩
-              · exact inv.trustedLogged target inTrusted
-              · exact inv.retiringLogged target inRetiring
+              exact inv.trustedLogged target trusted
           provenance := by
             intro holder held current
             intro currentKey
@@ -423,9 +411,6 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
           trustedLogged :=
             fun member inside =>
               List.mem_append_left _ (inv.trustedLogged member inside)
-          retiringLogged :=
-            fun member inside =>
-              List.mem_append_left _ (inv.retiringLogged member inside)
           ackersHold := by
             intro acker acked live
             rcases List.mem_cons.mp acked with rfl | old
@@ -455,11 +440,6 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
           fun member inside =>
             List.mem_append_left _
               (inv.trustedLogged member (List.mem_filter.mp inside).1)
-        retiringLogged := by
-          intro member inside
-          rcases List.mem_append.mp inside with old | new
-          · exact List.mem_append_left _ (inv.retiringLogged member old)
-          · exact List.mem_append_left _ (inv.trustedLogged member (List.mem_filter.mp new).1)
         ackersHold := inv.ackersHold
         provenance := by
           intro member held current currentKey
@@ -505,9 +485,6 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
         trustedLogged :=
           fun member inside =>
             List.mem_append_left _ (inv.trustedLogged member inside)
-        retiringLogged :=
-          fun member inside =>
-            List.mem_append_left _ (inv.retiringLogged member inside)
         ackersHold := by simp
         provenance := by simp
         currentFresh := by simp [Phase.key?]
@@ -538,9 +515,6 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
           trustedLogged :=
             fun member inside =>
               List.mem_append_left _ (inv.trustedLogged member inside)
-          retiringLogged :=
-            fun member inside =>
-              List.mem_append_left _ (inv.retiringLogged member inside)
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
@@ -556,6 +530,14 @@ theorem invariant_step {config : Config} {state next : State} {action : Action}
             have active := inv.activationLogged key retired logged
             rw [active] at same
             simpa [Phase.isActive, Phase.key?] using same.symm
+      }
+  | stepDown =>
+      obtain ⟨_, _, _, _, _, _, rfl⟩ := stepDown_some enabled
+      exact {
+        inv with
+          primaryQuorum := by
+            intro _ primary voters found
+            cases found
       }
 
 theorem invariant_reachable {config : Config} {state : State}

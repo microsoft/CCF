@@ -18,7 +18,7 @@ Shared transition systems and executions come from [`ccf_common`](../common/READ
 
 ## Model
 
-`Model.transitionSystem` takes a `Config`: the initial configuration, and whether key holders may send the private key to retiring nodes.
+`Model.transitionSystem` takes a `Config`: the initial configuration.
 The state holds the committed service state, the set of nodes holding the private key in memory, and everything an observer can record: the ledger and every private-key message ever sent.
 
 - The primary generates a key, commits its public key, and holders send the private key to other members of the configuration.
@@ -27,6 +27,7 @@ The state holds the committed service state, the set of nodes holding the privat
 - The primary activates the identity once a majority of the configuration has acknowledged, and the activation transaction retires every node of the configuration that has not.
 - Committing any transaction needs a signature from the latest elected primary, which after activation must hold the private key.
 - A retired node keeps voting and can still be elected until its retirement is committed, as in the [CCF consensus protocol](../../doc/architecture/consensus/index.rst).
+- A primary that finds the identity active without holding the private key steps down.
 - A node that joins the configuration cannot vote or be elected until it starts, and after activation it only starts once it has been sent the private key.
 - Nodes can stop at any time, losing the key they held.
 - Governance can retire nodes, and the attestation policy can stop accepting a node.
@@ -45,13 +46,15 @@ The model covers safety and deadlock freedom, and that the actions a primary nee
 2. The private key is never persisted to the ledger.
    No ledger entry can carry a private key; the theorems show where a holder obtained it instead.
 3. The private key only crosses the network over a hybrid group.
-4. The private key is only released to nodes that are or were members of the configuration and whose attestation satisfies the policy.
+4. The private key is only released to members of the configuration whose attestation satisfies the policy.
 5. After activation, a primary can produce the ML-DSA signature.
 6. There is one identity, and no signature transaction after its activation lacks the ML-DSA signature.
 
 Requirements 2, 3, 4 and 6 hold unconditionally.
 Requirement 5 holds for every node of the configuration, without any rule on later configuration changes.
-It does not hold for a node retired by the activation that is elected before its retirement is committed; the last section of `Properties.lean` states the reachable counterexamples, and the theorems before it state the two ways out.
+A node retired by the activation can still be elected before its retirement is committed, without the private key.
+The last section of `Properties.lean` states that this is reachable, that such a primary cannot commit any transaction, and that it can step down so that its voters elect a node that can sign.
+The model shows that the step-down and the election are enabled, not that they happen.
 
 ## Validation
 

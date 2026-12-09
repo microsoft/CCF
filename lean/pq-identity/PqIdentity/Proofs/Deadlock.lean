@@ -14,6 +14,6 @@ theorem deadlock_free (config : Config) : (transitionSystem config).DeadlockFree
 
 theorem deadlock_free_witness
     : ∃ (config : Config) (state : State), (transitionSystem config).Reachable state :=
-  ⟨⟨[], true⟩, initialState ⟨[], true⟩, .initial ⟨List.nodup_nil, rfl⟩⟩
+  ⟨{ nodes := [] }, initialState { nodes := [] }, .initial ⟨List.nodup_nil, rfl⟩⟩
 
 end PqIdentity.Proofs

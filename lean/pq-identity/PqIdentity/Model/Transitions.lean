@@ -44,18 +44,6 @@ def unacknowledged (state : State) : List NodeId :=
 def configurationVotes (trusted voters : List NodeId) : Nat :=
   voters.countP fun voter => decide (voter ∈ trusted)
 
-/-- A node may be sent the private key when it is in the configuration or, if the
-service releases the key to retiring nodes, retired without its retirement being
-committed. -/
-def MayReceive (config : Config) (state : State) (node : NodeId) : Prop :=
-  node ∈ state.trusted ∨ (config.releaseToRetiring = true ∧ node ∈ state.retiring)
-
-instance (config : Config) (state : State) (node : NodeId)
-    : Decidable (MayReceive config state node) :=
-  inferInstanceAs
-    (Decidable
-      (node ∈ state.trusted ∨ (config.releaseToRetiring = true ∧ node ∈ state.retiring)))
-
 /-- A node wins an election. Its voters are live, started, and in the configuration or
 retired without their retirement being committed. They include a majority of the
 configuration. The implementation also needs a majority of each earlier configuration
@@ -169,16 +157,14 @@ def propose (state : State) : Option State :=
       else
         none
 
-/-- A key holder in the configuration sends the private key to a node that may receive
-it and whose attestation satisfies the policy, and only over a session using a hybrid
-group. -/
-def send (config : Config) (state : State) (source target : NodeId) (group : Group)
-    : Option State :=
+/-- A key holder in the configuration sends the private key to a configuration member
+whose attestation satisfies the policy, and only over a session using a hybrid group. -/
+def send (state : State) (source target : NodeId) (group : Group) : Option State :=
   match state.phase.key? with
   | some key =>
       if source ∈ state.holders
           ∧ source ∈ state.trusted
-          ∧ MayReceive config state target
+          ∧ target ∈ state.trusted
           ∧ target ∉ state.revoked
           ∧ group = .hybrid then
         some { state with wire := state.wire ++ [⟨source, target, key, group⟩] }
@@ -267,8 +253,19 @@ def sign (state : State) : Option State :=
               ++ [.signature (if state.phase.isActive then state.phase.key? else none)]
         }
 
+/-- A live primary that finds the identity active without holding its private key steps
+down, leaving the service without a primary until the next election. -/
+def stepDown (state : State) : Option State :=
+  match state.primary with
+  | some (node, _) =>
+      if node ∉ state.crashed ∧ state.phase.isActive = true ∧ node ∉ state.holders then
+        some { state with primary := none }
+      else
+        none
+  | none => none
+
 /-- Dispatch an action to its guarded transition; `none` means the action is disabled. -/
-def step (config : Config) (state : State) (action : Action) : Option State :=
+def step (state : State) (action : Action) : Option State :=
   match action with
   | .elect node voters => elect state node voters
   | .crash node => crash state node
@@ -278,11 +275,12 @@ def step (config : Config) (state : State) (action : Action) : Option State :=
   | .completeRetirement node => completeRetirement state node
   | .revoke node => revoke state node
   | .propose => propose state
-  | .send source target group => send config state source target group
+  | .send source target group => send state source target group
   | .deliver transfer => deliver state transfer
   | .ack node => ack state node
   | .activate => activate state
   | .abandon => abandon state
   | .sign => sign state
+  | .stepDown => stepDown state
 
 end PqIdentity.Model

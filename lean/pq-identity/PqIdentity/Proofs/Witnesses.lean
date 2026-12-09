@@ -16,7 +16,7 @@ open Model
 /-- Apply actions in order; `none` if one of them is disabled. -/
 def replay (config : Config) (state : State) : List Action -> Option State
   | [] => some state
-  | action :: rest => (step config state action).bind fun next => replay config next rest
+  | action :: rest => (step state action).bind fun next => replay config next rest
 
 /-- The state reached by replaying actions from the initial state. -/
 def run (config : Config) (actions : List Action) : State :=
@@ -44,11 +44,8 @@ theorem run_member {config : Config} (valid : config.nodes.Nodup) (actions : Lis
   exact (CCF.Execution.reachable_iff_behaviour (system := transitionSystem config)).mp
     (replay_reachable actions (.initial ⟨valid, rfl⟩) replayed)
 
-/-- Five nodes; key holders may send the key to retiring nodes. -/
-def releasing : Config := { nodes := [1, 2, 3, 4, 5], releaseToRetiring := true }
-
-/-- Five nodes; key holders only send the key to nodes in the configuration. -/
-def withholding : Config := { nodes := [1, 2, 3, 4, 5], releaseToRetiring := false }
+/-- A service of five nodes. -/
+def fiveNodes : Config := { nodes := [1, 2, 3, 4, 5] }
 
 /-- Node 1 is elected, generates key 0 and sends it to nodes 2 and 3. -/
 def distribution : List Action :=
@@ -78,22 +75,21 @@ theorem private_key_only_sent_over_hybrid_groups_witness
         (state : State) (transfer : Transfer),
         state ∈ behaviour ∧ transfer ∈ state.wire := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := releasing) (by decide) distribution (by decide)
-  exact ⟨releasing, behaviour, _, ⟨1, 2, 0, .hybrid⟩, member, by decide⟩
+    run_member (config := fiveNodes) (by decide) distribution (by decide)
+  exact ⟨fiveNodes, behaviour, _, ⟨1, 2, 0, .hybrid⟩, member, by decide⟩
 
 theorem private_key_release_checks_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state next : State) (source target : NodeId) (group : Group),
-        state ∈ behaviour
-        ∧ step config state (.send source target group) = some next := by
+        state ∈ behaviour ∧ step state (.send source target group) = some next := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := releasing) (by decide) [.elect 1 [1, 2, 3], .propose] (by decide)
+    run_member (config := fiveNodes) (by decide) [.elect 1 [1, 2, 3], .propose] (by decide)
   obtain ⟨next, enabled⟩ :=
     Option.isSome_iff_exists.mp
       (by decide
-        : (step releasing (run releasing [.elect 1 [1, 2, 3], .propose])
+        : (step (run fiveNodes [.elect 1 [1, 2, 3], .propose])
             (.send 1 2 .hybrid)).isSome = true)
-  exact ⟨releasing, behaviour, _, next, 1, 2, .hybrid, member, enabled⟩
+  exact ⟨fiveNodes, behaviour, _, next, 1, 2, .hybrid, member, enabled⟩
 
 theorem key_holders_generated_or_received_key_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
@@ -105,9 +101,9 @@ theorem key_holders_generated_or_received_key_witness
         ∧ transfer.target = node
         ∧ transfer.key = key := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := releasing) (by decide) acknowledgement (by decide)
+    run_member (config := fiveNodes) (by decide) acknowledgement (by decide)
   exact ⟨
-    releasing,
+    fiveNodes,
     behaviour,
     _,
     2,
@@ -127,14 +123,14 @@ theorem active_identity_never_changes_witness
         state ∈ behaviour
         ∧ state.phase = .active key
         ∧ CCF.Execution.Run (transitionSystem config) state [action] later := by
-  obtain ⟨behaviour, member⟩ := run_member (config := releasing) (by decide) rollout (by decide)
+  obtain ⟨behaviour, member⟩ := run_member (config := fiveNodes) (by decide) rollout (by decide)
   obtain ⟨later, enabled⟩ :=
     Option.isSome_iff_exists.mp
-      (by decide : (step releasing (run releasing rollout) .sign).isSome = true)
-  have finished : CCF.Execution.Run (transitionSystem releasing) later [] later :=
-    CCF.Execution.Run.nil (system := transitionSystem releasing) later
+      (by decide : (step (run fiveNodes rollout) .sign).isSome = true)
+  have finished : CCF.Execution.Run (transitionSystem fiveNodes) later [] later :=
+    CCF.Execution.Run.nil (system := transitionSystem fiveNodes) later
   exact ⟨
-    releasing,
+    fiveNodes,
     behaviour,
     _,
     later,
@@ -142,15 +138,15 @@ theorem active_identity_never_changes_witness
     .sign,
     member,
     by decide,
-    CCF.Execution.Run.cons (system := transitionSystem releasing) enabled finished
+    CCF.Execution.Run.cons (system := transitionSystem fiveNodes) enabled finished
   ⟩
 
 theorem activated_identity_is_current_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state : State) (key : KeyId) (retired : List NodeId),
         state ∈ behaviour ∧ Entry.activation key retired ∈ state.ledger := by
-  obtain ⟨behaviour, member⟩ := run_member (config := releasing) (by decide) rollout (by decide)
-  exact ⟨releasing, behaviour, _, 0, [4, 5], member, by decide⟩
+  obtain ⟨behaviour, member⟩ := run_member (config := fiveNodes) (by decide) rollout (by decide)
+  exact ⟨fiveNodes, behaviour, _, 0, [4, 5], member, by decide⟩
 
 theorem abandoned_key_never_returns_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
@@ -159,9 +155,9 @@ theorem abandoned_key_never_returns_witness
         ∧ Entry.abandon abandoned ∈ state.ledger
         ∧ state.phase.key? = some current := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := releasing) (by decide)
+    run_member (config := fiveNodes) (by decide)
       [.elect 1 [1, 2, 3], .propose, .abandon, .propose] (by decide)
-  exact ⟨releasing, behaviour, _, 0, 1, member, by decide, by decide⟩
+  exact ⟨fiveNodes, behaviour, _, 0, 1, member, by decide, by decide⟩
 
 theorem signatures_after_activation_are_dual_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
@@ -172,9 +168,9 @@ theorem signatures_after_activation_are_dual_witness
         ∧ state.ledger[first]? = some (.activation key retired)
         ∧ state.ledger[second]? = some (.signature pq) := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := releasing) (by decide) (rollout ++ [.sign]) (by decide)
+    run_member (config := fiveNodes) (by decide) (rollout ++ [.sign]) (by decide)
   exact ⟨
-    releasing,
+    fiveNodes,
     behaviour,
     _,
     9,
@@ -192,15 +188,15 @@ theorem activation_retires_unacknowledged_nodes_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state next : State) (node : NodeId),
         state ∈ behaviour
-        ∧ step config state .activate = some next
+        ∧ step state .activate = some next
         ∧ node ∈ state.trusted
         ∧ node ∉ state.acks := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := releasing) (by decide) acknowledgement (by decide)
+    run_member (config := fiveNodes) (by decide) acknowledgement (by decide)
   obtain ⟨next, enabled⟩ :=
     Option.isSome_iff_exists.mp
-      (by decide : (step releasing (run releasing acknowledgement) .activate).isSome = true)
-  exact ⟨releasing, behaviour, _, next, 4, member, enabled, by decide, by decide⟩
+      (by decide : (step (run fiveNodes acknowledgement) .activate).isSome = true)
+  exact ⟨fiveNodes, behaviour, _, next, 4, member, enabled, by decide, by decide⟩
 
 theorem configuration_members_hold_key_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
@@ -211,21 +207,21 @@ theorem configuration_members_hold_key_witness
         ∧ node ∉ state.unstarted
         ∧ node ∉ state.crashed := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := releasing) (by decide) (joinerReady ++ [.start 6]) (by decide)
-  exact ⟨releasing, behaviour, _, 6, member, by decide, by decide, by decide, by decide⟩
+    run_member (config := fiveNodes) (by decide) (joinerReady ++ [.start 6]) (by decide)
+  exact ⟨fiveNodes, behaviour, _, 6, member, by decide, by decide, by decide, by decide⟩
 
 theorem joiner_starts_with_key_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state next : State) (node : NodeId),
         state ∈ behaviour
         ∧ state.phase.isActive = true
-        ∧ step config state (.start node) = some next := by
+        ∧ step state (.start node) = some next := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := releasing) (by decide) joinerReady (by decide)
+    run_member (config := fiveNodes) (by decide) joinerReady (by decide)
   obtain ⟨next, enabled⟩ :=
     Option.isSome_iff_exists.mp
-      (by decide : (step releasing (run releasing joinerReady) (.start 6)).isSome = true)
-  exact ⟨releasing, behaviour, _, next, 6, member, by decide, enabled⟩
+      (by decide : (step (run fiveNodes joinerReady) (.start 6)).isSome = true)
+  exact ⟨fiveNodes, behaviour, _, next, 6, member, by decide, enabled⟩
 
 theorem elected_configuration_member_can_sign_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
@@ -233,12 +229,12 @@ theorem elected_configuration_member_can_sign_witness
         state ∈ behaviour
         ∧ state.phase.isActive = true
         ∧ node ∈ state.trusted
-        ∧ step config state (.elect node voters) = some next := by
-  obtain ⟨behaviour, member⟩ := run_member (config := releasing) (by decide) rollout (by decide)
+        ∧ step state (.elect node voters) = some next := by
+  obtain ⟨behaviour, member⟩ := run_member (config := fiveNodes) (by decide) rollout (by decide)
   obtain ⟨next, enabled⟩ :=
     Option.isSome_iff_exists.mp
-      (by decide : (step releasing (run releasing rollout) (.elect 2 [2, 3])).isSome = true)
-  exact ⟨releasing, behaviour, _, next, 2, [2, 3], member, by decide, by decide, enabled⟩
+      (by decide : (step (run fiveNodes rollout) (.elect 2 [2, 3])).isSome = true)
+  exact ⟨fiveNodes, behaviour, _, next, 2, [2, 3], member, by decide, by decide, enabled⟩
 
 theorem configuration_majority_elects_signer_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
@@ -250,11 +246,11 @@ theorem configuration_majority_elects_signer_witness
         ∧ (∀ voter ∈ voters,
             voter ∈ state.trusted ∧ voter ∉ state.crashed ∧ voter ∉ state.unstarted)
         ∧ state.trusted.length < 2 * configurationVotes state.trusted voters
-        ∧ step config state .sign = none := by
+        ∧ step state .sign = none := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := withholding) (by decide) retiringElected (by decide)
+    run_member (config := fiveNodes) (by decide) retiringElected (by decide)
   exact ⟨
-    withholding,
+    fiveNodes,
     behaviour,
     _,
     2,
@@ -268,29 +264,35 @@ theorem configuration_majority_elects_signer_witness
     by decide
   ⟩
 
-theorem keyless_primary_can_obtain_key_witness
+theorem keyless_primary_cannot_commit_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (state : State) (key : KeyId) (primary : NodeId) (voters : List NodeId),
-        config.releaseToRetiring = true
-        ∧ state ∈ behaviour
-        ∧ state.phase = .active key
+        (state : State) (primary : NodeId) (voters : List NodeId),
+        state ∈ behaviour
+        ∧ state.phase.isActive = true
+        ∧ state.primary = some (primary, voters)
+        ∧ primary ∉ state.holders := by
+  obtain ⟨behaviour, member⟩ :=
+    run_member (config := fiveNodes) (by decide) retiringElected (by decide)
+  exact ⟨fiveNodes, behaviour, _, 4, [2, 3, 4], member, by decide, by decide, by decide⟩
+
+theorem keyless_primary_steps_down_for_signer_witness
+    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
+        (state : State) (primary : NodeId) (voters : List NodeId),
+        state ∈ behaviour
+        ∧ state.phase.isActive = true
         ∧ state.primary = some (primary, voters)
         ∧ primary ∉ state.crashed
-        ∧ primary ∉ state.revoked
         ∧ primary ∉ state.holders
         ∧ (∀ voter ∈ voters, voter ∉ state.crashed) := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := releasing) (by decide) retiringElected (by decide)
+    run_member (config := fiveNodes) (by decide) retiringElected (by decide)
   exact ⟨
-    releasing,
+    fiveNodes,
     behaviour,
     _,
-    0,
     4,
     [2, 3, 4],
-    rfl,
     member,
-    by decide,
     by decide,
     by decide,
     by decide,
@@ -298,15 +300,13 @@ theorem keyless_primary_can_obtain_key_witness
     by decide
   ⟩
 
-/-- Unless key holders may send the key to retiring nodes, a node retired by the
-activation can be elected, before its retirement is committed, by majorities of both the
-configuration and the configuration that preceded the activation. It does not hold the
-key, no node may send it the key, and it cannot sign. -/
+/-- A node retired by the activation can be elected, before its retirement is committed,
+by majorities of both the configuration and the configuration that preceded the
+activation. It does not hold the key, and no node may send it the key. -/
 theorem retiring_node_elected_without_key
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state : State) (primary : NodeId) (voters : List NodeId),
-        config.releaseToRetiring = false
-        ∧ state ∈ behaviour
+        state ∈ behaviour
         ∧ state.phase.isActive = true
         ∧ state.primary = some (primary, voters)
         ∧ primary ∈ state.retiring
@@ -316,17 +316,15 @@ theorem retiring_node_elected_without_key
         ∧ (state.trusted ++ state.retiring).length < 2 * voters.length
         ∧ (∃ voter ∈ voters, voter ∈ state.holders)
         ∧ primary ∉ state.holders
-        ∧ (∀ source group, step config state (.send source primary group) = none)
-        ∧ step config state .sign = none := by
+        ∧ (∀ source group, step state (.send source primary group) = none) := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := withholding) (by decide) retiringElected (by decide)
+    run_member (config := fiveNodes) (by decide) retiringElected (by decide)
   refine ⟨
-    withholding,
+    fiveNodes,
     behaviour,
     _,
     4,
     [2, 3, 4],
-    rfl,
     member,
     by decide,
     by decide,
@@ -337,67 +335,14 @@ theorem retiring_node_elected_without_key
     by decide,
     ⟨2, by decide, by decide⟩,
     by decide,
-    ?_,
-    by decide
+    ?_
   ⟩
   intro source group
-  have outside : 4 ∉ (run withholding retiringElected).trusted := by decide
+  have outside : 4 ∉ (run fiveNodes retiringElected).trusted := by decide
   simp only [step]
   unfold send
   split
-  · apply ite_eq_right
-    intro allowed
-    rcases allowed.2.2.1 with inTrusted | ⟨releases, _⟩
-    · exact outside inTrusted
-    · cases releases
-  · rfl
-
-/-- Even when key holders may send the key to retiring nodes, a retiring node whose
-attestation stopped satisfying the policy can be elected without the key. One of its
-live voters holds the key, but no node may send it the key, and it cannot sign. -/
-theorem revoked_primary_cannot_obtain_key
-    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (state : State) (primary : NodeId) (voters : List NodeId),
-        config.releaseToRetiring = true
-        ∧ state ∈ behaviour
-        ∧ state.phase.isActive = true
-        ∧ state.primary = some (primary, voters)
-        ∧ primary ∉ state.crashed
-        ∧ (∀ voter ∈ voters, voter ∉ state.crashed)
-        ∧ (∃ voter ∈ voters, voter ∈ state.holders)
-        ∧ primary ∉ state.holders
-        ∧ (∀ source group, step config state (.send source primary group) = none)
-        ∧ step config state .sign = none := by
-  obtain ⟨behaviour, member⟩ :=
-    run_member (config := releasing) (by decide)
-      (acknowledgement ++ [.revoke 4, .activate, .crash 1, .elect 4 [2, 3, 4]]) (by decide)
-  refine ⟨
-    releasing,
-    behaviour,
-    _,
-    4,
-    [2, 3, 4],
-    rfl,
-    member,
-    by decide,
-    by decide,
-    by decide,
-    by decide,
-    ⟨2, by decide, by decide⟩,
-    by decide,
-    ?_,
-    by decide
-  ⟩
-  intro source group
-  have revoked
-      : 4
-        ∈ (run releasing
-            (acknowledgement ++ [.revoke 4, .activate, .crash 1, .elect 4 [2, 3, 4]])).revoked := by
-    decide
-  simp only [step]
-  unfold send
-  split
-  · exact ite_eq_right fun allowed => allowed.2.2.2.1 revoked
+  · exact ite_eq_right fun allowed => outside allowed.2.2.1
   · rfl
 
 end PqIdentity.Proofs.Witnesses

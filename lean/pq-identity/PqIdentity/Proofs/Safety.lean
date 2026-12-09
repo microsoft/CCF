@@ -25,17 +25,15 @@ theorem private_key_only_sent_to_configuration_members (config : Config)
     : ∀ transfer ∈ state.wire, Entry.trust transfer.target ∈ state.ledger :=
   (invariant_reachable (behaviour.reachable member)).wireTrusted
 
-theorem private_key_release_checks (config : Config) (state next : State)
-    (source target : NodeId) (group : Group)
-    (enabled : step config state (.send source target group) = some next)
+theorem private_key_release_checks (state next : State) (source target : NodeId)
+    (group : Group) (enabled : step state (.send source target group) = some next)
     : source ∈ state.holders
       ∧ source ∈ state.trusted
-      ∧ (target ∈ state.trusted
-          ∨ (config.releaseToRetiring = true ∧ target ∈ state.retiring))
+      ∧ target ∈ state.trusted
       ∧ target ∉ state.revoked
       ∧ group = .hybrid := by
-  obtain ⟨_, _, holder, member, mayReceive, attested, hybrid, _⟩ := send_some enabled
-  exact ⟨holder, member, mayReceive, attested, hybrid⟩
+  obtain ⟨_, _, holder, member, trusted, attested, hybrid, _⟩ := send_some enabled
+  exact ⟨holder, member, trusted, attested, hybrid⟩
 
 theorem key_holders_generated_or_received_key (config : Config)
     (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
@@ -55,9 +53,8 @@ theorem key_holders_generated_or_received_key (config : Config)
   · obtain ⟨transfer, sent, target, sameKey⟩ := received
     exact Or.inr ⟨transfer, sent, target, sameKey, inv.wireHybrid transfer sent⟩
 
-theorem step_preserves_active {config : Config} {state next : State} {action : Action}
-    {key : KeyId} (active : state.phase = .active key)
-    (enabled : step config state action = some next)
+theorem step_preserves_active {state next : State} {action : Action} {key : KeyId}
+    (active : state.phase = .active key) (enabled : step state action = some next)
     : next.phase = .active key := by
   cases action with
   | elect node voters =>
@@ -105,6 +102,9 @@ theorem step_preserves_active {config : Config} {state next : State} {action : A
   | sign =>
       obtain ⟨_, _, _, _, rfl⟩ := sign_some enabled
       exact active
+  | stepDown =>
+      obtain ⟨_, _, _, _, _, _, rfl⟩ := stepDown_some enabled
+      exact active
 
 theorem active_identity_never_changes (config : Config) (state later : State)
     (key : KeyId) (actions : List Action)
@@ -141,8 +141,8 @@ theorem signatures_after_activation_are_dual (config : Config)
         -> pq = some key :=
   (invariant_reachable (behaviour.reachable member)).dualSigned
 
-theorem activation_retires_unacknowledged_nodes (config : Config) (state next : State)
-    (enabled : step config state .activate = some next)
+theorem activation_retires_unacknowledged_nodes (state next : State)
+    (enabled : step state .activate = some next)
     : (∀ node ∈ next.trusted, node ∈ state.trusted ∧ node ∈ state.acks)
       ∧ (∀ node ∈ state.trusted,
           node ∉ state.acks -> node ∈ next.retiring ∧ node ∉ next.trusted) := by
@@ -164,8 +164,8 @@ theorem configuration_members_hold_key (config : Config)
         node ∉ state.unstarted -> node ∉ state.crashed -> node ∈ state.holders :=
   (invariant_reachable (behaviour.reachable premises.1)).membersHold premises.2
 
-theorem joiner_starts_with_key (config : Config) (state next : State) (node : NodeId)
-    (premises : state.phase.isActive = true ∧ step config state (.start node) = some next)
+theorem joiner_starts_with_key (state next : State) (node : NodeId)
+    (premises : state.phase.isActive = true ∧ step state (.start node) = some next)
     : node ∈ state.holders := by
   obtain ⟨active, enabled⟩ := premises
   obtain ⟨_, _, holds, _⟩ := start_some enabled
@@ -178,7 +178,7 @@ theorem elected_configuration_member_can_sign (config : Config)
       : state ∈ behaviour
         ∧ state.phase.isActive = true
         ∧ node ∈ state.trusted
-        ∧ step config state (.elect node voters) = some next)
+        ∧ step state (.elect node voters) = some next)
     : CanSign next node := by
   obtain ⟨member, active, inTrusted, enabled⟩ := premises
   have inv := invariant_reachable (behaviour.reachable member)
@@ -201,7 +201,7 @@ theorem configuration_majority_elects_signer (config : Config)
         ∧ (∀ voter ∈ voters,
             voter ∈ state.trusted ∧ voter ∉ state.crashed ∧ voter ∉ state.unstarted)
         ∧ state.trusted.length < 2 * configurationVotes state.trusted voters)
-    : ∃ next, step config state (.elect node voters) = some next ∧ CanSign next node := by
+    : ∃ next, step state (.elect node voters) = some next ∧ CanSign next node := by
   obtain ⟨member, active, inVoters, nodup, live, majority⟩ := premises
   have inv := invariant_reachable (behaviour.reachable member)
   obtain ⟨inTrusted, alive, started⟩ := live node inVoters
@@ -222,45 +222,77 @@ theorem configuration_majority_elects_signer (config : Config)
       fun _ => inv.membersHold active node inTrusted started alive
     ⟩
 
-theorem keyless_primary_can_obtain_key (config : Config)
-    (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
-    (key : KeyId) (primary : NodeId) (voters : List NodeId)
+theorem keyless_primary_cannot_commit (state : State) (primary : NodeId)
+    (voters : List NodeId)
     (premises
-      : config.releaseToRetiring = true
-        ∧ state ∈ behaviour
-        ∧ state.phase = .active key
+      : state.phase.isActive = true
+        ∧ state.primary = some (primary, voters)
+        ∧ primary ∉ state.holders)
+    : step state .sign = none
+      ∧ step state .propose = none
+      ∧ step state .activate = none
+      ∧ step state .abandon = none
+      ∧ ∀ node,
+          step state (.trust node) = none
+          ∧ step state (.retire node) = none
+          ∧ step state (.completeRetirement node) = none
+          ∧ step state (.revoke node) = none
+          ∧ step state (.ack node) = none := by
+  obtain ⟨active, found, keyless⟩ := premises
+  have blocked : ∀ body, withCommitter state body = none := by
+    intro body
+    unfold withCommitter
+    rw [found]
+    exact ite_eq_right fun can => keyless (can.2.2 active)
+  exact ⟨
+    blocked _,
+    blocked _,
+    blocked _,
+    blocked _,
+    fun _ => ⟨blocked _, blocked _, blocked _, blocked _, blocked _⟩
+  ⟩
+
+theorem keyless_primary_steps_down_for_signer (config : Config)
+    (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
+    (primary : NodeId) (voters : List NodeId)
+    (premises
+      : state ∈ behaviour
+        ∧ state.phase.isActive = true
         ∧ state.primary = some (primary, voters)
         ∧ primary ∉ state.crashed
-        ∧ primary ∉ state.revoked
         ∧ primary ∉ state.holders
         ∧ (∀ voter ∈ voters, voter ∉ state.crashed))
-    : ∃ voter ∈ voters,
-        ∃ sent received,
-          step config state (.send voter primary .hybrid) = some sent
-          ∧ step config sent (.deliver ⟨voter, primary, key, .hybrid⟩) = some received
-          ∧ CanSign received primary := by
-  obtain ⟨releasing, member, active, found, live, attested, keyless, votersLive⟩ := premises
+    : ∃ stepped,
+        step state .stepDown = some stepped
+        ∧ ∃ node ∈ voters,
+            ∃ next,
+              step stepped (.elect node voters) = some next ∧ CanSign next node := by
+  obtain ⟨member, active, found, live, keyless, votersLive⟩ := premises
   have inv := invariant_reachable (behaviour.reachable member)
-  have isActive : state.phase.isActive = true := by rw [active]; rfl
-  obtain ⟨inRetiring, voter, inside, isTrusted, started⟩ :=
-    inv.primaryQuorum isActive primary voters found live keyless
-  have holder := inv.membersHold isActive voter isTrusted started (votersLive voter inside)
-  have mayReceive : MayReceive config state primary := Or.inr ⟨releasing, inRetiring⟩
-  refine ⟨
-    voter,
-    inside,
-    { state with wire := state.wire ++ [⟨voter, primary, key, .hybrid⟩] },
-    {
-      state with
-        wire := state.wire ++ [⟨voter, primary, key, .hybrid⟩]
-        holders := primary :: state.holders
-    },
-    ?_,
-    ?_,
-    ?_
-  ⟩
-  · simp [step, send, active, Phase.key?, holder, isTrusted, mayReceive, attested]
-  · simp [step, deliver, active, Phase.key?, isTrusted, live, keyless]
-  · exact ⟨Or.inr inRetiring, live, fun _ => List.mem_cons_self⟩
+  obtain ⟨_, nodup, eligible, majority⟩ :=
+    inv.primaryQuorum active primary voters found live keyless
+  have positive : 0 < configurationVotes state.trusted voters := by omega
+  obtain ⟨node, inside, isTrusted⟩ := List.countP_pos_iff.mp positive
+  have inTrusted : node ∈ state.trusted := by simpa using isTrusted
+  have holds :=
+    inv.membersHold active node inTrusted (eligible node inside).2 (votersLive node inside)
+  refine ⟨{ state with primary := none }, ?_, node, inside, ?_⟩
+  · simp only [step]
+    unfold stepDown
+    rw [found]
+    exact ite_eq_left ⟨live, active, keyless⟩
+  · refine ⟨{ state with primary := some (node, voters) }, ?_, ?_⟩
+    · simp only [step]
+      unfold elect
+      exact
+        ite_eq_left
+          ⟨
+            inside,
+            nodup,
+            fun voter member =>
+              ⟨(eligible voter member).1, votersLive voter member, (eligible voter member).2⟩,
+            majority
+          ⟩
+    · exact ⟨Or.inl inTrusted, votersLive node inside, fun _ => holds⟩
 
 end PqIdentity.Proofs

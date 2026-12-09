@@ -156,21 +156,21 @@ theorem propose_some {state next : State} (enabled : propose state = some next)
   obtain ⟨idle, rfl⟩ := ite_some body
   exact ⟨primary, voters, found, can, idle, rfl⟩
 
-theorem send_some {config : Config} {state next : State} {source target : NodeId}
-    {group : Group} (enabled : send config state source target group = some next)
+theorem send_some {state next : State} {source target : NodeId} {group : Group}
+    (enabled : send state source target group = some next)
     : ∃ key,
         state.phase.key? = some key
         ∧ source ∈ state.holders
         ∧ source ∈ state.trusted
-        ∧ MayReceive config state target
+        ∧ target ∈ state.trusted
         ∧ target ∉ state.revoked
         ∧ group = .hybrid
         ∧ next = { state with wire := state.wire ++ [⟨source, target, key, group⟩] } := by
   unfold send at enabled
   split at enabled
   · rename_i key current
-    obtain ⟨⟨holder, member, mayReceive, attested, hybrid⟩, rfl⟩ := ite_some enabled
-    exact ⟨key, current, holder, member, mayReceive, attested, hybrid, rfl⟩
+    obtain ⟨⟨holder, member, trusted, attested, hybrid⟩, rfl⟩ := ite_some enabled
+    exact ⟨key, current, holder, member, trusted, attested, hybrid, rfl⟩
   · cases enabled
 
 theorem deliver_some {state next : State} {transfer : Transfer}
@@ -261,5 +261,19 @@ theorem sign_some {state next : State} (enabled : sign state = some next)
           } := by
   obtain ⟨primary, voters, found, can, body⟩ := withCommitter_some enabled
   exact ⟨primary, voters, found, can, (Option.some.inj body).symm⟩
+
+theorem stepDown_some {state next : State} (enabled : stepDown state = some next)
+    : ∃ primary voters,
+        state.primary = some (primary, voters)
+        ∧ primary ∉ state.crashed
+        ∧ state.phase.isActive = true
+        ∧ primary ∉ state.holders
+        ∧ next = { state with primary := none } := by
+  unfold stepDown at enabled
+  split at enabled
+  · rename_i node voters found
+    obtain ⟨⟨live, active, keyless⟩, rfl⟩ := ite_some enabled
+    exact ⟨node, voters, found, live, active, keyless, rfl⟩
+  · cases enabled
 
 end PqIdentity.Proofs
