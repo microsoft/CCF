@@ -41,6 +41,9 @@ namespace ccf
     // will be closed.
     std::optional<ccf::View> active_view = std::nullopt;
 
+    // TLS key-exchange group negotiated for this session, when backed by TLS.
+    std::optional<std::string> negotiated_group = std::nullopt;
+
     SessionContext(
       size_t client_session_id_,
       const std::vector<uint8_t>& caller_cert_,

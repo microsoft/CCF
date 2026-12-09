@@ -1006,6 +1006,54 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "read_current_service_identity accepts PQ endorsement written after "
+  "CLASSICAL and rejects older stale PQ endorsement")
+{
+  StoreNodeStateAccessor node_state;
+  const ccf::TxID create_txid{2, 1};
+  node_state.commit_service(ccf::ServiceStatus::OPEN, create_txid);
+
+  auto make_endorsement = [](const ccf::TxID& epoch_begin) {
+    ccf::CoseEndorsement e;
+    e.endorsement_epoch_begin = epoch_begin;
+    e.endorsing_key = {0x01, 0x02};
+    e.endorsement = {0x03, 0x04};
+    return e;
+  };
+
+  INFO("A stale PQ endorsement older than CLASSICAL is rejected");
+  {
+    auto tx = node_state.store->create_tx();
+    tx.rw<ccf::PreviousServiceIdentityEndorsement>(
+        ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+      ->put(ccf::IdentityType::PQ, make_endorsement({1, 1}));
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+  {
+    auto tx = node_state.store->create_tx();
+    tx.rw<ccf::PreviousServiceIdentityEndorsement>(
+        ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+      ->put(ccf::IdentityType::CLASSICAL, make_endorsement(create_txid));
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+  REQUIRE_THROWS_AS(
+    node_state.get_current_service_identity(), std::logic_error);
+
+  INFO("A live-created PQ endorsement newer than CLASSICAL is accepted");
+  {
+    auto tx = node_state.store->create_tx();
+    tx.rw<ccf::PreviousServiceIdentityEndorsement>(
+        ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+      ->put(ccf::IdentityType::PQ, make_endorsement(create_txid));
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+  const auto identity = node_state.get_current_service_identity();
+  REQUIRE(identity.create_txid == create_txid);
+  REQUIRE(identity.endorsement.has_value());
+  REQUIRE(identity.pq_endorsement.has_value());
+}
+
+TEST_CASE(
   "Joiner replaying a recovery from a pre-recovery snapshot retries until the "
   "recovered identity is in its KV")
 {

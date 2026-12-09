@@ -432,6 +432,11 @@ namespace ccf
     {
       if (li->app_protocol == "HTTP1")
       {
+        std::optional<std::string> negotiated_group = std::nullopt;
+        if (li->bridge != nullptr)
+        {
+          negotiated_group = li->bridge->get_negotiated_group(conn_id);
+        }
         return std::make_shared<::http::HTTPServerSession>(
           rpc_map,
           conn_id,
@@ -440,7 +445,8 @@ namespace ccf
           std::move(peer_cert),
           li->http_configuration,
           error_reporter(),
-          get_commit_callbacks_subsystem());
+          get_commit_callbacks_subsystem(),
+          std::move(negotiated_group));
       }
       auto cpss = get_custom_protocol_subsystem();
       if (cpss != nullptr)

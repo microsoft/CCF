@@ -23,6 +23,7 @@ namespace ccf
   {
     static constexpr std::string_view CONSENSUS_ALPN = "ccf-consensus/1";
     static constexpr std::string_view FORWARDING_ALPN = "ccf-forwarding/1";
+    static constexpr std::string_view IDENTITY_ALPN = "ccf-identity/1";
     static constexpr size_t FORWARDING_QUEUE_SIZE = 10;
 
     struct Connection
@@ -54,7 +55,15 @@ namespace ccf
 
     static std::string_view alpn(NodeMsgType purpose)
     {
-      return purpose == forwarded_msg ? FORWARDING_ALPN : CONSENSUS_ALPN;
+      switch (purpose)
+      {
+        case forwarded_msg:
+          return FORWARDING_ALPN;
+        case identity_msg:
+          return IDENTITY_ALPN;
+        default:
+          return CONSENSUS_ALPN;
+      }
     }
 
     static NodeId sha256_node_id(const NodeId& peer)
@@ -84,7 +93,9 @@ namespace ccf
         }
         const std::string_view offered(
           reinterpret_cast<const char*>(in + offset), size);
-        if (offered == CONSENSUS_ALPN || offered == FORWARDING_ALPN)
+        if (
+          offered == CONSENSUS_ALPN || offered == FORWARDING_ALPN ||
+          offered == IDENTITY_ALPN)
         {
           *out = in + offset;
           *outlen = size;
@@ -96,7 +107,10 @@ namespace ccf
     }
 
     std::shared_ptr<SSL_CTX> make_context(
-      const std::string& cert, const std::string& private_key, bool incoming)
+      const std::string& cert,
+      const std::string& private_key,
+      bool incoming,
+      bool require_hybrid_mlkem = false)
     {
       if (!service_cert.has_value())
       {
@@ -111,10 +125,11 @@ namespace ccf
       CHECK1(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
       CHECK1(SSL_CTX_set_ciphersuites(
         ctx, "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256"));
-      CHECK1(SSL_CTX_set1_groups_list(
-        ctx,
+      const auto* groups_list = require_hybrid_mlkem ?
+        tls::details::HYBRID_MLKEM_GROUPS_LIST :
         "?SecP384r1MLKEM1024:?SecP256r1MLKEM768:?X25519MLKEM768:"
-        "P-521:P-384:P-256"));
+        "P-521:P-384:P-256";
+      CHECK1(SSL_CTX_set1_groups_list(ctx, groups_list));
       SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET | SSL_OP_NO_RENEGOTIATION);
       SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
       CHECK1(SSL_CTX_set_num_tickets(ctx, 0));
@@ -197,7 +212,8 @@ namespace ccf
       const std::string_view protocol(
         reinterpret_cast<const char*>(selected), size);
       if (
-        (protocol != CONSENSUS_ALPN && protocol != FORWARDING_ALPN) ||
+        (protocol != CONSENSUS_ALPN && protocol != FORWARDING_ALPN &&
+         protocol != IDENTITY_ALPN) ||
         (is_outgoing &&
          (!connection.peer.has_value() ||
           sha256_node_id(connection.peer.value()) != peer ||
@@ -212,8 +228,26 @@ namespace ccf
       {
         connection.peer = peer;
       }
-      connection.purpose =
-        protocol == FORWARDING_ALPN ? forwarded_msg : consensus_msg;
+      if (protocol == FORWARDING_ALPN)
+      {
+        connection.purpose = forwarded_msg;
+      }
+      else if (protocol == IDENTITY_ALPN)
+      {
+        connection.purpose = identity_msg;
+        if (!tls::details::is_hybrid_mlkem_negotiated(ssl))
+        {
+          LOG_FAIL_FMT(
+            "N2N TLS {}: rejecting {} without hybrid ML-KEM group",
+            id,
+            IDENTITY_ALPN);
+          return false;
+        }
+      }
+      else
+      {
+        connection.purpose = consensus_msg;
+      }
       const auto stream = std::make_pair(peer, connection.purpose);
       const auto current = streams.find(stream);
       if (current != streams.end() && current->second != id)
@@ -513,8 +547,11 @@ namespace ccf
             "N2N TLS: invalid recorded endpoint for {}: {}", peer, *address);
           return false;
         }
-        auto ctx =
-          make_context(node_cert->str(), key->private_key_pem().str(), false);
+        auto ctx = make_context(
+          node_cert->str(),
+          key->private_key_pem().str(),
+          false,
+          purpose == identity_msg);
         const auto protocol = alpn(purpose);
         std::string wire(1, static_cast<char>(protocol.size()));
         wire += protocol;

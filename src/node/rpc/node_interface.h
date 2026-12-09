@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
+#include "ccf/crypto/mldsa_parameter_set.h"
 #include "ccf/crypto/pem.h"
 #include "ccf/ds/quote_info.h"
 #include "ccf/node_startup_state.h"
@@ -60,6 +61,35 @@ namespace ccf
     virtual RecoveryDecisionProtocolSubsystem&
     get_recovery_decision_protocol() = 0;
     virtual void shuffle_sealed_shares(ccf::kv::Tx& tx) = 0;
+    virtual void trigger_pq_service_identity_creation(
+      ccf::kv::Tx& tx,
+      ccf::crypto::MLDSAParameterSet parameter_set,
+      const std::string& valid_from,
+      std::optional<size_t> validity_period_days) = 0;
+    virtual void abort_pq_service_identity_creation(ccf::kv::Tx& tx) = 0;
+
+    [[nodiscard]] virtual std::optional<ccf::crypto::Pem>
+    get_candidate_pq_priv_key()
+    {
+      return std::nullopt;
+    }
+
+    virtual bool commit_pq_candidate(
+      ccf::kv::Tx& /*tx*/, const std::vector<uint8_t>& /*public_key_der*/)
+    {
+      return false;
+    }
+
+    virtual bool ack_pq_candidate(
+      ccf::kv::Tx& /*tx*/, const ccf::NodeId& /*node_id*/)
+    {
+      return false;
+    }
+
+    virtual bool activate_pq_identity(ccf::kv::Tx& /*tx*/)
+    {
+      return false;
+    }
     [[nodiscard]] virtual const ccf::CCFConfig& get_node_config() const = 0;
     [[nodiscard]] virtual const nlohmann::json& get_node_data() const = 0;
     virtual ccf::crypto::Pem get_network_cert() = 0;

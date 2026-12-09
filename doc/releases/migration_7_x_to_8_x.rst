@@ -163,7 +163,8 @@ A service started or recovered by an 8.x node gets an ML-DSA service identity in
 Its public key is published in the same transaction as the ``PQ`` entry of :ref:`audit/builtin_maps:``service.signing_identities```.
 Nodes that join a service never create one.
 
-- A live code upgrade does not create it. Joining nodes only receive the identity the service already has, so a 7.x service upgraded to 8.x nodes keeps its classical identity only.
+- A live code upgrade does not create it automatically, so a 7.x service upgraded to 8.x nodes keeps its classical identity until members either run ``trigger_pq_service_identity_creation`` on the running service or perform a disaster recovery.
+- Running ``trigger_pq_service_identity_creation`` on an open 8.x service (after installing the 8.x default constitution via ``set_constitution``) generates an ML-DSA key in memory, distributes it to ``Trusted`` nodes over hybrid ML-KEM ``NodeTLS`` sessions, and activates it once a strict majority acknowledge, retiring any unacknowledged nodes without changing the classical service identity or requiring disaster recovery.
 - Starting a new service or recovering an existing one on an 8.x node always creates it. Recovery of a classical-only ledger is the way to give an existing service an ML-DSA identity.
 - 7.x runs on Azure Linux 3 with OpenSSL 3.3 and never creates an ML-DSA identity; 8.x requires OpenSSL 3.5 or newer and is built for Azure Linux 4 only, and running 7.x on OpenSSL 3.5 is unsupported.
 - Once a service has an ML-DSA identity, every node must be able to hold it.

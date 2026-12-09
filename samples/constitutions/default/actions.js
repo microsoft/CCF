@@ -1809,6 +1809,55 @@ const actions = new Map([
     ),
   ],
   [
+    "trigger_pq_service_identity_creation",
+    new Action(
+      function (args) {
+        checkType(args.parameter_set, "string?", "parameter_set");
+        if (
+          args.parameter_set !== undefined &&
+          !["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"].includes(args.parameter_set)
+        ) {
+          throw new Error(
+            `Invalid parameter_set: ${args.parameter_set}. Expected ML-DSA-44, ML-DSA-65, or ML-DSA-87.`,
+          );
+        }
+        checkType(args.valid_from, "string", "valid_from");
+        if (args.validity_period_days !== undefined) {
+          checkType(
+            args.validity_period_days,
+            "integer",
+            "validity_period_days",
+          );
+          checkBounds(
+            args.validity_period_days,
+            1,
+            null,
+            "validity_period_days",
+          );
+        }
+      },
+      function (args) {
+        const parameterSet = args.parameter_set ?? "ML-DSA-65";
+        ccf.node.triggerPqServiceIdentityCreation(
+          parameterSet,
+          args.valid_from,
+          args.validity_period_days,
+        );
+      },
+    ),
+  ],
+  [
+    "abort_pq_service_identity_creation",
+    new Action(
+      function (args) {
+        checkNone(args);
+      },
+      function (args) {
+        ccf.node.abortPqServiceIdentityCreation();
+      },
+    ),
+  ],
+  [
     "set_service_configuration",
     new Action(
       function (args) {

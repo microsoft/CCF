@@ -28,6 +28,7 @@
 #include "node/rpc/no_create_tx_claims_digest.cpp" // NOLINT(bugprone-suspicious-include)
 #include "node/rpc/node_frontend_utils.h"
 #include "node/rpc/self_cert_auth.h"
+#include "tls/openssl_connection_utils.h"
 #include "node/rpc/self_healing_open_handlers.h"
 #include "node/rpc/serialization.h"
 #include "node/session_metrics.h"
@@ -444,6 +445,14 @@ namespace ccf
           service_status,
           endorsed_certificate,
           node_operation.get_cose_signatures_config()};
+        if (
+          const auto pq_rollout = tx.ro(this->network.pq_identity_rollout)->get();
+          pq_rollout.has_value() &&
+          pq_rollout->state == PqIdentityRolloutState::Distributing)
+        {
+          rep.network_info->candidate_pq_priv_key =
+            node_operation.get_candidate_pq_priv_key();
+        }
         set_join_tls_addresses(tx, *rep.network_info);
         set_join_snapshot_verification_info(tx, in, *rep.network_info);
       }
@@ -615,18 +624,42 @@ namespace ccf
           payload);
       }
 
-      // Every node of a service with an ML-DSA identity must be able to hold
-      // it, so reject incapable joiners before they are recorded anywhere.
-      if (
-        active_service->pq_cert.has_value() &&
-        !in.mldsa_supported.value_or(false))
+      const auto pq_rollout =
+        args.tx.ro(this->network.pq_identity_rollout)->get();
+      const bool pq_rollout_in_progress = pq_rollout.has_value() &&
+        (pq_rollout->state == PqIdentityRolloutState::Pending ||
+         pq_rollout->state == PqIdentityRolloutState::Distributing);
+      const bool pq_required =
+        active_service->pq_cert.has_value() || pq_rollout_in_progress;
+
+      // Every node of a service with (or creating) an ML-DSA identity must be
+      // able to hold it, so reject incapable joiners before they are recorded.
+      if (pq_required && !in.mldsa_supported.value_or(false))
       {
         const std::string payload =
-          "This service has an ML-DSA identity and only accepts nodes with "
-          "ML-DSA support.";
+          "This service has or is creating an ML-DSA identity and only accepts "
+          "nodes with ML-DSA support.";
         LOG_INFO_FMT("Join request rejected: {}", payload);
         return make_error(
           HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, payload);
+      }
+
+      if (pq_required)
+      {
+        const auto& session_ctx = args.rpc_ctx->get_session_context();
+        if (
+          session_ctx->interface_id.has_value() &&
+          (!session_ctx->negotiated_group.has_value() ||
+           !tls::details::is_hybrid_mlkem_group(
+             *session_ctx->negotiated_group)))
+        {
+          const std::string payload =
+            "Join requests for a service with an ML-DSA identity require a "
+            "hybrid ML-KEM TLS group.";
+          LOG_INFO_FMT("Join request rejected: {}", payload);
+          return make_error(
+            HTTP_STATUS_FORBIDDEN, ccf::errors::InvalidInput, payload);
+        }
       }
 
       auto* current_consensus = get_consensus();
@@ -690,6 +723,49 @@ namespace ccf
         rep.node_id = existing_node_info->node_id;
         if (node_status == NodeStatus::TRUSTED)
         {
+          std::optional<ccf::crypto::Pem> candidate_pq_priv_key = std::nullopt;
+          if (
+            pq_rollout.has_value() &&
+            pq_rollout->state == PqIdentityRolloutState::Distributing)
+          {
+            candidate_pq_priv_key = node_operation.get_candidate_pq_priv_key();
+            if (!candidate_pq_priv_key.has_value())
+            {
+              return redirect_to_primary();
+            }
+          }
+          else if (
+            active_service->pq_cert.has_value() &&
+            !this->network.identity->pq_priv_key.has_value())
+          {
+            return redirect_to_primary();
+          }
+
+          if (pq_required)
+          {
+            pal::PlatformAttestationMeasurement measurement;
+            const auto expected_pk =
+              ccf::crypto::make_verifier(
+                args.rpc_ctx->get_session_context()->caller_cert)
+                ->public_key_der();
+            const auto quote_res = node_operation.verify_quote(
+              args.tx,
+              node_info->quote_info,
+              expected_pk,
+              measurement,
+              node_info->code_transparent_statement,
+              context.get_subsystem<NetworkIdentitySubsystemInterface>());
+            if (quote_res != QuoteVerificationResult::VERIFIED)
+            {
+              const std::string payload =
+                "Joiner's recorded quote no longer satisfies attestation "
+                "policy.";
+              LOG_INFO_FMT("Join request rejected: {}", payload);
+              return make_error(
+                HTTP_STATUS_FORBIDDEN, ccf::errors::InvalidNodeState, payload);
+            }
+          }
+
           rep.network_info = JoinNetworkNodeToNode::Out::NetworkInfo(
             node_operation.is_part_of_public_network(),
             node_operation.get_last_recovered_signed_idx(),
@@ -699,6 +775,8 @@ namespace ccf
             active_service->status,
             existing_node_info->endorsed_certificate,
             node_operation.get_cose_signatures_config());
+          rep.network_info->candidate_pq_priv_key =
+            std::move(candidate_pq_priv_key);
 
           LOG_DEBUG_FMT(
             "Join request accepted: {} already marked as TRUSTED",
@@ -915,6 +993,57 @@ namespace ccf
         return true;
       });
 
+      return make_success();
+    }
+
+    auto commit_pq_candidate(
+      ccf::endpoints::EndpointContext& ctx, nlohmann::json&& params)
+    {
+      const auto pubk_der =
+        params.at("public_key_der").get<std::vector<uint8_t>>();
+      if (!node_operation.commit_pq_candidate(ctx.tx, pubk_der))
+      {
+        return make_error(
+          HTTP_STATUS_BAD_REQUEST,
+          ccf::errors::InvalidNodeState,
+          "Cannot commit PQ candidate public key in current rollout state");
+      }
+      return make_success();
+    }
+
+    auto ack_pq_candidate(
+      ccf::endpoints::EndpointContext& ctx, nlohmann::json&& params)
+    {
+      ccf::NodeId ack_node_id;
+      if (params.contains("node_id") && !params.at("node_id").is_null())
+      {
+        ack_node_id = params.at("node_id").get<ccf::NodeId>();
+      }
+      else
+      {
+        ack_node_id =
+          ctx.get_caller<ccf::NodeCertAuthnIdentity>().node_id;
+      }
+      if (!node_operation.ack_pq_candidate(ctx.tx, ack_node_id))
+      {
+        return make_error(
+          HTTP_STATUS_BAD_REQUEST,
+          ccf::errors::InvalidNodeState,
+          "Cannot record PQ candidate acknowledgement in current rollout state");
+      }
+      return make_success();
+    }
+
+    auto activate_pq_identity(
+      ccf::endpoints::EndpointContext& ctx, nlohmann::json&& /*params*/)
+    {
+      if (!node_operation.activate_pq_identity(ctx.tx))
+      {
+        return make_error(
+          HTTP_STATUS_BAD_REQUEST,
+          ccf::errors::InvalidNodeState,
+          "Cannot activate PQ service identity in current rollout state");
+      }
       return make_success();
     }
 
@@ -1993,6 +2122,57 @@ namespace ccf
       return make_success();
     }
 
+    auto commit_pq_candidate(
+      ccf::endpoints::EndpointContext& ctx, nlohmann::json&& params)
+    {
+      const auto pubk_der =
+        params.at("public_key_der").get<std::vector<uint8_t>>();
+      if (!node_operation.commit_pq_candidate(ctx.tx, pubk_der))
+      {
+        return make_error(
+          HTTP_STATUS_BAD_REQUEST,
+          ccf::errors::InvalidNodeState,
+          "Cannot commit PQ candidate public key in current rollout state");
+      }
+      return make_success();
+    }
+
+    auto ack_pq_candidate(
+      ccf::endpoints::EndpointContext& ctx, nlohmann::json&& params)
+    {
+      ccf::NodeId ack_node_id;
+      if (params.contains("node_id") && !params.at("node_id").is_null())
+      {
+        ack_node_id = params.at("node_id").get<ccf::NodeId>();
+      }
+      else
+      {
+        ack_node_id =
+          ctx.get_caller<ccf::NodeCertAuthnIdentity>().node_id;
+      }
+      if (!node_operation.ack_pq_candidate(ctx.tx, ack_node_id))
+      {
+        return make_error(
+          HTTP_STATUS_BAD_REQUEST,
+          ccf::errors::InvalidNodeState,
+          "Cannot record PQ candidate acknowledgement in current rollout state");
+      }
+      return make_success();
+    }
+
+    auto activate_pq_identity(
+      ccf::endpoints::EndpointContext& ctx, nlohmann::json&& /*params*/)
+    {
+      if (!node_operation.activate_pq_identity(ctx.tx))
+      {
+        return make_error(
+          HTTP_STATUS_BAD_REQUEST,
+          ccf::errors::InvalidNodeState,
+          "Cannot activate PQ service identity in current rollout state");
+      }
+      return make_success();
+    }
+
     auto historical_cache_info(
       [[maybe_unused]] ccf::endpoints::ReadOnlyEndpointContext& args,
       [[maybe_unused]] nlohmann::json&& /*params*/)
@@ -2054,6 +2234,42 @@ namespace ccf
         "network/nodes/set_retired_committed",
         HTTP_POST,
         json_adapter(set_retired_committed),
+        {std::make_shared<NodeCertAuthnPolicy>()})
+        .set_openapi_hidden(true)
+        .install();
+
+      auto commit_pq_candidate =
+        [this](ccf::endpoints::EndpointContext& ctx, nlohmann::json&& json) {
+          return this->commit_pq_candidate(ctx, std::move(json));
+        };
+      make_endpoint(
+        "network/pq_identity/commit_candidate",
+        HTTP_POST,
+        json_adapter(commit_pq_candidate),
+        {std::make_shared<NodeCertAuthnPolicy>()})
+        .set_openapi_hidden(true)
+        .install();
+
+      auto ack_pq_candidate =
+        [this](ccf::endpoints::EndpointContext& ctx, nlohmann::json&& json) {
+          return this->ack_pq_candidate(ctx, std::move(json));
+        };
+      make_endpoint(
+        "network/pq_identity/ack",
+        HTTP_POST,
+        json_adapter(ack_pq_candidate),
+        {std::make_shared<NodeCertAuthnPolicy>()})
+        .set_openapi_hidden(true)
+        .install();
+
+      auto activate_pq_identity =
+        [this](ccf::endpoints::EndpointContext& ctx, nlohmann::json&& json) {
+          return this->activate_pq_identity(ctx, std::move(json));
+        };
+      make_endpoint(
+        "network/pq_identity/activate",
+        HTTP_POST,
+        json_adapter(activate_pq_identity),
         {std::make_shared<NodeCertAuthnPolicy>()})
         .set_openapi_hidden(true)
         .install();

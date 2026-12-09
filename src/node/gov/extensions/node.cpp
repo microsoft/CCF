@@ -3,11 +3,13 @@
 
 #include "node/gov/extensions/node.h"
 
+#include "ccf/crypto/mldsa_parameter_set.h"
 #include "ccf/js/checks.h"
 #include "ccf/js/core/context.h"
 #include "ccf/service/tables/service.h"
 #include "ds/gov_logging.h"
 
+#include <nlohmann/json.hpp>
 #include <quickjs/quickjs.h>
 
 namespace ccf::js::extensions
@@ -348,6 +350,143 @@ namespace ccf::js::extensions
 
       return ccf::js::core::constants::Undefined;
     }
+
+    JSValue js_trigger_pq_service_identity_creation(
+      JSContext* ctx,
+      [[maybe_unused]] JSValueConst this_val,
+      int argc,
+      JSValueConst* argv)
+    {
+      js::core::Context& jsctx =
+        *reinterpret_cast<js::core::Context*>(JS_GetContextOpaque(ctx));
+      if (argc < 2 || argc > 3)
+      {
+        return JS_ThrowTypeError(
+          ctx, "Passed %d arguments but expected 2 or 3", argc);
+      }
+
+      auto* extension = jsctx.get_extension<NodeExtension>();
+      if (extension == nullptr)
+      {
+        return JS_ThrowInternalError(ctx, "Failed to get extension object");
+      }
+
+      auto* gov_effects = extension->gov_effects;
+      if (gov_effects == nullptr)
+      {
+        return JS_ThrowInternalError(
+          ctx, "Failed to get governance effects object");
+      }
+
+      auto* tx_ptr = extension->tx;
+      if (tx_ptr == nullptr)
+      {
+        return JS_ThrowInternalError(ctx, "Failed to get tx object");
+      }
+
+      auto param_str = jsctx.to_str(argv[0]);
+      if (!param_str.has_value())
+      {
+        return ccf::js::core::constants::Exception;
+      }
+
+      ccf::crypto::MLDSAParameterSet parameter_set{};
+      try
+      {
+        parameter_set =
+          nlohmann::json(*param_str).get<ccf::crypto::MLDSAParameterSet>();
+      }
+      catch (const std::exception& e)
+      {
+        return JS_ThrowTypeError(
+          ctx, "Invalid ML-DSA parameter set: %s", e.what());
+      }
+
+      auto valid_from = jsctx.to_str(argv[1]);
+      if (!valid_from.has_value())
+      {
+        return ccf::js::core::constants::Exception;
+      }
+
+      std::optional<size_t> validity_period_days = std::nullopt;
+      if (argc >= 3 && !JS_IsUndefined(argv[2]) && !JS_IsNull(argv[2]))
+      {
+        int64_t days = 0;
+        if (JS_ToInt64(ctx, &days, argv[2]) < 0)
+        {
+          return ccf::js::core::constants::Exception;
+        }
+        if (days < 1)
+        {
+          return JS_ThrowRangeError(
+            ctx, "validity_period_days must be at least 1");
+        }
+        validity_period_days = static_cast<size_t>(days);
+      }
+
+      try
+      {
+        gov_effects->trigger_pq_service_identity_creation(
+          *tx_ptr, parameter_set, *valid_from, validity_period_days);
+      }
+      catch (const std::exception& e)
+      {
+        GOV_FAIL_FMT(
+          "Unable to trigger PQ service identity creation: {}", e.what());
+        return JS_ThrowInternalError(
+          ctx, "Unable to trigger PQ service identity creation: %s", e.what());
+      }
+
+      return ccf::js::core::constants::Undefined;
+    }
+
+    JSValue js_abort_pq_service_identity_creation(
+      JSContext* ctx,
+      [[maybe_unused]] JSValueConst this_val,
+      int argc,
+      [[maybe_unused]] JSValueConst* argv)
+    {
+      js::core::Context& jsctx =
+        *reinterpret_cast<js::core::Context*>(JS_GetContextOpaque(ctx));
+      if (argc != 0)
+      {
+        return JS_ThrowTypeError(
+          ctx, "Passed %d arguments but expected none", argc);
+      }
+
+      auto* extension = jsctx.get_extension<NodeExtension>();
+      if (extension == nullptr)
+      {
+        return JS_ThrowInternalError(ctx, "Failed to get extension object");
+      }
+
+      auto* gov_effects = extension->gov_effects;
+      if (gov_effects == nullptr)
+      {
+        return JS_ThrowInternalError(
+          ctx, "Failed to get governance effects object");
+      }
+
+      auto* tx_ptr = extension->tx;
+      if (tx_ptr == nullptr)
+      {
+        return JS_ThrowInternalError(ctx, "Failed to get tx object");
+      }
+
+      try
+      {
+        gov_effects->abort_pq_service_identity_creation(*tx_ptr);
+      }
+      catch (const std::exception& e)
+      {
+        GOV_FAIL_FMT(
+          "Unable to abort PQ service identity creation: {}", e.what());
+        return JS_ThrowInternalError(
+          ctx, "Unable to abort PQ service identity creation: %s", e.what());
+      }
+
+      return ccf::js::core::constants::Undefined;
+    }
   }
 
   void NodeExtension::install(js::core::Context& ctx)
@@ -377,6 +516,18 @@ namespace ccf::js::extensions
     CCF_JS_CHECK_OR_THROW(node.set(
       "shuffleSealedShares",
       ctx.new_c_function(js_shuffle_sealed_shares, "shuffleSealedShares", 0)));
+    CCF_JS_CHECK_OR_THROW(node.set(
+      "triggerPqServiceIdentityCreation",
+      ctx.new_c_function(
+        js_trigger_pq_service_identity_creation,
+        "triggerPqServiceIdentityCreation",
+        3)));
+    CCF_JS_CHECK_OR_THROW(node.set(
+      "abortPqServiceIdentityCreation",
+      ctx.new_c_function(
+        js_abort_pq_service_identity_creation,
+        "abortPqServiceIdentityCreation",
+        0)));
 
     auto ccf = ctx.get_or_create_global_property("ccf", ctx.new_obj());
     CCF_JS_CHECK_OR_THROW(ccf.set("node", std::move(node)));

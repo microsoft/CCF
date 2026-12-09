@@ -60,7 +60,8 @@ namespace ccf
     endorsed_certificate,
     cose_signatures_config,
     node_to_node_tls_addresses,
-    snapshot_verification_info);
+    snapshot_verification_info,
+    candidate_pq_priv_key);
 
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(JoinNetworkNodeToNode::Out);
   DECLARE_JSON_REQUIRED_FIELDS(JoinNetworkNodeToNode::Out, node_status);

@@ -24,6 +24,7 @@
 #include "service/tables/signing_identities.h"
 #include "tables/config.h"
 #include "tables/governance_history.h"
+#include "tables/pq_identity_rollout.h"
 #include "tables/previous_service_identity.h"
 #include "tables/secrets.h"
 #include "tables/shares.h"
@@ -123,6 +124,8 @@ namespace ccf
     // Service tables
     //
     const Service service = {Tables::SERVICE};
+    const PqIdentityRolloutTable pq_identity_rollout = {
+      Tables::PQ_IDENTITY_ROLLOUT};
     const SigningIdentities signing_identities = {Tables::SIGNING_IDENTITIES};
     const PreviousServiceIdentity previous_service_identity = {
       Tables::PREVIOUS_SERVICE_IDENTITY};

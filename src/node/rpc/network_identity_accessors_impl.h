@@ -62,13 +62,17 @@ namespace ccf
       ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
     result.endorsement = endorsements->get(ccf::IdentityType::CLASSICAL);
     // The transaction which opens a service with a PQ identity writes the PQ
-    // endorsement with the CLASSICAL one, and a service which has a PQ
-    // identity never loses it
+    // endorsement with the CLASSICAL one, while live PQ identity creation
+    // writes it in a later transaction. Reject only a stale PQ entry older than
+    // the CLASSICAL one.
     const auto classical_version =
       endorsements->get_version_of_previous_write(ccf::IdentityType::CLASSICAL);
     const auto pq_version =
       endorsements->get_version_of_previous_write(ccf::IdentityType::PQ);
-    if (pq_version.has_value() && pq_version != classical_version)
+    if (
+      pq_version.has_value() &&
+      (!classical_version.has_value() ||
+       pq_version.value() < classical_version.value()))
     {
       const auto err = std::format(
         "The PQ previous service identity endorsement was written at {}, and "
@@ -161,6 +165,30 @@ namespace ccf
       return IdentityEndorsements{
         .classical = std::move(endorsement.value()),
         .pq = endorsements->get(ccf::IdentityType::PQ)};
+    }
+
+    std::optional<CoseEndorsement> get_pq_endorsement_at(SeqNo seq) override
+    {
+      auto state = historical_cache->get_state_at(
+        ccf::historical::CompoundHandle{
+          ccf::historical::RequestNamespace::System, seq},
+        seq);
+      if (!state)
+      {
+        return std::nullopt;
+      }
+      if (!state->store)
+      {
+        throw std::runtime_error(std::format(
+          "Historical state with seqno {} is loaded but its store is "
+          "missing",
+          seq));
+      }
+      auto htx = state->store->create_read_only_tx();
+      auto* endorsements =
+        htx.template ro<ccf::PreviousServiceIdentityEndorsement>(
+          ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
+      return endorsements->get(ccf::IdentityType::PQ);
     }
   };
 

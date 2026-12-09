@@ -165,6 +165,7 @@ namespace ccf
     // weak_ptr.
     ccf::SessionWriter& session_writer;
     std::vector<uint8_t> peer_cert_;
+    std::optional<std::string> negotiated_group_;
     // Set once parse() has reported that it will process no more data (a parse
     // error, an oversized request, a protocol-level shutdown). The protocol
     // session has already emitted its error response and closed the session by
@@ -179,17 +180,24 @@ namespace ccf
     PlaintextSession(
       ::tcp::ConnID session_id_,
       ccf::SessionWriter& writer,
-      std::vector<uint8_t> peer_cert = {}) :
+      std::vector<uint8_t> peer_cert = {},
+      std::optional<std::string> negotiated_group = std::nullopt) :
       ThreadedSession(session_id_),
       session_id(session_id_),
       session_writer(writer),
-      peer_cert_(std::move(peer_cert))
+      peer_cert_(std::move(peer_cert)),
+      negotiated_group_(std::move(negotiated_group))
     {}
 
   public:
     const std::vector<uint8_t>& peer_cert() const
     {
       return peer_cert_;
+    }
+
+    const std::optional<std::string>& negotiated_group() const
+    {
+      return negotiated_group_;
     }
 
     void send_data_thread(std::vector<uint8_t>&& data) override

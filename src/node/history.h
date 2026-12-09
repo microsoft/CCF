@@ -282,8 +282,17 @@ namespace ccf
       };
 
       cose_signatures->put(ccf::IdentityType::CLASSICAL, sign(service_kp));
-      if (pq_service_kp != nullptr)
+      const auto pq_signing_id =
+        sig.template ro<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+          ->get(ccf::IdentityType::PQ);
+      if (pq_signing_id.has_value())
       {
+        if (pq_service_kp == nullptr)
+        {
+          throw std::logic_error(
+            "Cannot emit PQ signature: PQ signing identity is active in store "
+            "without a local ML-DSA key");
+        }
         cose_signatures->put(ccf::IdentityType::PQ, sign(*pq_service_kp));
       }
 
@@ -460,7 +469,7 @@ namespace ccf
     {
       const std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> service_kp;
       // nullptr for a service without an ML-DSA identity
-      const ccf::crypto::MLDSAKeyPairPtr pq_service_kp;
+      ccf::crypto::MLDSAKeyPairPtr pq_service_kp;
       const ccf::COSESignaturesConfig cose_signatures_config;
       const ccf::LedgerSignMode ledger_sign_mode = ccf::LedgerSignMode::Dual;
     };
@@ -520,6 +529,27 @@ namespace ccf
         cose_signatures_config_.subject,
         nlohmann::json(ledger_sign_mode_).dump(),
         pq_key_description);
+    }
+
+    void set_pq_service_signing_identity(
+      ccf::crypto::MLDSAKeyPairPtr pq_service_kp_) override
+    {
+      if (!signing_identity.has_value())
+      {
+        throw std::logic_error(
+          "Called set_pq_service_signing_identity() before "
+          "set_service_signing_identity()");
+      }
+      if (pq_service_kp_ == nullptr)
+      {
+        return;
+      }
+      signing_identity->pq_service_kp = std::move(pq_service_kp_);
+      LOG_INFO_FMT(
+        "Updated service ML-DSA signing identity: {}",
+        nlohmann::json(
+          signing_identity->pq_service_kp->get_parameter_set())
+          .dump());
     }
 
     const ccf::COSESignaturesConfig& get_cose_signatures_config() override
@@ -805,6 +835,25 @@ namespace ccf
       {
         throw std::logic_error(
           std::format("No endorsed certificate set to emit signature"));
+      }
+
+      if (
+        signing_identity.has_value() &&
+        signing_identity->pq_service_kp == nullptr)
+      {
+        auto ro_tx = store.create_read_only_tx();
+        if (ro_tx
+              .template ro<ccf::SigningIdentities>(
+                ccf::Tables::SIGNING_IDENTITIES)
+              ->get(ccf::IdentityType::PQ)
+              .has_value())
+        {
+          LOG_INFO_FMT(
+            "Primary does not hold the active ML-DSA service key; stepping "
+            "down");
+          consensus->step_down();
+          return;
+        }
       }
 
       // Refused if this node has stopped being primary, or completed

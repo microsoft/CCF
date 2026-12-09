@@ -4,6 +4,7 @@
 
 #include "ccf/cose_signatures_config.h"
 #include "ccf/crypto/entropy.h"
+#include "ccf/crypto/mldsa_key_pair.h"
 #include "ccf/crypto/pem.h"
 #include "ccf/crypto/symmetric_key.h"
 #include "ccf/crypto/verifier.h"
@@ -53,6 +54,10 @@
 #include "node/recovery_decision_protocol.h"
 #include "node/recovery_snapshot_ledger.h"
 #include "node/retired_nodes_cleanup.h"
+#include "service/tables/pq_identity_rollout.h"
+#include "tls/openssl_connection_utils.h"
+
+#include <openssl/crypto.h>
 #include "node/retry_on_compacted_version_conflict.h"
 #include "node/rpc/abstract_rpc_sessions.h"
 #include "node/rpc/ledger_interface.h"
@@ -513,6 +518,16 @@ namespace ccf
 
     std::shared_ptr<ccf::kv::TxHistory> history;
     std::shared_ptr<ccf::kv::AbstractTxEncryptor> encryptor;
+    std::shared_ptr<HTTPNodeClient> node_client;
+
+    enum class IdentityMsg : uint8_t
+    {
+      key_transfer = 0,
+      key_ack = 1
+    };
+
+    ccf::ds::Mutex pq_rollout_lock;
+    ccf::crypto::MLDSAKeyPairPtr candidate_pq_kp CCF_GUARDED_BY(pq_rollout_lock);
 
     ShareManager share_manager;
     std::shared_ptr<Snapshotter> snapshotter;
@@ -1134,6 +1149,17 @@ namespace ccf
         std::make_unique<ccf::NetworkIdentity>(resp.network_info->identity);
       auto service_kp = identity->get_key_pair();
       auto pq_service_kp = identity->get_pq_key_pair();
+
+      if (resp.network_info->candidate_pq_priv_key.has_value())
+      {
+        auto candidate_kp = ccf::crypto::make_mldsa_key_pair(
+          *resp.network_info->candidate_pq_priv_key);
+        OPENSSL_cleanse(
+          resp.network_info->candidate_pq_priv_key->data(),
+          resp.network_info->candidate_pq_priv_key->size());
+        std::lock_guard<ds::Mutex> pq_guard(pq_rollout_lock);
+        candidate_pq_kp = std::move(candidate_kp);
+      }
 
       network.identity = std::move(identity);
       network.ledger_secrets->init_from_map(
@@ -1973,6 +1999,8 @@ namespace ccf
         startup_inputs.join_service_cert.data(),
         startup_inputs.join_service_cert.size());
       curl_handle.set_opt(CURLOPT_CAPATH, nullptr);
+      curl_handle.set_opt(
+        CURLOPT_SSL_EC_CURVES, tls::details::HYBRID_MLKEM_GROUPS_LIST);
 
       // Bound each attempt so a stalled connection is eventually abandoned,
       // releasing the single-in-flight gate above so the periodic join timer
@@ -2793,6 +2821,192 @@ namespace ccf
       return true;
     }
 
+    void trigger_pq_service_identity_creation(
+      ccf::kv::Tx& tx,
+      ccf::crypto::MLDSAParameterSet parameter_set,
+      const std::string& valid_from,
+      std::optional<size_t> validity_period_days) override
+    {
+      const auto service = tx.ro(network.service)->get();
+      if (!service.has_value() || service->status != ServiceStatus::OPEN)
+      {
+        throw std::logic_error(
+          "Cannot create PQ service identity unless the service is open");
+      }
+      if (service->pq_cert.has_value())
+      {
+        throw std::logic_error(
+          "Service already has an ML-DSA service identity");
+      }
+      auto* rollout_table = tx.rw(network.pq_identity_rollout);
+      const auto existing = rollout_table->get();
+      if (
+        existing.has_value() &&
+        existing->state != PqIdentityRolloutState::Aborted)
+      {
+        throw std::logic_error(
+          "An ML-DSA service identity rollout is already in progress or "
+          "active");
+      }
+
+      PqIdentityRollout rollout;
+      rollout.state = PqIdentityRolloutState::Pending;
+      rollout.parameter_set = parameter_set;
+      rollout.valid_from = valid_from;
+      rollout.validity_period_days = validity_period_days;
+      rollout_table->put(std::move(rollout));
+    }
+
+    void abort_pq_service_identity_creation(ccf::kv::Tx& tx) override
+    {
+      auto* rollout_table = tx.rw(network.pq_identity_rollout);
+      auto rollout = rollout_table->get();
+      if (
+        !rollout.has_value() ||
+        (rollout->state != PqIdentityRolloutState::Pending &&
+         rollout->state != PqIdentityRolloutState::Distributing))
+      {
+        throw std::logic_error(
+          "No pending or distributing ML-DSA service identity rollout to "
+          "abort");
+      }
+
+      rollout->state = PqIdentityRolloutState::Aborted;
+      rollout->candidate_public_key_der.reset();
+      rollout->acknowledgements.clear();
+      rollout_table->put(std::move(*rollout));
+    }
+
+    [[nodiscard]] std::optional<ccf::crypto::Pem> get_candidate_pq_priv_key()
+      override
+    {
+      std::lock_guard<ds::Mutex> pq_guard(pq_rollout_lock);
+      if (candidate_pq_kp == nullptr)
+      {
+        return std::nullopt;
+      }
+      return candidate_pq_kp->private_key_pem();
+    }
+
+    bool commit_pq_candidate(
+      ccf::kv::Tx& tx, const std::vector<uint8_t>& public_key_der) override
+    {
+      auto* rollout_table = tx.rw(network.pq_identity_rollout);
+      auto rollout = rollout_table->get();
+      if (
+        !rollout.has_value() ||
+        rollout->state != PqIdentityRolloutState::Pending)
+      {
+        return false;
+      }
+      rollout->state = PqIdentityRolloutState::Distributing;
+      rollout->candidate_public_key_der = public_key_der;
+      rollout_table->put(std::move(*rollout));
+      return true;
+    }
+
+    bool ack_pq_candidate(
+      ccf::kv::Tx& tx, const ccf::NodeId& node_id) override
+    {
+      auto* rollout_table = tx.rw(network.pq_identity_rollout);
+      auto rollout = rollout_table->get();
+      if (
+        !rollout.has_value() ||
+        rollout->state != PqIdentityRolloutState::Distributing)
+      {
+        return false;
+      }
+      const auto node_info = tx.ro(network.nodes)->get(node_id);
+      if (!node_info.has_value() || node_info->status != NodeStatus::TRUSTED)
+      {
+        return false;
+      }
+      rollout->acknowledgements.insert(node_id);
+      rollout_table->put(std::move(*rollout));
+      return true;
+    }
+
+    bool activate_pq_identity(ccf::kv::Tx& tx) override
+    {
+      auto* rollout_table = tx.rw(network.pq_identity_rollout);
+      auto rollout = rollout_table->get();
+      if (
+        !rollout.has_value() ||
+        rollout->state != PqIdentityRolloutState::Distributing)
+      {
+        return false;
+      }
+      auto* service_table = tx.rw(network.service);
+      auto service_info = service_table->get();
+      if (
+        !service_info.has_value() ||
+        service_info->status != ServiceStatus::OPEN ||
+        service_info->pq_cert.has_value())
+      {
+        return false;
+      }
+
+      ccf::crypto::MLDSAKeyPairPtr kp;
+      {
+        std::lock_guard<ds::Mutex> pq_guard(pq_rollout_lock);
+        kp = candidate_pq_kp;
+      }
+      if (
+        kp == nullptr || !rollout->candidate_public_key_der.has_value() ||
+        kp->public_key_der() != *rollout->candidate_public_key_der)
+      {
+        return false;
+      }
+
+      const auto trusted_nodes = InternalTablesAccess::get_trusted_nodes(tx);
+      if (
+        !rollout->acknowledgements.contains(self) ||
+        rollout->acknowledgements.size() * 2 <= trusted_nodes.size())
+      {
+        return false;
+      }
+
+      const auto validity_days = rollout->validity_period_days.value_or(
+        config.service_certificate_validity_period_days);
+      const auto valid_to = ccf::ds::compute_cert_valid_to_string(
+        rollout->valid_from, validity_days);
+      const auto pq_cert = ccf::crypto::create_self_signed_cert(
+        kp,
+        ccf::crypto::make_verifier(service_info->cert)->subject_der(),
+        {} /* SAN */,
+        rollout->valid_from,
+        valid_to);
+
+      service_info->pq_cert = pq_cert;
+      service_table->put(*service_info);
+
+      tx.rw(network.signing_identities)
+        ->put(ccf::IdentityType::PQ, ccf::signing_identity_from_cert(pq_cert));
+
+      if (!InternalTablesAccess::endorse_live_pq_identity(tx, *kp))
+      {
+        return false;
+      }
+
+      auto* nodes_table = tx.rw(network.nodes);
+      for (const auto& [node_id, _] : trusted_nodes)
+      {
+        if (!rollout->acknowledgements.contains(node_id))
+        {
+          auto info = nodes_table->get(node_id);
+          if (info.has_value() && info->status == NodeStatus::TRUSTED)
+          {
+            info->status = NodeStatus::RETIRED;
+            nodes_table->put(node_id, *info);
+          }
+        }
+      }
+
+      rollout->state = PqIdentityRolloutState::Active;
+      rollout_table->put(std::move(*rollout));
+      return true;
+    }
+
     void setup_recovered_opening_secret_hook()
     {
       network.tables->set_map_hook(
@@ -2952,6 +3166,7 @@ namespace ccf
 
       if (service_info->status == ServiceStatus::RECOVERING)
       {
+        tx.rw(network.pq_identity_rollout)->clear();
         const auto prev_ident =
           tx.ro<PreviousServiceIdentity>(Tables::PREVIOUS_SERVICE_IDENTITY)
             ->get();
@@ -3162,6 +3377,11 @@ namespace ccf
         cmd_forwarder->recv_message(from, data, size, true);
         return;
       }
+      if (type == identity_msg)
+      {
+        handle_identity_tls_message(from, data, size);
+        return;
+      }
       if (type != consensus_msg)
       {
         throw std::logic_error("Unexpected TLS node message purpose");
@@ -3289,6 +3509,192 @@ namespace ccf
         tx.wo(network.secrets),
         std::move(new_ledger_secret));
 
+      return true;
+    }
+
+    void trigger_pq_service_identity_creation(
+      ccf::kv::Tx& tx,
+      ccf::crypto::MLDSAParameterSet parameter_set,
+      const std::string& valid_from,
+      std::optional<size_t> validity_period_days) override
+    {
+      const auto service = tx.ro(network.service)->get();
+      if (!service.has_value() || service->status != ServiceStatus::OPEN)
+      {
+        throw std::logic_error(
+          "Cannot create PQ service identity unless the service is open");
+      }
+      if (service->pq_cert.has_value())
+      {
+        throw std::logic_error(
+          "Service already has an ML-DSA service identity");
+      }
+      auto* rollout_table = tx.rw(network.pq_identity_rollout);
+      const auto existing = rollout_table->get();
+      if (
+        existing.has_value() &&
+        existing->state != PqIdentityRolloutState::Aborted)
+      {
+        throw std::logic_error(
+          "An ML-DSA service identity rollout is already in progress or "
+          "active");
+      }
+
+      PqIdentityRollout rollout;
+      rollout.state = PqIdentityRolloutState::Pending;
+      rollout.parameter_set = parameter_set;
+      rollout.valid_from = valid_from;
+      rollout.validity_period_days = validity_period_days;
+      rollout_table->put(std::move(rollout));
+    }
+
+    void abort_pq_service_identity_creation(ccf::kv::Tx& tx) override
+    {
+      auto* rollout_table = tx.rw(network.pq_identity_rollout);
+      auto rollout = rollout_table->get();
+      if (
+        !rollout.has_value() ||
+        (rollout->state != PqIdentityRolloutState::Pending &&
+         rollout->state != PqIdentityRolloutState::Distributing))
+      {
+        throw std::logic_error(
+          "No pending or distributing ML-DSA service identity rollout to "
+          "abort");
+      }
+
+      rollout->state = PqIdentityRolloutState::Aborted;
+      rollout->candidate_public_key_der.reset();
+      rollout->acknowledgements.clear();
+      rollout_table->put(std::move(*rollout));
+    }
+
+    [[nodiscard]] std::optional<ccf::crypto::Pem> get_candidate_pq_priv_key()
+      override
+    {
+      std::lock_guard<ds::Mutex> pq_guard(pq_rollout_lock);
+      if (candidate_pq_kp == nullptr)
+      {
+        return std::nullopt;
+      }
+      return candidate_pq_kp->private_key_pem();
+    }
+
+    bool commit_pq_candidate(
+      ccf::kv::Tx& tx, const std::vector<uint8_t>& public_key_der) override
+    {
+      auto* rollout_table = tx.rw(network.pq_identity_rollout);
+      auto rollout = rollout_table->get();
+      if (
+        !rollout.has_value() ||
+        rollout->state != PqIdentityRolloutState::Pending)
+      {
+        return false;
+      }
+      rollout->state = PqIdentityRolloutState::Distributing;
+      rollout->candidate_public_key_der = public_key_der;
+      rollout_table->put(std::move(*rollout));
+      return true;
+    }
+
+    bool ack_pq_candidate(
+      ccf::kv::Tx& tx, const ccf::NodeId& node_id) override
+    {
+      auto* rollout_table = tx.rw(network.pq_identity_rollout);
+      auto rollout = rollout_table->get();
+      if (
+        !rollout.has_value() ||
+        rollout->state != PqIdentityRolloutState::Distributing)
+      {
+        return false;
+      }
+      const auto node_info = tx.ro(network.nodes)->get(node_id);
+      if (!node_info.has_value() || node_info->status != NodeStatus::TRUSTED)
+      {
+        return false;
+      }
+      rollout->acknowledgements.insert(node_id);
+      rollout_table->put(std::move(*rollout));
+      return true;
+    }
+
+    bool activate_pq_identity(ccf::kv::Tx& tx) override
+    {
+      auto* rollout_table = tx.rw(network.pq_identity_rollout);
+      auto rollout = rollout_table->get();
+      if (
+        !rollout.has_value() ||
+        rollout->state != PqIdentityRolloutState::Distributing)
+      {
+        return false;
+      }
+      auto* service_table = tx.rw(network.service);
+      auto service_info = service_table->get();
+      if (
+        !service_info.has_value() ||
+        service_info->status != ServiceStatus::OPEN ||
+        service_info->pq_cert.has_value())
+      {
+        return false;
+      }
+
+      ccf::crypto::MLDSAKeyPairPtr kp;
+      {
+        std::lock_guard<ds::Mutex> pq_guard(pq_rollout_lock);
+        kp = candidate_pq_kp;
+      }
+      if (
+        kp == nullptr || !rollout->candidate_public_key_der.has_value() ||
+        kp->public_key_der() != *rollout->candidate_public_key_der)
+      {
+        return false;
+      }
+
+      const auto trusted_nodes = InternalTablesAccess::get_trusted_nodes(tx);
+      if (
+        !rollout->acknowledgements.contains(self) ||
+        rollout->acknowledgements.size() * 2 <= trusted_nodes.size())
+      {
+        return false;
+      }
+
+      const auto validity_days = rollout->validity_period_days.value_or(
+        config.service_certificate_validity_period_days);
+      const auto valid_to = ccf::ds::compute_cert_valid_to_string(
+        rollout->valid_from, validity_days);
+      const auto pq_cert = ccf::crypto::create_self_signed_cert(
+        kp,
+        ccf::crypto::make_verifier(service_info->cert)->subject_der(),
+        {} /* SAN */,
+        rollout->valid_from,
+        valid_to);
+
+      service_info->pq_cert = pq_cert;
+      service_table->put(*service_info);
+
+      tx.rw(network.signing_identities)
+        ->put(ccf::IdentityType::PQ, ccf::signing_identity_from_cert(pq_cert));
+
+      if (!InternalTablesAccess::endorse_live_pq_identity(tx, *kp))
+      {
+        return false;
+      }
+
+      auto* nodes_table = tx.rw(network.nodes);
+      for (const auto& [node_id, _] : trusted_nodes)
+      {
+        if (!rollout->acknowledgements.contains(node_id))
+        {
+          auto info = nodes_table->get(node_id);
+          if (info.has_value() && info->status == NodeStatus::TRUSTED)
+          {
+            info->status = NodeStatus::RETIRED;
+            nodes_table->put(node_id, *info);
+          }
+        }
+      }
+
+      rollout->state = PqIdentityRolloutState::Active;
+      rollout_table->put(std::move(*rollout));
       return true;
     }
 
@@ -3957,6 +4363,245 @@ namespace ccf
           [this](ccf::kv::Version hook_version, const Service::Write& w) {
             on_service_global_commit(hook_version, w);
           }));
+
+      network.tables->set_global_hook(
+        network.pq_identity_rollout.get_name(),
+        PqIdentityRolloutTable::wrap_commit_hook(
+          [this](
+            ccf::kv::Version hook_version,
+            const PqIdentityRolloutTable::Write& w) {
+            on_pq_identity_rollout_global_commit(hook_version, w);
+          }));
+    }
+
+    void post_internal_node_request(
+      const std::string& path, const nlohmann::json& body)
+    {
+      if (node_client == nullptr)
+      {
+        return;
+      }
+      const auto body_str = body.dump();
+      ::http::Request request(
+        std::format(
+          "/{}/{}", ccf::get_actor_prefix(ccf::ActorsType::nodes), path),
+        HTTP_POST);
+      request.set_header(
+        http::headers::CONTENT_TYPE, http::headervalues::contenttype::JSON);
+      request.set_header(
+        http::headers::CONTENT_LENGTH, std::format("{}", body_str.size()));
+      request.set_body(body_str);
+      node_client->make_request(request);
+    }
+
+    void send_pq_ack(const std::optional<NodeId>& target_primary)
+    {
+      if (is_primary())
+      {
+        ccf::tasks::add_task(ccf::tasks::make_basic_task([this]() {
+          post_internal_node_request(
+            "network/pq_identity/ack", nlohmann::json::object());
+        }));
+      }
+      else if (target_primary.has_value() && n2n_channels != nullptr)
+      {
+        std::vector<uint8_t> payload = {
+          static_cast<uint8_t>(IdentityMsg::key_ack)};
+        n2n_channels->send_authenticated(
+          *target_primary,
+          identity_msg,
+          std::span<const uint8_t>{},
+          payload);
+      }
+    }
+
+    void handle_identity_tls_message(
+      const NodeId& from, const uint8_t* data, size_t size)
+    {
+      if (size < 1)
+      {
+        return;
+      }
+      const auto msg_type = static_cast<IdentityMsg>(data[0]);
+      const auto payload = std::span<const uint8_t>(data + 1, size - 1);
+
+      auto ro_tx = network.tables->create_read_only_tx();
+      const auto sender_info = ro_tx.ro(network.nodes)->get(from);
+      const auto self_info = ro_tx.ro(network.nodes)->get(self);
+      const auto rollout = ro_tx.ro(network.pq_identity_rollout)->get();
+      if (
+        !sender_info.has_value() ||
+        sender_info->status != NodeStatus::TRUSTED ||
+        !self_info.has_value() || self_info->status != NodeStatus::TRUSTED ||
+        !rollout.has_value() ||
+        rollout->state != PqIdentityRolloutState::Distributing ||
+        !rollout->candidate_public_key_der.has_value())
+      {
+        return;
+      }
+
+      if (msg_type == IdentityMsg::key_transfer)
+      {
+        auto kp =
+          ccf::crypto::make_mldsa_key_pair(payload, rollout->parameter_set);
+        if (kp->public_key_der() != *rollout->candidate_public_key_der)
+        {
+          LOG_FAIL_FMT(
+            "Received candidate ML-DSA key from {} that does not match "
+            "committed public key",
+            from);
+          return;
+        }
+        {
+          std::lock_guard<ds::Mutex> pq_guard(pq_rollout_lock);
+          candidate_pq_kp = std::move(kp);
+        }
+        send_pq_ack(get_primary());
+      }
+      else if (msg_type == IdentityMsg::key_ack && is_primary())
+      {
+        ccf::tasks::add_task(ccf::tasks::make_basic_task([this, from]() {
+          post_internal_node_request(
+            "network/pq_identity/ack", nlohmann::json{{"node_id", from}});
+        }));
+      }
+    }
+
+    void on_pq_identity_rollout_global_commit(
+      ccf::kv::Version /*hook_version*/, const PqIdentityRolloutTable::Write& w)
+    {
+      if (!w.has_value())
+      {
+        std::lock_guard<ds::Mutex> pq_guard(pq_rollout_lock);
+        candidate_pq_kp.reset();
+        return;
+      }
+
+      const auto& rollout = *w;
+      if (rollout.state == PqIdentityRolloutState::Aborted)
+      {
+        std::lock_guard<ds::Mutex> pq_guard(pq_rollout_lock);
+        candidate_pq_kp.reset();
+        return;
+      }
+
+      if (rollout.state == PqIdentityRolloutState::Pending && is_primary())
+      {
+        ccf::crypto::MLDSAKeyPairPtr kp;
+        {
+          std::lock_guard<ds::Mutex> pq_guard(pq_rollout_lock);
+          if (candidate_pq_kp == nullptr)
+          {
+            candidate_pq_kp =
+              ccf::crypto::make_mldsa_key_pair(rollout.parameter_set);
+          }
+          kp = candidate_pq_kp;
+        }
+        const auto pubk_der = kp->public_key_der();
+        ccf::tasks::add_task(ccf::tasks::make_basic_task([this, pubk_der]() {
+          post_internal_node_request(
+            "network/pq_identity/commit_candidate",
+            nlohmann::json{{"public_key_der", pubk_der}});
+        }));
+        return;
+      }
+
+      if (rollout.state == PqIdentityRolloutState::Distributing)
+      {
+        ccf::crypto::MLDSAKeyPairPtr kp;
+        {
+          std::lock_guard<ds::Mutex> pq_guard(pq_rollout_lock);
+          kp = candidate_pq_kp;
+        }
+        if (
+          kp == nullptr || !rollout.candidate_public_key_der.has_value() ||
+          kp->public_key_der() != *rollout.candidate_public_key_der)
+        {
+          return;
+        }
+
+        if (!rollout.acknowledgements.contains(self))
+        {
+          send_pq_ack(get_primary());
+        }
+
+        if (is_primary())
+        {
+          auto ro_tx = network.tables->create_read_only_tx();
+          const auto trusted_nodes =
+            InternalTablesAccess::get_trusted_nodes(ro_tx);
+
+          if (
+            rollout.acknowledgements.contains(self) &&
+            rollout.acknowledgements.size() * 2 > trusted_nodes.size())
+          {
+            ccf::tasks::add_task(ccf::tasks::make_basic_task([this]() {
+              post_internal_node_request(
+                "network/pq_identity/activate", nlohmann::json::object());
+            }));
+            return;
+          }
+
+          auto priv_der = kp->private_key_der();
+          std::vector<uint8_t> frame;
+          frame.reserve(1 + priv_der.size());
+          frame.push_back(static_cast<uint8_t>(IdentityMsg::key_transfer));
+          frame.insert(frame.end(), priv_der.begin(), priv_der.end());
+          OPENSSL_cleanse(priv_der.data(), priv_der.size());
+
+          for (const auto& [peer_id, peer_info] : trusted_nodes)
+          {
+            if (
+              peer_id == self || rollout.acknowledgements.contains(peer_id) ||
+              n2n_channels == nullptr)
+            {
+              continue;
+            }
+            const auto peer_pubk_der =
+              ccf::crypto::make_verifier(peer_info.cert)->public_key_der();
+            pal::PlatformAttestationMeasurement measurement;
+            const auto quote_res = verify_quote(
+              ro_tx,
+              peer_info.quote_info,
+              peer_pubk_der,
+              measurement,
+              peer_info.code_transparent_statement,
+              network_identity_subsystem);
+            if (quote_res != QuoteVerificationResult::VERIFIED)
+            {
+              LOG_INFO_FMT(
+                "Skipping ML-DSA key transfer to {}: quote verification failed",
+                peer_id);
+              continue;
+            }
+            n2n_channels->send_authenticated(
+              peer_id, identity_msg, std::span<const uint8_t>{}, frame);
+          }
+          OPENSSL_cleanse(frame.data(), frame.size());
+        }
+        return;
+      }
+
+      if (rollout.state == PqIdentityRolloutState::Active)
+      {
+        ccf::crypto::MLDSAKeyPairPtr kp;
+        {
+          std::lock_guard<ds::Mutex> pq_guard(pq_rollout_lock);
+          kp = std::move(candidate_pq_kp);
+        }
+        if (kp != nullptr)
+        {
+          network.identity->pq_priv_key = kp->private_key_pem();
+          if (history != nullptr)
+          {
+            history->set_pq_service_signing_identity(kp);
+          }
+          if (network_identity_subsystem != nullptr)
+          {
+            network_identity_subsystem->on_live_pq_identity_activated();
+          }
+        }
+      }
     }
 
     ccf::kv::Version get_last_recovered_signed_idx() override
@@ -4067,7 +4712,7 @@ namespace ccf
 
       auto shared_state = std::make_shared<aft::State>(self);
 
-      auto node_client = std::make_shared<HTTPNodeClient>(rpc_map, [this]() {
+      node_client = std::make_shared<HTTPNodeClient>(rpc_map, [this]() {
         std::lock_guard<ds::Mutex> guard(node_certificates_lock);
         return endorsed_node_cert.value_or(self_signed_node_cert);
       });

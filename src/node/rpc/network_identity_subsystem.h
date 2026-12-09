@@ -340,6 +340,11 @@ namespace ccf
       fetch_status.store(target_status);
     }
 
+    // Set when the PQ endorsement chain's previous_version diverges from the
+    // classical chain (e.g. after recovering a service whose PQ identity was
+    // created live after service opening).
+    std::optional<ccf::SeqNo> pq_diverged_version = std::nullopt;
+
     [[noreturn]] void fail_pq_fetching(const std::string& err)
     {
       fail_fetching(std::format("PQ endorsements chain: {}", err));
@@ -407,6 +412,12 @@ namespace ccf
         return;
       }
 
+      if (pq_diverged_version.has_value())
+      {
+        // The PQ chain is walking its own previous_version path separately.
+        return;
+      }
+
       if (!pq_endorsement.has_value())
       {
         fail_pq_fetching(std::format(
@@ -455,8 +466,7 @@ namespace ccf
       if (
         endorsement.endorsement_epoch_begin !=
           classical.endorsement_epoch_begin ||
-        endorsement.endorsement_epoch_end != classical.endorsement_epoch_end ||
-        endorsement.previous_version != classical.previous_version)
+        endorsement.endorsement_epoch_end != classical.endorsement_epoch_end)
       {
         fail_pq_fetching(std::format(
           "endorsement for {} - {} with previous version {} does not match "
@@ -468,6 +478,19 @@ namespace ccf
           classical.endorsement_epoch_begin.to_str(),
           format_epoch(classical.endorsement_epoch_end),
           format_previous_version(classical.previous_version)));
+      }
+      if (endorsement.previous_version != classical.previous_version)
+      {
+        if (!endorsement.previous_version.has_value())
+        {
+          fail_pq_fetching(std::format(
+            "endorsement for {} - {} has no previous version while the "
+            "classical endorsement written with it has {}",
+            endorsement.endorsement_epoch_begin.to_str(),
+            format_epoch(endorsement.endorsement_epoch_end),
+            format_previous_version(classical.previous_version)));
+        }
+        pq_diverged_version = endorsement.previous_version;
       }
 
       std::optional<std::vector<uint8_t>> previous_root;
@@ -596,6 +619,21 @@ namespace ccf
       }
 
       const auto service_from = current.create_txid.value();
+      if (
+        network_identity->get_pq_key_pair() != nullptr &&
+        !current.pq_endorsement.has_value())
+      {
+        // A node joining from a pre-activation snapshot holds the PQ key
+        // from its join response, but its KV store has not yet replayed the
+        // live activation transaction. Wait and retry.
+        LOG_DEBUG_FMT(
+          "Waiting for PQ endorsement to appear in store before fetching "
+          "endorsement chain");
+        scheduler->add_delayed_task(
+          [this]() { this->fetch_first(); },
+          std::chrono::milliseconds(retry_interval_ms));
+        return;
+      }
       current_service_from = service_from;
       start_pq_chain(current);
       process_pq_endorsement(current.pq_endorsement, endorsement.value());
@@ -664,6 +702,11 @@ namespace ccf
         }
         LOG_INFO_FMT("Got self-endorsement at {}, stopping fetching", from);
         self_endorsement = endorsement;
+        if (pq_diverged_version.has_value() && pq_fetching)
+        {
+          fetch_next_pq_at(pq_diverged_version.value());
+          return;
+        }
         complete_fetching(FetchStatus::Done);
         return;
       }
@@ -893,6 +936,93 @@ namespace ccf
 
       process_pq_endorsement(written->pq, written->classical);
       process_endorsement(written->classical);
+    }
+
+    void fetch_next_pq_at(ccf::SeqNo seq)
+    {
+      std::optional<CoseEndorsement> pq_written;
+      try
+      {
+        pq_written = historical_state_accessor->get_pq_endorsement_at(seq);
+      }
+      catch (const std::exception& e)
+      {
+        fail_pq_fetching(e.what());
+      }
+
+      if (!pq_written.has_value())
+      {
+        if (!schedule_retry([this, seq]() { this->fetch_next_pq_at(seq); }))
+        {
+          LOG_FAIL_FMT(
+            "Exhausted retry budget fetching diverged PQ endorsement at seqno "
+            "{}",
+            seq);
+          complete_fetching(FetchStatus::Partial);
+        }
+        return;
+      }
+
+      fetch_attempts = 0;
+
+      const auto& endorsement = pq_written.value();
+      try
+      {
+        validate_fetched_endorsement(endorsement);
+      }
+      catch (const std::exception& e)
+      {
+        fail_pq_fetching(e.what());
+      }
+
+      const auto from = endorsement.endorsement_epoch_begin.seqno;
+      if (is_self_endorsement(endorsement))
+      {
+        const auto oldest_from = pq_endorsements.empty() ?
+          current_service_from->seqno :
+          pq_endorsements.begin()->first;
+        if (from != oldest_from)
+        {
+          fail_pq_fetching(std::format(
+            "fetched self-endorsement at {} which does not match expected "
+            "epoch begin {}",
+            endorsement.endorsement_epoch_begin.to_str(),
+            oldest_from));
+        }
+        LOG_INFO_FMT("Got PQ self-endorsement at {}, stopping PQ chain", from);
+        pq_self_endorsement = endorsement;
+        pq_fetching = false;
+        complete_fetching(FetchStatus::Done);
+        return;
+      }
+
+      if (!has_ill_formed_epoch_range(endorsement))
+      {
+        pq_endorsements.emplace(from, endorsement);
+      }
+
+      if (!endorsement.previous_version.has_value())
+      {
+        fail_pq_fetching(std::format(
+          "diverged PQ endorsement at {} has no previous_version", seq));
+      }
+      fetch_next_pq_at(endorsement.previous_version.value());
+    }
+
+  public:
+    void on_live_pq_identity_activated()
+    {
+      const auto pq_key = network_identity->get_pq_key_pair();
+      if (pq_key == nullptr || current_pq_key_der.has_value())
+      {
+        return;
+      }
+      current_pq_key_der = pq_key->public_key_der();
+      const auto current = node_state_accessor->get_current_service_identity();
+      if (current.pq_endorsement.has_value())
+      {
+        pq_self_endorsement = current.pq_endorsement;
+      }
     }
   };
 }

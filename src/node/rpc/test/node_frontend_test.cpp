@@ -669,6 +669,20 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
       throw std::logic_error("Unimplemented");
     }
 
+    void trigger_pq_service_identity_creation(
+      ccf::kv::Tx&,
+      ccf::crypto::MLDSAParameterSet,
+      const std::string&,
+      std::optional<size_t>) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
+    void abort_pq_service_identity_creation(ccf::kv::Tx&) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
     [[nodiscard]] bool is_in_initialised_state() const override
     {
       return false;

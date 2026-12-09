@@ -42,6 +42,25 @@ namespace ccf::tls::details
     return group_name;
   }
 
+  inline constexpr auto HYBRID_MLKEM_GROUPS_LIST =
+    "SecP384r1MLKEM1024:SecP256r1MLKEM768:X25519MLKEM768";
+
+  inline bool is_hybrid_mlkem_group(std::string_view group_name)
+  {
+    return group_name == "SecP384r1MLKEM1024" ||
+      group_name == "SecP256r1MLKEM768" || group_name == "X25519MLKEM768";
+  }
+
+  inline bool is_hybrid_mlkem_negotiated(SSL* ssl)
+  {
+    if (SSL_is_init_finished(ssl) != 1)
+    {
+      return false;
+    }
+    const auto* group_name = SSL_get0_group_name(ssl);
+    return group_name != nullptr && is_hybrid_mlkem_group(group_name);
+  }
+
   inline std::optional<SocketOptionError> configure_tcp_connection(int fd)
   {
     const auto set_option = [fd](

@@ -15,6 +15,8 @@ namespace ccf::js::extensions
    * - ccf.node.triggerRecoverySharesRefresh
    * - ccf.node.triggerLedgerChunk
    * - ccf.node.triggerSnapshot
+   * - ccf.node.triggerPqServiceIdentityCreation
+   * - ccf.node.abortPqServiceIdentityCreation
    *
    **/
   class NodeExtension : public ExtensionInterface

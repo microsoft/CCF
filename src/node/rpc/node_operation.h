@@ -139,5 +139,27 @@ namespace ccf
     {
       impl.shuffle_sealed_shares(tx);
     }
+
+    [[nodiscard]] std::optional<ccf::crypto::Pem> get_candidate_pq_priv_key()
+      override
+    {
+      return impl.get_candidate_pq_priv_key();
+    }
+
+    bool commit_pq_candidate(
+      ccf::kv::Tx& tx, const std::vector<uint8_t>& public_key_der) override
+    {
+      return impl.commit_pq_candidate(tx, public_key_der);
+    }
+
+    bool ack_pq_candidate(ccf::kv::Tx& tx, const ccf::NodeId& node_id) override
+    {
+      return impl.ack_pq_candidate(tx, node_id);
+    }
+
+    bool activate_pq_identity(ccf::kv::Tx& tx) override
+    {
+      return impl.activate_pq_identity(tx);
+    }
   };
 }

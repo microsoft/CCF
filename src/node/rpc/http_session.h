@@ -38,8 +38,10 @@ namespace http
       std::vector<uint8_t> peer_cert,
       const ccf::http::ParserConfiguration& configuration,
       const std::shared_ptr<ErrorReporter>& error_reporter_,
-      const std::shared_ptr<ccf::CommitCallbackSubsystem>& commit_callbacks_) :
-      ccf::PlaintextSession(session_id_, writer, std::move(peer_cert)),
+      const std::shared_ptr<ccf::CommitCallbackSubsystem>& commit_callbacks_,
+      std::optional<std::string> negotiated_group = std::nullopt) :
+      ccf::PlaintextSession(
+        session_id_, writer, std::move(peer_cert), std::move(negotiated_group)),
       request_parser(*this, configuration),
       rpc_map(std::move(rpc_map_)),
       error_reporter(error_reporter_),
@@ -156,6 +158,7 @@ namespace http
         {
           session_ctx = std::make_shared<ccf::SessionContext>(
             session_id, peer_cert(), interface_id);
+          session_ctx->negotiated_group = negotiated_group();
         }
 
         std::shared_ptr<http::HttpRpcContext> rpc_ctx = nullptr;

@@ -2,9 +2,14 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
+#include "ccf/crypto/mldsa_parameter_set.h"
 #include "ccf/crypto/pem.h"
 #include "ccf/kv/tx.h"
 #include "ccf/node_subsystem_interface.h"
+
+#include <cstddef>
+#include <optional>
+#include <string>
 
 namespace ccf
 {
@@ -31,5 +36,11 @@ namespace ccf
     virtual void trigger_ledger_chunk(ccf::kv::Tx& tx) = 0;
     virtual void trigger_snapshot(ccf::kv::Tx& tx) = 0;
     virtual void shuffle_sealed_shares(ccf::kv::Tx& tx) = 0;
+    virtual void trigger_pq_service_identity_creation(
+      ccf::kv::Tx& tx,
+      ccf::crypto::MLDSAParameterSet parameter_set,
+      const std::string& valid_from,
+      std::optional<size_t> validity_period_days) = 0;
+    virtual void abort_pq_service_identity_creation(ccf::kv::Tx& tx) = 0;
   };
 }

@@ -45,5 +45,20 @@ namespace ccf
     {
       impl.shuffle_sealed_shares(tx);
     }
+
+    void trigger_pq_service_identity_creation(
+      ccf::kv::Tx& tx,
+      ccf::crypto::MLDSAParameterSet parameter_set,
+      const std::string& valid_from,
+      std::optional<size_t> validity_period_days) override
+    {
+      impl.trigger_pq_service_identity_creation(
+        tx, parameter_set, valid_from, validity_period_days);
+    }
+
+    void abort_pq_service_identity_creation(ccf::kv::Tx& tx) override
+    {
+      impl.abort_pq_service_identity_creation(tx);
+    }
   };
 }

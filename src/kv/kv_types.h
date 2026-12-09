@@ -461,6 +461,9 @@ namespace ccf::kv
       std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> keypair,
       ccf::crypto::MLDSAKeyPairPtr pq_keypair,
       const COSESignaturesConfig& cose_signatures) = 0;
+    virtual void set_pq_service_signing_identity(
+      ccf::crypto::MLDSAKeyPairPtr /*pq_keypair*/)
+    {}
     virtual const ccf::COSESignaturesConfig& get_cose_signatures_config() = 0;
   };
 
@@ -596,6 +599,8 @@ namespace ccf::kv
     {}
 
     virtual void nominate_successor() {}
+
+    virtual void step_down() {}
 
     // Acquires the role lock shared, if this fences local writes against
     // changes of role. A local writer holds a permit while it applies its

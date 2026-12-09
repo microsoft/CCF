@@ -73,5 +73,28 @@ namespace ccf
     virtual RecoveryDecisionProtocolSubsystem& recovery_decision_protocol() = 0;
 
     virtual void shuffle_sealed_shares(ccf::kv::Tx& tx) = 0;
+
+    [[nodiscard]] virtual std::optional<ccf::crypto::Pem>
+    get_candidate_pq_priv_key()
+    {
+      return std::nullopt;
+    }
+
+    virtual bool commit_pq_candidate(
+      ccf::kv::Tx& /*tx*/, const std::vector<uint8_t>& /*public_key_der*/)
+    {
+      return false;
+    }
+
+    virtual bool ack_pq_candidate(
+      ccf::kv::Tx& /*tx*/, const ccf::NodeId& /*node_id*/)
+    {
+      return false;
+    }
+
+    virtual bool activate_pq_identity(ccf::kv::Tx& /*tx*/)
+    {
+      return false;
+    }
   };
 }

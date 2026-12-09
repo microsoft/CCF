@@ -147,6 +147,9 @@ namespace ccf
         std::map<NodeId, std::string> node_to_node_tls_addresses;
         std::optional<SnapshotVerificationInfo> snapshot_verification_info =
           std::nullopt;
+        // Candidate ML-DSA private key when joining during an active PQ
+        // service identity rollout, before activation.
+        std::optional<ccf::crypto::Pem> candidate_pq_priv_key = std::nullopt;
 
         NetworkInfo() = default;
 

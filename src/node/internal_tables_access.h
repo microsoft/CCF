@@ -668,18 +668,19 @@ namespace ccf
       std::optional<ccf::CoseEndorsement> pq_endorsement = std::nullopt;
       if (pq_service_key != nullptr)
       {
-        // The PQ chain continues only from a PQ endorsement written with the
-        // previous CLASSICAL one, by the opening of the previous service, so
-        // that the PQ back-endorsement has the same epochs and previous root
-        // as the CLASSICAL one. Otherwise the previous service, if any, had no
-        // PQ identity, and the PQ chain starts with a self-endorsement.
+        // The PQ chain continues from a PQ endorsement written by the previous
+        // service (either at its opening alongside CLASSICAL, or later via live
+        // PQ identity creation). A PQ entry older than the CLASSICAL one is a
+        // stale entry left by an earlier service, so start a new chain.
         const auto previous_pq_version =
           previous_identity_endorsement->get_version_of_previous_write(
             IdentityType::PQ);
+        const auto previous_classical_version =
+          previous_identity_endorsement->get_version_of_previous_write(
+            IdentityType::CLASSICAL);
         const bool continue_pq_chain = previous_pq_version.has_value() &&
-          previous_pq_version ==
-            previous_identity_endorsement->get_version_of_previous_write(
-              IdentityType::CLASSICAL);
+          previous_classical_version.has_value() &&
+          previous_pq_version.value() >= previous_classical_version.value();
         if (previous_pq_version.has_value() && !continue_pq_chain)
         {
           LOG_INFO_FMT(
@@ -709,6 +710,29 @@ namespace ccf
         previous_identity_endorsement->put(
           IdentityType::PQ, pq_endorsement.value());
       }
+      return true;
+    }
+
+    static bool endorse_live_pq_identity(
+      ccf::kv::Tx& tx, const ccf::crypto::MLDSAKeyPair& pq_service_key)
+    {
+      auto* previous_identity_endorsement =
+        tx.rw<ccf::PreviousServiceIdentityEndorsement>(
+          ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
+
+      const auto iat = std::chrono::duration_cast<std::chrono::seconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+
+      const auto pq_endorsement = sign_previous_identity_endorsement(
+        tx, IdentityType::PQ, pq_service_key, false, iat);
+      if (!pq_endorsement.has_value())
+      {
+        return false;
+      }
+
+      previous_identity_endorsement->put(
+        IdentityType::PQ, pq_endorsement.value());
       return true;
     }
 

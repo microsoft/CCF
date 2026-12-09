@@ -139,6 +139,15 @@ namespace ccf
     }
 
     void shuffle_sealed_shares(ccf::kv::Tx& /*tx*/) override {}
+
+    void trigger_pq_service_identity_creation(
+      ccf::kv::Tx& /*tx*/,
+      ccf::crypto::MLDSAParameterSet /*parameter_set*/,
+      const std::string& /*valid_from*/,
+      std::optional<size_t> /*validity_period_days*/) override
+    {}
+
+    void abort_pq_service_identity_creation(ccf::kv::Tx& /*tx*/) override {}
   };
 
   class StubGovernanceEffects : public ccf::AbstractGovernanceEffects
@@ -170,6 +179,20 @@ namespace ccf
     }
 
     void shuffle_sealed_shares(ccf::kv::Tx& /*tx*/) override
+    {
+      return;
+    }
+
+    void trigger_pq_service_identity_creation(
+      ccf::kv::Tx& /*tx*/,
+      ccf::crypto::MLDSAParameterSet /*parameter_set*/,
+      const std::string& /*valid_from*/,
+      std::optional<size_t> /*validity_period_days*/) override
+    {
+      return;
+    }
+
+    void abort_pq_service_identity_creation(ccf::kv::Tx& /*tx*/) override
     {
       return;
     }

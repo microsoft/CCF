@@ -54,6 +54,13 @@ namespace ccf
     // if the historical state is not yet loaded. Implementations may
     // throw on hard errors, including a missing CLASSICAL endorsement.
     virtual std::optional<IdentityEndorsements> get_endorsements_at(SeqNo) = 0;
+
+    // PQ endorsement written at the given historical kv version, or nullopt
+    // if the historical state is not yet loaded or has no PQ endorsement.
+    virtual std::optional<CoseEndorsement> get_pq_endorsement_at(SeqNo)
+    {
+      return std::nullopt;
+    }
   };
 
   struct TaskScheduler

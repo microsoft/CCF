@@ -21,7 +21,8 @@ namespace ccf
   {
     channel_msg = 0,
     consensus_msg,
-    forwarded_msg
+    forwarded_msg,
+    identity_msg
   };
 
   // NB: The node-to-node channels assume only 2 types of messages exist, and

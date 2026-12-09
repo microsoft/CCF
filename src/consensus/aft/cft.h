@@ -2923,6 +2923,17 @@ namespace aft
       nominate_successor_unsafe();
     }
 
+    void step_down() override
+    {
+      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      if (state->leadership_state.load() == ccf::kv::LeadershipState::Leader)
+      {
+        trace::nomination(*state);
+        nominate_successor_unsafe();
+        become_follower();
+      }
+    }
+
   private:
     void create_and_remove_node_state()
     {

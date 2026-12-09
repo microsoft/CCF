@@ -85,6 +85,7 @@ namespace ccf
 
     std::mutex conns_mutex;
     std::unordered_map<::tcp::ConnID, ConnState> conns;
+    std::unordered_map<::tcp::ConnID, std::string> negotiated_groups;
 
     void on_data(
       ::tcp::ConnID conn_id,
@@ -140,6 +141,7 @@ namespace ccf
       size_t to_release = 0;
       {
         std::lock_guard<std::mutex> guard(conns_mutex);
+        negotiated_groups.erase(conn_id);
         auto it = conns.find(conn_id);
         if (it != conns.end())
         {
@@ -177,6 +179,21 @@ namespace ccf
       inbound_admission(config.inbound_admission),
       on_connection_closed(std::move(on_connection_closed_))
     {
+      auto user_on_handshake = std::move(config.on_handshake);
+      config.on_handshake = [this,
+                             user_on_handshake = std::move(user_on_handshake)](
+                              ::tcp::ConnID id, SSL* ssl, bool is_outgoing) {
+        if (user_on_handshake && !user_on_handshake(id, ssl, is_outgoing))
+        {
+          return false;
+        }
+        if (const auto* group = SSL_get0_group_name(ssl); group != nullptr)
+        {
+          std::lock_guard<std::mutex> guard(conns_mutex);
+          negotiated_groups[id] = group;
+        }
+        return true;
+      };
       server = std::make_shared<ccf::tls::OpenSSLServer>(
         std::move(config),
         [this](
@@ -196,6 +213,17 @@ namespace ccf
       std::lock_guard<std::mutex> guard(conns_mutex);
       auto it = conns.find(id);
       return it == conns.end() ? nullptr : it->second.session;
+    }
+
+    std::optional<std::string> get_negotiated_group(::tcp::ConnID id)
+    {
+      std::lock_guard<std::mutex> guard(conns_mutex);
+      auto it = negotiated_groups.find(id);
+      if (it == negotiated_groups.end())
+      {
+        return std::nullopt;
+      }
+      return it->second;
     }
 
     // (Re)load this interface's server certificate (deferred cert / rotation).
