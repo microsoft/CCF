@@ -16,6 +16,7 @@
 #include "ccf/service/tables/service.h"
 #include "node/identity.h"
 #include "node/ledger_secrets.h"
+#include "node/snapshot_verification_info.h"
 #include "pal/uvm_endorsements.h"
 
 #include <nlohmann/json.hpp>
@@ -142,6 +143,8 @@ namespace ccf
         // Recorded trusted-peer endpoints let the joiner reply before it has
         // replicated the node table. Older primaries omit this field.
         std::map<NodeId, std::string> node_to_node_tls_addresses;
+        std::optional<SnapshotVerificationInfo> snapshot_verification_info =
+          std::nullopt;
 
         NetworkInfo() = default;
 
@@ -171,7 +174,8 @@ namespace ccf
             service_status == other.service_status &&
             endorsed_certificate == other.endorsed_certificate &&
             cose_signatures_config == other.cose_signatures_config &&
-            node_to_node_tls_addresses == other.node_to_node_tls_addresses;
+            node_to_node_tls_addresses == other.node_to_node_tls_addresses &&
+            snapshot_verification_info == other.snapshot_verification_info;
         }
 
         bool operator!=(const NetworkInfo& other) const

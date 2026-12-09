@@ -18,7 +18,13 @@ namespace ccf
   {
     ccf::kv::Version write_version = ccf::kv::NoVersion;
     ccf::CoseEndorsement endorsement;
+
+    bool operator==(const CollectedCoseEndorsement&) const = default;
   };
+
+  DECLARE_JSON_TYPE(CollectedCoseEndorsement);
+  DECLARE_JSON_REQUIRED_FIELDS(
+    CollectedCoseEndorsement, write_version, endorsement);
 
   inline std::string format_epoch(const std::optional<ccf::TxID>& epoch_end)
   {

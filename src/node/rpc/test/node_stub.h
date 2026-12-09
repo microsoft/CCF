@@ -102,6 +102,12 @@ namespace ccf
       return 0;
     }
 
+    std::optional<SnapshotVerificationInfo>
+    get_recovery_snapshot_verification_info() override
+    {
+      return std::nullopt;
+    }
+
     void initiate_private_recovery(ccf::kv::Tx& tx) override
     {
       throw std::logic_error("Unimplemented");
