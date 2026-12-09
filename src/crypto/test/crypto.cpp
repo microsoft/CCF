@@ -14,6 +14,8 @@
 #include "ccf/crypto/hmac.h"
 #include "ccf/crypto/jwk.h"
 #include "ccf/crypto/key_wrap.h"
+#include "ccf/crypto/mldsa_key_pair.h"
+#include "ccf/crypto/mldsa_public_key.h"
 #include "ccf/crypto/rsa_key_pair.h"
 #include "ccf/crypto/sha256.h"
 #include "ccf/crypto/symmetric_key.h"
@@ -100,7 +102,8 @@ TEST_CASE("Deterministic did:key public key identifiers")
         std::string("did:key:z"),
         std::string("did:key:z0"),
         std::string("did:key:uabc"),
-        std::string("did:key:z") + std::string(96, '1')})
+        // One character longer than the longest did:key, for an ML-DSA-87 key
+        std::string("did:key:z") + std::string(3544, '1')})
   {
     CHECK_FALSE(is_well_formed_did_key(malformed));
     CHECK_THROWS_AS(
@@ -116,6 +119,45 @@ TEST_CASE("Deterministic did:key public key identifiers")
   CHECK(is_well_formed_did_key("did:key:z1"));
   CHECK_THROWS_AS(
     public_key_der_from_did_key("did:key:z1"), std::invalid_argument);
+}
+
+TEST_CASE("did:key ML-DSA public key identifiers")
+{
+  struct Expected
+  {
+    MLDSAParameterSet parameter_set;
+    // Fixed by the multicodec and the public key size
+    std::string prefix;
+    size_t size;
+  };
+
+  for (const auto& [parameter_set, prefix, size] :
+       {Expected{MLDSAParameterSet::ML_DSA_44, "did:key:z4sd", 1804},
+        Expected{MLDSAParameterSet::ML_DSA_65, "did:key:z5Fb", 2678},
+        Expected{MLDSAParameterSet::ML_DSA_87, "did:key:z5fh", 3552}})
+  {
+    const auto key = make_mldsa_key_pair(parameter_set);
+    const auto did = did_key_from_public_key_der(key->public_key_der());
+    CHECK(did.starts_with(prefix));
+    CHECK(did.size() == size);
+    CHECK(is_well_formed_did_key(did));
+    const auto der = public_key_der_from_did_key(did);
+    CHECK(der == key->public_key_der());
+    const auto decoded = make_mldsa_public_key(der);
+    CHECK(decoded->get_parameter_set() == parameter_set);
+    CHECK(decoded->public_key_raw() == key->public_key_raw());
+
+    // Neither a corrupted leading digit nor a dropped trailing one leaves the
+    // encoding of a supported key
+    auto corrupted = did;
+    corrupted[9] = corrupted[9] == '4' ? '5' : '4';
+    for (const auto& invalid :
+         {corrupted, did.substr(0, did.size() - 1), did + "#key"})
+    {
+      CHECK_THROWS_AS(
+        public_key_der_from_did_key(invalid), std::invalid_argument);
+    }
+  }
 }
 
 TEST_CASE("Published did:key NIST public key vectors")

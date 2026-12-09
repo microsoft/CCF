@@ -126,7 +126,8 @@ namespace ccf
     schema["type"] = "string";
 
     schema["pattern"] = "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$";
-    schema["maxLength"] = 104;
+    // The length of the longest did:key, for an ML-DSA-87 key
+    schema["maxLength"] = 3552;
   }
 
   struct MemberIdFormatter

@@ -1880,14 +1880,28 @@ class Network:
             statistics["old_node_removal_committed"] = datetime.now(UTC).isoformat()
         self.nodes.remove(node_to_retire)
 
-    def create_user(self, local_user_id, curve, record=True, id_format="sha256"):
+    def create_user(
+        self,
+        local_user_id,
+        curve=None,
+        record=True,
+        id_format="sha256",
+        mldsa_parameter_set=None,
+    ):
+        assert (curve is None) != (
+            mldsa_parameter_set is None
+        ), "Specify exactly one of curve or mldsa_parameter_set"
+        key_args = (
+            ["--ml-dsa", mldsa_parameter_set]
+            if mldsa_parameter_set is not None
+            else ["--curve", f"{curve.name}"]
+        )
         identity_args = ["--public-key-only"] if id_format == "did:key" else []
         infra.proc.ccall(
             self.key_generator,
             "--name",
             local_user_id,
-            "--curve",
-            f"{curve.name}",
+            *key_args,
             *identity_args,
             path=self.common_dir,
             log_output=False,
