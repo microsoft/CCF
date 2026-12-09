@@ -40,9 +40,6 @@ ENV_VAR_LATEST_LTS_BRANCH_NAME = (
 LOCAL_CHECKOUT_DIRECTORY = "."
 FINAL_RELEASE_TAG = re.compile(r"^ccf-(\d+)\.0\.(\d+)$")
 
-# When a 2.x node joins a 1.x service, the node has to self-endorse
-# its certificate, using a default value for the validity period
-# hardcoded in CCF.
 DEFAULT_NODE_CERTIFICATE_VALIDITY_DAYS = 365
 
 # Releases before 7.0 write snapshots with JSON receipts, which later releases
@@ -188,16 +185,6 @@ def disable_openapi_validation(network):
     return network
 
 
-def update_gov_authn(version):
-    rv = None
-    if not infra.node.CCFVersion(version) > infra.node.CCFVersion("ccf-3.0.0"):
-        rv = False
-    if infra.node.CCFVersion(version) > infra.node.CCFVersion("ccf-4.0.0-rc0"):
-        rv = "COSE"
-    LOG.info(f"Setting gov authn to {rv} because version is {version}")
-    return rv
-
-
 def issue_activity_on_live_service(network, args):
     log_capture = []
     network.txs.issue(
@@ -252,9 +239,7 @@ def test_new_service(
     node_container_image=None,
 ):
     if infra.platform_detection.is_snp():
-        LOG.info(
-            "Skipping backwards compatibility test for AMD nodes until either we patch 2.x or we confirm that we don't need to do a live upgrade"
-        )
+        LOG.info("Skipping SNP live upgrade compatibility test")
         return
 
     LOG.info("Update constitution")
@@ -282,15 +267,8 @@ def test_new_service(
 
     kwargs = {}
     kwargs["reconfiguration_type"] = "OneTransaction"
-
-    if infra.node.CCFVersion(version) < infra.node.CCFVersion("ccf-6.0.0"):
-        primary, _ = network.find_primary()
-        snapshots_dir = network.get_committed_snapshots(primary)
-        kwargs["from_snapshot"] = True
-        kwargs["snapshots_dir"] = snapshots_dir
-    else:
-        kwargs["from_snapshot"] = False
-        kwargs["fetch_recent_snapshot"] = True
+    kwargs["from_snapshot"] = False
+    kwargs["fetch_recent_snapshot"] = True
 
     new_node = create_and_join_node(
         network,
@@ -451,9 +429,7 @@ def run_code_upgrade_from(
     to_container_image=None,
 ):
     if infra.platform_detection.is_snp():
-        LOG.info(
-            "Skipping backwards compatibility test for AMD nodes until either we patch 2.x or we confirm that we don't need to do a live upgrade"
-        )
+        LOG.info("Skipping SNP live upgrade compatibility test")
         return
 
     from_binary_dir, from_library_dir = get_bin_and_lib_dirs_for_install_path(
@@ -471,12 +447,6 @@ def run_code_upgrade_from(
         "https://localhost", refresh_interval=args.jwt_key_refresh_interval_s
     )
 
-    # pre 6.0.21 nodes may not always set the chunking flags in the ledger
-    # This arrived in #7640, the backport of #7097
-    ccf621 = infra.node.CCFVersion("ccf-6.0.21")
-    fv_skip_verify_chunking = infra.node.CCFVersion(from_version) < ccf621
-    tv_skip_verify_chunking = infra.node.CCFVersion(to_version) < ccf621
-
     with jwt_issuer.start_openid_server():
         txs = app.LoggingTxs(jwt_issuer=jwt_issuer)
         hosts = copy.deepcopy(args.nodes)
@@ -491,20 +461,12 @@ def run_code_upgrade_from(
             txs=txs,
             jwt_issuer=jwt_issuer,
             version=from_version,
-            skip_verify_chunking=fv_skip_verify_chunking or tv_skip_verify_chunking,
         ) as network:
             disable_openapi_validation(network)
-            kwargs = {}
-            if not infra.node.CCFVersion(from_version) > infra.node.CCFVersion(
-                "ccf-4.0.0-rc1"
-            ):
-                kwargs["reconfiguration_type"] = "OneTransaction"
-
             network.start_and_open(
                 args,
                 node_container_image=from_container_image,
                 service_subject_name=service_subject_name,
-                **kwargs,
             )
 
             old_nodes = network.get_joined_nodes()
@@ -536,9 +498,7 @@ def run_code_upgrade_from(
                     infra.utils.get_host_data_and_security_policy(
                         infra.platform_detection.get_platform(),
                         args.package,
-                        library_dir=to_library_dir,
                         binary_dir=to_binary_dir,
-                        version=to_version,
                     )
                 )
                 network.consortium.add_host_data(
@@ -572,18 +532,14 @@ def run_code_upgrade_from(
                 network.trust_node(
                     new_node,
                     args,
-                    valid_from=str(  # Pre-2.0 nodes require X509 time format
+                    valid_from=str(
                         infra.crypto.datetime_to_X509time(
                             datetime.datetime.now(datetime.UTC)
                         )
                     ),
                 )
-                # For 2.x nodes joining a 1.x service before the constitution is updated,
-                # the node certificate validity period is set by the joining node itself
-                # as [node startup time, node startup time + 365 days]
                 new_node.verify_certificate_validity_period(
                     expected_validity_period_days=DEFAULT_NODE_CERTIFICATE_VALIDITY_DAYS,
-                    ignore_proposal_valid_from=True,
                 )
                 fetch_recent_snapshot = not fetch_recent_snapshot
                 new_nodes.append(new_node)
@@ -598,8 +554,7 @@ def run_code_upgrade_from(
                         version == expected_version
                     ), f"For node {node.local_node_id}, expect version {expected_version}, got {version}"
 
-            # Verify that either custom service_subject_name was applied,
-            # or that a default name is used
+            # Verify that the custom service_subject_name was applied.
             primary, _ = network.find_primary()
             with primary.client() as c:
                 r = c.get("/node/network")
@@ -608,17 +563,7 @@ def run_code_upgrade_from(
                 cert = x509.load_pem_x509_certificate(
                     cert_pem.encode(), default_backend()
                 )
-                version = primary.version or args.ccf_version
-                if not infra.node.CCFVersion(version) > infra.node.CCFVersion(
-                    "ccf-5.0.0-dev14"
-                ):
-                    service_subject_name = cert.subject.rfc4514_string()
-                    LOG.info(
-                        f"Custom subject name not supported on {version}, so falling back to default {service_subject_name}"
-                    )
-                else:
-                    LOG.info(f"Custom subject name should be supported on {version}")
-                    assert cert.subject.rfc4514_string() == service_subject_name, cert
+                assert cert.subject.rfc4514_string() == service_subject_name, cert
 
             LOG.info("Apply transactions to hybrid network, with primary as old node")
             issue_activity_on_live_service(network, args)
@@ -641,9 +586,7 @@ def run_code_upgrade_from(
                     infra.utils.get_host_data_and_security_policy(
                         infra.platform_detection.get_platform(),
                         args.package,
-                        library_dir=from_library_dir,
                         binary_dir=from_binary_dir,
-                        version=from_version,
                     )
                 )
 
@@ -730,7 +673,6 @@ def run_live_compatibility_with_latest(
         lts_version, lts_install_path = repo.install_latest_lts_for_branch(
             lts_branch,
             this_release_branch_only,
-            platform=infra.platform_detection.get_platform(),
         )
     else:
         lts_version = infra.github.get_version_from_install(lts_install_path)
@@ -780,8 +722,7 @@ def run_ledger_compatibility_since_first(
     ledger is used.
 
     Returns the releases whose data later steps recovered from: every release for
-    the ledger pass, and the releases which write COSE snapshot receipts for the
-    snapshot pass.
+    the ledger and snapshot passes.
     """
 
     LOG.info("Use snapshot: {}", use_snapshot)
@@ -804,8 +745,7 @@ def run_ledger_compatibility_since_first(
         for idx, lts_release in enumerate([*releases, None]):
             if lts_release:
                 version, install_path, container_image = lts_release
-                if not use_snapshot or writes_cose_snapshot_receipts(version):
-                    lts_versions.append(version)
+                lts_versions.append(version)
                 set_js_args(args, install_path)
             else:
                 version = args.ccf_version
@@ -827,22 +767,7 @@ def run_ledger_compatibility_since_first(
                     "version": version,
                     "skip_verify_chunking": True,  # Old ledger files will have incorrect chunking
                 }
-                kwargs = {}
-                if not infra.node.CCFVersion(version) > infra.node.CCFVersion(
-                    "ccf-4.0.0-rc1"
-                ):
-                    kwargs["reconfiguration_type"] = "OneTransaction"
-
-                # The eol snapshots carry JSON receipts, which releases writing
-                # COSE receipts reject, so those recover from the eol ledger alone
-                use_eol_snapshots = use_snapshot and not writes_cose_snapshot_receipts(
-                    version
-                )
-                # The nodes of this step start from the eol snapshots, or from
-                # the snapshots handed over by the previous step
-                started_from_snapshots = (
-                    use_eol_snapshots if idx == 0 else snapshots_dir is not None
-                )
+                started_from_snapshots = snapshots_dir is not None
 
                 if idx == 0:
                     LOG.info(
@@ -873,14 +798,6 @@ def run_ledger_compatibility_since_first(
                         dirs_exist_ok=True,
                     )
 
-                    if use_eol_snapshots:
-                        new_snapshots = os.path.join(new_common, "snapshots")
-                        shutil.copytree(
-                            os.path.join(service_dir, "snapshots"),
-                            new_snapshots,
-                            dirs_exist_ok=True,
-                        )
-
                     network = disable_openapi_validation(
                         infra.network.Network(**network_args)
                     )
@@ -892,10 +809,10 @@ def run_ledger_compatibility_since_first(
                     network.start_in_recovery(
                         args,
                         committed_ledger_dirs=[new_ledger],
-                        snapshots_dir=new_snapshots if use_eol_snapshots else None,
+                        # EOL snapshots have JSON receipts, rejected by 7.x+.
+                        snapshots_dir=None,
                         common_dir=new_common,
                         node_container_image=container_image,
-                        **kwargs,
                     )
 
                     network.recover(
@@ -915,20 +832,10 @@ def run_ledger_compatibility_since_first(
                         ledger_dir,
                         committed_ledger_dirs,
                         snapshots_dir=snapshots_dir,
-                        set_authenticate_session=update_gov_authn(version),
+                        set_authenticate_session="COSE",
                         node_container_image=container_image,
-                        **kwargs,
                     )
-                    # Recovery count is not stored in pre-2.0.3 ledgers
-                    network.recover(
-                        args,
-                        expected_recovery_count=(
-                            1
-                            if not infra.node.CCFVersion(previous_version)
-                            > infra.node.CCFVersion("ccf-2.0.3")
-                            else None
-                        ),
-                    )
+                    network.recover(args)
 
                 nodes = network.get_joined_nodes()
                 primary, _ = network.find_primary()
@@ -967,10 +874,7 @@ def run_ledger_compatibility_since_first(
                         node_container_image=container_image,
                     )
 
-                # Snapshots written by releases before 7.0 carry JSON receipts,
-                # which later releases reject. Operators remove them before
-                # upgrading, so the next step recovers from the ledger alone.
-                if use_snapshot and writes_cose_snapshot_receipts(version):
+                if use_snapshot:
                     snapshots_dir = network.get_committed_snapshots(primary)
                 else:
                     snapshots_dir = None
@@ -1120,9 +1024,7 @@ if __name__ == "__main__":
         else:
             releases = [
                 (
-                    *repo.install_release(
-                        tag, platform=infra.platform_detection.get_platform()
-                    ),
+                    *repo.install_release(tag),
                     None,
                 )
                 for tag in repo.get_supported_lts_releases(local_branch).values()
