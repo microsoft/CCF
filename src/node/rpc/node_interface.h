@@ -16,6 +16,7 @@
 #include "node/rpc/gov_effects_interface.h"
 #include "node/rpc/node_operation_interface.h"
 #include "node/session_metrics.h"
+#include "node/snapshot_verification_info.h"
 
 namespace ccf
 {
@@ -51,6 +52,8 @@ namespace ccf
       std::shared_ptr<NetworkIdentitySubsystemInterface>
         network_identity_subsystem) = 0;
     virtual ccf::kv::Version get_startup_snapshot_seqno() = 0;
+    virtual std::optional<SnapshotVerificationInfo>
+    get_recovery_snapshot_verification_info() = 0;
     virtual SessionMetrics get_session_metrics() = 0;
     virtual ccf::crypto::Pem get_self_signed_certificate() = 0;
     virtual const ccf::COSESignaturesConfig& get_cose_signatures_config() = 0;

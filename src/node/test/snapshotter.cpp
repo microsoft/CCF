@@ -1713,6 +1713,75 @@ TEST_CASE("Snapshot receipt")
     "CN=Other service", valid_from, valid_to);
   REQUIRE_THROWS(ccf::verify_snapshot(segments, other_cert.raw()));
 
+  INFO("Join responses authenticate historical receipts without a ledger");
+  auto newer_kp = ccf::crypto::make_ec_key_pair();
+  const auto newer_cert =
+    newer_kp->self_sign("CN=Newer service", valid_from, valid_to);
+  const auto endorsement = ccf::cose::sign_endorsement(
+    *newer_kp, 0, "2.1", "2.10", {}, service_kp->public_key_der());
+  const ccf::CollectedCoseEndorsement oldest{
+    12, {endorsement, newer_kp->public_key_der(), {2, 1}, ccf::TxID{2, 10}, 1}};
+  const ccf::SnapshotVerificationInfo historical{newer_cert, {oldest}};
+  REQUIRE_NOTHROW(ccf::verify_snapshot(segments, historical, 5));
+  REQUIRE_NOTHROW(ccf::verify_snapshot(
+    segments, ccf::SnapshotVerificationInfo{service_cert, {}}, 5));
+
+  auto newest_kp = ccf::crypto::make_ec_key_pair();
+  const auto newest_cert =
+    newest_kp->self_sign("CN=Newest service", valid_from, valid_to);
+  const auto newest_endorsement = ccf::cose::sign_endorsement(
+    *newest_kp, 0, "4.11", "4.20", {}, newer_kp->public_key_der());
+  const ccf::CollectedCoseEndorsement newest{
+    22,
+    {newest_endorsement,
+     newest_kp->public_key_der(),
+     {4, 11},
+     ccf::TxID{4, 20},
+     12}};
+  const ccf::SnapshotVerificationInfo full_chain{newest_cert, {oldest, newest}};
+  REQUIRE_NOTHROW(ccf::verify_snapshot(segments, full_chain, 5));
+
+  INFO("A chain reaching an older snapshot also covers later signers");
+  auto newer_sigs = cose_sigs;
+  newer_sigs[ccf::IdentityType::CLASSICAL] = ccf::cose::sign_ledger(
+    *newer_kp,
+    ccf::crypto::kid_from_key(newer_kp->public_key_der()),
+    0,
+    "issuer",
+    "subject",
+    "4.18",
+    root_bytes);
+  const auto newer_receipt = ccf::build_and_serialise_receipt(
+    newer_sigs,
+    ccf::IdentityType::CLASSICAL,
+    tree.serialise(),
+    evidence_seqno,
+    write_set_digest,
+    commit_evidence,
+    claims_digest);
+  REQUIRE_NOTHROW(ccf::verify_snapshot(
+    ccf::SnapshotSegments{snapshot_body, newer_receipt}, full_chain, 15));
+
+  INFO("The historical anchor, chain signatures, and epochs are checked");
+  REQUIRE_THROWS(ccf::verify_snapshot(
+    segments, ccf::SnapshotVerificationInfo{other_cert, {oldest}}, 5));
+  auto corrupted_chain = full_chain;
+  corrupted_chain.endorsements.front().endorsement.endorsement.back() ^= 1;
+  REQUIRE_THROWS(ccf::verify_snapshot(segments, corrupted_chain, 5));
+  REQUIRE_THROWS(ccf::verify_snapshot(segments, historical, 15));
+  REQUIRE_THROWS(ccf::verify_snapshot(segments, full_chain, 0));
+  const auto disconnected = ccf::cose::sign_endorsement(
+    *newest_kp, 0, "4.12", "4.20", {}, newer_kp->public_key_der());
+  auto disconnected_chain = full_chain;
+  disconnected_chain.endorsements.back().endorsement.endorsement = disconnected;
+  disconnected_chain.endorsements.back().endorsement.endorsement_epoch_begin = {
+    4, 12};
+  REQUIRE_THROWS(ccf::verify_snapshot(segments, disconnected_chain, 5));
+  auto corrupted_receipt = receipt;
+  corrupted_receipt.back() ^= 1;
+  REQUIRE_THROWS(ccf::verify_snapshot(
+    ccf::SnapshotSegments{snapshot_body, corrupted_receipt}, historical, 5));
+
   INFO("The receipt is rejected for another snapshot body");
   auto other_body = snapshot_body;
   other_body.front() ^= 1;

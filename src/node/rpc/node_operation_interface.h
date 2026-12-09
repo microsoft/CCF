@@ -12,6 +12,7 @@
 #include "ccf/tx.h"
 #include "node/recovery_decision_protocol.h"
 #include "node/session_metrics.h"
+#include "node/snapshot_verification_info.h"
 
 namespace ccf
 {
@@ -47,6 +48,8 @@ namespace ccf
 
     virtual ccf::kv::Version get_last_recovered_signed_idx() = 0;
     virtual ccf::kv::Version get_startup_snapshot_seqno() = 0;
+    virtual std::optional<SnapshotVerificationInfo>
+    get_recovery_snapshot_verification_info() = 0;
 
     virtual SessionMetrics get_session_metrics() = 0;
 
