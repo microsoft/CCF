@@ -1376,6 +1376,12 @@ if(BUILD_TESTS)
     )
     add_test_target(github_version_lts_test)
     add_test_label(github_version_lts_test bucket_c)
+    set_property(
+      TEST github_version_lts_test
+      APPEND
+      PROPERTY
+        ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/tests:$ENV{PYTHONPATH}"
+    )
 
     add_test(
       NAME lts_compatibility_report_test

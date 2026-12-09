@@ -14,11 +14,12 @@ namespace ccf::kv
   static constexpr auto entry_format_v1 = 1;
   using SerialisedEntryFlags = uint8_t;
 
-  enum EntryFlags : SerialisedEntryFlags
+  enum class EntryFlags : SerialisedEntryFlags
   {
     FORCE_LEDGER_CHUNK_AFTER = 0x01,
     FORCE_LEDGER_CHUNK_BEFORE = 0x02
   };
+  using enum EntryFlags;
 
   struct SerialisedEntryHeader
   {

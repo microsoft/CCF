@@ -36,7 +36,6 @@ import js_compaction_conflict
 import memberclient
 import membership
 import suite.test_requirements as reqs
-from infra.node import CCFVersion
 from infra.runner import ConcurrentRunner
 from loguru import logger as LOG
 
@@ -626,11 +625,9 @@ def test_all_nodes_cert_renewal(network, args, valid_from=None):
 
     self_signed_node_certs_before = {}
     for node in network.get_joined_nodes():
-        # Note: GET /node/self_signed_certificate endpoint was added after 2.0.0-r6
-        if CCFVersion(node.version) > CCFVersion("ccf-2.0.0-rc6"):
-            self_signed_node_certs_before[node.local_node_id] = (
-                node.retrieve_self_signed_cert()
-            )
+        self_signed_node_certs_before[node.local_node_id] = (
+            node.retrieve_self_signed_cert()
+        )
 
     network.consortium.set_all_nodes_certificate_validity(
         primary,
@@ -643,11 +640,10 @@ def test_all_nodes_cert_renewal(network, args, valid_from=None):
 
     for node in network.get_joined_nodes():
         node.set_certificate_validity_period(valid_from, validity_period_days)
-        if CCFVersion(node.version) > CCFVersion("ccf-2.0.0-rc6"):
-            assert (
-                self_signed_node_certs_before[node.local_node_id]
-                != node.retrieve_self_signed_cert()
-            ), f"Self-signed node certificate for node {node.local_node_id} was not renewed"
+        assert (
+            self_signed_node_certs_before[node.local_node_id]
+            != node.retrieve_self_signed_cert()
+        ), f"Self-signed node certificate for node {node.local_node_id} was not renewed"
 
 
 @reqs.description("Change authentication method used for governance")

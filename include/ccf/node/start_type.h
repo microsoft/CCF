@@ -8,12 +8,13 @@
 
 namespace ccf
 {
-  enum StartType : std::uint8_t
+  enum class StartType : std::uint8_t
   {
     Start = 1,
     Join = 2,
     Recover = 3,
   };
+  using enum StartType;
 
   DECLARE_JSON_ENUM(
     StartType,

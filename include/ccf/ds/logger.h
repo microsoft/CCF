@@ -96,7 +96,7 @@ namespace ccf::logger
       const auto write_digits = [](char* out, size_t width, unsigned value) {
         while (width != 0)
         {
-          out[--width] = static_cast<char>('0' + value % 10);
+          out[--width] = static_cast<char>('0' + (value % 10));
           value /= 10;
         }
       };

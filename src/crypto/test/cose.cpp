@@ -903,8 +903,8 @@ TEST_CASE("Decode CCF COSE receipt")
     Value edited_proof;
     if (field == ProofHashField::Sibling)
     {
-      const auto path = proof.map_at(
-        make_signed(ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL));
+      const auto path = proof.map_at(make_signed(
+        std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL)));
       const auto link = path.array_at(0);
       auto edited_link =
         ccf::cbor::with_element(link, 1, make_bytes(replacement_span));
@@ -912,19 +912,19 @@ TEST_CASE("Decode CCF COSE receipt")
         ccf::cbor::with_element(path, 0, std::move(edited_link));
       edited_proof = ccf::cbor::with_entry(
         proof,
-        ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL,
+        std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL),
         std::move(edited_path));
     }
     else
     {
-      const auto leaf = proof.map_at(
-        make_signed(ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL));
+      const auto leaf = proof.map_at(make_signed(
+        std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL)));
       const auto index = field == ProofHashField::WriteSetDigest ? 0 : 2;
       auto edited_leaf =
         ccf::cbor::with_element(leaf, index, make_bytes(replacement_span));
       edited_proof = ccf::cbor::with_entry(
         proof,
-        ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL,
+        std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL),
         std::move(edited_leaf));
     }
 

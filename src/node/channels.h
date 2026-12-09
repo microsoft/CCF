@@ -39,13 +39,14 @@
 
 namespace ccf
 {
-  enum ChannelStatus : uint8_t
+  enum class ChannelStatus : uint8_t
   {
     INACTIVE = 0,
     INITIATED,
     WAITING_FOR_FINAL,
     ESTABLISHED
   };
+  using enum ChannelStatus;
 }
 
 template <>

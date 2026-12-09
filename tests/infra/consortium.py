@@ -21,7 +21,6 @@ import infra.member
 import infra.network
 import infra.node
 import infra.proc
-from infra.node import CCFVersion
 from infra.proposal import ProposalState
 
 
@@ -534,10 +533,12 @@ class Consortium:
             cert = slurp_file(self.user_cert_path(user_id))
             proposal["actions"].append({"name": "set_user", "args": {"cert": cert}})
 
-        args = {}
-        if CCFVersion(remote_node.version) > CCFVersion("ccf-2.0.0-rc3"):
-            args = {"args": {"next_service_identity": self.get_service_identity()}}
-        proposal["actions"].append({"name": "transition_service_to_open", **args})
+        proposal["actions"].append(
+            {
+                "name": "transition_service_to_open",
+                "args": {"next_service_identity": self.get_service_identity()},
+            }
+        )
 
         proposal = self.get_any_active_member().propose(remote_node, proposal)
         return self.vote_using_majority(
@@ -691,9 +692,6 @@ class Consortium:
     def set_jwt_issuer(self, remote_node, json_path):
         obj = slurp_json(json_path)
         args = {
-            # Key filter is no longer used, but kept for compatibility with
-            # lts_compatibility tests.
-            "key_filter": "all",
             "issuer": obj["issuer"],
             "ca_cert_bundle_name": obj.get("ca_cert_bundle_name"),
             "auto_refresh": obj.get("auto_refresh", False),
@@ -762,15 +760,10 @@ class Consortium:
             if r.body.json()["state"] == infra.node.State.PART_OF_NETWORK.value:
                 is_recovery = False
 
-        args = {}
-        if CCFVersion(remote_node.version) > CCFVersion("ccf-2.0.0-rc3"):
-            args = {
-                "previous_service_identity": previous_service_identity,
-                "next_service_identity": self.get_service_identity(),
-            }
-
         proposal_body, careful_vote = self.make_proposal(
-            "transition_service_to_open", **args
+            "transition_service_to_open",
+            previous_service_identity=previous_service_identity,
+            next_service_identity=self.get_service_identity(),
         )
 
         proposal = self.get_any_active_member().propose(remote_node, proposal_body)
@@ -1070,10 +1063,7 @@ class Consortium:
             r = c.get("/node/network").body.json()
             current_status = r["service_status"]
             current_cert = r["service_certificate"]
-            if CCFVersion(remote_node.version) > CCFVersion("ccf-2.0.3"):
-                current_recovery_count = r["recovery_count"]
-            else:
-                assert "recovery_count" not in r
+            current_recovery_count = r["recovery_count"]
 
             expected_cert = slurp_file(
                 os.path.join(self.common_dir, "service_cert.pem")
@@ -1091,7 +1081,6 @@ class Consortium:
                 f"Service status {current_status} "
                 f"(expected one of {expected_status_values})"
             )
-            if CCFVersion(remote_node.version) > CCFVersion("ccf-2.0.3"):
-                assert (
-                    recovery_count is None or current_recovery_count == recovery_count
-                ), f"Current recovery count {current_recovery_count} is not expected {recovery_count}"
+            assert (
+                recovery_count is None or current_recovery_count == recovery_count
+            ), f"Current recovery count {current_recovery_count} is not expected {recovery_count}"
