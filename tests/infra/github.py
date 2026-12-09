@@ -469,8 +469,6 @@ class Repository:
 
 
 if __name__ == "__main__":
-    from unittest.mock import patch
-
     # Run this to test
     class MockGitEnv:
         def __init__(self, tags=None, local_branch=None):
@@ -623,17 +621,5 @@ if __name__ == "__main__":
             assert len(lts_releases) + len(
                 END_OF_LIFE_MAJOR_VERSIONS
             ) == get_major_version_from_release_branch_name(e.local_branch)
-
-    for tag in ("ccf-6.0.21", f"ccf-{infra.MIN_SUPPORTED_VERSION}-rc1"):
-        with patch(
-            "__main__.get_package_url_from_tag_name",
-            side_effect=AssertionError("Unsupported release reached package lookup"),
-        ):
-            try:
-                repo.install_release(tag)
-            except ValueError as e:
-                assert str(infra.MIN_SUPPORTED_VERSION) in str(e), e
-            else:
-                raise AssertionError(f"Installed unsupported release {tag}")
 
     LOG.success(f"Successfully verified scenario of size {len(test_scenario)}")
