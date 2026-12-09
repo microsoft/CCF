@@ -65,6 +65,20 @@ class BackportTest(unittest.TestCase):
         Path(path).write_text(content, encoding="utf-8")
         self.git("commit", "--quiet", "-a", "--no-edit")
 
+    def conflicting_pick(self, source: str) -> None:
+        pick = subprocess.run(
+            ["git", "cherry-pick", "-x", source],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(pick.returncode, 1, pick.stderr)
+        self.assertTrue(self.git("ls-files", "--unmerged"))
+
+    def commit_conflicts(self) -> None:
+        self.git("add", "--all")
+        self.git("-c", "core.editor=true", "cherry-pick", "--continue")
+
     def test_clean_cherry_picks_then_fixups_pass(self) -> None:
         later = self.on_main("g.txt", "later\n", "Later fix (#12)")
         self.pick(self.fix)
@@ -78,7 +92,7 @@ class BackportTest(unittest.TestCase):
                 self.git("reset", "--quiet", "--hard", self.base)
                 self.edited_pick(self.fix, "a.txt", content + "3\n4\n5 release\n")
                 [error] = self.check()
-                self.assertIn("differs from a clean cherry-pick", error)
+                self.assertIn("differs from the unmodified cherry-pick", error)
 
     def test_cherry_pick_applied_elsewhere_fails(self) -> None:
         # Same lines changed at another place: equal zero-context patch IDs.
@@ -87,7 +101,7 @@ class BackportTest(unittest.TestCase):
         self.pick(add)
         self.edited_pick(change, "dup.txt", "x\n1\n2\n3\ny\n")
         [error] = self.check()
-        self.assertIn("differs from a clean cherry-pick", error)
+        self.assertIn("differs from the unmodified cherry-pick", error)
 
     def test_empty_and_renaming_cherry_picks_pass(self) -> None:
         self.git("checkout", "--quiet", "main")
@@ -157,8 +171,85 @@ class BackportTest(unittest.TestCase):
                 self.assertEqual(self.check(), [])
 
     def test_conflict_resolved_cherry_pick_fails(self) -> None:
-        # Main deletes a file that release changed; keeping release's file
-        # resolves the conflict with no change.
+        source = self.on_main("a.txt", "1\n2\n3\n4\n5 main\n", "Conflicting fix (#17)")
+        self.conflicting_pick(source)
+        Path("a.txt").write_text("1\n2\n3\n4\n5 resolved\n", encoding="utf-8")
+        self.commit_conflicts()
+        [error] = self.check()
+        self.assertIn("differs from the unmodified cherry-pick", error)
+
+    def test_conflicted_cherry_pick_then_fixup_passes(self) -> None:
+        source = self.on_main("a.txt", "1\n2\n3\n4\n5 main\n", "Conflicting fix (#17)")
+        for style, abbreviation in [("merge", 7), ("diff3", 12), ("zdiff3", 40)]:
+            with self.subTest(style=style, abbreviation=abbreviation):
+                self.git("reset", "--quiet", "--hard", self.base)
+                self.git("config", "merge.conflictStyle", style)
+                self.git("config", "core.abbrev", str(abbreviation))
+                self.conflicting_pick(source)
+                self.assertIn("<<<<<<< HEAD", Path("a.txt").read_text())
+                self.commit_conflicts()
+                self.commit(
+                    "a.txt",
+                    "1\n2\n3\n4\n5 resolved\n",
+                    f"Resolve #17 ({source}) for release",
+                )
+                self.pick(self.fix)
+                self.git("config", "merge.conflictStyle", "merge")
+                self.git("config", "core.abbrev", "9")
+                self.git("config", "grep.lineNumber", "true")
+                self.git("config", "grep.column", "true")
+                self.git("config", "color.grep", "always")
+                self.assertEqual(self.check(), [])
+                self.assertEqual(
+                    self.git("worktree", "list", "--porcelain").count("worktree "), 1
+                )
+
+    def test_edited_conflict_markers_fail(self) -> None:
+        source = self.on_main("a.txt", "1\n2\n3\n4\n5 main\n", "Conflicting fix (#17)")
+        self.conflicting_pick(source)
+        content = Path("a.txt").read_text(encoding="utf-8")
+        Path("a.txt").write_text(
+            content.replace("5 main", "5 altered"), encoding="utf-8"
+        )
+        self.commit_conflicts()
+        self.commit("a.txt", "resolved\n", "Resolve conflict")
+        [error] = self.check()
+        self.assertIn("differs from the unmodified cherry-pick", error)
+
+    def test_recorded_resolution_does_not_change_replay(self) -> None:
+        source = self.on_main("a.txt", "1\n2\n3\n4\n5 main\n", "Conflicting fix (#17)")
+        self.git("config", "rerere.enabled", "true")
+        self.conflicting_pick(source)
+        resolved = "1\n2\n3\n4\n5 resolved\n"
+        Path("a.txt").write_text(resolved, encoding="utf-8")
+        self.git("rerere")
+        self.commit_conflicts()
+
+        for autoupdate in ["false", "true"]:
+            with self.subTest(autoupdate=autoupdate):
+                self.git("reset", "--quiet", "--hard", self.base)
+                self.git("config", "rerere.enabled", "false")
+                self.conflicting_pick(source)
+                self.commit_conflicts()
+                self.commit("a.txt", resolved, f"Resolve #17 ({source})")
+                self.git("config", "rerere.enabled", "true")
+                self.git("config", "rerere.autoupdate", autoupdate)
+                self.assertEqual(self.check(), [])
+
+                self.git("reset", "--quiet", "--hard", self.base)
+                pick = subprocess.run(
+                    ["git", "cherry-pick", "-x", source],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(pick.returncode, 1, pick.stderr)
+                self.assertEqual(Path("a.txt").read_text(), resolved)
+                self.commit_conflicts()
+                [error] = self.check()
+                self.assertIn("differs from the unmodified cherry-pick", error)
+
+    def test_modify_delete_conflict_then_fixup_passes(self) -> None:
         self.commit("old.txt", "release\n", "Change old on release")
         self.base = self.git("rev-parse", "HEAD")
         self.git("checkout", "--quiet", "main")
@@ -166,10 +257,37 @@ class BackportTest(unittest.TestCase):
         self.git("commit", "--quiet", "-m", "Drop old (#17)")
         source = self.git("rev-parse", "HEAD")
         self.git("checkout", "--quiet", "release/7.x")
-        message = f"Drop old (#17)\n\n(cherry picked from commit {source})"
-        self.git("commit", "--quiet", "--allow-empty", "-m", message)
-        [error] = self.check()
-        self.assertIn("differs from a clean cherry-pick", error)
+        self.conflicting_pick(source)
+        self.git("add", "old.txt")
+        self.git("commit", "--quiet", "--allow-empty", "--no-edit")
+        self.git("rm", "old.txt")
+        self.git("commit", "--quiet", "-m", f"Resolve #17 ({source})")
+        self.assertEqual(self.check(), [])
+
+    def test_binary_conflict_then_fixup_passes(self) -> None:
+        self.commit("binary.dat", "\0release\n", "Add binary on release")
+        self.base = self.git("rev-parse", "HEAD")
+        source = self.on_main("binary.dat", "\0main\n", "Add binary (#18)")
+        self.conflicting_pick(source)
+        self.assertEqual(Path("binary.dat").read_bytes(), b"\0release\n")
+        self.git("add", "binary.dat")
+        self.git("commit", "--quiet", "--allow-empty", "--no-edit")
+        self.commit("binary.dat", "\0resolved\n", f"Resolve #18 ({source})")
+        self.assertEqual(self.check(), [])
+
+    def test_rename_delete_conflict_then_fixup_passes(self) -> None:
+        self.git("rm", "old.txt")
+        self.git("commit", "--quiet", "-m", "Delete on release")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "--quiet", "main")
+        self.git("mv", "old.txt", "renamed.txt")
+        self.git("commit", "--quiet", "-m", "Rename (#19)")
+        source = self.git("rev-parse", "HEAD")
+        self.git("checkout", "--quiet", "release/7.x")
+        self.conflicting_pick(source)
+        self.commit_conflicts()
+        self.commit("renamed.txt", "resolved\n", f"Resolve #19 ({source})")
+        self.assertEqual(self.check(), [])
 
     def test_source_must_be_merged_to_main_since_branching(self) -> None:
         self.git("checkout", "--quiet", "-b", "feature", "main")

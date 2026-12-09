@@ -40,8 +40,7 @@ env:
   PYTHON_VERSION: "3.12"
   AZL3_IMAGE: &azl3_image mcr.microsoft.com/azurelinux/base/core:3.0
   AZL4_IMAGE: &azl4_image mcr.microsoft.com/azurelinux/core:4
-  AZL3_POOL: &azl3_pool gha-vmss-d16av7-ci-azl4
-  AZL4_POOL: &azl4_pool gha-vmss-d16av7-ci-azl4
+  RUNNER_POOL: &runner_pool gha-vmss-d16av7-ci-azl4
   INSTALL_ARCHIVE: ccf-install.tar.gz
   LTS_WORKSPACE: cross-platform-lts-workspace
 
@@ -107,15 +106,13 @@ jobs:
             artifact: al3
             ccf_version: ${{ needs.configure.outputs.from_version }}
             ref: ccf-${{ needs.configure.outputs.from_version }}
-            pool: *azl3_pool
             image: *azl3_image
           - name: Dev
             artifact: al4
             ccf_version: ${{ needs.configure.outputs.to_version }}
             ref: ${{ needs.configure.outputs.to_ref }}
-            pool: *azl4_pool
             image: *azl4_image
-    runs-on: ["${{ matrix.pool }}"]
+    runs-on: [*runner_pool]
     container:
       image: ${{ matrix.image }}
       options: --user root
@@ -130,7 +127,7 @@ jobs:
             3.0)
               gpg --import /etc/pki/rpm-gpg/MICROSOFT-RPM-GPG-KEY
               tdnf -y update
-              tdnf -y install ca-certificates git
+              tdnf -y install ca-certificates git tar
               ;;
             4.0)
               dnf -y update
@@ -154,9 +151,19 @@ jobs:
           ref: ${{ matrix.ref }}
 
       - name: "Install build dependencies"
+        if: matrix.artifact == 'al4'
         uses: ./.github/actions/install-ci-dependencies
         with:
           cache-python-packages: false
+
+      # install-ci-dependencies only supports Azure Linux 4, so the Azure Linux 3
+      # build installs the dependencies listed by the release it builds.
+      - name: "Install build dependencies of the release"
+        if: matrix.artifact == 'al3'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash version-source/scripts/setup-ci.sh
 
       - name: "Build install tree"
         shell: bash
@@ -179,7 +186,7 @@ jobs:
     name: "Upgrade 7.latest to Dev"
     needs: [configure, build-install]
     timeout-minutes: ${{ inputs.long && 120 || 60 }}
-    runs-on: [*azl3_pool]
+    runs-on: [*runner_pool]
 
     steps:
       - name: "Restore workspace ownership"

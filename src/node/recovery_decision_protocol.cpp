@@ -344,7 +344,7 @@ namespace ccf
           Tables::RECOVERY_DECISION_PROTOCOL_VOTES);
 
         auto sufficient_quorum =
-          votes->size() >= config.expected_locations.size() / 2 + 1;
+          votes->size() >= (config.expected_locations.size() / 2) + 1;
         if (sufficient_quorum || valid_timeout)
         {
           if (valid_timeout && votes->size() == 0)

@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <chrono>
@@ -173,16 +174,14 @@ namespace ccf::nonstd
    */
   static inline void to_upper(std::string& s)
   {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
-      return std::toupper(c);
-    });
+    std::ranges::transform(
+      s, s.begin(), [](unsigned char c) { return std::toupper(c); });
   }
 
   static inline void to_lower(std::string& s)
   {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
-      return std::tolower(c);
-    });
+    std::ranges::transform(
+      s, s.begin(), [](unsigned char c) { return std::tolower(c); });
   }
 
   static inline std::string_view trim(
@@ -221,7 +220,7 @@ namespace ccf::nonstd
     return {fd, close_fd};
   }
 
-#if !defined(__STDC_LIB_EXT1__)
+#ifndef __STDC_LIB_EXT1__
   namespace detail
   {
     // POSIX specifies two incompatible variants of strerror_r, distinguished
@@ -261,7 +260,7 @@ namespace ccf::nonstd
    */
   static inline std::string strerror(int errnum)
   {
-#if defined(__STDC_LIB_EXT1__)
+#ifdef __STDC_LIB_EXT1__
     const size_t len = ::strerrorlen_s(errnum);
     std::string result(len + 1, '\0');
     const errno_t rc = ::strerror_s(result.data(), result.size(), errnum);

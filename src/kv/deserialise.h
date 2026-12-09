@@ -10,6 +10,7 @@
 #include "kv/ledger_chunker_interface.h"
 #include "kv_types.h"
 
+#include <utility>
 #include <vector>
 
 namespace ccf::kv
@@ -193,12 +194,18 @@ namespace ccf::kv
       {
         chunker->append_entry_size(data.size());
 
-        if ((entry_flags & ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_BEFORE) != 0)
+        if (
+          (std::to_underlying(entry_flags) &
+           std::to_underlying(
+             ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_BEFORE)) != 0)
         {
           chunker->produced_chunk_at(version - 1);
         }
 
-        if ((entry_flags & ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_AFTER) != 0)
+        if (
+          (std::to_underlying(entry_flags) &
+           std::to_underlying(ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_AFTER)) !=
+          0)
         {
           chunker->produced_chunk_at(version);
         }

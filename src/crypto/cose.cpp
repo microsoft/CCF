@@ -12,6 +12,7 @@
 #include <format>
 #include <stdexcept>
 #include <tav/cbor.hpp>
+#include <utility>
 #include <vector>
 
 namespace ccf::cose
@@ -328,13 +329,13 @@ namespace ccf::cose::edit
 
       major = input[0] >> CBOR_MAJOR_TYPE_SHIFT;
       const auto additional = input[0] & CBOR_ADDITIONAL_INFO_MASK;
-      if (additional < CBOR_ADDITIONAL_INFO_UINT8)
+      if (std::cmp_less(additional, CBOR_ADDITIONAL_INFO_UINT8))
       {
         argument = additional;
         return 1;
       }
 
-      if (additional > CBOR_ADDITIONAL_INFO_UINT64)
+      if (std::cmp_greater(additional, CBOR_ADDITIONAL_INFO_UINT64))
       {
         throw tav::Exception(
           tav::ErrorCode::CBOR_DECODE_FAILED, "Expected definite-length CBOR");

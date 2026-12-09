@@ -105,12 +105,19 @@ To keep track of which changes should be merged to LTS branches and then confirm
 #. A PR targeting an LTS branch which is constructed primarily of a cherry-pick from ``main`` should be named consistently as ``[N.x] (#<PR_ID>) <original title>``, so it can be easily correlated with the corresponding ``N.x-todo`` PR.
    If an LTS PR contains commits from multiple PRs to ``main``, each should be mentioned in the PR title, eg ``[N.x] (#PR1_ID, #PR2_ID, ...) <foo>``
 #. Structure a backport PR so reviewers do not have to re-review changes already reviewed on ``main``: prefer putting unchanged ``git cherry-pick -x`` commits of the squash-merged commits on ``main`` (since the LTS branch was created) first in merge order, followed by any fixup commits needed for the LTS branch.
-   Fixup commits may come earlier when needed so a later commit cherry-picks cleanly
+   Fixup commits may come earlier when needed so a later commit cherry-picks cleanly.
+   If a cherry-pick conflicts, commit the unmodified result, including conflict markers where present, and resolve the conflicts in separate fixup commits rather than blending the port and its adaptations
 #. Prefer rebasing a backport PR onto the LTS branch locally so the commit list stays easy to review
 
 The "Backport checks" workflow runs ``scripts/backport.py`` on every PR targeting an LTS branch, using only git.
-It checks that every cherry-pick commit is an unchanged, clean ``git cherry-pick`` of a commit merged to ``main`` since the LTS branch was created, so reviewers can skip the cherry-picks and focus on the fixup commits.
-If a commit does not cherry-pick cleanly, port it in a fixup commit instead, which reviewers must check in full.
+It checks that every commit with a ``(cherry picked from commit ...)`` line exactly matches the unmodified result of ``git cherry-pick`` of a commit merged to ``main`` since the LTS branch was created, including unresolved conflicts when present.
+It accepts Git's ``merge``, ``diff3``, and ``zdiff3`` conflict styles and disables ``rerere`` during replay.
+Create picks with ``git -c rerere.enabled=false cherry-pick -x <commit on main>`` so cached conflict resolutions are not blended into them.
+Stage conflicted files exactly as Git left them, preserving any conflict markers, and complete the cherry-pick with ``git cherry-pick --continue``.
+For conflicts without markers that produce no tree changes, retain the cherry-pick with ``git commit --allow-empty --no-edit`` rather than skipping it.
+Keep the cherry-pick provenance line and put all conflict resolution and release-specific adaptations in separate fixup commits, naming the original commit and PR in each fixup message.
+Identify those fixups in the PR description so reviewers can review their diffs in isolation rather than re-reviewing the entire backport.
+The final branch must not contain unresolved conflict markers and must build and pass the relevant tests; the checker validates cherry-pick fidelity, not the correctness of fixups.
 Reviewers should also inspect any change under ``scripts/``, ``.github/workflows/``, or to ``.gitattributes``, since the PR's own run of the check uses them.
 
 Before creating an LTS release, the releaser should do a scan of PRs and ensure that there are none with ``N.x-todo`` label. If any exist, they should be merged to the LTS branch before releasing, and those candidate labels removed.

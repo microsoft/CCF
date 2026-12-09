@@ -7,6 +7,7 @@
 #include "ccf/odata_error.h"
 #include "ccf/rpc_exception.h"
 
+#include <algorithm>
 #include <format>
 #include <string_view>
 
@@ -75,9 +76,7 @@ namespace ccf::http
   inline std::vector<AcceptHeaderField> parse_accept_header(std::string s)
   {
     // Strip out all spaces
-    s.erase(
-      std::remove_if(s.begin(), s.end(), [](char c) { return c == ' '; }),
-      s.end());
+    std::erase(s, ' ');
 
     if (s.empty())
     {
@@ -125,9 +124,8 @@ namespace ccf::http
 
     // Sort in _reverse_, so the 'largest' (highest quality-value) entry is
     // first
-    std::sort(fields.begin(), fields.end(), [](const auto& a, const auto& b) {
-      return b < a;
-    });
+    std::ranges::sort(
+      fields, [](const auto& a, const auto& b) { return b < a; });
     return fields;
   }
 }

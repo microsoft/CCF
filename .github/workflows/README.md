@@ -7,7 +7,10 @@ Lightweight jobs that do not, such as the Lean package checks and trace replays,
 
 ## Azure Linux CI dependencies
 
-The local composite action in `.github/actions/install-ci-dependencies/action.yml` installs Azure Linux 3 and 4 CI dependencies and caches downloaded RPM and npm packages. Cache keys separate runner architectures, hash the relevant dependency inputs, and include the date of the most recent Sunday at midnight UTC. The RPM key also separates package managers, while the npm key separates jobs so each job can save the packages it downloads. The weekly date makes GitHub Actions create refreshed immutable caches each week.
+The local composite action in `.github/actions/install-ci-dependencies/action.yml` installs the Azure Linux 4 CI dependencies with `scripts/setup-ci.sh` and caches downloaded RPM and npm packages.
+Cache keys separate runner architectures, hash the relevant dependency inputs, and include the date of the most recent Sunday at midnight UTC.
+The npm key also separates jobs so each job can save the packages it downloads.
+The weekly date makes GitHub Actions create refreshed immutable caches each week.
 
 At a weekly rollover, restore keys first reuse the latest cache for the same dependency inputs and then fall back to a compatible cache for the same architecture. The package managers refresh registry metadata and download only missing or updated packages. `actions/cache` saves each populated directory automatically after a successful job when the exact weekly key was not restored.
 
@@ -73,6 +76,8 @@ Runs on PRs, merge queue runs, manually, and once a week, regardless of commits.
 Each Azure Linux 4 job sets `PATH` on its container, because the image does not declare one and the runner would otherwise replace `PATH` with only the directories added through `GITHUB_PATH`, such as the one added by the Lean action.
 
 The `lts_compatibility` test only upgrades from releases built for the distribution it runs on, so on Azure Linux 4 it starts from the latest 8.x release.
+Test infrastructure on `main` supports running binaries from stable 7.0.0 onwards, but continues to recover historical ledgers from end-of-life releases using stored test data.
+This minimum binary version does not change compatibility testing on release branches.
 On development branches, where no final release of the version under development exists yet, that is its latest published pre-release.
 Upgrades from 7.x, which is only built for Azure Linux 3, are covered by [Cross-platform LTS](#cross-platform-lts).
 So is recovery from the ledger and snapshots of 7.x, in the `long` runs of the same workflow.
@@ -129,7 +134,7 @@ The concurrency group is named explicitly rather than after `github.workflow`, w
 
 Because the upgrade job runs directly on the runner rather than in a container, it first restores ownership of the workspace with `sudo chown`. VMSS runners are reused across jobs, and `--user root` container jobs, including the Azure Linux 3 build in the same run, can leave root-owned files in the shared workspace that would otherwise make `actions/checkout` fail with permission errors.
 
-Shared workflow environment values define the Python version, base images, runner pool labels, install archive filename, and test workspace.
+Shared workflow environment values define the Python version, base images, runner pool label, install archive filename, and test workspace.
 
 File: `cross-platform-lts.yml`
 3rd party dependencies: None

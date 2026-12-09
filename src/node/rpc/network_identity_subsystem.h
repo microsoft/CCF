@@ -13,6 +13,7 @@
 #include "node/rpc/network_identity_chain_helpers.h"
 #include "service/tables/identity_types.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <format>
@@ -153,7 +154,7 @@ namespace ccf
       {
         result.push_back(it->second.endorsement);
       }
-      std::reverse(result.begin(), result.end());
+      std::ranges::reverse(result);
       return result;
     }
 
@@ -218,7 +219,7 @@ namespace ccf
       {
         result.push_back(it->second.endorsement);
       }
-      std::reverse(result.begin(), result.end());
+      std::ranges::reverse(result);
       return result;
     }
 
@@ -801,11 +802,7 @@ namespace ccf
 
         if (
           !previous_key_der.empty() &&
-          !std::equal(
-            previous_key_der.begin(),
-            previous_key_der.end(),
-            endorsed_key.begin(),
-            endorsed_key.end()))
+          !std::ranges::equal(previous_key_der, endorsed_key))
         {
           throw std::logic_error(std::format(
             "Endorsement from {} to {} over public key {} doesn't chain with "
@@ -821,11 +818,7 @@ namespace ccf
 
       if (
         !previous_key_der.empty() &&
-        !std::equal(
-          previous_key_der.begin(),
-          previous_key_der.end(),
-          current_pkey.begin(),
-          current_pkey.end()))
+        !std::ranges::equal(previous_key_der, current_pkey))
       {
         throw std::logic_error(std::format(
           "Current service identity public key {} does not match the last "

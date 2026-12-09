@@ -159,6 +159,10 @@ All three limits must be greater than zero, and ``max_record_bytes`` must be les
 Unbound producers share one additional queue with the same limits.
 A queue that has reached either queue limit drops new records under either policy, without formatting or encoding them; encoded records exceeding ``max_record_bytes`` are also dropped; larger limits use more memory.
 
+Optional ``drop_report_interval`` (time string, default ``1min``) sets the minimum time between drop reports per collector and must be greater than zero.
+When drops occur, each collector logs at most one failure-level ``key=value`` report per interval (``Fluentd exporter dropped records: endpoint=... tags=[...] state=... queued_records=N dropped=N window=...``), summing queued records across that collector's queues with ``dropped`` covering the elapsed ``window``.
+Shutdown does not force a final interval report (though one falling due during drain can still log) and instead logs each collector's total dropped count.
+
 Both policies retain one in-flight record for bounded send retries after disconnect, dropping it if repeated sends after reconnecting fail so subsequent records are not blocked; delivery is not guaranteed and retries can produce duplicates.
 Shutdown attempts to drain all collectors for up to two seconds, then drops remaining records; blocked console output can delay shutdown.
 
@@ -168,9 +172,10 @@ IPv6 Addresses
 
 .. note:: IPv6 support is currently **experimental**.
 
-Every address field accepts an IPv4 address, an IPv6 address, or a fully qualified domain name. IPv6 literals must be written in bracketed form, ``[host]:port``, so that the colons in the address are not mistaken for the host/port separator. This applies to all address fields, including:
+Every address field accepts an IPv4 address, an IPv6 address, or a fully qualified domain name. Hosts must be non-empty, and ports must contain only a numeric value in the range 0 to 65535. IPv6 literals must be written in bracketed form, ``[host]:port``, so that the colons in the address are not mistaken for the host/port separator. This applies to all address fields, including:
 
 - ``network.node_to_node_interface.bind_address`` and ``published_address``
+- ``network.node_to_node_tls_interface.bind_address`` and ``published_address``
 - ``network.rpc_interfaces.[name].bind_address`` and ``published_address``
 - ``command.join.target_rpc_address``
 

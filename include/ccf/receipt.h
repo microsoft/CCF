@@ -138,30 +138,33 @@ namespace ccf
   ReceiptPtr describe_receipt_v2(const TxReceiptImpl& in);
 
   // NOLINTNEXTLINE(performance-enum-size)
-  enum MerkleProofLabel : int64_t
+  enum class MerkleProofLabel : int64_t
   {
     // Values set in
     // https://github.com/ietf-scitt/draft-birkholz-cose-cometre-ccf-profile
     MERKLE_PROOF_LEAF_LABEL = 1,
     MERKLE_PROOF_PATH_LABEL = 2
   };
+  using enum MerkleProofLabel;
 
   // NOLINTNEXTLINE(performance-enum-size)
-  enum ConsistencyProofLabel : int64_t
+  enum class ConsistencyProofLabel : int64_t
   {
     // Values set in draft-ietf-scitt-receipts-ccf-profile-06, Section 4
     CONSISTENCY_PROOF_ANCHOR_LABEL = 1,
     CONSISTENCY_PROOF_PATH_LABEL = 2
   };
+  using enum ConsistencyProofLabel;
 
   // NOLINTNEXTLINE(performance-enum-size)
-  enum MerkleProofPathBranch : int64_t
+  enum class MerkleProofPathBranch : int64_t
   {
     // Values set in
     // https://github.com/ietf-scitt/draft-birkholz-cose-cometre-ccf-profile
     LEFT = 0,
     RIGHT = 1
   };
+  using enum MerkleProofPathBranch;
 
   std::optional<std::vector<uint8_t>> describe_merkle_proof_v1(
     const TxReceiptImpl& receipt);

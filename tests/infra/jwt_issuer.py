@@ -19,7 +19,6 @@ from loguru import logger as LOG
 import infra.concurrency
 import infra.crypto
 from infra.log_capture import flush_info
-from infra.node import CCFVersion
 
 
 class JwtAlg(Enum):
@@ -329,50 +328,29 @@ class JwtIssuer:
         kid_ = kid or self.default_kid
         primary, _ = network.find_nodes()
         end_time = time.time() + timeout
-        if CCFVersion(primary.version) > CCFVersion("ccf-5.0.0-rc3"):
-            with primary.api_versioned_client(
-                network.consortium.get_any_active_member().local_id,
-                api_version=args.gov_api_version,
-            ) as c:
-                while time.time() < end_time:
-                    logs = []
-                    r = c.get("/gov/service/jwk", log_capture=logs)
-                    assert r.status_code == 200, r
-                    body = r.body.json()
-                    LOG.warning(body)
-                    keys = body["keys"]
-                    if kid_ in keys:
-                        if "publicKey" in keys[kid_][0]:
-                            stored_key = keys[kid_][0]["publicKey"]
-                            if self.key_pub_pem == stored_key:
-                                flush_info(logs)
-                                return
-                        else:
-                            stored_cert = keys[kid_][0]["certificate"]
-                            if self.cert_pem == stored_cert:
-                                flush_info(logs)
-                                return
-                    time.sleep(0.1)
-        else:
-            with primary.client(
-                network.consortium.get_any_active_member().local_id
-            ) as c:
-                while time.time() < end_time:
-                    logs = []
-                    r = c.get("/gov/jwt_keys/all", log_capture=logs)
-                    assert r.status_code == 200, r
-                    keys = r.body.json()
-                    if kid_ in keys:
-                        kid_vals = keys[kid_]
-                        if CCFVersion(primary.version) > CCFVersion("ccf-5.0.0-dev17"):
-                            assert len(kid_vals) == 1
-                            stored_cert = kid_vals[0]["cert"]
-                        else:
-                            stored_cert = kid_vals["cert"]
+        with primary.api_versioned_client(
+            network.consortium.get_any_active_member().local_id,
+            api_version=args.gov_api_version,
+        ) as c:
+            while time.time() < end_time:
+                logs = []
+                r = c.get("/gov/service/jwk", log_capture=logs)
+                assert r.status_code == 200, r
+                body = r.body.json()
+                LOG.warning(body)
+                keys = body["keys"]
+                if kid_ in keys:
+                    if "publicKey" in keys[kid_][0]:
+                        stored_key = keys[kid_][0]["publicKey"]
+                        if self.key_pub_pem == stored_key:
+                            flush_info(logs)
+                            return
+                    else:
+                        stored_cert = keys[kid_][0]["certificate"]
                         if self.cert_pem == stored_cert:
                             flush_info(logs)
                             return
-                    time.sleep(0.1)
+                time.sleep(0.1)
         flush_info(logs)
         raise TimeoutError(
             f"JWT public signing keys were not refreshed after {timeout}s"
