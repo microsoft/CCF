@@ -3628,9 +3628,11 @@ def run_pq_endorsement_chain(args):
                 recovered_networks=recovered_networks,
             )
             primary, _ = network.find_primary()
-            assert primary.check_log_for_error_message(
-                "Validated 1 recovery snapshot endorsement(s) in memory"
-            )
+            for identity_type in ("CLASSICAL", "PQ"):
+                assert primary.check_log_for_error_message(
+                    f"Validated 1 recovery snapshot {identity_type} "
+                    "endorsement(s) in memory"
+                ), identity_type
             pq_service_cert = network.get_pq_service_certificate()
             network.stop_all_nodes()
         finally:
