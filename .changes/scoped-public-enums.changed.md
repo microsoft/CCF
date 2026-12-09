@@ -1,0 +1,2 @@
+The unscoped enums in the public C++ API (`QueryParamPresence`, `StartType`, `EndorsementsEndpointType`, `MerkleProofLabel`, `ConsistencyProofLabel`, `MerkleProofPathBranch`, `ReconfigurationType`, `ConsensusType` and `DerivedSealingKeyAlgorithm`) are now `enum class`.
+Enumerator names are unchanged, but values no longer convert implicitly to integers; use `std::to_underlying` where the integer value is needed.

@@ -159,12 +159,14 @@ namespace ccf::tls
             expected, Establishment::Cancelled);
       }
 
-      enum State : uint8_t
+      enum class State : uint8_t
       {
         Handshaking,
         Ready,
         ShuttingDown
-      } state = Handshaking;
+      };
+      using enum State;
+      State state = Handshaking;
 
       std::vector<uint8_t> peer_cert;
       // Pending plaintext to be encrypted/written; out_off bytes already sent.
