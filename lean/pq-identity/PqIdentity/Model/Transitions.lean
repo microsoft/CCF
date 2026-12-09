@@ -85,12 +85,13 @@ def trust (state : State) (node : NodeId) : Option State :=
       else
         none
 
-/-- A node that joined the configuration starts. Once the identity is active, it only
-starts after it has received the private key. -/
+/-- A node that joined the configuration starts. From the commitment of a key, whether
+it is still being distributed or is the identity, the node only starts after it has
+received the private key. -/
 def start (state : State) (node : NodeId) : Option State :=
   if node ∈ state.unstarted
       ∧ node ∉ state.crashed
-      ∧ (state.phase.isActive = true -> node ∈ state.holders) then
+      ∧ (state.phase = .idle ∨ node ∈ state.holders) then
     some { state with unstarted := state.unstarted.filter (· != node) }
   else
     none

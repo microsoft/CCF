@@ -224,22 +224,54 @@ theorem configuration_members_hold_key_witness
         ∧ node ∉ state.crashed := by
   exact Proofs.Witnesses.configuration_members_hold_key_witness
 
-/-- Once the identity is active, a node that joined the configuration only starts after
-it has received the private key. -/
+/-- From the commitment of a key, whether it is still being distributed or is the
+identity, a node that joined the configuration only starts after it has received the
+private key. -/
 theorem joiner_starts_with_key
     : forall (state next : State) (node : NodeId),
-        (state.phase.isActive = true /\ step state (.start node) = some next)
+        (state.phase ≠ .idle /\ step state (.start node) = some next)
         -> node ∈ state.holders := by
   exact Proofs.joiner_starts_with_key
 
-/-- Witness: a behaviour in which, after activation, a node that joined can start. -/
+/-- Witness: a behaviour in which, during the distribution, a node that joined can
+start. -/
 theorem joiner_starts_with_key_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
         (node : NodeId),
         state ∈ behaviour
-        ∧ state.phase.isActive = true
+        ∧ state.phase ≠ .idle
         ∧ step state (.start node) = some next := by
   exact Proofs.Witnesses.joiner_starts_with_key_witness
+
+/-- A live, started node of the configuration that joined after the commitment of the
+current key holds its private key. -/
+theorem nodes_joined_during_rollout_hold_key
+    : forall (config : Config) (behaviour : Behaviour config) (state : State),
+        (state ∈ behaviour)
+        -> ∀ (first second : Nat) (key : KeyId) (generator node : NodeId),
+            first < second
+            -> state.ledger[first]? = some (.commitment key generator)
+            -> state.ledger[second]? = some (.trust node)
+            -> state.phase.key? = some key
+            -> node ∈ state.trusted
+            -> node ∉ state.unstarted
+            -> node ∉ state.crashed
+            -> node ∈ state.holders := by
+  exact Proofs.nodes_joined_during_rollout_hold_key
+
+/-- Witness: a behaviour in which a node joined during the distribution and started. -/
+theorem nodes_joined_during_rollout_hold_key_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state : State)
+        (first second : Nat) (key : KeyId) (generator node : NodeId),
+        state ∈ behaviour
+        ∧ first < second
+        ∧ state.ledger[first]? = some (.commitment key generator)
+        ∧ state.ledger[second]? = some (.trust node)
+        ∧ state.phase.key? = some key
+        ∧ node ∈ state.trusted
+        ∧ node ∉ state.unstarted
+        ∧ node ∉ state.crashed := by
+  exact Proofs.Witnesses.nodes_joined_during_rollout_hold_key_witness
 
 /-- Once the identity is active, a node of the configuration that wins an election can
 sign. -/

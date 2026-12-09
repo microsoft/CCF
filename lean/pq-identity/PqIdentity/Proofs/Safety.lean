@@ -165,11 +165,25 @@ theorem configuration_members_hold_key (config : Config)
   (invariant_reachable (behaviour.reachable premises.1)).membersHold premises.2
 
 theorem joiner_starts_with_key (state next : State) (node : NodeId)
-    (premises : state.phase.isActive = true ∧ step state (.start node) = some next)
+    (premises : state.phase ≠ .idle ∧ step state (.start node) = some next)
     : node ∈ state.holders := by
-  obtain ⟨active, enabled⟩ := premises
+  obtain ⟨committed, enabled⟩ := premises
   obtain ⟨_, _, holds, _⟩ := start_some enabled
-  exact holds active
+  exact holds.resolve_left committed
+
+theorem nodes_joined_during_rollout_hold_key (config : Config)
+    (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
+    (member : state ∈ behaviour)
+    : ∀ (first second : Nat) (key : KeyId) (generator node : NodeId),
+        first < second
+        -> state.ledger[first]? = some (.commitment key generator)
+        -> state.ledger[second]? = some (.trust node)
+        -> state.phase.key? = some key
+        -> node ∈ state.trusted
+        -> node ∉ state.unstarted
+        -> node ∉ state.crashed
+        -> node ∈ state.holders :=
+  (invariant_reachable (behaviour.reachable member)).joinersHold
 
 theorem elected_configuration_member_can_sign (config : Config)
     (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state next : State)

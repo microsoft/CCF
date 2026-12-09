@@ -28,7 +28,8 @@ The state holds the committed service state, the set of nodes holding the privat
 - Committing any transaction needs a signature from the latest elected primary, which after activation must hold the private key.
 - A retired node keeps voting and can still be elected until its retirement is committed, as in the [CCF consensus protocol](../../doc/architecture/consensus/index.rst).
 - A primary that finds the identity active without holding the private key steps down.
-- A node that joins the configuration cannot vote or be elected until it starts, and after activation it only starts once it has been sent the private key.
+- A node that joins the configuration cannot vote or be elected until it starts.
+  From the commitment of a key, whether it is still being distributed or is the identity, it only starts once it has been sent the private key.
 - Nodes can stop at any time, losing the key they held.
 - Governance can retire nodes, and the attestation policy can stop accepting a node.
 
@@ -52,6 +53,7 @@ The model covers safety and deadlock freedom, and that the actions a primary nee
 
 Requirements 2, 3, 4 and 6 hold unconditionally.
 Requirement 5 holds for every node of the configuration, without any rule on later configuration changes.
+It relies on joining nodes only starting once they hold the key.
 A node retired by the activation can still be elected before its retirement is committed, without the private key.
 The last section of `Properties.lean` states that this is reachable, that such a primary cannot commit any transaction, and that it can step down so that its voters elect a node that can sign.
 The model shows that the step-down and the election are enabled, not that they happen.

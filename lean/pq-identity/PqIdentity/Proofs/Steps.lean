@@ -84,7 +84,7 @@ theorem start_some {state next : State} {node : NodeId}
     (enabled : start state node = some next)
     : node ∈ state.unstarted
       ∧ node ∉ state.crashed
-      ∧ (state.phase.isActive = true -> node ∈ state.holders)
+      ∧ (state.phase = .idle ∨ node ∈ state.holders)
       ∧ next = { state with unstarted := state.unstarted.filter (· != node) } := by
   obtain ⟨⟨unstarted, live, holds⟩, rfl⟩ := ite_some enabled
   exact ⟨unstarted, live, holds, rfl⟩

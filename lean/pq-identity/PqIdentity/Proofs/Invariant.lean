@@ -12,8 +12,29 @@ namespace PqIdentity.Proofs
 
 open Model
 
+/-- A live, started node of the configuration that joined after the commitment of the
+current key holds its private key. -/
+def JoinersHold (ledger : List Entry) (current : Option KeyId)
+    (trusted unstarted crashed holders : List NodeId)
+    : Prop :=
+  ∀ (first second : Nat) (key : KeyId) (generator node : NodeId),
+    first < second
+    -> ledger[first]? = some (.commitment key generator)
+    -> ledger[second]? = some (.trust node)
+    -> current = some key
+    -> node ∈ trusted
+    -> node ∉ unstarted
+    -> node ∉ crashed
+    -> node ∈ holders
+
 /-- Facts that hold in every reachable state. -/
 structure Invariant (state : State) : Prop where
+  committedFresh
+    : ∀ key generator,
+        Entry.commitment key generator ∈ state.ledger -> key < state.nextKey
+  joinersHold
+    : JoinersHold state.ledger state.phase.key? state.trusted state.unstarted
+        state.crashed state.holders
   wireHybrid : ∀ transfer ∈ state.wire, transfer.group = .hybrid
   wireTrusted : ∀ transfer ∈ state.wire, Entry.trust transfer.target ∈ state.ledger
   trustedLogged : ∀ node ∈ state.trusted, Entry.trust node ∈ state.ledger
@@ -99,7 +120,67 @@ theorem dualSigned_append {ledger : List Entry} {entry : Entry}
     rw [List.getElem?_append_left firstInside] at activated
     exact new pq same key retired (List.mem_of_getElem? activated)
 
+theorem getElem?_append_singleton {ledger : List Entry} {added found : Entry}
+    {index : Nat} (present : (ledger ++ [added])[index]? = some found)
+    : ledger[index]? = some found ∨ (index = ledger.length ∧ found = added) := by
+  by_cases inside : index < ledger.length
+  · rw [List.getElem?_append_left inside] at present
+    exact Or.inl present
+  · rw [List.getElem?_append_right (by omega)] at present
+    have last : index - ledger.length = 0 := by
+      apply Classical.byContradiction
+      intro positive
+      have beyond : [added][index - ledger.length]? = none := by
+        apply List.getElem?_eq_none
+        simp only [List.length_cons, List.length_nil]
+        omega
+      rw [beyond] at present
+      cases present
+    rw [last] at present
+    exact Or.inr ⟨by omega, by simpa using present.symm⟩
+
+theorem ordered_pair_append {ledger : List Entry} {added earlier later : Entry}
+    {first second : Nat} (ordered : first < second)
+    (firstPresent : (ledger ++ [added])[first]? = some earlier)
+    (secondPresent : (ledger ++ [added])[second]? = some later)
+    : ledger[first]? = some earlier ∧ (ledger[second]? = some later ∨ later = added) := by
+  have firstInside : first < ledger.length := by
+    rcases getElem?_append_singleton secondPresent with old | ⟨last, _⟩
+    · obtain ⟨bound, _⟩ := List.getElem?_eq_some_iff.mp old
+      omega
+    · omega
+  rw [List.getElem?_append_left firstInside] at firstPresent
+  refine ⟨firstPresent, ?_⟩
+  rcases getElem?_append_singleton secondPresent with old | ⟨_, same⟩
+  · exact Or.inl old
+  · exact Or.inr same
+
+theorem joinersHold_append {ledger : List Entry} {entry : Entry} {current : Option KeyId}
+    {trusted unstarted crashed holders : List NodeId}
+    (old : JoinersHold ledger current trusted unstarted crashed holders)
+    (notTrust : ∀ node, Entry.trust node ≠ entry)
+    : JoinersHold (ledger ++ [entry]) current trusted unstarted crashed holders := by
+  intro first second key generator node ordered firstPresent secondPresent
+  obtain ⟨committed, joined⟩ := ordered_pair_append ordered firstPresent secondPresent
+  rcases joined with joined | same
+  · exact old first second key generator node ordered committed joined
+  · exact absurd same (notTrust node)
+
+theorem joinersHold_subset {ledger : List Entry} {current : Option KeyId}
+    {trusted smaller unstarted crashed holders : List NodeId}
+    (old : JoinersHold ledger current trusted unstarted crashed holders)
+    (subset : ∀ node ∈ smaller, node ∈ trusted)
+    : JoinersHold ledger current smaller unstarted crashed holders :=
+  fun first second key generator node ordered committed joined current inside =>
+    old first second key generator node ordered committed joined current
+      (subset node inside)
+
 theorem invariant_init {config : Config} : Invariant (initialState config) where
+  committedFresh := by simp [initialState]
+  joinersHold := by
+    intro first second key generator node _ committed
+    have member := List.mem_of_getElem? committed
+    simp [initialState] at member
   wireHybrid := by simp [initialState]
   wireTrusted := by simp [initialState]
   trustedLogged := by
@@ -155,6 +236,17 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
       obtain rfl := crash_some enabled
       exact {
         inv with
+          joinersHold := by
+            intro first second key generator member ordered committed joined current inTrusted
+              started live
+            have ⟨distinct, alive⟩ : member ≠ node ∧ member ∉ state.crashed := by
+              simpa using live
+            exact List.mem_filter.mpr
+              ⟨
+                inv.joinersHold first second key generator member ordered committed joined
+                  current inTrusted started alive,
+                by simpa using distinct
+              ⟩
           ackersHold := by
             intro acker acked live
             have ⟨distinct, alive⟩ : acker ≠ node ∧ acker ∉ state.crashed := by
@@ -185,6 +277,21 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
       obtain ⟨primary, voters, found, can, _, _, rfl⟩ := trust_some enabled
       exact {
         inv with
+          committedFresh :=
+            fun key generator logged =>
+              inv.committedFresh key generator (mem_append_singleton logged (by simp))
+          joinersHold := by
+            intro first second key generator member ordered firstPresent secondPresent current
+              inTrusted started live
+            obtain ⟨committed, joined⟩ := ordered_pair_append ordered firstPresent secondPresent
+            rcases joined with joined | same
+            · rcases List.mem_cons.mp inTrusted with rfl | old
+              · exact absurd List.mem_cons_self started
+              · exact
+                  inv.joinersHold first second key generator member ordered committed joined
+                    current old (fun inside => started (List.mem_cons_of_mem _ inside)) live
+            · obtain rfl : member = node := by simpa using same
+              exact absurd List.mem_cons_self started
           wireTrusted :=
             fun transfer sent =>
               List.mem_append_left _ (inv.wireTrusted transfer sent)
@@ -218,11 +325,28 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
       obtain ⟨_, _, holds, rfl⟩ := start_some enabled
       exact {
         inv with
+          joinersHold := by
+            intro first second key generator member ordered committed joined current inTrusted
+              started live
+            by_cases same : member = node
+            · subst same
+              rcases holds with idle | held
+              · rw [idle] at current
+                simp [Phase.key?] at current
+              · exact held
+            · exact
+                inv.joinersHold first second key generator member ordered committed joined
+                  current inTrusted
+                  (fun inside => started (List.mem_filter.mpr ⟨inside, by simpa using same⟩))
+                  live
           membersHold := by
             intro active member inTrusted started live
             by_cases same : member = node
             · subst same
-              exact holds active
+              rcases holds with idle | held
+              · rw [idle] at active
+                simp [Phase.isActive] at active
+              · exact held
             · exact
                 inv.membersHold active member inTrusted
                   (fun inside => started (List.mem_filter.mpr ⟨inside, by simpa using same⟩))
@@ -247,6 +371,14 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
       obtain ⟨primary, voters, found, can, member, rfl⟩ := retire_some enabled
       exact {
         inv with
+          committedFresh :=
+            fun key generator logged =>
+              inv.committedFresh key generator (mem_append_singleton logged (by simp))
+          joinersHold :=
+            joinersHold_append
+              (joinersHold_subset inv.joinersHold
+                fun _ inside => (List.mem_filter.mp inside).1)
+              (by simp)
           wireTrusted :=
             fun transfer sent =>
               List.mem_append_left _ (inv.wireTrusted transfer sent)
@@ -275,6 +407,10 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
       obtain ⟨primary, voters, found, can, _, rfl⟩ := completeRetirement_some enabled
       exact {
         inv with
+          committedFresh :=
+            fun key generator logged =>
+              inv.committedFresh key generator (mem_append_singleton logged (by simp))
+          joinersHold := joinersHold_append inv.joinersHold (by simp)
           wireTrusted :=
             fun transfer sent =>
               List.mem_append_left _ (inv.wireTrusted transfer sent)
@@ -299,6 +435,10 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
       obtain ⟨primary, voters, found, can, _, rfl⟩ := revoke_some enabled
       exact {
         inv with
+          committedFresh :=
+            fun key generator logged =>
+              inv.committedFresh key generator (mem_append_singleton logged (by simp))
+          joinersHold := joinersHold_append inv.joinersHold (by simp)
           wireTrusted :=
             fun transfer sent =>
               List.mem_append_left _ (inv.wireTrusted transfer sent)
@@ -319,6 +459,22 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
   | propose =>
       obtain ⟨primary, voters, found, can, idle, rfl⟩ := propose_some enabled
       exact {
+        committedFresh := by
+          intro key generator logged
+          rcases List.mem_append.mp logged with old | new
+          · exact Nat.lt_succ_of_lt (inv.committedFresh key generator old)
+          · obtain ⟨rfl, _⟩ : key = state.nextKey ∧ generator = primary := by simpa using new
+            exact Nat.lt_succ_self _
+        joinersHold := by
+          intro first second key generator member ordered firstPresent secondPresent current
+          obtain rfl : state.nextKey = key := by simpa [Phase.key?] using current
+          rcases getElem?_append_singleton firstPresent with old | ⟨last, _⟩
+          · exact
+              absurd (inv.committedFresh _ generator (List.mem_of_getElem? old))
+                (Nat.lt_irrefl _)
+          · obtain ⟨bound, _⟩ := List.getElem?_eq_some_iff.mp secondPresent
+            simp only [List.length_append, List.length_cons, List.length_nil] at bound
+            omega
         wireHybrid := inv.wireHybrid
         wireTrusted :=
           fun transfer sent =>
@@ -381,6 +537,12 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
       obtain ⟨sent, current, _, _, _, _, rfl⟩ := deliver_some enabled
       exact {
         inv with
+          joinersHold :=
+            fun first second key generator member ordered committed joined current
+                inTrusted started live =>
+              List.mem_cons_of_mem _
+                (inv.joinersHold first second key generator member ordered committed
+                  joined current inTrusted started live)
           ackersHold :=
             fun acker acked live =>
               List.mem_cons_of_mem _ (inv.ackersHold acker acked live)
@@ -405,6 +567,10 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
       obtain ⟨primary, voters, key, found, can, _, holder, _, _, rfl⟩ := ack_some enabled
       exact {
         inv with
+          committedFresh :=
+            fun key generator logged =>
+              inv.committedFresh key generator (mem_append_singleton logged (by simp))
+          joinersHold := joinersHold_append inv.joinersHold (by simp)
           wireTrusted :=
             fun transfer sent =>
               List.mem_append_left _ (inv.wireTrusted transfer sent)
@@ -432,6 +598,15 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
         activate_some enabled
       have sameKey : state.phase.key? = some key := by rw [distributing]; rfl
       exact {
+        committedFresh :=
+          fun current generator logged =>
+            inv.committedFresh current generator (mem_append_singleton logged (by simp))
+        joinersHold := by
+          have old := inv.joinersHold
+          rw [sameKey] at old
+          exact joinersHold_append
+            (joinersHold_subset old fun _ inside => (List.mem_filter.mp inside).1)
+            (by simp)
         wireHybrid := inv.wireHybrid
         wireTrusted :=
           fun transfer sent =>
@@ -478,6 +653,12 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
       obtain ⟨primary, voters, key, found, can, distributing, rfl⟩ := abandon_some enabled
       have sameKey : state.phase.key? = some key := by rw [distributing]; rfl
       exact {
+        committedFresh :=
+          fun current generator logged =>
+            inv.committedFresh current generator (mem_append_singleton logged (by simp))
+        joinersHold := by
+          intro first second current generator member _ _ _ committed
+          simp [Phase.key?] at committed
         wireHybrid := inv.wireHybrid
         wireTrusted :=
           fun transfer sent =>
@@ -509,6 +690,10 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
       obtain ⟨primary, voters, found, can, rfl⟩ := sign_some enabled
       exact {
         inv with
+          committedFresh :=
+            fun key generator logged =>
+              inv.committedFresh key generator (mem_append_singleton logged (by simp))
+          joinersHold := joinersHold_append inv.joinersHold (by simp)
           wireTrusted :=
             fun transfer sent =>
               List.mem_append_left _ (inv.wireTrusted transfer sent)

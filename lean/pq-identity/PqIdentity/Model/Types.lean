@@ -41,8 +41,8 @@ def Phase.isActive : Phase -> Bool
   | .active _ => true
   | _ => false
 
-/-- One private-key message as an eavesdropper records it. After activation, the response
-that lets a joining node start is such a message. -/
+/-- One private-key message as an eavesdropper records it. Once a key is committed, the
+response that lets a joining node start is such a message. -/
 structure Transfer where
   /-- The node that sent the private key. -/
   source : NodeId

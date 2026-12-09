@@ -70,6 +70,10 @@ def retiringElected : List Action :=
 def joinerReady : List Action :=
   rollout ++ [.trust 6, .send 1 6 .hybrid, .deliver ⟨1, 6, 0, .hybrid⟩]
 
+/-- While key 0 is being distributed, node 6 joins and is sent the key. -/
+def joinerDuringDistribution : List Action :=
+  [.elect 1 [1, 2, 3], .propose, .trust 6, .send 1 6 .hybrid, .deliver ⟨1, 6, 0, .hybrid⟩]
+
 theorem private_key_only_sent_over_hybrid_groups_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state : State) (transfer : Transfer),
@@ -214,14 +218,48 @@ theorem joiner_starts_with_key_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state next : State) (node : NodeId),
         state ∈ behaviour
-        ∧ state.phase.isActive = true
+        ∧ state.phase ≠ .idle
         ∧ step state (.start node) = some next := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := fiveNodes) (by decide) joinerReady (by decide)
+    run_member (config := fiveNodes) (by decide) joinerDuringDistribution (by decide)
   obtain ⟨next, enabled⟩ :=
     Option.isSome_iff_exists.mp
-      (by decide : (step (run fiveNodes joinerReady) (.start 6)).isSome = true)
+      (by decide
+        : (step (run fiveNodes joinerDuringDistribution) (.start 6)).isSome = true)
   exact ⟨fiveNodes, behaviour, _, next, 6, member, by decide, enabled⟩
+
+theorem nodes_joined_during_rollout_hold_key_witness
+    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
+        (state : State) (first second : Nat) (key : KeyId) (generator node : NodeId),
+        state ∈ behaviour
+        ∧ first < second
+        ∧ state.ledger[first]? = some (.commitment key generator)
+        ∧ state.ledger[second]? = some (.trust node)
+        ∧ state.phase.key? = some key
+        ∧ node ∈ state.trusted
+        ∧ node ∉ state.unstarted
+        ∧ node ∉ state.crashed := by
+  obtain ⟨behaviour, member⟩ :=
+    run_member (config := fiveNodes) (by decide) (joinerDuringDistribution ++ [.start 6])
+      (by decide)
+  exact ⟨
+    fiveNodes,
+    behaviour,
+    _,
+    5,
+    6,
+    0,
+    1,
+    6,
+    member,
+    by decide,
+    by decide,
+    by decide,
+    by decide,
+    by decide,
+    by decide,
+    by decide
+  ⟩
 
 theorem elected_configuration_member_can_sign_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
