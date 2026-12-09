@@ -56,6 +56,9 @@ def is_unchanged_pick(source: str, commit: str) -> bool:
     # Conflict labels must use the author's abbreviation, not the CI default.
     markers = git(
         "grep",
+        "--no-line-number",
+        "--no-column",
+        "--no-color",
         "-h",
         "-I",
         "-E",

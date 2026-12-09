@@ -196,6 +196,9 @@ class BackportTest(unittest.TestCase):
                 self.pick(self.fix)
                 self.git("config", "merge.conflictStyle", "merge")
                 self.git("config", "core.abbrev", "9")
+                self.git("config", "grep.lineNumber", "true")
+                self.git("config", "grep.column", "true")
+                self.git("config", "color.grep", "always")
                 self.assertEqual(self.check(), [])
                 self.assertEqual(
                     self.git("worktree", "list", "--porcelain").count("worktree "), 1
