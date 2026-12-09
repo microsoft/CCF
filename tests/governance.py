@@ -36,6 +36,8 @@ import js_compaction_conflict
 import memberclient
 import membership
 import suite.test_requirements as reqs
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from infra.runner import ConcurrentRunner
 from loguru import logger as LOG
 
@@ -266,6 +268,20 @@ def test_member_data(network, args):
             assert "member_data" not in stored_member_info
 
     assert md_count == args.initial_operator_count
+
+    return network
+
+
+@reqs.description("Check node encryption key size")
+def test_node_encryption_keys(network, args):
+    latest_public_tables, _ = network.get_latest_ledger_public_state()
+    nodes_info = latest_public_tables["public:ccf.gov.nodes.info"]
+
+    for node in network.get_joined_nodes():
+        node_info = json.loads(nodes_info[node.node_id.encode()])
+        encryption_key = load_pem_public_key(node_info["encryption_pub_key"].encode())
+        assert isinstance(encryption_key, rsa.RSAPublicKey), node_info
+        assert encryption_key.key_size == 3072, encryption_key.key_size
 
     return network
 
@@ -669,6 +685,7 @@ def gov(args):
         test_create_endpoint(network, args)
         test_consensus_status(network, args)
         test_member_data(network, args)
+        test_node_encryption_keys(network, args)
         test_ack_state_digest_update(network, args)
         check_all_members(network, args)
         network.save_service_identity(args)

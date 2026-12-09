@@ -1,0 +1,2 @@
+`ccf::crypto::make_rsa_key_pair()` now defaults to 3072 bits, up from 2048, so the RSA keys that nodes generate to receive ledger secrets and for sealing-based recovery are 3072 bits, and `keygenerator.sh` generates 3072-bit member encryption keys.
+Existing 2048-bit member encryption keys remain accepted; see [Using Member Keys Stored in HSM](doc/governance/hsm_keys.rst) to create a 3072-bit key in Azure Key Vault.
