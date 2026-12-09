@@ -61,18 +61,16 @@ def hash_algo(priv: ec.EllipticCurvePrivateKey):
     }[priv.key_size]
 
 
-def verify_with_did_key(did: str, cose_sign1: bytes):
-    key = ccf.identity.public_key_from_did_key(did)
-    pem = key.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
-    cose_key = cwt.COSEKey.from_pem(pem, kid=did.encode("ascii"))
-    return cwt.COSE.new().decode_with_headers(cose_sign1, cose_key)
-
-
 def make_self_signed_cert(
     priv, subject_name: str, cert_hash: hashes.SHA256 | hashes.SHA384 | None = None
 ):
     subject = issuer = x509.Name(
         [x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, subject_name)]
+    )
+    sign_hash = (
+        cert_hash or hash_algo(priv)
+        if isinstance(priv, ec.EllipticCurvePrivateKey)
+        else None
     )
     cert = (
         x509.CertificateBuilder()
@@ -84,7 +82,7 @@ def make_self_signed_cert(
         .not_valid_after(
             datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=30)
         )
-        .sign(priv, cert_hash or hash_algo(priv))
+        .sign(priv, sign_hash)
     )
     return cert.public_bytes(Encoding.PEM).decode("ascii")
 
@@ -159,7 +157,7 @@ def test_certificate_free_signing(curve):
     did = ccf.identity.did_key_from_public_key(private_key.public_key())
     payload = b"Certificate-free governance"
     signed = ccf.cose.create_cose_sign1(payload, private_pem, did_key=did)
-    protected, _, verified = verify_with_did_key(did, signed)
+    protected, _, verified = ccf.cose.verify_cose_sign1_with_did_key(did, signed)
     assert protected[int(cwt.COSEHeaders.KID)] == did.encode("ascii")
     assert verified == payload
 
@@ -174,7 +172,7 @@ def test_certificate_free_signing(curve):
     finished = ccf.cose.create_cose_sign1_finish(
         payload, signature=base64.urlsafe_b64encode(raw), did_key=did
     )
-    assert verify_with_did_key(did, finished)[2] == payload
+    assert ccf.cose.verify_cose_sign1_with_did_key(did, finished)[2] == payload
 
     wrong_private_pem, _ = make_pem_pair(make_private_key(curve))
     with pytest.raises(ValueError, match="does not match"):
@@ -229,7 +227,7 @@ def test_certificate_free_signing_cli(curve, tmp_path):
         )
 
     result = run_cli("sign", "--signing-key", str(key_file))
-    protected, _, verified = verify_with_did_key(did, result.stdout)
+    protected, _, verified = ccf.cose.verify_cose_sign1_with_did_key(did, result.stdout)
     assert protected[int(cwt.COSEHeaders.KID)] == did.encode("ascii")
     assert protected["ccf.gov.msg.type"] == "proposal"
     assert verified == payload
@@ -247,7 +245,9 @@ def test_certificate_free_signing_cli(curve, tmp_path):
         encoding="ascii",
     )
     finished = run_cli("finish", "--signature", str(signature_file))
-    protected, _, verified = verify_with_did_key(did, finished.stdout)
+    protected, _, verified = ccf.cose.verify_cose_sign1_with_did_key(
+        did, finished.stdout
+    )
     assert protected[int(cwt.COSEHeaders.KID)] == did.encode("ascii")
     assert verified == payload
 
@@ -387,25 +387,6 @@ def test_mldsa_preserves_semantic_tags():
         ccf.cose.verify_cose_sign1_mldsa(spki, message)
 
 
-def make_mldsa_self_signed_cert(priv, subject_name: str) -> str:
-    subject = issuer = x509.Name(
-        [x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, subject_name)]
-    )
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(issuer)
-        .public_key(priv.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(datetime.datetime.now(datetime.UTC))
-        .not_valid_after(
-            datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=30)
-        )
-        .sign(priv, None)
-    )
-    return cert.public_bytes(Encoding.PEM).decode("ascii")
-
-
 @pytest.mark.parametrize(
     "key_cls,expected_alg",
     [
@@ -417,7 +398,7 @@ def make_mldsa_self_signed_cert(priv, subject_name: str) -> str:
 def test_mldsa_create_and_verify_cose_sign1(key_cls, expected_alg: int):
     priv = key_cls.generate()
     priv_pem, _ = make_pem_pair(priv)
-    cert_pem = make_mldsa_self_signed_cert(priv, "mldsa-member")
+    cert_pem = make_self_signed_cert(priv, "mldsa-member")
     did = ccf.identity.did_key_from_public_key(priv.public_key())
     payload = b'{"actions": []}'
     extra_headers = {"ccf.gov.msg.type": "proposal", "ccf.gov.msg.created_at": 42}
@@ -483,7 +464,7 @@ def test_mldsa_create_and_verify_cose_sign1(key_cls, expected_alg: int):
 def test_mldsa_sign_cli(tmp_path):
     priv = mldsa.MLDSA65PrivateKey.generate()
     priv_pem, _ = make_pem_pair(priv)
-    cert_pem = make_mldsa_self_signed_cert(priv, "mldsa-cli")
+    cert_pem = make_self_signed_cert(priv, "mldsa-cli")
     did = ccf.identity.did_key_from_public_key(priv.public_key())
 
     key_file = tmp_path / "mldsa_privk.pem"

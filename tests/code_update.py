@@ -1183,7 +1183,7 @@ def test_proposal_invalidation(network, args):
     pending_proposals = []
     with primary.client(None, "member0") as c:
         new_member_proposal, _, _ = network.consortium.generate_and_propose_new_member(
-            primary, curve=args.participants_curve
+            primary, key_params=args.participants_key_params
         )
         pending_proposals.append(new_member_proposal.proposal_id)
 

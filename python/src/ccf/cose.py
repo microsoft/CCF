@@ -243,6 +243,20 @@ def key_fingerprint_from_key(key_pem: Pem) -> str:
     return hashlib.sha256(pub_key).hexdigest()
 
 
+def _encode_protected_header(
+    alg: int,
+    kid: bytes,
+    additional_protected_header: Mapping[Any, Any] | None = None,
+) -> bytes:
+    protected_header: dict[Any, Any] = {
+        int(cwt.COSEHeaders.ALG): alg,
+        int(cwt.COSEHeaders.KID): kid,
+    }
+    protected_header.update(additional_protected_header or {})
+    protected_header = cwt.utils.sort_keys_for_deterministic_encoding(protected_header)
+    return cbor2.dumps(protected_header)
+
+
 def create_cose_sign1(
     payload: bytes,
     key_priv_pem: Pem,
@@ -261,15 +275,7 @@ def create_cose_sign1(
         raise ValueError("Signing key does not match did_key")
     if isinstance(priv_key, _MLDSA_PRIVATE_KEYS):
         alg = default_algorithm_for_key(priv_key.public_key())
-        protected_header: dict[Any, Any] = {
-            int(cwt.COSEHeaders.ALG): alg,
-            int(cwt.COSEHeaders.KID): kid,
-        }
-        protected_header.update(additional_protected_header or {})
-        protected_header = cwt.utils.sort_keys_for_deterministic_encoding(
-            protected_header
-        )
-        phdr_encoded = cbor2.dumps(protected_header)
+        phdr_encoded = _encode_protected_header(alg, kid, additional_protected_header)
         tbs = cbor2.dumps(["Signature1", phdr_encoded, b"", payload])
         sig = priv_key.sign(tbs)
         msg = cbor2.CBORTag(_COSE_SIGN1_TAG, [phdr_encoded, {}, payload, sig])
@@ -325,14 +331,7 @@ def create_cose_sign1_prepare(
             "Offline COSE Sign1 prepare/finish is not supported for ML-DSA keys"
         )
     alg = default_algorithm_for_key(public_key)
-
-    protected_header: dict[str | int, Any] = {
-        int(cwt.COSEHeaders.ALG): alg,
-        int(cwt.COSEHeaders.KID): kid,
-    }
-    protected_header.update(additional_protected_header or {})
-    protected_header = cwt.utils.sort_keys_for_deterministic_encoding(protected_header)
-    phdr_encoded = cbor2.dumps(protected_header)
+    phdr_encoded = _encode_protected_header(alg, kid, additional_protected_header)
     tbs = cbor2.dumps(["Signature1", phdr_encoded, b"", payload])
 
     digester = hashes.Hash(_COSE_ALG_HASHES[alg]())
@@ -361,14 +360,7 @@ def create_cose_sign1_finish(
     alg = default_algorithm_for_key(public_key)
     if signature is None:
         raise ValueError("A signature is required")
-
-    protected_header: dict[str | int, Any] = {
-        int(cwt.COSEHeaders.ALG): alg,
-        int(cwt.COSEHeaders.KID): kid,
-    }
-    protected_header.update(additional_protected_header or {})
-    protected_header = cwt.utils.sort_keys_for_deterministic_encoding(protected_header)
-    phdr_encoded = cbor2.dumps(protected_header)
+    phdr_encoded = _encode_protected_header(alg, kid, additional_protected_header)
 
     sig = base64.urlsafe_b64decode(signature)
     assert isinstance(sig, bytes)
@@ -377,6 +369,27 @@ def create_cose_sign1_finish(
         [phdr_encoded, {}, payload, sig],
     )
     return cbor2.dumps(msg)
+
+
+def _verify_cose_sign1_with_public_key(
+    public_key: PublicKeyTypes,
+    kid: bytes,
+    cose_sign1: bytes,
+    payload: bytes | None = None,
+) -> tuple[dict[str | int, Any], dict[str | int, Any], bytes]:
+    if _is_mldsa_key(public_key):
+        return verify_cose_sign1_mldsa(
+            public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo),
+            cose_sign1,
+            payload,
+            expected_kid=kid,
+        )
+    cose_ctx = cwt.COSE.new()
+    key_pem = public_key.public_bytes(
+        Encoding.PEM, PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
+    cose_key = cwt.COSEKey.from_pem(key_pem, kid=kid)
+    return cose_ctx.decode_with_headers(cose_sign1, cose_key, detached_payload=payload)
 
 
 def verify_cose_sign1_with_cert(
@@ -388,28 +401,12 @@ def verify_cose_sign1_with_cert(
     """Verify a COSE Sign1 message and return its headers and payload."""
     cert_pem = certificate.decode()
     public_key = load_pem_x509_certificate(cert_pem.encode("ascii")).public_key()
-    if _is_mldsa_key(public_key):
-        expected_kid = (
-            key_fingerprint_from_cert(cert_pem).encode("ascii")
-            if use_key
-            else cert_fingerprint(cert_pem)
-        )
-        return verify_cose_sign1_mldsa(
-            public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo),
-            cose_sign1,
-            payload,
-            expected_kid=expected_kid,
-        )
-    cose_ctx = cwt.COSE.new()
-    cose_key = cwt.COSEKey.from_pem(
-        cert_pem,
-        kid=(
-            key_fingerprint_from_cert(cert_pem)
-            if use_key
-            else cert_fingerprint(cert_pem)
-        ),
+    kid = (
+        key_fingerprint_from_cert(cert_pem).encode("ascii")
+        if use_key
+        else cert_fingerprint(cert_pem)
     )
-    return cose_ctx.decode_with_headers(cose_sign1, cose_key, detached_payload=payload)
+    return _verify_cose_sign1_with_public_key(public_key, kid, cose_sign1, payload)
 
 
 def _is_mldsa_key(key: PublicKeyTypes) -> bool:
@@ -489,16 +486,8 @@ def verify_cose_sign1_with_key(
 ) -> tuple[dict[str | int, Any], dict[str | int, Any], bytes]:
     """Verify a COSE Sign1 message using a PEM public key."""
     public_key = load_pem_public_key(key)
-    if _is_mldsa_key(public_key):
-        return verify_cose_sign1_mldsa(
-            public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo),
-            cose_sign1,
-            payload,
-        )
-    cose_ctx = cwt.COSE.new()
-    key_pem = key.decode()
-    cose_key = cwt.COSEKey.from_pem(key_pem, kid=key_fingerprint_from_key(key_pem))
-    return cose_ctx.decode_with_headers(cose_sign1, cose_key, detached_payload=payload)
+    kid = key_fingerprint_from_key(key.decode()).encode("ascii")
+    return _verify_cose_sign1_with_public_key(public_key, kid, cose_sign1, payload)
 
 
 def verify_cose_sign1_with_did_key(
@@ -508,20 +497,9 @@ def verify_cose_sign1_with_did_key(
 ) -> tuple[dict[str | int, Any], dict[str | int, Any], bytes]:
     """Verify a COSE Sign1 message signed by a did:key identity."""
     public_key = public_key_from_did_key(did_key)
-    kid = did_key.encode("ascii")
-    if _is_mldsa_key(public_key):
-        return verify_cose_sign1_mldsa(
-            public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo),
-            cose_sign1,
-            payload,
-            expected_kid=kid,
-        )
-    cose_ctx = cwt.COSE.new()
-    key_pem = public_key.public_bytes(
-        Encoding.PEM, PublicFormat.SubjectPublicKeyInfo
-    ).decode("ascii")
-    cose_key = cwt.COSEKey.from_pem(key_pem, kid=kid)
-    return cose_ctx.decode_with_headers(cose_sign1, cose_key, detached_payload=payload)
+    return _verify_cose_sign1_with_public_key(
+        public_key, did_key.encode("ascii"), cose_sign1, payload
+    )
 
 
 _SIGN_DESCRIPTION = """Create and sign a COSE Sign1 message for CCF governance

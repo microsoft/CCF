@@ -66,11 +66,10 @@ class Consortium:
 
     def generate_new_member(
         self,
-        curve=None,
+        key_params: infra.crypto.KeyParams,
         recovery_role=infra.member.RecoveryRole.Participant,
         member_data=None,
         id_format="sha256",
-        mldsa_parameter_set=None,
     ):
         new_member_local_id = f"member{len(self.members)}"
         new_member = infra.member.Member(
@@ -79,12 +78,11 @@ class Consortium:
             self.share_script,
             recovery_role=recovery_role,
             key_generator=self.key_generator,
-            curve=curve,
+            key_params=key_params,
             member_data=member_data,
             authenticate_session=self.authenticate_session,
             gov_api_impl=self.gov_api_impl,
             id_format=id_format,
-            mldsa_parameter_set=mldsa_parameter_set,
         )
         return new_member
 
@@ -168,20 +166,18 @@ class Consortium:
     def generate_and_propose_new_member(
         self,
         remote_node,
-        curve=None,
+        key_params: infra.crypto.KeyParams,
         recovery_role=infra.member.RecoveryRole.Participant,
         member_data=None,
         id_format="sha256",
-        mldsa_parameter_set=None,
     ):
         # The Member returned by this function is in state ACCEPTED. The new Member
         # should ACK to become active.
         new_member = self.generate_new_member(
-            curve=curve,
+            key_params=key_params,
             recovery_role=recovery_role,
             member_data=member_data,
             id_format=id_format,
-            mldsa_parameter_set=mldsa_parameter_set,
         )
 
         proposal_body, careful_vote = self.make_proposal(
@@ -215,19 +211,17 @@ class Consortium:
     def generate_and_add_new_member(
         self,
         remote_node,
-        curve=None,
+        key_params: infra.crypto.KeyParams,
         recovery_role=infra.member.RecoveryRole.Participant,
         member_data=None,
         id_format="sha256",
-        mldsa_parameter_set=None,
     ):
         proposal, new_member, careful_vote = self.generate_and_propose_new_member(
             remote_node,
-            curve=curve,
+            key_params=key_params,
             recovery_role=recovery_role,
             member_data=member_data,
             id_format=id_format,
-            mldsa_parameter_set=mldsa_parameter_set,
         )
         self.vote_using_majority(remote_node, proposal, careful_vote)
 

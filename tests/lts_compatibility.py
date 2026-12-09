@@ -518,7 +518,9 @@ def run_code_upgrade_from(
             network.consortium.set_constitution(primary, new_constitution)
 
             LOG.info("Legacy enrollment still works on the old primary")
-            upgrade_user = network.create_user("upgrade_user", args.participants_curve)
+            upgrade_user = network.create_user(
+                "upgrade_user", args.participants_key_params
+            )
             network.consortium.add_user(primary, upgrade_user.local_id)
 
             new_measurement = infra.utils.get_measurement(

@@ -76,7 +76,7 @@ def test_user(network, args, verify=True):
     # a new user and uses its own LoggingTxs
     primary, _ = network.find_nodes()
     new_user_local_id = "user3"
-    new_user = network.create_user(new_user_local_id, args.participants_curve)
+    new_user = network.create_user(new_user_local_id, args.participants_key_params)
     user_data = {"lifetime": "temporary"}
     network.consortium.add_user(primary, new_user.local_id, user_data)
     txs = app.LoggingTxs(user_id=new_user.local_id)
@@ -99,7 +99,7 @@ def test_jinja_templates(network, args, verify=True):
     primary, _ = network.find_primary()
 
     new_user_local_id = "bob"
-    new_user = network.create_user(new_user_local_id, args.participants_curve)
+    new_user = network.create_user(new_user_local_id, args.participants_key_params)
 
     with primary.client(new_user_local_id) as c:
         r = c.post("/app/log/private", {"id": 42, "msg": "New user test"})
@@ -945,7 +945,7 @@ def did_key_identities(args):
 
         member = network.consortium.generate_and_add_new_member(
             primary,
-            args.participants_curve,
+            args.participants_key_params,
             recovery_role=infra.member.RecoveryRole.Owner,
             id_format="sha256",
         )
@@ -1062,7 +1062,7 @@ def did_key_identities(args):
 
         fresh_member = network.consortium.generate_and_add_new_member(
             primary,
-            args.participants_curve,
+            args.participants_key_params,
             recovery_role=infra.member.RecoveryRole.NonParticipant,
             id_format="did:key",
         )
@@ -1073,7 +1073,7 @@ def did_key_identities(args):
         fresh_member.ack(primary)
 
         fresh_user = network.create_user(
-            "key_only_user", args.participants_curve, id_format="did:key"
+            "key_only_user", args.participants_key_params, id_format="did:key"
         )
         assert not os.path.exists(fresh_user.cert_path)
         network.consortium.add_user(primary, fresh_user.local_id, id_format="did:key")
@@ -1089,7 +1089,7 @@ def did_key_identities(args):
             assert r.status_code == http.HTTPStatus.OK, r
             assert fresh_user.service_id in r.body.text(), r
 
-        user = network.create_user("did_user", args.participants_curve)
+        user = network.create_user("did_user", args.participants_key_params)
         network.consortium.add_user(
             primary, user.local_id, user_data={"migrated": True}
         )
@@ -1277,12 +1277,16 @@ def did_key_identities(args):
 
 
 # COSE algorithms of pure ML-DSA (RFC 9964), by parameter set
-MLDSA_COSE_ALGS = {"ML-DSA-44": -48, "ML-DSA-65": -49, "ML-DSA-87": -50}
+MLDSA_COSE_ALGS = {
+    infra.crypto.MLDSAParameterSet.ML_DSA_44: -48,
+    infra.crypto.MLDSAParameterSet.ML_DSA_65: -49,
+    infra.crypto.MLDSAParameterSet.ML_DSA_87: -50,
+}
 # TLS 1.3 SignatureScheme code points of ML-DSA, by parameter set
 MLDSA_TLS_SIGNATURE_SCHEMES = {
-    "ML-DSA-44": 0x0904,
-    "ML-DSA-65": 0x0905,
-    "ML-DSA-87": 0x0906,
+    infra.crypto.MLDSAParameterSet.ML_DSA_44: 0x0904,
+    infra.crypto.MLDSAParameterSet.ML_DSA_65: 0x0905,
+    infra.crypto.MLDSAParameterSet.ML_DSA_87: 0x0906,
 }
 COSE_ALG_ES256 = -7
 
@@ -1317,7 +1321,17 @@ def sdk_supports_mldsa_cose():
     return True
 
 
-def test_mldsa_user_tls_authentication(network, args, parameter_set):
+def _make_dummy_cose_sign1(
+    alg: int,
+    kid: str,
+    payload: bytes,
+    extra_headers: dict | None = None,
+) -> bytes:
+    phdr = cbor2.dumps({1: alg, 4: kid.encode("ascii"), **(extra_headers or {})})
+    return cbor2.dumps(cbor2.CBORTag(18, [phdr, {}, payload, bytes(64)]))
+
+
+def test_mldsa_user_authentication(network, args, parameter_set):
     primary, _ = network.find_primary()
     prefix = parameter_set.lower().replace("-", "_")
     unknown_caller = "Could not find matching user certificate"
@@ -1401,9 +1415,10 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
             assert reason in r.body.text(), r
 
     LOG.info(f"{parameter_set} user enrolled with its certificate")
+    key_params = infra.crypto.MLDSAKeyParams(parameter_set)
     cert_user = network.create_user(
         f"{prefix}_cert_user",
-        mldsa_parameter_set=parameter_set,
+        key_params=key_params,
     )
     expect_unauthorized(cert_user.local_id, unknown_caller)
     network.consortium.add_user(primary, cert_user.local_id)
@@ -1433,8 +1448,8 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
     LOG.info(f"{parameter_set} user enrolled with its did:key")
     did_user = network.create_user(
         f"{prefix}_did_user",
+        key_params=key_params,
         id_format="did:key",
-        mldsa_parameter_set=parameter_set,
     )
     assert not os.path.exists(did_user.cert_path)
     first = new_cert_identity(did_user, "first")
@@ -1485,15 +1500,10 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
                 assert r.status_code == http.HTTPStatus.UNAUTHORIZED, r
                 assert "Failed to validate COSE Sign1" in r.body.text(), r
 
-    wrong_mldsa_alg = (
-        MLDSA_COSE_ALGS["ML-DSA-44"]
-        if parameter_set != "ML-DSA-44"
-        else MLDSA_COSE_ALGS["ML-DSA-65"]
-    )
+    wrong_mldsa_alg = MLDSA_COSE_ALGS[parameter_set.next()]
+    payload = json.dumps({"id": 1, "msg": "ML-DSA COSE"}).encode()
     for alg in (MLDSA_COSE_ALGS[parameter_set], wrong_mldsa_alg, COSE_ALG_ES256):
-        phdr = cbor2.dumps({1: alg, 4: did_user.service_id.encode()})
-        payload = json.dumps({"id": 1, "msg": "ML-DSA COSE"}).encode()
-        request = cbor2.dumps(cbor2.CBORTag(18, [phdr, {}, payload, bytes(64)]))
+        request = _make_dummy_cose_sign1(alg, did_user.service_id, payload)
         with primary.client() as c:
             r = c.post(
                 "/app/log/private",
@@ -1516,13 +1526,13 @@ def test_mldsa_user_tls_authentication(network, args, parameter_set):
                 assert "Signer is not a known user" in r.body.text(), r
 
 
-def mldsa_user_tls_authentication(args):
+def mldsa_user_authentication(args):
     with infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
         for parameter_set in MLDSA_COSE_ALGS:
-            test_mldsa_user_tls_authentication(network, args, parameter_set)
+            test_mldsa_user_authentication(network, args, parameter_set)
 
 
 def mldsa_member_authentication(args):
@@ -1535,11 +1545,7 @@ def mldsa_member_authentication(args):
     ) as network:
         # Genesis ML-DSA-65 did:key recovery members open the network via
         # COSE Sign1 ack and transition_service_to_open.
-        network.start_and_open(
-            args,
-            member_id_format="did:key",
-            member_mldsa_parameter_set="ML-DSA-65",
-        )
+        network.start_and_open(args, member_id_format="did:key")
         primary, _ = network.find_primary()
         for initial_member in network.consortium.members:
             assert initial_member.service_id.startswith("did:key:z")
@@ -1552,16 +1558,32 @@ def mldsa_member_authentication(args):
         # identity formats (certificate fingerprint and did:key).
         enrolled_members = []
         for param_set, id_format, role in (
-            ("ML-DSA-44", "sha256", infra.member.RecoveryRole.Participant),
-            ("ML-DSA-65", "sha256", infra.member.RecoveryRole.Participant),
-            ("ML-DSA-87", "did:key", infra.member.RecoveryRole.Participant),
-            ("ML-DSA-87", "sha256", infra.member.RecoveryRole.NonParticipant),
+            (
+                infra.crypto.MLDSAParameterSet.ML_DSA_44,
+                "sha256",
+                infra.member.RecoveryRole.Participant,
+            ),
+            (
+                infra.crypto.MLDSAParameterSet.ML_DSA_65,
+                "sha256",
+                infra.member.RecoveryRole.Participant,
+            ),
+            (
+                infra.crypto.MLDSAParameterSet.ML_DSA_87,
+                "did:key",
+                infra.member.RecoveryRole.Participant,
+            ),
+            (
+                infra.crypto.MLDSAParameterSet.ML_DSA_87,
+                "sha256",
+                infra.member.RecoveryRole.NonParticipant,
+            ),
         ):
             member = network.consortium.generate_and_add_new_member(
                 primary,
+                key_params=infra.crypto.MLDSAKeyParams(param_set),
                 recovery_role=role,
                 id_format=id_format,
-                mldsa_parameter_set=param_set,
             )
             # ACCEPTED (un-activated) ML-DSA member cannot propose.
             dummy_prop, _ = network.consortium.make_proposal(
@@ -1587,8 +1609,8 @@ def mldsa_member_authentication(args):
         # Propose and accept a user via ML-DSA members (both did:key and cert).
         test_user = network.create_user(
             "mldsa_member_test_user",
+            key_params=args.participants_key_params,
             id_format="did:key",
-            mldsa_parameter_set="ML-DSA-65",
         )
         add_user_prop, add_user_ballot = network.consortium.make_proposal(
             "set_user", did_key=test_user.service_id
@@ -1635,17 +1657,18 @@ def mldsa_member_authentication(args):
             assert r.status_code == http.HTTPStatus.UNAUTHORIZED, r
             assert "Failed to validate COSE Sign1" in r.body.text(), r
 
-        for alg in (MLDSA_COSE_ALGS["ML-DSA-44"], COSE_ALG_ES256):
-            phdr = cbor2.dumps(
+        for alg in (
+            MLDSA_COSE_ALGS[infra.crypto.MLDSAParameterSet.ML_DSA_44],
+            COSE_ALG_ES256,
+        ):
+            bad_cose = _make_dummy_cose_sign1(
+                alg,
+                genesis_member.service_id,
+                b'{"actions": []}',
                 {
-                    1: alg,
-                    4: genesis_member.service_id.encode("ascii"),
                     "ccf.gov.msg.type": "proposal",
                     "ccf.gov.msg.created_at": int(time.time()),
-                }
-            )
-            bad_cose = cbor2.dumps(
-                cbor2.CBORTag(18, [phdr, {}, b'{"actions": []}', bytes(64)])
+                },
             )
             with primary.api_versioned_client(api_version=args.gov_api_version) as c:
                 r = c.post(
@@ -1762,7 +1785,7 @@ if __name__ == "__main__":
     if sdk_supports_mldsa_did_key():
         cr.add(
             "mldsa_users",
-            mldsa_user_tls_authentication,
+            mldsa_user_authentication,
             package="samples/apps/logging/logging",
             nodes=infra.e2e_args.min_nodes(cr.args, f=1),
         )
@@ -1781,6 +1804,9 @@ if __name__ == "__main__":
             package="samples/apps/logging/logging",
             nodes=infra.e2e_args.min_nodes(cr.args, f=1),
             authenticate_session="COSE",
+            participants_key_params=infra.crypto.MLDSAKeyParams(
+                infra.crypto.MLDSAParameterSet.ML_DSA_65
+            ),
         )
     else:
         assert (

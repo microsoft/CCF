@@ -1322,6 +1322,16 @@ TEST_CASE("ML-DSA COSE authentication")
   CHECK(
     user_policy.authenticate(tx, make_ctx(mldsa_alg_ec_sig), error) == nullptr);
   CHECK(error == "Failed to validate COSE Sign1");
+
+  // Unsupported algorithms (e.g., RSA-PSS) are still rejected before lookup.
+  const auto ps256_env = make_cose_request(
+    ec_did, ccf::cose::alg::PS256, {'t', 'e', 's', 't'}, ec_sign);
+  CHECK(member_policy.authenticate(tx, make_ctx(ps256_env), error) == nullptr);
+  CHECK(
+    error == std::format("Unsupported algorithm: {}", ccf::cose::alg::PS256));
+  CHECK(user_policy.authenticate(tx, make_ctx(ps256_env), error) == nullptr);
+  CHECK(
+    error == std::format("Unsupported algorithm: {}", ccf::cose::alg::PS256));
 }
 
 TEST_CASE("No certs table")
