@@ -6,11 +6,14 @@ import importlib.util
 import json
 import os
 import random
+import re
+import subprocess
 import tempfile
 import time
 from datetime import UTC, datetime
 from hashlib import sha256
 
+import cbor2
 import e2e_logging
 import governance_api
 import governance_history
@@ -1269,6 +1272,214 @@ def did_key_identities(args):
             assert r.status_code == http.HTTPStatus.UNAUTHORIZED, r
 
 
+# COSE algorithms of pure ML-DSA (RFC 9964), by parameter set
+MLDSA_COSE_ALGS = {"ML-DSA-44": -48, "ML-DSA-65": -49, "ML-DSA-87": -50}
+# TLS 1.3 SignatureScheme code points of ML-DSA, by parameter set
+MLDSA_TLS_SIGNATURE_SCHEMES = {
+    "ML-DSA-44": 0x0904,
+    "ML-DSA-65": 0x0905,
+    "ML-DSA-87": 0x0906,
+}
+COSE_ALG_ES256 = -7
+
+
+def sdk_supports_mldsa_did_key():
+    try:
+        from ccf.identity import did_key_from_public_key
+        from cryptography.exceptions import UnsupportedAlgorithm
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+    except ImportError:
+        return False
+    try:
+        did_key_from_public_key(mldsa.MLDSA44PrivateKey.generate().public_key())
+    except (TypeError, UnsupportedAlgorithm):
+        return False
+    return True
+
+
+def test_mldsa_user_tls_authentication(network, args, parameter_set):
+    primary, _ = network.find_primary()
+    prefix = parameter_set.lower().replace("-", "_")
+    unknown_caller = "Could not find matching user certificate"
+
+    def new_cert_identity(user, name, **cert_args):
+        cert_path = os.path.join(network.common_dir, f"{user.local_id}_{name}_cert.pem")
+        with open(user.key_path, encoding="ascii") as f:
+            priv_key_pem = f.read()
+        with open(cert_path, "w", encoding="ascii") as f:
+            f.write(infra.crypto.generate_cert(priv_key_pem, cn=name, **cert_args))
+        return infra.clients.Identity(user.key_path, cert_path, name)
+
+    def set_user(**enrollment):
+        proposal, vote = network.consortium.make_proposal("set_user", **enrollment)
+        network.consortium.vote_using_majority(
+            primary,
+            network.consortium.get_any_active_member().propose(primary, proposal),
+            vote,
+        )
+
+    def expect_user(identity, user_id, **client_args):
+        with primary.client(identity, **client_args) as c:
+            r = c.post("/app/multi_auth", {"msg": "ML-DSA user"})
+            assert r.status_code == http.HTTPStatus.OK, r
+            assert r.body.text().startswith("User TLS cert"), r
+            assert f"user with ID: u[{user_id}]" in r.body.text(), r
+
+    def expect_mldsa_handshake(identity):
+        # The handshake trace of the openssl CLI shows the signature scheme of
+        # the CertificateVerify with which the client proves possession of the
+        # key in its certificate
+        identity = primary.identity(identity)
+        completed = subprocess.run(
+            [
+                "openssl",
+                "s_client",
+                "-connect",
+                primary.get_public_rpc_address(),
+                "-CAfile",
+                os.path.join(network.common_dir, "service_cert.pem"),
+                "-cert",
+                identity.cert,
+                "-key",
+                identity.key,
+                "-trace",
+            ],
+            input=b"",
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        trace = completed.stdout.decode(errors="replace")
+        assert completed.returncode == 0, f"Handshake failed:\n{trace}"
+        sent = re.findall(
+            r"^Sent TLS Record$(?:(?!TLS Record$).)*?"
+            r"CertificateVerify, Length=\d+\s+"
+            r"Signature Algorithm: \S+ \((0x[0-9a-fA-F]+)\)",
+            trace,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        assert [int(scheme, 16) for scheme in sent] == [
+            MLDSA_TLS_SIGNATURE_SCHEMES[parameter_set]
+        ], f"Unexpected client CertificateVerify: {sent}\n{trace}"
+
+    def expect_user_on_backup(identity):
+        # A backup authenticates the user itself to serve a read, from the
+        # enrollment that it replicated
+        with primary.client(identity) as c:
+            r = c.post("/app/log/private", {"id": 1, "msg": "ML-DSA user"})
+            assert r.status_code == http.HTTPStatus.OK, r
+        network.wait_for_all_nodes_to_commit(primary=primary)
+        with network.find_any_backup(primary=primary).client(identity) as c:
+            r = c.get("/app/log/private?id=1", allow_redirects=False)
+            assert r.status_code == http.HTTPStatus.OK, r
+            assert r.body.json()["msg"] == "ML-DSA user", r
+
+    def expect_unauthorized(identity, reason):
+        with primary.client(identity) as c:
+            r = c.post("/app/log/private", {"id": 1, "msg": "Unauthorized"})
+            assert r.status_code == http.HTTPStatus.UNAUTHORIZED, r
+            assert reason in r.body.text(), r
+
+    LOG.info(f"{parameter_set} user enrolled with its certificate")
+    cert_user = network.create_user(
+        f"{prefix}_cert_user",
+        mldsa_parameter_set=parameter_set,
+    )
+    expect_unauthorized(cert_user.local_id, unknown_caller)
+    network.consortium.add_user(primary, cert_user.local_id)
+    expect_user(cert_user.local_id, cert_user.service_id)
+    expect_user(
+        cert_user.local_id, cert_user.service_id, impl_type=infra.clients.CurlClient
+    )
+    expect_mldsa_handshake(cert_user.local_id)
+    expect_user_on_backup(cert_user.local_id)
+    # Only the enrolled certificate identifies the user, not its key
+    expect_unauthorized(new_cert_identity(cert_user, "other"), unknown_caller)
+    # An enrolled certificate must be within its validity period
+    expired = new_cert_identity(
+        cert_user,
+        "expired",
+        valid_from=datetime(2020, 1, 1, tzinfo=UTC),
+        validity_days=10,
+    )
+    with open(expired.cert, encoding="ascii") as f:
+        expired_cert = f.read()
+    set_user(cert=expired_cert)
+    expect_unauthorized(expired, "is after certificate's Not After validity period")
+    network.consortium.remove_user(
+        primary, infra.crypto.compute_cert_der_hash_hex_from_pem(expired_cert)
+    )
+
+    LOG.info(f"{parameter_set} user enrolled with its did:key")
+    did_user = network.create_user(
+        f"{prefix}_did_user",
+        id_format="did:key",
+        mldsa_parameter_set=parameter_set,
+    )
+    assert not os.path.exists(did_user.cert_path)
+    first = new_cert_identity(did_user, "first")
+    second = new_cert_identity(did_user, "second")
+    expect_unauthorized(first, unknown_caller)
+    network.consortium.add_user(primary, did_user.local_id, id_format="did:key")
+    with primary.api_versioned_client(api_version=args.gov_api_version) as c:
+        r = c.get(f"/gov/service/users/{did_user.service_id}")
+        assert r.status_code == http.HTTPStatus.OK, r
+        assert r.body.json()["userId"] == did_user.service_id, r
+        assert "certificate" not in r.body.json(), r
+    # Any certificate carrying the enrolled key identifies the user
+    expect_user(first, did_user.service_id)
+    expect_user(second, did_user.service_id, impl_type=infra.clients.CurlClient)
+    expect_mldsa_handshake(first)
+    expect_user_on_backup(first)
+
+    # A certificate enrolled for the same key is an independent identity, which
+    # takes precedence over the did:key
+    with open(first.cert, encoding="ascii") as f:
+        first_cert = f.read()
+    first_cert_id = infra.crypto.compute_cert_der_hash_hex_from_pem(first_cert)
+    set_user(cert=first_cert)
+    expect_user(first, first_cert_id)
+    expect_user(second, did_user.service_id)
+    network.consortium.remove_user(primary, first_cert_id)
+    expect_user(first, did_user.service_id)
+
+    # An ML-DSA key only authenticates over TLS. A COSE Sign1 request naming
+    # it and declaring its ML-DSA algorithm is rejected for that algorithm,
+    # before its signature is considered. One claiming an ECDSA algorithm
+    # cannot be verified with the ML-DSA key, and is rejected as any other
+    # invalid request rather than failing the node's request handling.
+    for alg, reason in (
+        (MLDSA_COSE_ALGS[parameter_set], "Unsupported algorithm"),
+        (COSE_ALG_ES256, "Failed to validate COSE Sign1"),
+    ):
+        phdr = cbor2.dumps({1: alg, 4: did_user.service_id.encode()})
+        payload = json.dumps({"id": 1, "msg": "ML-DSA COSE"}).encode()
+        request = cbor2.dumps(cbor2.CBORTag(18, [phdr, {}, payload, bytes(64)]))
+        with primary.client() as c:
+            r = c.post(
+                "/app/log/private",
+                body=request,
+                headers={"content-type": "application/cose"},
+            )
+            assert r.status_code == http.HTTPStatus.UNAUTHORIZED, r
+            assert reason in r.body.text(), r
+
+    LOG.info(f"Removed {parameter_set} users no longer authenticate")
+    network.consortium.remove_user(primary, did_user.service_id)
+    expect_unauthorized(first, unknown_caller)
+    network.consortium.remove_user(primary, cert_user.service_id)
+    expect_unauthorized(cert_user.local_id, unknown_caller)
+
+
+def mldsa_user_tls_authentication(args):
+    with infra.network.network(
+        args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
+    ) as network:
+        network.start_and_open(args)
+        for parameter_set in MLDSA_COSE_ALGS:
+            test_mldsa_user_tls_authentication(network, args, parameter_set)
+
+
 if __name__ == "__main__":
 
     def add(parser):
@@ -1299,6 +1510,21 @@ if __name__ == "__main__":
     else:
         LOG.warning(
             "Skipping did:key regressions: the installed SDK lacks did:key support"
+        )
+
+    if sdk_supports_mldsa_did_key():
+        cr.add(
+            "mldsa_users",
+            mldsa_user_tls_authentication,
+            package="samples/apps/logging/logging",
+            nodes=infra.e2e_args.min_nodes(cr.args, f=1),
+        )
+    else:
+        assert (
+            os.environ.get("CCF_USE_RELEASED_PYTHON_PACKAGE") == "1"
+        ), "The installed SDK lacks ML-DSA did:key support"
+        LOG.warning(
+            "Skipping ML-DSA user regressions: the released SDK lacks ML-DSA did:key support"
         )
 
     cr.add(

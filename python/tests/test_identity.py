@@ -8,7 +8,8 @@ from pathlib import Path
 
 import ccf.identity
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, mldsa, rsa
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     PublicFormat,
@@ -62,6 +63,61 @@ def test_keygenerator(tmp_path, curve, public_key_only, encryption_key):
         assert enc_private.public_key().public_numbers() == enc_public.public_numbers()
 
 
+@pytest.mark.parametrize(
+    "parameter_set,public_key_type",
+    [
+        ("ML-DSA-44", mldsa.MLDSA44PublicKey),
+        ("ML-DSA-65", mldsa.MLDSA65PublicKey),
+        ("ML-DSA-87", mldsa.MLDSA87PublicKey),
+    ],
+)
+@pytest.mark.parametrize("public_key_only", [False, True])
+def test_keygenerator_mldsa(tmp_path, parameter_set, public_key_type, public_key_only):
+    script = Path(__file__).resolve().parents[1] / "utils" / "keygenerator.sh"
+    args = [str(script), "--name", "user0", "--ml-dsa", parameter_set]
+    if public_key_only:
+        args += ["--public-key-only"]
+    subprocess.run(args, cwd=tmp_path, check=True, capture_output=True)
+
+    identity_key = load_pem_private_key(
+        (tmp_path / "user0_privk.pem").read_bytes(), password=None
+    )
+    assert isinstance(identity_key.public_key(), public_key_type)
+    if public_key_only:
+        path = tmp_path / "user0_pubk.pem"
+        key = load_pem_public_key(path.read_bytes())
+        source = ["--public-key", str(path)]
+    else:
+        path = tmp_path / "user0_cert.pem"
+        key = x509.load_pem_x509_certificate(path.read_bytes()).public_key()
+        source = ["--cert", str(path)]
+    assert isinstance(key, public_key_type)
+    assert key.public_bytes(
+        Encoding.Raw, PublicFormat.Raw
+    ) == identity_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    cli = subprocess.run(
+        [sys.executable, "-m", "ccf.identity", *source],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert cli.stdout.strip() == ccf.identity.did_key_from_public_key(
+        identity_key.public_key()
+    )
+
+    # Neither a conflicting nor an empty selection falls back to another key
+    for invalid in (
+        [*args, "--curve", "secp256r1"],
+        [str(script), "--name", "user1", "--ml-dsa", ""],
+        [str(script), "--name", "user1", "--curve", ""],
+    ):
+        rejected = subprocess.run(
+            invalid, cwd=tmp_path, check=False, capture_output=True
+        )
+        assert rejected.returncode != 0
+    assert not (tmp_path / "user1_privk.pem").exists()
+
+
 def test_unsupported_key_types():
     for key in (
         rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key(),
@@ -104,6 +160,30 @@ def test_did_key_roundtrip_without_certificate(curve):
     assert isinstance(decoded, ec.EllipticCurvePublicKey)
     assert decoded.public_numbers() == key.public_numbers()
     for invalid in [did + "#fragment", did + "?query", "did:key:z1", did[:-1]]:
+        with pytest.raises(ValueError):
+            ccf.identity.public_key_from_did_key(invalid)
+
+
+@pytest.mark.parametrize(
+    "private_key_type,prefix,length",
+    [
+        # The prefix is fixed by the multicodec and the public key size
+        (mldsa.MLDSA44PrivateKey, "did:key:z4sd", 1804),
+        (mldsa.MLDSA65PrivateKey, "did:key:z5Fb", 2678),
+        (mldsa.MLDSA87PrivateKey, "did:key:z5fh", 3552),
+    ],
+)
+def test_mldsa_did_key_roundtrip(private_key_type, prefix, length):
+    key = private_key_type.generate().public_key()
+    did = ccf.identity.did_key_from_public_key(key)
+    assert did.startswith(prefix)
+    assert len(did) == length
+    decoded = ccf.identity.public_key_from_did_key(did)
+    assert type(decoded) is type(key)
+    assert not isinstance(decoded, ec.EllipticCurvePublicKey)
+    assert decoded.public_bytes_raw() == key.public_bytes_raw()
+    corrupted = did[:9] + ("5" if did[9] == "4" else "4") + did[10:]
+    for invalid in [did + "#fragment", did + "1", did[:-1], corrupted]:
         with pytest.raises(ValueError):
             ccf.identity.public_key_from_did_key(invalid)
 

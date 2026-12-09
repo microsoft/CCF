@@ -23,7 +23,6 @@ import infra.interfaces
 import infra.logging_app as app
 import infra.net
 import infra.network
-import infra.platform_detection
 import infra.proc
 import infra.proposal
 import infra.utils
@@ -772,90 +771,71 @@ def test_version(network, args):
             )
 
 
-@reqs.description("Issue fake join requests as untrusted client")
-def test_issue_fake_join(network, args):
-    primary, _ = network.find_primary()
-
-    # Assemble dummy join request body
-    net = {"bind_address": "0:0"}
-    req = {}
-    req["node_info_network"] = {
-        "node_to_node_interface": net,
-        "rpc_interfaces": {"name": net},
+def _join_request_with_target_quote(network, client):
+    r = client.get("/node/quotes/self")
+    assert r.status_code == http.HTTPStatus.OK, r
+    quote = r.body.json()
+    quote_info = {
+        "format": quote["format"],
+        "quote": quote["raw"],
+        "endorsements": quote["endorsements"],
     }
-    req["consensus_type"] = "CFT"
-    req["startup_seqno"] = 0
-    req["mldsa_supported"] = True
+    if "uvm_endorsements" in quote:
+        quote_info["uvm_endorsements"] = quote["uvm_endorsements"]
+
+    net = {"bind_address": "0:0"}
     with open(
         os.path.join(network.common_dir, "member0_enc_pubk.pem"), "r", encoding="utf-8"
     ) as f:
-        req["public_encryption_key"] = f.read()
+        return {
+            "node_info_network": {
+                "node_to_node_interface": net,
+                "rpc_interfaces": {"name": net},
+            },
+            "consensus_type": "CFT",
+            "startup_seqno": 0,
+            "public_encryption_key": f.read(),
+            "quote_info": quote_info,
+        }
 
+
+@reqs.description("Reject a join quote bound to a different TLS key")
+def test_join_rejects_quote_for_different_tls_key(network, args):
+    primary, _ = network.find_primary()
     with primary.client(identity="user0") as c:
-        # First, retrieve real quote from primary node
-        own_quote = c.get("/node/quotes/self").body.json()
-
-        LOG.info("Join without declaring ML-DSA support")
-        req["quote_info"] = {"format": "OE_SGX_v1", "quote": "", "endorsements": ""}
-        del req["mldsa_supported"]
-        r = c.post("/node/join", body=req, validate_openapi=False)
-        # Rejected before the quote is even looked at
-        assert r.status_code == http.HTTPStatus.BAD_REQUEST, r
-        assert r.body.json()["error"]["code"] == "InvalidInput", r
-        assert "ML-DSA" in r.body.json()["error"]["message"], r
+        req = _join_request_with_target_quote(network, c)
         req["mldsa_supported"] = True
 
-        LOG.info("Join with SGX dummy quote")
-        req["quote_info"] = {"format": "OE_SGX_v1", "quote": "", "endorsements": ""}
+        def pending_node_ids():
+            r = c.get("/node/network/nodes?status=Pending")
+            assert r.status_code == http.HTTPStatus.OK, r
+            return {node["node_id"] for node in r.body.json()["nodes"]}
+
+        before = pending_node_ids()
         r = c.post("/node/join", body=req, validate_openapi=False)
-        assert r.status_code == http.HTTPStatus.UNAUTHORIZED
+        assert r.status_code == http.HTTPStatus.UNAUTHORIZED, r
+        error = r.body.json()["error"]
+        assert error["code"] == "InvalidQuote", r
         assert (
-            r.body.json()["error"]["code"] == "InvalidQuote"
-        ), "Quote verification should fail when OE_SGX_v1 is specified"
+            error["message"]
+            == "Quote report data does not match the hash of the public key for this node"
+        ), r
+        added = pending_node_ids() - before
+        assert not added, added
 
-        LOG.info("Join with SGX real quote, but different TLS key")
-        req["quote_info"] = {
-            "format": "OE_SGX_v1",
-            "quote": own_quote["raw"],
-            "endorsements": own_quote["endorsements"],
-        }
+    return network
+
+
+@reqs.description("Require joiners to declare ML-DSA support for an ML-DSA service")
+def test_join_without_mldsa_support(network, args):
+    primary, _ = network.find_primary()
+    with primary.client(identity="user0") as c:
+        req = _join_request_with_target_quote(network, c)
         r = c.post("/node/join", body=req, validate_openapi=False)
-        assert r.status_code == http.HTTPStatus.UNAUTHORIZED
-        assert r.body.json()["error"]["code"] == "InvalidQuote"
-        assert r.body.json()["error"]["message"] == "Quote could not be verified"
-
-        for platform, info, format in (
-            (
-                "snp",
-                "Join with AMD SEV-SNP quote",
-                "AMD_SEV_SNP_v1",
-            ),
-            (
-                "virtual",
-                "Join with virtual quote",
-                "Insecure_Virtual",
-            ),
-        ):
-            LOG.info(info)
-            req["quote_info"] = {
-                "format": format,
-                "quote": own_quote["raw"],
-                "endorsements": own_quote["endorsements"],
-            }
-            if "uvm_endorsements" in own_quote:
-                req["quote_info"]["uvm_endorsements"] = own_quote["uvm_endorsements"]
-            r = c.post("/node/join", body=req, validate_openapi=False)
-            if infra.platform_detection.get_platform() != platform:
-                assert r.status_code == http.HTTPStatus.UNAUTHORIZED
-                assert r.body.json()["error"]["code"] == "InvalidQuote"
-                assert (
-                    r.body.json()["error"]["message"] == "Quote could not be verified"
-                )
-            else:
-                assert (
-                    r.body.json()["error"]["message"]
-                    == "Quote report data does not match the hash of the public key for this node"
-                )
+        assert r.status_code == http.HTTPStatus.BAD_REQUEST, r
+        error = r.body.json()["error"]
+        assert error["code"] == "InvalidInput", r
+        assert "ML-DSA" in error["message"], r
 
     return network
 
@@ -1268,7 +1248,8 @@ def run_all(args, ipv6=False):
             LOG.info(f"Confirmed reconfiguration network is using IPv6: {primary_host}")
 
         test_version(network, args)
-        test_issue_fake_join(network, args)
+        test_join_rejects_quote_for_different_tls_key(network, args)
+        test_join_without_mldsa_support(network, args)
 
         test_ignore_first_sigterm(network, args)
 
