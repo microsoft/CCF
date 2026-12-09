@@ -7,11 +7,8 @@ import ccf
 import ccf.ledger
 import ccf.split_ledger
 from loguru import logger as LOG
-from packaging.version import Version  # type: ignore
 
-import infra.path
 from infra import snp
-from infra.node import strip_version
 
 
 def get_measurement(enclave_platform, package, library_dir="."):
@@ -22,18 +19,13 @@ def get_measurement(enclave_platform, package, library_dir="."):
         raise ValueError(f"Cannot get measurement on {enclave_platform}")
 
 
-def get_host_data_and_security_policy(
-    enclave_platform, package, *, library_dir=".", binary_dir=".", version=None
-):
+def get_host_data_and_security_policy(enclave_platform, package, *, binary_dir="."):
     if enclave_platform == "snp":
         security_policy = snp.get_container_group_security_policy()
         host_data = sha256(security_policy.encode()).hexdigest()
         return host_data, security_policy
     elif enclave_platform == "virtual":
-        if version is None or Version(strip_version(version)) > Version("7.0.0-dev1"):
-            lib_path = os.path.join(binary_dir, package)
-        else:
-            lib_path = infra.path.build_lib_path(package, library_dir, version=version)
+        lib_path = os.path.join(binary_dir, package)
         with open(lib_path, "rb") as lib:
             hash = sha256(lib.read())
         return hash.hexdigest(), None
