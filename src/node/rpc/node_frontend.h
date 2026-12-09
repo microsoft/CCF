@@ -37,6 +37,7 @@
 #include "service/tables/snapshot_status.h"
 #include "snapshots/filenames.h"
 
+#include <algorithm>
 #include <chrono>
 #include <format>
 #include <llhttp/llhttp.h>
@@ -517,9 +518,7 @@ namespace ccf
              {std::move(raw), key, *begin, end, std::nullopt}});
           key = endorsed_key;
         }
-        std::reverse(
-          verification_info.endorsements.begin(),
-          verification_info.endorsements.end());
+        std::ranges::reverse(verification_info.endorsements);
       }
       info.snapshot_verification_info = std::move(verification_info);
     }
