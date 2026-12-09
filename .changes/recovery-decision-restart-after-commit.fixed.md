@@ -1,2 +1,0 @@
-A node running the recovery decision protocol now requests its restart to join another node only once the transaction recording that decision has globally committed, so a node that opens the service while an `IAmOpen` message is being handled is no longer restarted.
-Further `IAmOpen` messages received while already joining are now rejected with `400 Bad Request` (`InvalidNodeState`) rather than overwriting the chosen node; see [Recovery Decision Protocol](doc/operations/recovery.rst#recovery-decision-protocol).

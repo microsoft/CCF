@@ -13,6 +13,7 @@
 #include "node/http_node_client.h"
 #include "node/internal_tables_access.h"
 #include "node/node_configuration_state.h"
+#include "node/rpc/network_identity_subsystem.h"
 #include "node/rpc/node_frontend.h"
 #include "node/rpc/self_cert_auth.h"
 #include "node/startup_inputs.h"
@@ -1231,6 +1232,128 @@ TEST_CASE("Add a node to an opening service")
     check_error(http_response, HTTP_STATUS_BAD_REQUEST);
     check_error_message(
       http_response, "A node with the same published node address");
+  }
+}
+
+TEST_CASE("Historical snapshot joins wait for identity history")
+{
+  class TestIdentityHistory : public NetworkIdentitySubsystem
+  {
+  public:
+    FetchStatus status = FetchStatus::Retry;
+    CoseEndorsementsChain chain;
+
+    TestIdentityHistory(const std::unique_ptr<NetworkIdentity>& identity) :
+      NetworkIdentitySubsystem(nullptr, nullptr, identity, nullptr)
+    {}
+
+    FetchStatus endorsements_fetching_status() const override
+    {
+      return status;
+    }
+
+    std::optional<CoseEndorsementsChain> get_cose_endorsements_chain(
+      ccf::SeqNo) const override
+    {
+      return chain;
+    }
+  };
+
+  NetworkState network;
+  network.tables->set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+  network.identity = make_test_network_ident();
+  network.ledger_secrets = std::make_shared<ccf::LedgerSecrets>();
+  network.ledger_secrets->init();
+  {
+    auto tx = network.tables->create_tx();
+    InternalTablesAccess::init_configuration(
+      tx, {0, ConsensusType::CFT, std::nullopt});
+    InternalTablesAccess::create_service(
+      tx, network.identity->cert, network.identity->pq_cert, ccf::TxID{4, 10});
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+
+  StubNodeContext context;
+  auto history = std::make_shared<TestIdentityHistory>(network.identity);
+  context.install_subsystem(history);
+  NodeRpcFrontend frontend(network, context);
+  frontend.open();
+
+  const auto node_kp = ccf::crypto::make_ec_key_pair();
+  const auto caller = node_kp->self_sign("CN=Joiner", valid_from, valid_to);
+  const auto joining_node_id = ccf::compute_node_id_from_kp(node_kp);
+  JoinNetworkNodeToNode::In in;
+  in.public_encryption_key = ccf::crypto::make_ec_key_pair()->public_key_pem();
+  in.mldsa_supported = true;
+
+  SUBCASE("Historical snapshot")
+  {
+    bool already_trusted = false;
+    SUBCASE("New trusted node") {}
+    SUBCASE("Previously trusted node")
+    {
+      REQUIRE(
+        frontend_process(frontend, in, "join", caller).status ==
+        HTTP_STATUS_OK);
+      already_trusted = true;
+    }
+
+    in.startup_seqno = 5;
+    const auto unavailable = frontend_process(frontend, in, "join", caller);
+    check_error(unavailable, HTTP_STATUS_SERVICE_UNAVAILABLE);
+    const auto error = json::parse(unavailable.body);
+    CHECK(error["error"]["code"] == ccf::errors::NodeCannotHandleRequest);
+    CHECK(
+      error["error"]["message"] ==
+      "Snapshot endorsement chain is still loading for seqno 5");
+    {
+      auto tx = network.tables->create_read_only_tx();
+      CHECK(tx.ro(network.nodes)->has(joining_node_id) == already_trusted);
+    }
+
+    const auto previous_key = ccf::crypto::make_ec_key_pair();
+    history->chain = {ccf::cose::sign_endorsement(
+      *network.identity->get_key_pair(),
+      0,
+      "2.1",
+      "2.9",
+      {},
+      previous_key->public_key_der())};
+    history->status = FetchStatus::Done;
+    const auto available = frontend_process(frontend, in, "join", caller);
+    REQUIRE(available.status == HTTP_STATUS_OK);
+    const auto out = parse_response_body<JoinNetworkNodeToNode::Out>(available);
+    CHECK(out.node_status == NodeStatus::TRUSTED);
+    REQUIRE(out.network_info.has_value());
+    REQUIRE(out.network_info->snapshot_verification_info.has_value());
+    const auto& info = *out.network_info->snapshot_verification_info;
+    CHECK(info.trust_anchor == network.identity->cert);
+    REQUIRE(info.endorsements.size() == 1);
+    CHECK(
+      info.endorsements.front().endorsement.endorsement ==
+      history->chain.front());
+  }
+
+  SUBCASE("A current-identity snapshot needs no historical endorsements")
+  {
+    in.startup_seqno = 10;
+    const auto response = frontend_process(frontend, in, "join", caller);
+    REQUIRE(response.status == HTTP_STATUS_OK);
+    const auto out = parse_response_body<JoinNetworkNodeToNode::Out>(response);
+    REQUIRE(out.network_info.has_value());
+    REQUIRE(out.network_info->snapshot_verification_info.has_value());
+    CHECK(out.network_info->snapshot_verification_info->endorsements.empty());
+  }
+
+  SUBCASE("Public recovery does not wait for live identity history")
+  {
+    context.node_operation->is_public = true;
+    in.startup_seqno = 5;
+    const auto response = frontend_process(frontend, in, "join", caller);
+    REQUIRE(response.status == HTTP_STATUS_OK);
+    const auto out = parse_response_body<JoinNetworkNodeToNode::Out>(response);
+    REQUIRE(out.network_info.has_value());
+    CHECK(out.network_info->public_only);
   }
 }
 

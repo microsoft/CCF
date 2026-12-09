@@ -132,7 +132,7 @@ The concurrency group is named explicitly rather than after `github.workflow`, w
 
 Because the upgrade job runs directly on the runner rather than in a container, it first restores ownership of the workspace with `sudo chown`. VMSS runners are reused across jobs, and `--user root` container jobs, including the Azure Linux 3 build in the same run, can leave root-owned files in the shared workspace that would otherwise make `actions/checkout` fail with permission errors.
 
-Shared workflow environment values define the Python version, base images, runner pool labels, install archive filename, and test workspace.
+Shared workflow environment values define the Python version, base images, runner pool label, install archive filename, and test workspace.
 
 File: `cross-platform-lts.yml`
 3rd party dependencies: None

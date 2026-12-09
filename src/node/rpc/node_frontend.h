@@ -472,16 +472,24 @@ namespace ccf
       {
         auto identity_subsystem =
           context.get_subsystem<NetworkIdentitySubsystemInterface>();
-        if (
-          identity_subsystem == nullptr ||
-          identity_subsystem->endorsements_fetching_status() ==
-            FetchStatus::Retry)
+        if (identity_subsystem == nullptr)
         {
           LOG_INFO_FMT(
-            "Snapshot endorsement chain is not yet available for joining "
+            "Network identity subsystem is unavailable for joining "
             "node at {}",
             in.startup_seqno.value());
           return;
+        }
+        if (
+          identity_subsystem->endorsements_fetching_status() ==
+          FetchStatus::Retry)
+        {
+          throw ccf::RpcException(
+            HTTP_STATUS_SERVICE_UNAVAILABLE,
+            ccf::errors::NodeCannotHandleRequest,
+            std::format(
+              "Snapshot endorsement chain is still loading for seqno {}",
+              in.startup_seqno.value()));
         }
         auto endorsements = identity_subsystem->get_cose_endorsements_chain(
           in.startup_seqno.value());
@@ -506,7 +514,7 @@ namespace ccf
           }
           verification_info.endorsements.push_back(
             {ccf::kv::NoVersion,
-             {std::move(raw), key, *begin, *end, std::nullopt}});
+             {std::move(raw), key, *begin, end, std::nullopt}});
           key = endorsed_key;
         }
         std::reverse(
@@ -614,8 +622,8 @@ namespace ccf
         !in.mldsa_supported.value_or(false))
       {
         const std::string payload =
-          "This service has an ML-DSA identity and only accepts nodes built "
-          "with ML-DSA support (OpenSSL 3.5 or newer).";
+          "This service has an ML-DSA identity and only accepts nodes with "
+          "ML-DSA support.";
         LOG_INFO_FMT("Join request rejected: {}", payload);
         return make_error(
           HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, payload);

@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import shutil
+import time
 
 import ccf.ledger
 import infra.e2e_args
@@ -327,6 +328,38 @@ def run_recovery_snapshot_endorsements(args):
 
             join(valid_attempt, join_snapshots_dir)
             join(valid_attempt, None)
+
+            served_snapshot_path = next(
+                path
+                for path in valid_primary.get_snapshots()
+                if os.path.basename(path) == snapshot_name
+            )
+            retrying_joiner = valid_attempt.create_node()
+            valid_attempt.setup_join_node(
+                retrying_joiner,
+                args.package,
+                args,
+                recovery=True,
+                copy_ledger=False,
+                from_snapshot=False,
+            )
+            try:
+                with open(served_snapshot_path, "wb") as snapshot_file:
+                    snapshot_file.write(invalid_signature)
+                retrying_joiner.complete_join()
+                deadline = time.monotonic() + args.ledger_recovery_timeout
+                while "Failed to verify startup snapshot" not in _logs(retrying_joiner):
+                    assert time.monotonic() < deadline, "Download was not rejected"
+                    time.sleep(0.1)
+                assert not retrying_joiner.get_snapshots()
+            finally:
+                shutil.copy(source_snapshot_path, served_snapshot_path)
+            retrying_joiner.wait_for_node_to_join(timeout=args.ledger_recovery_timeout)
+            assert "using join response endorsements" in _logs(retrying_joiner)
+            _assert_node_snapshot_unchanged(
+                retrying_joiner, snapshot_name, snapshot_digest
+            )
+
             # An elected public-only joiner must supply the chain too.
             valid_primary.suspend()
             try:

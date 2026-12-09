@@ -97,7 +97,10 @@ namespace ccf
     {
       ns.startup_snapshot_info =
         std::make_unique<StartupSnapshotInfo>(1, std::vector<uint8_t>{});
-      ns.startup_snapshot_fetched = fetched;
+      if (fetched)
+      {
+        ns.fetched_snapshot_path = "snapshot_1_2.committed";
+      }
     }
 
     static void complete_join(
