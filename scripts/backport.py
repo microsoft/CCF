@@ -4,8 +4,10 @@
 """Check cherry-pick commits in a pull request to a release/N.x branch.
 
 Every commit with a `(cherry picked from commit ...)` line must be an
-unchanged, single-parent, clean `git cherry-pick` of a commit merged to main
-since the release branched. Malformed or duplicate cherry-pick lines fail.
+unchanged, single-parent `git cherry-pick` of a commit merged to main since
+the release branched, including unresolved conflicts when present.
+Conflict resolution belongs in separate fixup commits.
+Malformed or duplicate cherry-pick lines fail.
 All other commits (fixups, merge commits such as GitHub's "Update branch", or
 PRs with no cherry-picks) pass and are left to normal review. Uses only git,
 not the GitHub API.
@@ -15,6 +17,8 @@ import argparse
 import re
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 CHERRY_PICKED = re.compile(
     r"^\(cherry picked from commit ([0-9a-f]{40})\)$", re.MULTILINE
@@ -34,9 +38,7 @@ def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     )
 
 
-def is_clean_pick(source: str, commit: str) -> bool:
-    # Replays source onto commit's parent as `git cherry-pick` does; a clean
-    # pick produces commit's tree exactly.
+def is_unchanged_pick(source: str, commit: str) -> bool:
     replay = git(
         "merge-tree",
         "--write-tree",
@@ -48,7 +50,66 @@ def is_clean_pick(source: str, commit: str) -> bool:
     if replay.returncode > 1:
         replay.check_returncode()
     tree = git("rev-parse", f"{commit}^{{tree}}").stdout.strip()
-    return replay.returncode == 0 and replay.stdout.split()[0] == tree
+    if replay.returncode == 0:
+        return replay.stdout.split()[0] == tree
+
+    # Conflict labels must use the author's abbreviation, not the CI default.
+    markers = git(
+        "grep",
+        "-h",
+        "-I",
+        "-E",
+        r"^>+ [0-9a-f]{4,40} \(",
+        commit,
+        "--",
+        check=False,
+    )
+    if markers.returncode not in (0, 1):
+        markers.check_returncode()
+    abbreviations = {
+        len(label)
+        for label in re.findall(
+            r"^>+ ([0-9a-f]{4,40}) \(", markers.stdout, re.MULTILINE
+        )
+        if source.startswith(label)
+    }
+
+    # merge-tree uses different conflict labels from cherry-pick. Replay in
+    # an isolated worktree to compare the actual unresolved result exactly.
+    with tempfile.TemporaryDirectory() as directory:
+        worktree = str(Path(directory) / "replay")
+        git("worktree", "add", "--quiet", "--detach", worktree, f"{commit}^")
+        try:
+            for style in ("merge", "diff3", "zdiff3"):
+                for abbreviation in sorted(abbreviations) or [None]:
+                    git("-C", worktree, "reset", "--quiet", "--hard", f"{commit}^")
+                    options = (
+                        ["-c", f"core.abbrev={abbreviation}"] if abbreviation else []
+                    )
+                    pick = git(
+                        "-C",
+                        worktree,
+                        *options,
+                        "-c",
+                        "rerere.enabled=false",
+                        "-c",
+                        f"merge.conflictStyle={style}",
+                        "cherry-pick",
+                        "--no-commit",
+                        source,
+                        check=False,
+                    )
+                    if pick.returncode not in (0, 1) or (
+                        pick.returncode
+                        and not git("-C", worktree, "ls-files", "--unmerged").stdout
+                    ):
+                        pick.check_returncode()
+                    git("-C", worktree, "add", "--all")
+                    if git("-C", worktree, "write-tree").stdout.strip() == tree:
+                        return True
+            return False
+        finally:
+            git("worktree", "remove", "--force", worktree)
 
 
 def check(base: str, head: str, main: str) -> list[str]:
@@ -85,12 +146,13 @@ def check(base: str, head: str, main: str) -> list[str]:
                 "branched; cherry-pick the commit that its PR merged to main"
             )
             continue
-        if not is_clean_pick(source, commit):
+        if not is_unchanged_pick(source, commit):
             subject = git("log", "-1", "--format=%s", source).stdout.strip()
             errors.append(
-                f"The cherry-pick of {source} ({subject!r}) differs from a clean "
-                "cherry-pick; keep cherry-picks unchanged and put changes in "
-                "separate fixup commits"
+                f"The cherry-pick of {source} ({subject!r}) differs from the "
+                "unmodified cherry-pick result (including unresolved conflicts); "
+                "keep cherry-picks unchanged and put changes in separate "
+                "fixup commits"
             )
     return errors
 
