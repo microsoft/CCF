@@ -738,6 +738,11 @@ namespace aft
       // entries to the model as one batch
       trace::replicate(*state);
 
+      // Check before applying the batch: a signature earlier in the batch only
+      // needs configurations active at or before it, so a reconfiguration in
+      // the same batch adding peers must not skip commit.
+      const bool began_batch_solo = other_nodes_in_active_configs().empty();
+
       for (const auto& [index, data, is_globally_committable, hooks] : entries)
       {
         bool globally_committable = is_globally_committable;
@@ -802,8 +807,9 @@ namespace aft
         }
       }
 
-      // Try to advance commit at once if there are no other nodes.
-      if (other_nodes_in_active_configs().size() == 0)
+      // Try to advance commit at once if there were no other nodes before the
+      // batch.
+      if (began_batch_solo)
       {
         update_commit();
       }

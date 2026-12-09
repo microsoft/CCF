@@ -268,6 +268,18 @@ The legacy behaviour without ``fetch_recent_snapshot`` relies on a shared read-o
 
 In particular, there is a hard lower bound on the age of the snapshot that a joining node can start from. It must be at least as recent as the snapshot that the primary node started from, otherwise the primary will return a ``StartupSeqnoIsOld`` error to the joining node.
 
+The join response includes snapshot verification material when available: a trusted service identity and its COSE endorsement chain to historical snapshot signers.
+The joiner uses this material to authenticate the receipt of its local or fetched snapshot before installing any snapshot state, and checks that the snapshot's sequence number matches the one advertised during join.
+During public recovery, the trust anchor is the configured previous service identity, not the recovering service's new identity: the authenticated join response conveys that anchor, while the endorsements connect it to older identities.
+The recovering node retains the endorsements needed for its startup snapshot and the recovered suffix, and public-only joiners retain the supplied material so that they can serve it if elected primary.
+The joiner does not need its own copy of the historical ledger to verify these endorsements.
+For live joins from historical snapshots, the joinee returns HTTP 503 while its identity history is still loading, and the joiner retries using its configured join retry interval.
+Downloaded snapshots remain in memory until their receipts have been authenticated, and are only then written to the snapshots directory.
+
+This verification material is optional for compatibility with older joinees.
+If it is absent, a fetched snapshot's receipt must be signed directly by the configured service identity, while local snapshots retain the legacy validation path.
+Private-state deserialisation additionally authenticates the snapshot using AEAD once the required ledger secrets are available.
+
 .. warning:: The primary serves its newest committed snapshot without verifying it, and a joining node discards a fetched snapshot which fails verification and requests it again on its next join attempt.
     A snapshot written by a 6.x or earlier release in the primary's ``snapshots.directory`` therefore prevents nodes from joining until a newer snapshot exists.
     Remove such snapshots before upgrading, or create a new one with :http:POST:`/node/snapshot:create`.

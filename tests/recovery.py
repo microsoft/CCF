@@ -1245,8 +1245,10 @@ def test_recover_service_with_wrong_identity(network, args):
 
     args.previous_service_identity_file = network.consortium.user_cert_path("user0")
 
+    # Use one node to reach the transition-proposal identity check:
+    # snapshot-backed backups now reject the wrong identity during join.
     broken_network = infra.network.Network(
-        args.nodes,
+        args.nodes[:1],
         args.binary_dir,
         args.debug_nodes,
         existing_network=network,

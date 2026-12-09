@@ -10,8 +10,9 @@
 
 namespace ccf::crypto
 {
-  /// Encode a P-256, P-384 or P-521 SubjectPublicKeyInfo as a base58-btc
-  /// did:key. Throws std::invalid_argument for any other key.
+  /// Encode a P-256, P-384, P-521, ML-DSA-44, ML-DSA-65 or ML-DSA-87
+  /// SubjectPublicKeyInfo as a base58-btc did:key. Throws
+  /// std::invalid_argument for any other key.
   /// The key is not validated, as this derives the ID of keys presented by
   /// unauthenticated callers. A key is validated when its did:key is enrolled,
   /// by public_key_der_from_did_key.

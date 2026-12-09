@@ -55,6 +55,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -101,6 +102,54 @@ namespace ccf
         "ledger range read",
         max_read_size,
         max_transaction_size));
+    }
+  }
+
+  void validate_interface_addresses(
+    std::string_view interface_path,
+    const cli::ParsedAddress& bind_address,
+    const cli::ParsedAddress& published_address)
+  {
+    const auto validate_field =
+      [&](std::string_view field_name, const cli::ParsedAddress& addr) {
+        try
+        {
+          cli::validate_address(addr);
+        }
+        catch (const std::exception& e)
+        {
+          throw std::logic_error(std::format(
+            "Invalid {}.{}: {}", interface_path, field_name, e.what()));
+        }
+      };
+
+    validate_field("bind_address", bind_address);
+    if (!published_address.empty())
+    {
+      validate_field("published_address", published_address);
+    }
+  }
+
+  void validate_network_addresses(const ccf::CCFConfig& config)
+  {
+    validate_interface_addresses(
+      "network.node_to_node_interface",
+      config.network.node_to_node_interface.bind_address,
+      config.network.node_to_node_interface.published_address);
+    if (config.network.node_to_node_tls_interface)
+    {
+      const auto& interface = *config.network.node_to_node_tls_interface;
+      validate_interface_addresses(
+        "network.node_to_node_tls_interface",
+        interface.bind_address,
+        interface.published_address);
+    }
+    for (const auto& [name, interface] : config.network.rpc_interfaces)
+    {
+      validate_interface_addresses(
+        std::format("network.rpc_interfaces.{}", name),
+        interface.bind_address,
+        interface.published_address);
     }
   }
 
@@ -787,6 +836,7 @@ namespace ccf
           .record_budget = config.node_to_node_message_limit}
           .validate();
       }
+      validate_network_addresses(config);
       // Throws if an accepted_endpoints pattern isn't a valid regular
       // expression.
       ccf::NodeConfigurationSubsystem::build_interface_regexes(

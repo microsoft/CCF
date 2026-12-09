@@ -3844,6 +3844,67 @@ DOCTEST_TEST_CASE(
   DOCTEST_REQUIRE(n.r1.get_view(2) == 2);
 }
 
+DOCTEST_TEST_CASE(
+  "Sole primary commits signature before peer-adding reconfiguration in same "
+  "batch" *
+  doctest::test_suite("single"))
+{
+  const auto id0 = ccf::kv::test::PrimaryNodeId;
+  const auto id1 = ccf::kv::test::FirstBackupNodeId;
+  TestNode node0(id0);
+  auto& r0 = node0.cft;
+
+  aft::Configuration::Nodes single_config;
+  single_config[id0] = {};
+  r0.add_configuration(0, single_config);
+  r0.force_become_primary();
+
+  const auto view = r0.get_view();
+  auto data = std::make_shared<std::vector<uint8_t>>(3, 1);
+
+  DOCTEST_REQUIRE(
+    r0.replicate(ccf::kv::BatchVector{{1, data, true, hooks}}, view));
+  DOCTEST_REQUIRE(r0.get_committed_seqno() == 1);
+
+  DOCTEST_SUBCASE(
+    "Signature before adding a peer commits; signature after waits")
+  {
+    aft::Configuration::Nodes two_node_config = single_config;
+    two_node_config[id1] = {};
+    auto reconfig_hooks = std::make_shared<ccf::kv::ConsensusHookPtrs>();
+    reconfig_hooks->push_back(
+      std::make_unique<aft::ConfigurationChangeHook>(two_node_config, 3));
+
+    DOCTEST_REQUIRE(r0.replicate(
+      ccf::kv::BatchVector{
+        {2, data, true, hooks},
+        {3, data, false, reconfig_hooks},
+        {4, data, true, hooks}},
+      view));
+    DOCTEST_REQUIRE(r0.get_last_idx() == 4);
+    DOCTEST_REQUIRE(r0.get_committed_seqno() == 2);
+    DOCTEST_REQUIRE(r0.get_details().configs.size() == 2);
+  }
+
+  DOCTEST_SUBCASE("Signature before self-retiring reconfiguration commits")
+  {
+    aft::Configuration::Nodes peer_only;
+    peer_only[id1] = {};
+    auto retire_hooks = std::make_shared<ccf::kv::ConsensusHookPtrs>();
+    retire_hooks->push_back(
+      std::make_unique<aft::ConfigurationChangeHook>(peer_only, 3));
+
+    DOCTEST_REQUIRE(r0.replicate(
+      ccf::kv::BatchVector{
+        {2, data, true, hooks}, {3, data, false, retire_hooks}},
+      view));
+    DOCTEST_REQUIRE(r0.get_last_idx() == 3);
+    DOCTEST_REQUIRE(r0.get_committed_seqno() == 2);
+    DOCTEST_REQUIRE(
+      r0.get_details().retirement_phase == ccf::kv::RetirementPhase::Ordered);
+  }
+}
+
 int main(int argc, char** argv)
 {
   doctest::Context context;

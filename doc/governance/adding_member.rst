@@ -37,7 +37,7 @@ By default, the CCF unique member identity is the hex-encoded string of the SHA-
     $ openssl x509 -in "$identity_cert_path" -noout -fingerprint -sha256 | cut -d "=" -f 2 | sed 's/://g' | awk '{print tolower($0)}'
     7f46110b62ccbbd5f18b4c9bda876024399fd538133f8c26d4bfe5a9d80e59e6
 
-.. note:: See :ref:`architecture/cryptography:Algorithms and Curves` for the list of supported cryptographic curves for member identity.
+.. note:: See :ref:`architecture/cryptography:Algorithms and Curves` for the list of supported cryptographic curves for member identity. ML-DSA member identities are not supported, as described in :ref:`architecture/cryptography:Identity IDs`.
 
 Registering a New Member
 ------------------------

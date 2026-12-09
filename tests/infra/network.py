@@ -357,6 +357,7 @@ class Network:
             (str(node_id) in self.dbg_nodes) if self.dbg_nodes is not None else False
         )
 
+        default_host = isinstance(host, str) or host is None
         if isinstance(host, str):
             interface = infra.interfaces.RPCInterface()
             interface.parse_from_str(host)
@@ -364,6 +365,16 @@ class Network:
             host.rpc_interfaces[infra.interfaces.PRIMARY_RPC_INTERFACE] = interface
         elif host is None:
             host = infra.interfaces.HostSpec()
+
+        if (
+            default_host
+            and self.args is not None
+            and getattr(self.args, "node_to_node_tls", False)
+            and kwargs.get("version") is None
+        ):
+            host.node_to_node_tls_interface = infra.interfaces.NodeToNodeInterface(
+                host=host.get_primary_interface().host
+            )
 
         node = infra.node.Node(
             node_id,
@@ -1869,14 +1880,28 @@ class Network:
             statistics["old_node_removal_committed"] = datetime.now(UTC).isoformat()
         self.nodes.remove(node_to_retire)
 
-    def create_user(self, local_user_id, curve, record=True, id_format="sha256"):
+    def create_user(
+        self,
+        local_user_id,
+        curve=None,
+        record=True,
+        id_format="sha256",
+        mldsa_parameter_set=None,
+    ):
+        assert (curve is None) != (
+            mldsa_parameter_set is None
+        ), "Specify exactly one of curve or mldsa_parameter_set"
+        key_args = (
+            ["--ml-dsa", mldsa_parameter_set]
+            if mldsa_parameter_set is not None
+            else ["--curve", f"{curve.name}"]
+        )
         identity_args = ["--public-key-only"] if id_format == "did:key" else []
         infra.proc.ccall(
             self.key_generator,
             "--name",
             local_user_id,
-            "--curve",
-            f"{curve.name}",
+            *key_args,
             *identity_args,
             path=self.common_dir,
             log_output=False,
