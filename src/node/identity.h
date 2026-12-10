@@ -152,4 +152,46 @@ namespace ccf
         validity_period_days);
     }
   };
+
+  // Compares the keys which a service signs with to the certificates supplied
+  // by an operator, and describes the first difference. Renewal re-issues a
+  // certificate for the same key, so the certificates themselves are not
+  // compared.
+  inline std::optional<std::string> service_identity_mismatch(
+    const NetworkIdentity& identity,
+    const std::vector<uint8_t>& service_cert,
+    const std::optional<std::vector<uint8_t>>& pq_service_cert)
+  {
+    const auto certificate_key = [](const std::vector<uint8_t>& cert) {
+      return ccf::crypto::public_key_der_from_cert(
+        ccf::crypto::cert_pem_to_der(ccf::crypto::Pem(cert)));
+    };
+
+    if (
+      ccf::crypto::make_ec_key_pair(identity.priv_key)->public_key_der() !=
+      certificate_key(service_cert))
+    {
+      return "Service does not match the configured service certificate: the "
+             "service has another identity";
+    }
+
+    if (!pq_service_cert.has_value())
+    {
+      return std::nullopt;
+    }
+
+    const auto pq_key_pair = identity.get_pq_key_pair();
+    if (pq_key_pair == nullptr)
+    {
+      return "Service does not match the configured ML-DSA service "
+             "certificate: the service has no ML-DSA identity";
+    }
+    if (
+      pq_key_pair->public_key_der() != certificate_key(pq_service_cert.value()))
+    {
+      return "Service does not match the configured ML-DSA service "
+             "certificate: the service has another ML-DSA identity";
+    }
+    return std::nullopt;
+  }
 }

@@ -595,6 +595,71 @@ TEST_CASE("Startup inputs are resolved by start type")
   }
 }
 
+TEST_CASE("A joined service signs with the keys of the operator's certificates")
+{
+  const auto mismatch = [](
+                          const NetworkIdentity& service,
+                          const ccf::crypto::Pem& cert,
+                          const std::optional<ccf::crypto::Pem>& pq_cert) {
+    return service_identity_mismatch(
+             service,
+             cert.raw(),
+             pq_cert.has_value() ? std::make_optional(pq_cert->raw()) :
+                                   std::nullopt)
+      .value_or("");
+  };
+  const std::string other_identity =
+    "Service does not match the configured service certificate: the service "
+    "has another identity";
+  const std::string other_pq_identity =
+    "Service does not match the configured ML-DSA service certificate: the "
+    "service has another ML-DSA identity";
+
+  const auto service = make_test_network_ident();
+  const auto other_service = make_test_network_ident();
+  REQUIRE(service->pq_cert.has_value());
+
+  {
+    INFO("The ML-DSA certificate is optional");
+    CHECK(mismatch(*service, service->cert, std::nullopt) == "");
+    CHECK(mismatch(*service, service->cert, service->pq_cert) == "");
+  }
+
+  {
+    INFO("Renewed certificates have the same keys");
+    const auto renewed_cert = service->renew_certificate(valid_from, 10);
+    const auto renewed_pq_cert = service->renew_pq_certificate(valid_from, 10);
+    REQUIRE(renewed_cert != service->cert);
+    REQUIRE(renewed_pq_cert.has_value());
+    REQUIRE(renewed_pq_cert != service->pq_cert);
+    CHECK(mismatch(*service, renewed_cert, renewed_pq_cert) == "");
+  }
+
+  {
+    INFO("Either certificate of another service is a mismatch");
+    CHECK(
+      mismatch(*service, other_service->cert, std::nullopt) == other_identity);
+    CHECK(
+      mismatch(*service, other_service->cert, service->pq_cert) ==
+      other_identity);
+    CHECK(
+      mismatch(*service, service->cert, other_service->pq_cert) ==
+      other_pq_identity);
+  }
+
+  {
+    INFO("An ML-DSA certificate requires an ML-DSA identity");
+    auto classical_service = *service;
+    classical_service.pq_priv_key.reset();
+    classical_service.pq_cert.reset();
+    CHECK(mismatch(classical_service, service->cert, std::nullopt) == "");
+    CHECK(
+      mismatch(classical_service, service->cert, service->pq_cert) ==
+      "Service does not match the configured ML-DSA service certificate: the "
+      "service has no ML-DSA identity");
+  }
+}
+
 TEST_CASE("Self certificate authentication")
 {
   NetworkState network;
