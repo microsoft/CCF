@@ -39,7 +39,12 @@ theorem elect_some {state next : State} {node : NodeId} {voters : List NodeId}
     (enabled : elect state node voters = some next)
     : node ∈ voters
       ∧ Quorum state voters
-      ∧ next = { state with primary := some node } := by
+      ∧ next
+        = {
+          state with
+            primary := some node
+            reported := []
+        } := by
   obtain ⟨⟨member, quorum⟩, rfl⟩ := ite_some enabled
   exact ⟨member, quorum, rfl⟩
 
@@ -59,6 +64,7 @@ theorem trust_some {state next : State} {node : NodeId}
         state.primary = some primary
         ∧ CanSign state primary
         ∧ node ∉ state.trusted
+        ∧ Entry.trust node ∉ state.ledger
         ∧ next
           = {
             state with
@@ -67,8 +73,8 @@ theorem trust_some {state next : State} {node : NodeId}
               ledger := state.ledger ++ [.trust node]
           } := by
   obtain ⟨primary, found, can, body⟩ := withCommitter_some enabled
-  obtain ⟨absent, rfl⟩ := ite_some body
-  exact ⟨primary, found, can, absent, rfl⟩
+  obtain ⟨⟨absent, fresh⟩, rfl⟩ := ite_some body
+  exact ⟨primary, found, can, absent, fresh, rfl⟩
 
 theorem start_some {state next : State} {node : NodeId}
     (enabled : start state node = some next)
@@ -78,6 +84,22 @@ theorem start_some {state next : State} {node : NodeId}
       ∧ next = { state with unstarted := state.unstarted.filter (· != node) } := by
   obtain ⟨⟨unstarted, live, holds⟩, rfl⟩ := ite_some enabled
   exact ⟨unstarted, live, holds, rfl⟩
+
+theorem retire_some {state next : State} {node : NodeId}
+    (enabled : retire state node = some next)
+    : ∃ primary,
+        state.primary = some primary
+        ∧ CanSign state primary
+        ∧ node ∈ state.trusted
+        ∧ next
+          = {
+            state with
+              trusted := state.trusted.filter (· != node)
+              ledger := state.ledger ++ [.retire node]
+          } := by
+  obtain ⟨primary, found, can, body⟩ := withCommitter_some enabled
+  obtain ⟨member, rfl⟩ := ite_some body
+  exact ⟨primary, found, can, member, rfl⟩
 
 theorem revoke_some {state next : State} {node : NodeId}
     (enabled : revoke state node = some next)
@@ -136,28 +158,27 @@ theorem timeout_some {state next : State} {node : NodeId}
     (enabled : timeout state node = some next)
     : state.phase = .distributing
       ∧ node ∈ state.trusted
-      ∧ node ∉ state.unstarted
       ∧ node ∉ state.crashed
       ∧ node ∉ state.expired
-      ∧ ((node ∈ state.holders ∧ next = { state with expired := node :: state.expired })
-          ∨ (node ∉ state.holders
-              ∧ next = { state with crashed := node :: state.crashed })) := by
-  obtain ⟨⟨distributing, member, started, live, fresh⟩, outcome⟩ := ite_some enabled
-  refine ⟨distributing, member, started, live, fresh, ?_⟩
-  by_cases held : node ∈ state.holders
-  · exact Or.inl ⟨held, by rw [outcome]; simp [held]⟩
-  · exact Or.inr ⟨held, by rw [outcome]; simp [held]⟩
+      ∧ next = { state with expired := node :: state.expired } := by
+  obtain ⟨⟨distributing, member, live, fresh⟩, rfl⟩ := ite_some enabled
+  exact ⟨distributing, member, live, fresh, rfl⟩
 
-theorem activate_some {state next : State} {ackers : List NodeId}
-    (enabled : activate state ackers = some next)
+theorem report_some {state next : State} {node : NodeId}
+    (enabled : report state node = some next)
+    : state.phase = .distributing
+      ∧ node ∈ state.holders
+      ∧ next = { state with reported := node :: state.reported } := by
+  obtain ⟨⟨distributing, holds⟩, rfl⟩ := ite_some enabled
+  exact ⟨distributing, holds, rfl⟩
+
+theorem activate_some {state next : State} (enabled : activate state = some next)
     : ∃ primary,
         state.primary = some primary
         ∧ CanSign state primary
         ∧ state.phase = .distributing
         ∧ primary ∈ state.expired
-        ∧ primary ∈ ackers
-        ∧ Quorum state ackers
-        ∧ (∀ acker ∈ ackers, acker ∈ state.holders)
+        ∧ (∀ node ∈ state.trusted, node ∉ state.unstarted -> node ∈ state.reported)
         ∧ next
           = {
             state with
@@ -165,8 +186,8 @@ theorem activate_some {state next : State} {ackers : List NodeId}
               ledger := state.ledger ++ [.activation]
           } := by
   obtain ⟨primary, found, can, body⟩ := withCommitter_some enabled
-  obtain ⟨⟨distributing, expired, acked, quorum, hold⟩, rfl⟩ := ite_some body
-  exact ⟨primary, found, can, distributing, expired, acked, quorum, hold, rfl⟩
+  obtain ⟨⟨distributing, expired, unanimous⟩, rfl⟩ := ite_some body
+  exact ⟨primary, found, can, distributing, expired, unanimous, rfl⟩
 
 theorem sign_some {state next : State} (enabled : sign state = some next)
     : ∃ primary,
@@ -179,16 +200,5 @@ theorem sign_some {state next : State} (enabled : sign state = some next)
           } := by
   obtain ⟨primary, found, can, body⟩ := withCommitter_some enabled
   exact ⟨primary, found, can, (Option.some.inj body).symm⟩
-
-theorem shutDown_some {state next : State} {node : NodeId}
-    (enabled : shutDown state node = some next)
-    : state.phase = .active
-      ∧ node ∈ state.trusted
-      ∧ node ∉ state.unstarted
-      ∧ node ∉ state.crashed
-      ∧ node ∉ state.holders
-      ∧ next = { state with crashed := node :: state.crashed } := by
-  obtain ⟨⟨active, member, started, live, keyless⟩, rfl⟩ := ite_some enabled
-  exact ⟨active, member, started, live, keyless, rfl⟩
 
 end PqIdentity.Proofs

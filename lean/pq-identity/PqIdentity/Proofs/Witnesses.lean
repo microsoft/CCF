@@ -47,36 +47,58 @@ theorem run_member {config : Config} (valid : config.nodes.Nodup) (actions : Lis
 /-- A service of five nodes. -/
 def fiveNodes : Config := { nodes := [1, 2, 3, 4, 5] }
 
-/-- Node 1 is elected, generates the key and sends it to nodes 2 and 3. -/
+/-- Node 1 is elected, generates the key and sends it to the four other nodes. -/
 def distribution : List Action :=
-  [.elect 1 [1, 2, 3], .propose, .send 1 2 .hybrid, .send 1 3 .hybrid]
+  [
+    .elect 1 [1, 2, 3],
+    .propose,
+    .send 1 2 .hybrid,
+    .send 1 3 .hybrid,
+    .send 1 4 .hybrid,
+    .send 1 5 .hybrid
+  ]
 
-/-- Nodes 2 and 3 receive the key. Nodes 4 and 5 never receive it. -/
+/-- Every node receives the key. -/
 def received : List Action :=
-  distribution ++ [.deliver ⟨2, .hybrid⟩, .deliver ⟨3, .hybrid⟩]
+  distribution
+  ++ [
+    .deliver ⟨2, .hybrid⟩,
+    .deliver ⟨3, .hybrid⟩,
+    .deliver ⟨4, .hybrid⟩,
+    .deliver ⟨5, .hybrid⟩
+  ]
 
-/-- The timer of node 1 fires. -/
-def expiredPrimary : List Action :=
-  received ++ [.timeout 1]
+/-- The timer of node 1 fires, and every node tells node 1 that it holds the key. -/
+def collected : List Action :=
+  received ++ [.timeout 1, .report 1, .report 2, .report 3, .report 4, .report 5]
 
-/-- Node 1 activates the identity, and nodes 2 and 3 acknowledge it. The timers of the
-other nodes have not fired. -/
+/-- Node 1 activates the identity. -/
 def rollout : List Action :=
-  expiredPrimary ++ [.activate [1, 2, 3]]
-
-/-- After the rollout, node 5, which does not hold the key, is elected by nodes 2 and 3
-and itself. -/
-def keylessElected : List Action :=
-  rollout ++ [.elect 5 [2, 3, 5]]
+  collected ++ [.activate]
 
 /-- While the key is being distributed, node 6 joins and is sent the key. -/
 def joinerDuringDistribution : List Action :=
   [.elect 1 [1, 2, 3], .propose, .trust 6, .send 1 6 .hybrid, .deliver ⟨6, .hybrid⟩]
 
-/-- Node 1 generates the key, and the timers of the four other nodes fire before any of
-them receives it. -/
-def lostQuorum : List Action :=
-  [.elect 1 [1, 2, 3], .propose, .timeout 2, .timeout 3, .timeout 4, .timeout 5]
+/-- Node 1 generates the key, and node 5 stops before it receives it. -/
+def stoppedNode : List Action :=
+  [.elect 1 [1, 2, 3], .propose, .crash 5]
+
+/-- Node 5 stops before it receives the key and is retired. The four other nodes hold the
+key. -/
+def stoppedNodeRetired : List Action :=
+  [
+    .elect 1 [1, 2, 3],
+    .propose,
+    .send 1 2 .hybrid,
+    .send 1 3 .hybrid,
+    .send 1 4 .hybrid,
+    .deliver ⟨2, .hybrid⟩,
+    .deliver ⟨3, .hybrid⟩,
+    .deliver ⟨4, .hybrid⟩,
+    .crash 5,
+    .retire 5
+  ]
 
 theorem private_key_only_sent_over_hybrid_groups_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
@@ -144,79 +166,35 @@ theorem signatures_after_activation_are_dual_witness
     run_member (config := fiveNodes) (by decide) (rollout ++ [.sign]) (by decide)
   exact ⟨fiveNodes, behaviour, _, 6, 7, true, member, by decide, by decide, by decide⟩
 
-theorem timeout_shuts_down_exactly_keyless_nodes_witness
-    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (state kept stopped : State) (holder keyless : NodeId),
-        state ∈ behaviour
-        ∧ holder ∈ state.holders
-        ∧ keyless ∉ state.holders
-        ∧ step state (.timeout holder) = some kept
-        ∧ step state (.timeout keyless) = some stopped := by
-  obtain ⟨behaviour, member⟩ :=
-    run_member (config := fiveNodes) (by decide) received (by decide)
-  obtain ⟨kept, holderEnabled⟩ :=
-    Option.isSome_iff_exists.mp
-      (by decide : (step (run fiveNodes received) (.timeout 2)).isSome = true)
-  obtain ⟨stopped, keylessEnabled⟩ :=
-    Option.isSome_iff_exists.mp
-      (by decide : (step (run fiveNodes received) (.timeout 4)).isSome = true)
-  exact ⟨
-    fiveNodes,
-    behaviour,
-    _,
-    kept,
-    stopped,
-    2,
-    4,
-    member,
-    by decide,
-    by decide,
-    holderEnabled,
-    keylessEnabled
-  ⟩
-
-theorem timeout_survivors_hold_key_witness
+theorem reported_nodes_hold_key_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state : State) (node : NodeId),
-        state ∈ behaviour ∧ node ∈ state.expired ∧ node ∉ state.crashed := by
+        state ∈ behaviour ∧ node ∈ state.reported ∧ node ∉ state.crashed := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := fiveNodes) (by decide) expiredPrimary (by decide)
-  exact ⟨fiveNodes, behaviour, _, 1, member, by decide, by decide⟩
+    run_member (config := fiveNodes) (by decide) collected (by decide)
+  exact ⟨fiveNodes, behaviour, _, 2, member, by decide, by decide⟩
 
-theorem activation_needs_key_holding_majority_witness
+theorem activation_needs_unanimous_reports_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (state next : State) (ackers : List NodeId),
-        state ∈ behaviour ∧ step state (.activate ackers) = some next := by
+        (state next : State),
+        state ∈ behaviour ∧ step state .activate = some next := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := fiveNodes) (by decide) expiredPrimary (by decide)
+    run_member (config := fiveNodes) (by decide) collected (by decide)
   obtain ⟨next, enabled⟩ :=
     Option.isSome_iff_exists.mp
-      (by decide
-        : (step (run fiveNodes expiredPrimary) (.activate [1, 2, 3])).isSome = true)
-  exact ⟨fiveNodes, behaviour, _, next, [1, 2, 3], member, enabled⟩
+      (by decide : (step (run fiveNodes collected) .activate).isSome = true)
+  exact ⟨fiveNodes, behaviour, _, next, member, enabled⟩
 
-theorem keyless_nodes_shut_down_after_activation_witness
+theorem running_nodes_hold_key_after_activation_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state : State) (node : NodeId),
         state ∈ behaviour
         ∧ state.phase = .active
         ∧ node ∈ state.trusted
         ∧ node ∉ state.unstarted
-        ∧ node ∉ state.crashed
-        ∧ node ∉ state.holders := by
+        ∧ node ∉ state.crashed := by
   obtain ⟨behaviour, member⟩ := run_member (config := fiveNodes) (by decide) rollout (by decide)
-  exact ⟨
-    fiveNodes,
-    behaviour,
-    _,
-    4,
-    member,
-    by decide,
-    by decide,
-    by decide,
-    by decide,
-    by decide
-  ⟩
+  exact ⟨fiveNodes, behaviour, _, 4, member, by decide, by decide, by decide, by decide⟩
 
 theorem joiner_starts_with_key_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
@@ -232,37 +210,42 @@ theorem joiner_starts_with_key_witness
         : (step (run fiveNodes joinerDuringDistribution) (.start 6)).isSome = true)
   exact ⟨fiveNodes, behaviour, _, next, 6, member, by decide, enabled⟩
 
-theorem key_holding_majority_elects_signer_witness
+theorem elected_node_can_sign_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (state : State) (node : NodeId) (voters : List NodeId),
+        (state next : State) (node : NodeId) (voters : List NodeId),
         state ∈ behaviour
         ∧ state.phase = .active
-        ∧ node ∈ voters
-        ∧ Quorum state voters
-        ∧ (∀ voter ∈ voters, voter ∈ state.holders) := by
+        ∧ step state (.elect node voters) = some next := by
   obtain ⟨behaviour, member⟩ := run_member (config := fiveNodes) (by decide) rollout (by decide)
-  exact ⟨
-    fiveNodes,
-    behaviour,
-    _,
-    2,
-    [1, 2, 3],
-    member,
-    by decide,
-    by decide,
-    by decide,
-    by decide
-  ⟩
+  obtain ⟨next, enabled⟩ :=
+    Option.isSome_iff_exists.mp
+      (by decide : (step (run fiveNodes rollout) (.elect 5 [3, 4, 5])).isSome = true)
+  exact ⟨fiveNodes, behaviour, _, next, 5, [3, 4, 5], member, by decide, enabled⟩
 
-theorem key_holding_majority_can_activate_witness
+theorem rollout_stops_no_node_witness
+    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
+        (state next : State) (action : Action),
+        state ∈ behaviour
+        ∧ state.phase = .distributing
+        ∧ step state action = some next := by
+  obtain ⟨behaviour, member⟩ :=
+    run_member (config := fiveNodes) (by decide) distribution (by decide)
+  obtain ⟨next, enabled⟩ :=
+    Option.isSome_iff_exists.mp
+      (by decide : (step (run fiveNodes distribution) (.timeout 4)).isSome = true)
+  exact ⟨fiveNodes, behaviour, _, next, .timeout 4, member, by decide, enabled⟩
+
+theorem key_holding_configuration_can_activate_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state : State) (node : NodeId) (voters : List NodeId),
         state ∈ behaviour
         ∧ state.phase = .distributing
         ∧ node ∈ voters
         ∧ Quorum state voters
-        ∧ (∀ voter ∈ voters, voter ∈ state.holders) := by
-  obtain ⟨behaviour, member⟩ := run_member (config := fiveNodes) (by decide) received (by decide)
+        ∧ (∀ other ∈ state.trusted, other ∉ state.unstarted -> other ∈ state.holders)
+        ∧ Entry.retire 5 ∈ state.ledger := by
+  obtain ⟨behaviour, member⟩ :=
+    run_member (config := fiveNodes) (by decide) stoppedNodeRetired (by decide)
   exact ⟨
     fiveNodes,
     behaviour,
@@ -270,6 +253,7 @@ theorem key_holding_majority_can_activate_witness
     1,
     [1, 2, 3],
     member,
+    by decide,
     by decide,
     by decide,
     by decide,
@@ -300,6 +284,10 @@ def rolloutBehaviour : CCF.Execution.Behaviour (transitionSystem fiveNodes) :=
   CCF.Execution.ofSteps (initialState fiveNodes) (record (initialState fiveNodes) rollout)
     ⟨by decide, rfl⟩ (record_valid fiveNodes rollout (initialState fiveNodes))
 
+/-- The actions of the rollout behaviour. -/
+def rolloutActions : List Action :=
+  (record (initialState fiveNodes) rollout).map Prod.fst
+
 theorem rolloutBehaviour_stateAt (index : Nat)
     : rolloutBehaviour.stateAt index
       = (initialState fiveNodes
@@ -307,24 +295,23 @@ theorem rolloutBehaviour_stateAt (index : Nat)
   CCF.Execution.ofSteps_stateAt index
 
 theorem rolloutBehaviour_actionAt (index : Nat)
-    : rolloutBehaviour.actionAt index
-      = ((record (initialState fiveNodes) rollout).map Prod.fst)[index]? :=
+    : rolloutBehaviour.actionAt index = rolloutActions[index]? :=
   CCF.Execution.ofSteps_actionAt index
 
 theorem rolloutBehaviour_ends {index : Nat} {current : State}
     (present : rolloutBehaviour.stateAt index = some current)
-    : index ≤ 8 := by
+    : index ≤ 17 := by
   rw [rolloutBehaviour_stateAt] at present
   obtain ⟨bound, _⟩ := List.getElem?_eq_some_iff.mp present
   have length
       : (initialState fiveNodes
             :: (record (initialState fiveNodes) rollout).map Prod.snd).length
-        = 9 := by
+        = 18 := by
     decide
   omega
 
 theorem rolloutBehaviour_last
-    : rolloutBehaviour.stateAt 8 = some (run fiveNodes rollout) := by
+    : rolloutBehaviour.stateAt 17 = some (run fiveNodes rollout) := by
   rw [rolloutBehaviour_stateAt]
   decide
 
@@ -332,38 +319,65 @@ theorem rolloutBehaviour_last
 is disabled in its last state. -/
 theorem rolloutBehaviour_fair (action : Action)
     (disabled : step (run fiveNodes rollout) action = none)
-    : Properties.WeaklyFair rolloutBehaviour 6 action := by
+    : Properties.WeaklyFair rolloutBehaviour 10 action := by
   intro index current _ present
   exact ⟨
-    8,
+    17,
     rolloutBehaviour_ends present,
     Or.inr ⟨run fiveNodes rollout, rolloutBehaviour_last, disabled⟩
   ⟩
 
-theorem stable_quorum_eventually_activates_witness
+theorem report_disabled_after_rollout (node : NodeId)
+    : step (run fiveNodes rollout) (.report node) = none := by
+  have active : (run fiveNodes rollout).phase = .active := by decide
+  simp only [step]
+  unfold report
+  exact ite_eq_right fun guard => absurd (active.symm.trans guard.1) (by decide)
+
+/-- The action is not an election, a failure, a join or a retirement. -/
+def quiet : Action -> Bool
+  | .elect _ _ => false
+  | .crash _ => false
+  | .trust _ => false
+  | .retire _ => false
+  | _ => true
+
+theorem quiet_undisturbed {action : Action} (calm : quiet action = true)
+    : (∀ node voters, action ≠ .elect node voters)
+      ∧ (∀ node, action ≠ .crash node)
+      ∧ (∀ node, action ≠ .trust node)
+      ∧ (∀ node, action ≠ .retire node) := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;>
+    · intros
+      intro same
+      subst same
+      simp [quiet] at calm
+
+theorem stable_configuration_eventually_activates_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (start : Nat) (state : State) (primary : NodeId) (quorum : List NodeId),
+        (start : Nat) (state : State) (primary : NodeId),
         behaviour.stateAt start = some state
         ∧ state.phase = .distributing
         ∧ state.primary = some primary
-        ∧ primary ∈ quorum
-        ∧ Quorum state quorum
-        ∧ (∀ node ∈ quorum, node ∈ state.holders)
+        ∧ primary ∈ state.trusted
+        ∧ state.unstarted = []
+        ∧ (∀ node ∈ state.trusted, node ∉ state.crashed ∧ node ∈ state.holders)
         ∧ (∀ index action,
             start ≤ index
             -> behaviour.actionAt index = some action
             -> (∀ node voters, action ≠ .elect node voters)
-                ∧ (∀ node ∈ quorum, action ≠ .crash node)
-                ∧ (∀ node, action ≠ .trust node))
+                ∧ (∀ node ∈ state.trusted, action ≠ .crash node)
+                ∧ (∀ node, action ≠ .trust node)
+                ∧ (∀ node, action ≠ .retire node))
         ∧ Properties.WeaklyFair behaviour start (.timeout primary)
-        ∧ Properties.WeaklyFair behaviour start (.activate quorum) := by
+        ∧ (∀ node ∈ state.trusted, Properties.WeaklyFair behaviour start (.report node))
+        ∧ Properties.WeaklyFair behaviour start .activate := by
   refine ⟨
     fiveNodes,
     rolloutBehaviour,
-    6,
+    10,
     run fiveNodes received,
     1,
-    [1, 2, 3],
     ?_,
     by decide,
     by decide,
@@ -372,82 +386,56 @@ theorem stable_quorum_eventually_activates_witness
     by decide,
     ?_,
     rolloutBehaviour_fair _ (by decide),
+    fun node _ => rolloutBehaviour_fair _ (report_disabled_after_rollout node),
     rolloutBehaviour_fair _ (by decide)
   ⟩
   · rw [rolloutBehaviour_stateAt]
     decide
   · intro index action after chosen
     rw [rolloutBehaviour_actionAt] at chosen
-    obtain ⟨bound, found⟩ := List.getElem?_eq_some_iff.mp chosen
-    have length : ((record (initialState fiveNodes) rollout).map Prod.fst).length = 8 := by
-      decide
-    obtain rfl | rfl : index = 6 ∨ index = 7 := by omega
-    · obtain rfl : Action.timeout 1 = action := found
-      exact ⟨fun _ _ same => (by cases same), fun _ _ same => (by cases same),
-        fun _ same => (by cases same)⟩
-    · obtain rfl : Action.activate [1, 2, 3] = action := found
-      exact ⟨fun _ _ same => (by cases same), fun _ _ same => (by cases same),
-        fun _ same => (by cases same)⟩
+    obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le after
+    have inside : action ∈ rolloutActions.drop 10 :=
+      List.mem_of_getElem? (by rw [List.getElem?_drop]; exact chosen)
+    obtain ⟨noElection, noCrash, noTrust, noRetire⟩ :=
+      quiet_undisturbed
+        ((by decide : ∀ taken ∈ rolloutActions.drop 10, quiet taken = true) action inside)
+    exact ⟨noElection, fun node _ => noCrash node, noTrust, noRetire⟩
 
-theorem keyless_primary_cannot_commit_witness
+theorem stopped_node_blocks_activation_until_retired_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (state : State) (primary : NodeId),
-        state ∈ behaviour
-        ∧ state.phase = .active
-        ∧ state.primary = some primary
-        ∧ primary ∉ state.holders := by
-  obtain ⟨behaviour, member⟩ :=
-    run_member (config := fiveNodes) (by decide) keylessElected (by decide)
-  exact ⟨fiveNodes, behaviour, _, 5, member, by decide, by decide, by decide⟩
-
-theorem length_le_one_of_nodup_of_all_eq {value : NodeId}
-    : ∀ {nodes : List NodeId},
-        nodes.Nodup -> (∀ node ∈ nodes, node = value) -> nodes.length ≤ 1
-  | [], _, _ => Nat.zero_le _
-  | [_], _, _ => Nat.le_refl _
-  | first :: second :: _, nodup, same => by
-      have firstSame := same first (by simp)
-      have secondSame := same second (by simp)
-      have distinct : first ≠ second := by
-        intro equal
-        subst equal
-        simp at nodup
-      exact absurd (firstSame.trans secondSame.symm) distinct
-
-/-- The timers of four of five nodes can fire before they receive the key. They shut
-down, and the node that remains cannot be elected: no election is possible. -/
-theorem timeouts_can_leave_no_quorum
-    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (state : State),
+        (state later : State) (node : NodeId) (actions : List Action),
         state ∈ behaviour
         ∧ state.phase = .distributing
-        ∧ (∀ node voters, step state (.elect node voters) = none) := by
+        ∧ node ∈ state.trusted
+        ∧ node ∉ state.unstarted
+        ∧ node ∈ state.crashed
+        ∧ node ∉ state.holders
+        ∧ node ∉ state.reported
+        ∧ Action.retire node ∉ actions
+        ∧ CCF.Execution.Run (transitionSystem config) state actions later := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := fiveNodes) (by decide) lostQuorum (by decide)
-  refine ⟨fiveNodes, behaviour, _, member, by decide, ?_⟩
-  intro node voters
-  have trusted : (run fiveNodes lostQuorum).trusted = [1, 2, 3, 4, 5] := by decide
-  have crashed : (run fiveNodes lostQuorum).crashed = [5, 4, 3, 2] := by decide
-  simp only [step]
-  unfold elect
-  apply ite_eq_right
-  intro ⟨_, nodup, live, majority⟩
-  have onlyFirst : ∀ voter ∈ voters, voter = 1 := by
-    intro voter inside
-    obtain ⟨status, alive, _⟩ := live voter inside
-    rw [trusted] at status
-    rw [crashed] at alive
-    simp at status alive
-    obtain ⟨notFifth, notFourth, notThird, notSecond⟩ := alive
-    rcases status with first | second | third | fourth | fifth
-    · exact first
-    · exact absurd second notSecond
-    · exact absurd third notThird
-    · exact absurd fourth notFourth
-    · exact absurd fifth notFifth
-  have short := length_le_one_of_nodup_of_all_eq nodup onlyFirst
-  rw [trusted] at majority
-  simp only [List.length_cons, List.length_nil] at majority
-  omega
+    run_member (config := fiveNodes) (by decide) stoppedNode (by decide)
+  obtain ⟨later, enabled⟩ :=
+    Option.isSome_iff_exists.mp
+      (by decide : (step (run fiveNodes stoppedNode) (.send 1 2 .hybrid)).isSome = true)
+  have finished : CCF.Execution.Run (transitionSystem fiveNodes) later [] later :=
+    CCF.Execution.Run.nil (system := transitionSystem fiveNodes) later
+  exact ⟨
+    fiveNodes,
+    behaviour,
+    _,
+    later,
+    5,
+    [.send 1 2 .hybrid],
+    member,
+    by decide,
+    by decide,
+    by decide,
+    by decide,
+    by decide,
+    by decide,
+    by decide,
+    CCF.Execution.Run.cons (system := transitionSystem fiveNodes) enabled finished
+  ⟩
 
 end PqIdentity.Proofs.Witnesses

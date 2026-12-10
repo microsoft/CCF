@@ -28,8 +28,12 @@ structure Invariant (state : State) : Prop where
         -> state.ledger[first]? = some .activation
         -> state.ledger[second]? = some (.signature dual)
         -> dual = true
-  expiredHold : ∀ node ∈ state.expired, node ∉ state.crashed -> node ∈ state.holders
-  idleUnexpired : state.phase = .idle -> state.expired = []
+  reportedHold : ∀ node ∈ state.reported, node ∉ state.crashed -> node ∈ state.holders
+  idleUnreported : state.phase = .idle -> state.reported = []
+  activeHold
+    : state.phase = .active
+      -> ∀ node ∈ state.trusted,
+          node ∉ state.unstarted -> node ∉ state.crashed -> node ∈ state.holders
 
 theorem mem_append_singleton {entry added : Entry} {ledger : List Entry}
     (member : entry ∈ ledger ++ [added]) (distinct : entry ≠ added)
@@ -104,8 +108,9 @@ theorem invariant_init {config : Config} : Invariant (initialState config) where
     intro first second dual _ activated _
     have member := List.mem_of_getElem? activated
     simp [initialState] at member
-  expiredHold := by simp [initialState]
-  idleUnexpired := by simp [initialState]
+  reportedHold := by simp [initialState]
+  idleUnreported := by simp [initialState]
+  activeHold := by simp [initialState]
 
 theorem invariant_step {state next : State} {action : Action} (inv : Invariant state)
     (enabled : step state action = some next)
@@ -113,22 +118,32 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
   cases action with
   | elect node voters =>
       obtain ⟨_, _, rfl⟩ := elect_some enabled
-      exact { inv with }
+      exact {
+        inv with
+          reportedHold := by simp
+          idleUnreported := fun _ => rfl
+      }
   | crash node =>
       obtain rfl := crash_some enabled
       exact {
         inv with
           provenance :=
             fun holder held => inv.provenance holder (List.mem_filter.mp held).1
-          expiredHold := by
+          reportedHold := by
             intro member inside live
             have ⟨distinct, alive⟩ : member ≠ node ∧ member ∉ state.crashed := by
               simpa using live
             exact List.mem_filter.mpr
-              ⟨inv.expiredHold member inside alive, by simpa using distinct⟩
+              ⟨inv.reportedHold member inside alive, by simpa using distinct⟩
+          activeHold := by
+            intro active member inside started live
+            have ⟨distinct, alive⟩ : member ≠ node ∧ member ∉ state.crashed := by
+              simpa using live
+            exact List.mem_filter.mpr
+              ⟨inv.activeHold active member inside started alive, by simpa using distinct⟩
       }
   | trust node =>
-      obtain ⟨_, _, _, _, rfl⟩ := trust_some enabled
+      obtain ⟨_, _, _, _, _, rfl⟩ := trust_some enabled
       exact {
         inv with
           wireTrusted :=
@@ -144,10 +159,52 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           activationLogged :=
             fun logged => inv.activationLogged (mem_append_singleton logged (by simp))
           dualSigned := dualSigned_append inv.dualSigned (by simp)
+          activeHold := by
+            intro active member inside started live
+            rcases List.mem_cons.mp inside with rfl | old
+            · exact absurd List.mem_cons_self started
+            · exact
+                inv.activeHold active member old
+                  (fun unstarted => started (List.mem_cons_of_mem _ unstarted)) live
       }
   | start node =>
-      obtain ⟨_, _, _, rfl⟩ := start_some enabled
-      exact { inv with }
+      obtain ⟨_, _, holds, rfl⟩ := start_some enabled
+      exact {
+        inv with
+          activeHold := by
+            intro active member inside started live
+            by_cases same : member = node
+            · subst same
+              rcases holds with idle | held
+              · rw [active] at idle
+                cases idle
+              · exact held
+            · exact
+                inv.activeHold active member inside
+                  (fun unstarted =>
+                    started (List.mem_filter.mpr ⟨unstarted, by simpa using same⟩))
+                  live
+      }
+  | retire node =>
+      obtain ⟨_, _, _, _, rfl⟩ := retire_some enabled
+      exact {
+        inv with
+          wireTrusted :=
+            fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
+          trustedLogged :=
+            fun member inside =>
+              List.mem_append_left _
+                (inv.trustedLogged member (List.mem_filter.mp inside).1)
+          provenance :=
+            fun holder held =>
+              (inv.provenance holder held).imp (List.mem_append_left _) id
+          activationLogged :=
+            fun logged => inv.activationLogged (mem_append_singleton logged (by simp))
+          dualSigned := dualSigned_append inv.dualSigned (by simp)
+          activeHold :=
+            fun active member inside =>
+              inv.activeHold active member (List.mem_filter.mp inside).1
+      }
   | revoke node =>
       obtain ⟨_, _, _, _, rfl⟩ := revoke_some enabled
       exact {
@@ -181,13 +238,16 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           rw [idle] at active
           cases active
         dualSigned := dualSigned_append inv.dualSigned (by simp)
-        expiredHold := by
+        reportedHold := by
           intro node inside
-          rw [inv.idleUnexpired idle] at inside
+          rw [inv.idleUnreported idle] at inside
           cases inside
-        idleUnexpired := by
+        idleUnreported := by
           intro stillIdle
           cases stillIdle
+        activeHold := by
+          intro active
+          cases active
       }
   | send source target group =>
       obtain ⟨_, _, trusted, _, hybrid, rfl⟩ := send_some enabled
@@ -220,33 +280,32 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
             rcases List.mem_cons.mp held with rfl | old
             · exact Or.inr ⟨transfer, sent, rfl⟩
             · exact inv.provenance holder old
-          expiredHold :=
+          reportedHold :=
             fun member inside live =>
-              List.mem_cons_of_mem _ (inv.expiredHold member inside live)
+              List.mem_cons_of_mem _ (inv.reportedHold member inside live)
+          activeHold :=
+            fun active member inside started live =>
+              List.mem_cons_of_mem _ (inv.activeHold active member inside started live)
       }
   | timeout node =>
-      obtain ⟨distributing, _, _, _, _, outcome⟩ := timeout_some enabled
-      rcases outcome with ⟨held, rfl⟩ | ⟨_, rfl⟩
-      · exact {
-          inv with
-            expiredHold := by
-              intro member inside live
-              rcases List.mem_cons.mp inside with rfl | old
-              · exact held
-              · exact inv.expiredHold member old live
-            idleUnexpired := by
-              intro idle
-              rw [distributing] at idle
-              cases idle
-        }
-      · exact {
-          inv with
-            expiredHold :=
-              fun member inside live =>
-                inv.expiredHold member inside (fun dead => live (List.mem_cons_of_mem _ dead))
-        }
-  | activate ackers =>
-      obtain ⟨_, _, _, distributing, _, _, _, _, rfl⟩ := activate_some enabled
+      obtain ⟨_, _, _, _, rfl⟩ := timeout_some enabled
+      exact { inv with }
+  | report node =>
+      obtain ⟨distributing, held, rfl⟩ := report_some enabled
+      exact {
+        inv with
+          reportedHold := by
+            intro member inside live
+            rcases List.mem_cons.mp inside with rfl | old
+            · exact held
+            · exact inv.reportedHold member old live
+          idleUnreported := by
+            intro idle
+            rw [distributing] at idle
+            cases idle
+      }
+  | activate =>
+      obtain ⟨_, _, _, _, _, unanimous, rfl⟩ := activate_some enabled
       exact {
         wireHybrid := inv.wireHybrid
         wireTrusted :=
@@ -257,10 +316,13 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           fun holder held => (inv.provenance holder held).imp (List.mem_append_left _) id
         activationLogged := fun _ => rfl
         dualSigned := dualSigned_append inv.dualSigned (by simp)
-        expiredHold := inv.expiredHold
-        idleUnexpired := by
+        reportedHold := inv.reportedHold
+        idleUnreported := by
           intro idle
           cases idle
+        activeHold :=
+          fun _ member inside started live =>
+            inv.reportedHold member (unanimous member inside started) live
       }
   | sign =>
       obtain ⟨_, _, _, rfl⟩ := sign_some enabled
@@ -280,14 +342,6 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
             intro dual same logged
             cases same
             exact decide_eq_true (inv.activationLogged logged)
-      }
-  | shutDown node =>
-      obtain ⟨_, _, _, _, _, rfl⟩ := shutDown_some enabled
-      exact {
-        inv with
-          expiredHold :=
-            fun member inside live =>
-              inv.expiredHold member inside (fun dead => live (List.mem_cons_of_mem _ dead))
       }
 
 theorem invariant_reachable {config : Config} {state : State}
