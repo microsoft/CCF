@@ -482,10 +482,8 @@ TEST_CASE_FIXTURE(TransportsFixture, "Client/Server key exchange")
     REQUIRE(msgs[1].type == channel_msg);
     REQUIRE(read_outbound_msgs<MsgType>(host2).size() == 0);
 
-#ifndef DETERMINISTIC_ECDSA
     // Signing twice should have produced different signatures
     REQUIRE(msgs[0].data() != msgs[1].data());
-#endif
 
     // Use the latter attempt - it is the state channel1 is working with
     channel1_signed_key_share = msgs[1].data();

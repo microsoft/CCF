@@ -37,8 +37,6 @@
 #include <vector>
 
 #define HAVE_OPENSSL
-// merklecpp traces are off by default, even when CCF tracing is enabled
-// #include "merklecpp_trace.h"
 #include <merklecpp/merklecpp.h>
 
 namespace ccf
