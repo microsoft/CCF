@@ -475,6 +475,7 @@ namespace ccf
 
     std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> node_sign_kp;
     NodeId self;
+    static constexpr size_t NODE_ENCRYPTION_KEY_SIZE = 3072;
     std::shared_ptr<ccf::crypto::RSAKeyPair> node_encrypt_kp;
     ds::Mutex node_certificates_lock;
     ccf::crypto::Pem self_signed_node_cert;
@@ -1304,7 +1305,7 @@ namespace ccf
       curve_id(curve_id_),
       node_sign_kp(std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(curve_id_)),
       self(compute_node_id_from_kp(node_sign_kp, id_format)),
-      node_encrypt_kp(ccf::crypto::make_rsa_key_pair()),
+      node_encrypt_kp(ccf::crypto::make_rsa_key_pair(NODE_ENCRYPTION_KEY_SIZE)),
       runtime_control(runtime_control_),
       node_transport(std::move(node_transport_)),
       ledger_subsystem(std::move(ledger_subsystem_)),
