@@ -22,15 +22,6 @@
 #include <unordered_map>
 #include <utility>
 
-// Uncomment to disable encryption and obfuscation, writing cache content
-// directly unencrypted to host disk
-// #define PLAINTEXT_CACHE
-
-#ifdef PLAINTEXT_CACHE
-#  pragma message( \
-    "PLAINTEXT_CACHE should only be used for debugging, and not enabled for enclave builds")
-#endif
-
 namespace ccf::indexing
 {
   static inline bool verify_and_decrypt(
@@ -52,13 +43,8 @@ namespace ccf::indexing
       return false;
     }
 
-#ifdef PLAINTEXT_CACHE
-    plaintext = gcm.cipher;
-    auto success = true;
-#else
     auto success = encryption_key.decrypt(
       gcm.hdr.get_iv(), gcm.hdr.tag, gcm.cipher, {}, plaintext);
-#endif
 
     // Check key prefix in plaintext
     {
@@ -151,10 +137,6 @@ namespace ccf::indexing
 
       encryption_key->encrypt(
         gcm.hdr.get_iv(), contents, {}, gcm.cipher, gcm.hdr.tag);
-
-#ifdef PLAINTEXT_CACHE
-      gcm.cipher = contents;
-#endif
 
       return gcm.serialise();
     }
@@ -325,13 +307,9 @@ namespace ccf::indexing
 
     static LFSKey obfuscate_key(const LFSKey& key)
     {
-#ifdef PLAINTEXT_CACHE
-      return key;
-#else
       const auto h = ccf::crypto::sha256(
         reinterpret_cast<const uint8_t*>(key.data()), key.size());
       return ds::to_hex(h);
-#endif
     }
 
     void store(const LFSKey& key, LFSContents&& contents) override
