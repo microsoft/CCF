@@ -587,7 +587,7 @@ def test_cert_prefix(network, args):
 @app.scoped_txs()
 def test_anonymous_caller(network, args):
     # Create a new user but do not record its identity
-    network.create_user("user5", args.participants_curve, record=False)
+    network.create_user("user5", args.participants_key_params, record=False)
 
     log_id = 7
     msg = "This message is anonymous"
@@ -687,7 +687,7 @@ def test_multi_auth(network, args):
             require_new_response(r)
 
         # Create a keypair that is not a user
-        network.create_user("not_a_user", args.participants_curve, record=False)
+        network.create_user("not_a_user", args.participants_key_params, record=False)
         with primary.client("not_a_user") as c:
             r = c.post("/app/multi_auth")
             assert r.body.text().startswith("Any TLS cert"), r.body.text()
@@ -2405,7 +2405,7 @@ def test_cose_set_member(network, args):
 
     new_member = network.consortium.generate_and_add_new_member(
         primary,
-        args.participants_curve,
+        args.participants_key_params,
         recovery_role=RecoveryRole.NonParticipant,
     )
     assert_member_requires_state_digest_update(new_member)

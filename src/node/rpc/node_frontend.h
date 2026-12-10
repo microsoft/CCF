@@ -37,6 +37,7 @@
 #include "service/tables/snapshot_status.h"
 #include "snapshots/filenames.h"
 
+#include <algorithm>
 #include <chrono>
 #include <format>
 #include <llhttp/llhttp.h>
@@ -232,21 +233,23 @@ namespace ccf
       auto pk_pem = ccf::crypto::public_key_pem_from_cert(self_signed_node_der);
 
       std::optional<ExistingNodeInfo> existing_node_info = std::nullopt;
-      nodes->foreach([&existing_node_info,
-                      &pk_pem,
-                      &node_status,
-                      &endorsed_node_certificates](
-                       const NodeId& nid, const NodeInfo& ni) {
-        if (
-          ni.public_key == pk_pem &&
-          (!node_status.has_value() || ni.status == node_status.value()))
-        {
-          existing_node_info = {
-            nid, ni.ledger_secret_seqno, endorsed_node_certificates->get(nid)};
-          return false;
-        }
-        return true;
-      });
+      nodes->foreach(
+        [&existing_node_info,
+         &pk_pem,
+         &node_status,
+         &endorsed_node_certificates](const NodeId& nid, const NodeInfo& ni) {
+          if (
+            ni.public_key == pk_pem &&
+            (!node_status.has_value() || ni.status == node_status.value()))
+          {
+            existing_node_info = {
+              .node_id = nid,
+              .ledger_secret_seqno = ni.ledger_secret_seqno,
+              .endorsed_certificate = endorsed_node_certificates->get(nid)};
+            return false;
+          }
+          return true;
+        });
 
       return existing_node_info;
     }
@@ -462,7 +465,8 @@ namespace ccf
         return;
       }
 
-      SnapshotVerificationInfo verification_info{network.identity->cert, {}};
+      SnapshotVerificationInfo verification_info{
+        .trust_anchor = network.identity->cert, .endorsements = {}};
       const auto service = tx.ro(network.service)->get();
       if (
         in.startup_seqno.has_value() && in.startup_seqno.value() != 0 &&
@@ -513,13 +517,16 @@ namespace ccf
             throw std::logic_error("Invalid snapshot endorsement epoch");
           }
           verification_info.endorsements.push_back(
-            {ccf::kv::NoVersion,
-             {std::move(raw), key, *begin, end, std::nullopt}});
+            {.write_version = ccf::kv::NoVersion,
+             .endorsement = {
+               .endorsement = std::move(raw),
+               .endorsing_key = key,
+               .endorsement_epoch_begin = *begin,
+               .endorsement_epoch_end = end,
+               .previous_version = std::nullopt}});
           key = endorsed_key;
         }
-        std::reverse(
-          verification_info.endorsements.begin(),
-          verification_info.endorsements.end());
+        std::ranges::reverse(verification_info.endorsements);
       }
       info.snapshot_verification_info = std::move(verification_info);
     }

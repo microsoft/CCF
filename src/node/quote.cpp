@@ -22,6 +22,7 @@
 #include "node/js_policy.h"
 #include "pal/uvm_endorsements.h"
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 #include <tav/cbor.hpp>
@@ -46,7 +47,7 @@ namespace ccf
           for (const auto& [feed, data] : endorsements_map)
           {
             uvm_roots_of_trust_from_kv.push_back(
-              pal::UVMEndorsements{did, feed, data.svn});
+              pal::UVMEndorsements{.did = did, .feed = feed, .svn = data.svn});
           }
           return true;
         });
@@ -211,7 +212,7 @@ namespace ccf
           size_t size = 0;
           tav_snp_attestation_report_host_data(report.get(), &data, &size);
           const auto host_data = std::span<const uint8_t>{data, size};
-          std::copy(host_data.begin(), host_data.end(), rep.begin());
+          std::ranges::copy(host_data, rep.begin());
         }
         catch (const std::exception& e)
         {

@@ -26,7 +26,7 @@ namespace ccf::crypto::sharing
     uint32_t x = 0;
     uint32_t y[LIMBS] = {};
     constexpr static size_t serialised_size =
-      sizeof(uint32_t) + sizeof(uint32_t) * LIMBS;
+      sizeof(uint32_t) + (sizeof(uint32_t) * LIMBS);
 
     Share() = default;
     bool operator==(const Share& other) const = default;

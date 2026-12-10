@@ -5,7 +5,7 @@
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa
 from cryptography.hazmat.primitives.asymmetric.types import PublicKeyTypes
 
 _BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -14,30 +14,58 @@ _EC_CODECS = {
     "secp384r1": 0x1201,
     "secp521r1": 0x1202,
 }
-# The length of the longest supported did:key, for a P-521 key
-_MAX_DID_KEY_LENGTH = 104
+_MLDSA_CODECS: dict[
+    type[mldsa.MLDSA44PublicKey | mldsa.MLDSA65PublicKey | mldsa.MLDSA87PublicKey],
+    int,
+] = {
+    mldsa.MLDSA44PublicKey: 0x1210,
+    mldsa.MLDSA65PublicKey: 0x1211,
+    mldsa.MLDSA87PublicKey: 0x1212,
+}
+# The length of the longest supported did:key, for an ML-DSA-87 key
+_MAX_DID_KEY_LENGTH = 3552
+
+DidKeyPublicKey = (
+    ec.EllipticCurvePublicKey
+    | mldsa.MLDSA44PublicKey
+    | mldsa.MLDSA65PublicKey
+    | mldsa.MLDSA87PublicKey
+)
+"""Public key types which can be encoded as a did:key."""
+
+
+def _multicodec_varint(codec: int) -> bytes:
+    # The supported multicodecs all have a two-byte, minimal varint.
+    return bytes([(codec & 0x7F) | 0x80, codec >> 7])
 
 
 def did_key_from_public_key(
     key: PublicKeyTypes,
 ) -> str:
-    """Encode a NIST P-256, P-384 or P-521 public key as a bare did:key.
+    """Encode a NIST P-256, P-384 or P-521, or an ML-DSA-44, ML-DSA-65 or
+    ML-DSA-87 public key as a bare did:key.
 
     Raises TypeError for an unsupported key type, or ValueError for an
     unsupported curve.
     """
-    if not isinstance(key, ec.EllipticCurvePublicKey):
-        raise TypeError("Unsupported did:key public key type")
-    if key.curve.name not in _EC_CODECS:
-        raise ValueError(f"Unsupported did:key curve: {key.curve.name}")
-    codec = _EC_CODECS[key.curve.name]
-    raw = key.public_bytes(
-        serialization.Encoding.X962,
-        serialization.PublicFormat.CompressedPoint,
-    )
+    if isinstance(key, ec.EllipticCurvePublicKey):
+        if key.curve.name not in _EC_CODECS:
+            raise ValueError(f"Unsupported did:key curve: {key.curve.name}")
+        codec = _EC_CODECS[key.curve.name]
+        raw = key.public_bytes(
+            serialization.Encoding.X962,
+            serialization.PublicFormat.CompressedPoint,
+        )
+    else:
+        for key_type, mldsa_codec in _MLDSA_CODECS.items():
+            if isinstance(key, key_type):
+                codec = mldsa_codec
+                raw = key.public_bytes_raw()
+                break
+        else:
+            raise TypeError("Unsupported did:key public key type")
 
-    # The supported multicodecs all have a two-byte, minimal varint.
-    encoded = bytes([(codec & 0x7F) | 0x80, codec >> 7]) + raw
+    encoded = _multicodec_varint(codec) + raw
     value = int.from_bytes(encoded, "big")
     digits: list[str] = []
     while value:
@@ -48,7 +76,7 @@ def did_key_from_public_key(
 
 def public_key_from_did_key(
     did_key: str,
-) -> ec.EllipticCurvePublicKey:
+) -> DidKeyPublicKey:
     """Decode a supported base58-btc did:key to its public key.
 
     Raises ValueError for malformed or unsupported identities, including the
@@ -75,9 +103,17 @@ def public_key_from_did_key(
         0x81: ec.SECP384R1(),
         0x82: ec.SECP521R1(),
     }
-    if raw[0] not in curves:
-        raise ValueError("Unsupported did:key multicodec")
-    key = ec.EllipticCurvePublicKey.from_encoded_point(curves[raw[0]], raw[2:])
+    key: DidKeyPublicKey
+    if raw[0] in curves:
+        key = ec.EllipticCurvePublicKey.from_encoded_point(curves[raw[0]], raw[2:])
+    else:
+        for key_type, codec in _MLDSA_CODECS.items():
+            if raw[:2] == _multicodec_varint(codec):
+                # Raises ValueError for a key of the wrong size
+                key = key_type.from_public_bytes(raw[2:])
+                break
+        else:
+            raise ValueError("Unsupported did:key multicodec")
     if did_key_from_public_key(key) != did_key:
         raise ValueError("did:key is not the deterministic encoding of its public key")
     return key

@@ -47,7 +47,7 @@ namespace asynchost
       const std::optional<std::string>& address) override
     {
       const auto selected_address = tls != nullptr ? address : std::nullopt;
-      std::lock_guard guard(peers_mutex);
+      std::scoped_lock guard(peers_mutex);
       const auto [it, inserted] = peers.try_emplace(peer, selected_address);
       if (!inserted && it->second != selected_address)
       {
@@ -93,7 +93,7 @@ namespace asynchost
     {
       std::optional<std::string> address;
       {
-        std::lock_guard guard(peers_mutex);
+        std::scoped_lock guard(peers_mutex);
         const auto it = peers.find(to);
         if (it != peers.end())
         {

@@ -77,9 +77,15 @@ namespace cli
       port = found == std::string::npos ? default_port : addr.substr(found + 1);
     }
 
+    if (hostname.empty())
+    {
+      throw std::logic_error(
+        std::format("Address '{}' has an empty host", addr));
+    }
+
     // Check if port is in valid range
     uint16_t port_n = 0;
-    const auto [_, ec] =
+    const auto [ptr, ec] =
       std::from_chars(port.data(), port.data() + port.size(), port_n);
     if (ec == std::errc::invalid_argument)
     {
@@ -93,6 +99,11 @@ namespace cli
     if (ec != std::errc())
     {
       throw std::logic_error(std::format("Error parsing port '{}'", port));
+    }
+    if (ptr != port.data() + port.size())
+    {
+      throw std::logic_error(
+        std::format("Port '{}' has unexpected trailing characters", port));
     }
 
     return std::make_pair(hostname, port);

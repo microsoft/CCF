@@ -243,26 +243,29 @@ namespace ccf::kv
     bool,
     std::shared_ptr<ConsensusHookPtrs>>>;
 
-  enum CommitResult : uint8_t
+  enum class CommitResult : uint8_t
   {
     SUCCESS = 1,
     FAIL_CONFLICT = 2,
     FAIL_NO_REPLICATE = 3
   };
+  using enum CommitResult;
 
-  enum SecurityDomain : uint8_t
+  enum class SecurityDomain : uint8_t
   {
     PUBLIC, // Public domain indicates the version and always appears first
     PRIVATE,
     SECURITY_DOMAIN_MAX
   };
+  using enum SecurityDomain;
 
-  enum AccessCategory : uint8_t
+  enum class AccessCategory : uint8_t
   {
     INTERNAL,
     GOVERNANCE,
     APPLICATION
   };
+  using enum AccessCategory;
 
   enum class EntryType : uint8_t
   {
@@ -395,13 +398,14 @@ namespace ccf::kv
     virtual bool end() = 0;
   };
 
-  enum ApplyResult : uint8_t
+  enum class ApplyResult : uint8_t
   {
     PASS = 1,
     PASS_SIGNATURE = 2,
     PASS_ENCRYPTED_PAST_LEDGER_SECRET = 8,
     FAIL = 10
   };
+  using enum ApplyResult;
 
   class KvSerialiserException : public std::exception
   {
@@ -744,11 +748,11 @@ namespace ccf::kv
       }
       if (!header.empty())
       {
-        std::copy(header.begin(), header.end(), serialised_header.begin());
+        std::ranges::copy(header, serialised_header.begin());
       }
       if (!output.empty())
       {
-        std::copy(output.begin(), output.end(), cipher.begin());
+        std::ranges::copy(output, cipher.begin());
       }
       return true;
     }
@@ -812,7 +816,7 @@ namespace ccf::kv
       {
         return false;
       }
-      std::copy(plain.begin(), plain.end(), data.begin());
+      std::ranges::copy(plain, data.begin());
       return true;
     }
 

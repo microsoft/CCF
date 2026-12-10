@@ -427,7 +427,7 @@ namespace asynchost
 
     void enqueue_ready(OutboundItem&& item)
     {
-      std::lock_guard guard(outbound_mutex);
+      std::scoped_lock guard(outbound_mutex);
       outbound_ready.push_back(std::move(item));
     }
 
@@ -438,7 +438,7 @@ namespace asynchost
     {
       std::shared_ptr<ccf::NodeInboundHandler> handler;
       {
-        std::lock_guard guard(inbound_handler_mutex);
+        std::scoped_lock guard(inbound_handler_mutex);
         handler = inbound_handler;
       }
 
@@ -484,7 +484,7 @@ namespace asynchost
     void set_inbound_handler(
       std::shared_ptr<ccf::NodeInboundHandler> handler) override
     {
-      std::lock_guard guard(inbound_handler_mutex);
+      std::scoped_lock guard(inbound_handler_mutex);
       inbound_handler = std::move(handler);
     }
 
@@ -531,7 +531,7 @@ namespace asynchost
     {
       set_inbound_handler(nullptr);
       {
-        std::lock_guard guard(outbound_mutex);
+        std::scoped_lock guard(outbound_mutex);
         outbound_ready.clear();
       }
       connections.clear();
@@ -545,7 +545,7 @@ namespace asynchost
     {
       std::deque<OutboundItem> ready;
       {
-        std::lock_guard guard(outbound_mutex);
+        std::scoped_lock guard(outbound_mutex);
         std::swap(ready, outbound_ready);
       }
 

@@ -89,7 +89,7 @@ namespace ccf::tls
     // a token to pass to unregister_waker().
     size_t register_waker(Waker waker)
     {
-      const std::lock_guard<std::mutex> guard(wakers_mutex);
+      const std::scoped_lock guard(wakers_mutex);
       const size_t token = next_token++;
       wakers.emplace_back(token, std::move(waker));
       return token;
@@ -97,7 +97,7 @@ namespace ccf::tls
 
     void unregister_waker(size_t token)
     {
-      const std::lock_guard<std::mutex> guard(wakers_mutex);
+      const std::scoped_lock guard(wakers_mutex);
       std::erase_if(
         wakers, [token](const auto& entry) { return entry.first == token; });
     }
@@ -110,7 +110,7 @@ namespace ccf::tls
       // happens during a transport's shutdown.
       std::vector<Waker> to_wake;
       {
-        const std::lock_guard<std::mutex> guard(wakers_mutex);
+        const std::scoped_lock guard(wakers_mutex);
         to_wake.reserve(wakers.size());
         for (const auto& [token, waker] : wakers)
         {

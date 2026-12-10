@@ -8,12 +8,13 @@
 
 namespace ccf
 {
-  enum RecoveryType : std::uint8_t
+  enum class RecoveryType : std::uint8_t
   {
     NONE = 0,
     RECOVERY_SHARES = 1,
     LOCAL_UNSEALING = 2
   };
+  using enum RecoveryType;
 
   DECLARE_JSON_ENUM(
     RecoveryType,

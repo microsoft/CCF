@@ -292,6 +292,11 @@ TEST_CASE("cli::validate_address")
     REQUIRE_THROWS_AS(
       cli::validate_address("1.2.3.4:notaport"), std::logic_error);
     REQUIRE_THROWS_AS(cli::validate_address("1.2.3.4:99999"), std::logic_error);
+    REQUIRE_THROWS_AS(cli::validate_address(":8082"), std::logic_error);
+    REQUIRE_THROWS_AS(cli::validate_address(":0"), std::logic_error);
+    REQUIRE_THROWS_AS(cli::validate_address("[]:8082"), std::logic_error);
+    REQUIRE_THROWS_AS(
+      cli::validate_address("peer.example:8082abc"), std::logic_error);
     // Junk after the closing ']' is rejected rather than silently ignored
     REQUIRE_THROWS_AS(cli::validate_address("[::1]foo"), std::logic_error);
     REQUIRE_THROWS_AS(cli::validate_address("[::1]foo:8000"), std::logic_error);

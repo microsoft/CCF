@@ -77,8 +77,8 @@ namespace ccf
       serialized::peek<ccf::kv::SerialisedEntryHeader>(data, size);
     const auto receipt_offset = snapshot_receipt_offset(header, size);
     return {
-      std::span(snapshot).first(receipt_offset),
-      std::span(snapshot).subspan(receipt_offset)};
+      .header_and_body = std::span(snapshot).first(receipt_offset),
+      .receipt = std::span(snapshot).subspan(receipt_offset)};
   }
 
   static void verify_snapshot_digest(
@@ -527,9 +527,10 @@ namespace ccf
       write_set_digest, commit_evidence, claims_digest, *proof.get_path());
 
     ccf::cose::edit::desc::Value desc{
-      ccf::cose::edit::pos::AtKey{ccf::cose::header::iana::INCLUSION_PROOFS},
-      ccf::cose::header::iana::VDP,
-      merkle_proof};
+      .position =
+        ccf::cose::edit::pos::AtKey{ccf::cose::header::iana::INCLUSION_PROOFS},
+      .key = ccf::cose::header::iana::VDP,
+      .value = merkle_proof};
     return ccf::cose::edit::set_unprotected_header(
       cose_signature->second, desc);
   }

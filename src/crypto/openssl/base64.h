@@ -176,7 +176,7 @@ namespace ccf::crypto
       // Clean up result (newlines after every 64 characters and at the end)
       std::string ret(
         reinterpret_cast<const char*>(output.data()), encoded_len);
-      ret.erase(std::remove(ret.begin(), ret.end(), '\n'), ret.end());
+      std::erase(ret, '\n');
 
       return ret;
     }

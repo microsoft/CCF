@@ -903,8 +903,8 @@ TEST_CASE("Decode CCF COSE receipt")
     Value edited_proof;
     if (field == ProofHashField::Sibling)
     {
-      const auto path = proof.map_at(
-        make_signed(ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL));
+      const auto path = proof.map_at(make_signed(
+        std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL)));
       const auto link = path.array_at(0);
       auto edited_link =
         ccf::cbor::with_element(link, 1, make_bytes(replacement_span));
@@ -912,19 +912,19 @@ TEST_CASE("Decode CCF COSE receipt")
         ccf::cbor::with_element(path, 0, std::move(edited_link));
       edited_proof = ccf::cbor::with_entry(
         proof,
-        ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL,
+        std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL),
         std::move(edited_path));
     }
     else
     {
-      const auto leaf = proof.map_at(
-        make_signed(ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL));
+      const auto leaf = proof.map_at(make_signed(
+        std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL)));
       const auto index = field == ProofHashField::WriteSetDigest ? 0 : 2;
       auto edited_leaf =
         ccf::cbor::with_element(leaf, index, make_bytes(replacement_span));
       edited_proof = ccf::cbor::with_entry(
         proof,
-        ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL,
+        std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL),
         std::move(edited_leaf));
     }
 
@@ -1452,6 +1452,15 @@ TEST_CASE("ECDSA algorithm identifiers")
   REQUIRE(ccf::cose::is_rsa_alg(-39)); // PS512
   REQUIRE_FALSE(ccf::cose::is_rsa_alg(-9));
   REQUIRE_FALSE(ccf::cose::is_rsa_alg(-7));
+
+  REQUIRE(ccf::cose::is_mldsa_alg(-48)); // ML-DSA-44
+  REQUIRE(ccf::cose::is_mldsa_alg(-49)); // ML-DSA-65
+  REQUIRE(ccf::cose::is_mldsa_alg(-50)); // ML-DSA-87
+  REQUIRE_FALSE(ccf::cose::is_mldsa_alg(-47));
+  REQUIRE_FALSE(ccf::cose::is_mldsa_alg(-51));
+  REQUIRE_FALSE(ccf::cose::is_mldsa_alg(-7));
+  REQUIRE_FALSE(ccf::cose::is_mldsa_alg(-37));
+  REQUIRE_FALSE(ccf::cose::is_mldsa_alg(0));
 }
 
 // COSE_Key labels
