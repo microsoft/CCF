@@ -85,6 +85,40 @@ namespace ccf::http
 
     std::vector<AcceptHeaderField> fields;
 
+    // Like find(), but ignores any separator within a quoted-string, such as
+    // a quoted parameter value. An unterminated quoted-string extends to the
+    // end of the input
+    const auto find_unquoted =
+      [](std::string_view in, std::string_view separator, size_t pos) {
+        bool in_quotes = false;
+        for (; pos < in.size(); ++pos)
+        {
+          const auto c = in[pos];
+          if (in_quotes)
+          {
+            if (c == '\\')
+            {
+              // Skip the escaped character
+              ++pos;
+            }
+            else if (c == '"')
+            {
+              in_quotes = false;
+            }
+          }
+          else if (c == '"')
+          {
+            in_quotes = true;
+          }
+          else if (in.substr(pos).starts_with(separator))
+          {
+            return pos;
+          }
+        }
+
+        return std::string_view::npos;
+      };
+
     // A decimal between 0 and 1, as in RFC 9110's qvalue but allowing any
     // number of fractional digits. This is checked on the text, as a value
     // slightly above 1 would be rounded to 1 when converted
@@ -109,10 +143,24 @@ namespace ccf::http
         std::string_view::npos;
     };
 
-    const auto elements = ccf::nonstd::split(s, ",");
+    const std::string_view header(s);
+    std::vector<std::string_view> elements;
+    for (size_t start = 0; start != std::string_view::npos;)
+    {
+      const auto end = find_unquoted(header, ",", start);
+      elements.push_back(header.substr(start, end - start));
+      start = end == std::string_view::npos ? end : end + 1;
+    }
+
     for (const auto& element : elements)
     {
-      const auto [types, q_params] = ccf::nonstd::split_1(element, ";q=");
+      static constexpr std::string_view q_prefix = ";q=";
+      const auto q_pos = find_unquoted(element, q_prefix, 0);
+      const auto types = element.substr(0, q_pos);
+      const auto q_params = q_pos == std::string_view::npos ?
+        std::string_view() :
+        element.substr(q_pos + q_prefix.size());
+
       const auto [type, subtype] = ccf::nonstd::split_1(types, "/");
       if (type.empty() || subtype.empty())
       {
@@ -131,11 +179,19 @@ namespace ccf::http
         const auto q_string =
           ccf::nonstd::trim(q_params.substr(0, q_params.find(';')), " \t");
 
-        // Validating the text first also means that NaN can never reach the
-        // sort below
-        const auto [p, ec] = std::from_chars(
-          q_string.begin(), q_string.end(), q_factor, std::chars_format::fixed);
-        if (!is_qvalue(q_string) || ec != std::errc() || p != q_string.end())
+        // Only text which is a valid quality-value is converted, so NaN can
+        // never reach the sort below
+        bool valid = is_qvalue(q_string);
+        if (valid)
+        {
+          const auto* const q_begin = q_string.data();
+          const auto* const q_end = q_begin + q_string.size();
+          const auto [p, ec] =
+            std::from_chars(q_begin, q_end, q_factor, std::chars_format::fixed);
+          valid = ec == std::errc() && p == q_end;
+        }
+
+        if (!valid)
         {
           throw ccf::RpcException(
             HTTP_STATUS_BAD_REQUEST,

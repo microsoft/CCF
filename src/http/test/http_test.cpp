@@ -1275,19 +1275,38 @@ DOCTEST_TEST_CASE("Parse Accept header")
           "1e-1",
           "0x1p-1",
           "0.5x",
-          "+1"})
+          "+1",
+          "-0",
+          ".5",
+          "00.5"})
     {
       const auto header = std::format("foo/bar;q={}", q);
       DOCTEST_CAPTURE(header);
       DOCTEST_REQUIRE_THROWS(ccf::http::parse_accept_header(header));
     }
 
-    for (const auto* q : {"0", "0.001", "1", "1.000"})
+    for (const auto* q : {"0", "0.", "0.001", "0.33333333", "1", "1.", "1.000"})
     {
       const auto header = std::format("foo/bar;q={}", q);
       DOCTEST_CAPTURE(header);
       DOCTEST_REQUIRE_NOTHROW(ccf::http::parse_accept_header(header));
     }
+  }
+
+  {
+    // Separators within a quoted parameter value are not interpreted
+    const auto fields = ccf::http::parse_accept_header(
+      "foo/bar;p=\"a,b/c;q=x\\\",d\";q=0.5, foo/baz");
+    DOCTEST_REQUIRE(fields.size() == 2);
+    DOCTEST_REQUIRE(
+      fields[0] == ccf::http::AcceptHeaderField{"foo", "baz", 1.0f});
+    DOCTEST_REQUIRE(
+      fields[1] ==
+      ccf::http::AcceptHeaderField{"foo", "bar;p=\"a,b/c;q=x\\\",d\"", 0.5f});
+
+    // An unterminated quoted value extends to the end of the header
+    DOCTEST_REQUIRE(
+      ccf::http::parse_accept_header("foo/bar;p=\"a,b;q=x\\").size() == 1);
   }
 
   {
@@ -1322,17 +1341,26 @@ DOCTEST_TEST_CASE("Parse Accept header")
 DOCTEST_TEST_CASE("Accept header ordering")
 {
   // operator< is used as a sort comparator, so must be a strict weak ordering
+  // "!" is a valid token which sorts before the wildcard
   std::vector<ccf::http::AcceptHeaderField> fields;
   for (const auto q : {0.5f, 0.50000006f, 0.50000012f, 1.0f})
   {
-    for (const auto* type : {"*", "application", "text"})
+    for (const auto* type : {"!", "*", "application", "text"})
     {
-      for (const auto* subtype : {"*", "html", "json"})
+      for (const auto* subtype : {"!", "*", "html", "json"})
       {
         fields.push_back({type, subtype, q});
       }
     }
   }
+
+  // Wildcards are ordered before specific types, whatever their spelling
+  DOCTEST_REQUIRE(
+    ccf::http::AcceptHeaderField{"*", "*", 1.0f} <
+    ccf::http::AcceptHeaderField{"!", "*", 1.0f});
+  DOCTEST_REQUIRE(
+    ccf::http::AcceptHeaderField{"!", "*", 1.0f} <
+    ccf::http::AcceptHeaderField{"!", "!", 1.0f});
 
   const auto equivalent = [](const auto& a, const auto& b) {
     return !(a < b) && !(b < a);

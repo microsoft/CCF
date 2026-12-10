@@ -972,6 +972,16 @@ def test_accept_header(network, args):
         )
         assert r.status_code == http.HTTPStatus.OK.value
 
+        # Separators within a quoted parameter value are not interpreted
+        r = c.get(
+            "/node/commit",
+            headers={
+                "accept": 'application/ld+json;profile="https://example.org/p;q=1", application/json'
+            },
+        )
+        assert r.status_code == http.HTTPStatus.OK.value
+        assert r.headers["content-type"] == "application/json"
+
     return network
 
 
