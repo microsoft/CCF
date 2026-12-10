@@ -57,7 +57,7 @@ namespace ccf::kv::serialisers
       }
       auto verb = str.substr(0, i);
       auto uri_path = str.substr(i + 1);
-      return {uri_path, verb};
+      return {.uri_path = uri_path, .verb = verb};
     }
   };
 }

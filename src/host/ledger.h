@@ -639,7 +639,8 @@ namespace asynchost
       auto [size, to_] = entries_size(from, to, max_size);
       if (size == 0)
       {
-        return LedgerReadResult{{}, from, true};
+        return LedgerReadResult{
+          .data = {}, .end_idx = from, .limit_exceeded = true};
       }
       std::vector<uint8_t> entries(size);
       checked_seek(positions.at(from - start_idx), SEEK_SET);
@@ -661,7 +662,7 @@ namespace asynchost
         }
       }
 
-      return LedgerReadResult{entries, to_};
+      return LedgerReadResult{.data = entries, .end_idx = to_};
     }
 
     // Random access to a completed-chunk representation of a range of entries:

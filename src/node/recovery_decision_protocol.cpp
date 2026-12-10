@@ -943,6 +943,6 @@ namespace ccf
         "Could not find view for last recovered signed seqno {}",
         recovery_seqno));
     }
-    return ccf::TxID{recovery_view, recovery_seqno};
+    return ccf::TxID{.view = recovery_view, .seqno = recovery_seqno};
   }
 }

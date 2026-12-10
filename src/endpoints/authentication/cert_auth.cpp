@@ -99,7 +99,10 @@ namespace ccf
             .count();
 
         it = periods.insert(
-          der, ValidityPeriod{valid_from_unix_time, valid_to_unix_time});
+          der,
+          ValidityPeriod{
+            .valid_from_unix_time = valid_from_unix_time,
+            .valid_to_unix_time = valid_to_unix_time});
       }
 
       return it->second;

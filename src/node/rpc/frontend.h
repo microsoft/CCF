@@ -498,9 +498,9 @@ namespace ccf
         }
         // Collate error details
         error_details.emplace_back(ODataAuthErrorDetails{
-          policy->get_security_scheme_name(),
-          ccf::errors::InvalidAuthenticationInfo,
-          auth_error_reason});
+          .auth_policy = policy->get_security_scheme_name(),
+          .code = ccf::errors::InvalidAuthenticationInfo,
+          .message = auth_error_reason});
       }
 
       if (identity == nullptr)
@@ -905,11 +905,11 @@ namespace ccf
               {
                 ctx->respond_on_commit =
                   ccf::RpcContextImpl::RespondOnCommitInfo{
-                    tx_id,
-                    committed_func,
-                    std::move(captured_ws_digest),
-                    std::move(captured_commit_evidence),
-                    ctx->claims};
+                    .tx_id = tx_id,
+                    .committed_func = committed_func,
+                    .write_set_digest = std::move(captured_ws_digest),
+                    .commit_evidence = std::move(captured_commit_evidence),
+                    .claims_digest = ctx->claims};
               }
             }
           }

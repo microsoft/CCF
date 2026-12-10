@@ -300,7 +300,7 @@ namespace ccf::node
         }
       }
 
-      return FileRange{range_start, range_end};
+      return FileRange{.start = range_start, .end = range_end};
     }
   }
 

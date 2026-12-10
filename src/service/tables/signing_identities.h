@@ -51,16 +51,17 @@ namespace ccf
     if (ec_key != nullptr)
     {
       return {
-        IdentityKind::COSE_KEY,
-        key.to_cbor(cose::algorithm_for_curve(ec_key->get_curve_id()).alg)};
+        .kind = IdentityKind::COSE_KEY,
+        .value =
+          key.to_cbor(cose::algorithm_for_curve(ec_key->get_curve_id()).alg)};
     }
 
     const auto pq_key = key.mldsa_public_key();
     if (pq_key != nullptr)
     {
       return {
-        IdentityKind::COSE_KEY,
-        key.to_cbor(
+        .kind = IdentityKind::COSE_KEY,
+        .value = key.to_cbor(
           cose::algorithm_for_parameter_set(pq_key->get_parameter_set()))};
     }
     throw std::logic_error("Service signing key must be an EC or ML-DSA key");
@@ -78,7 +79,7 @@ namespace ccf
   {
     return signing_identity_from_key(cose_key_from_identity(identity)) ==
       signing_identity_from_key(cose_key_from_identity(
-        {IdentityKind::X509_SPKI_DER, public_key_der}));
+        {.kind = IdentityKind::X509_SPKI_DER, .value = public_key_der}));
   }
 
   // CLASSICAL permits a certificate without an entry, as in ledgers written

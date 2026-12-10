@@ -1266,7 +1266,7 @@ namespace aft
             r.prev_idx,
             prev_term,
             r.prev_term);
-          const ccf::TxID rejected_tx{r.prev_term, r.prev_idx};
+          const ccf::TxID rejected_tx{.view = r.prev_term, .seqno = r.prev_idx};
           send_append_entries_response_nack(from, rejected_tx);
         }
         return;
@@ -1422,7 +1422,7 @@ namespace aft
           return;
         }
 
-        ccf::TxID expected{r.term_of_idx, i};
+        ccf::TxID expected{.view = r.term_of_idx, .seqno = i};
         auto ds = store->deserialize(entry, public_only, expected);
         if (ds == nullptr)
         {

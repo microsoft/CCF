@@ -52,7 +52,7 @@ namespace ccf::tls::details
                               int value) -> std::optional<SocketOptionError> {
       if (setsockopt(fd, level, option, &value, sizeof(value)) != 0)
       {
-        return SocketOptionError{option_name, errno};
+        return SocketOptionError{.option = option_name, .error = errno};
       }
       return std::nullopt;
     };
@@ -82,7 +82,7 @@ namespace ccf::tls::details
     const int one = 1;
     if (setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one)) != 0)
     {
-      return SocketOptionError{"TCP_QUICKACK", errno};
+      return SocketOptionError{.option = "TCP_QUICKACK", .error = errno};
     }
     return std::nullopt;
   }

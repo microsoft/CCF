@@ -324,9 +324,9 @@ namespace ccf::http
       const float q_factor = detail::parse_parameters(in, pos);
 
       fields.push_back(AcceptHeaderField{
-        detail::to_lower_ascii_string(type),
-        detail::to_lower_ascii_string(subtype),
-        q_factor});
+        .mime_type = detail::to_lower_ascii_string(type),
+        .mime_subtype = detail::to_lower_ascii_string(subtype),
+        .q_factor = q_factor});
 
       if (pos == in.size())
       {

@@ -261,9 +261,10 @@ namespace ccf
       auto wrapped_latest_ls = ls_wrapping_key.wrap(latest_ledger_secret);
       auto* recovery_shares = tx.rw<ccf::RecoveryShares>(Tables::SHARES);
       recovery_shares->put(
-        {wrapped_latest_ls,
-         compute_encrypted_shares(tx, ls_wrapping_key),
-         latest_ledger_secret->previous_secret_stored_version});
+        {.wrapped_latest_ledger_secret = wrapped_latest_ls,
+         .encrypted_shares = compute_encrypted_shares(tx, ls_wrapping_key),
+         .previous_secret_stored_version =
+           latest_ledger_secret->previous_secret_stored_version});
     }
 
     void set_recovery_shares_info(
@@ -308,15 +309,17 @@ namespace ccf
 
         encrypted_previous_secret = encrypted_previous_ls.serialise();
         encrypted_ls->put(
-          {PreviousLedgerSecretInfo(
+          {.previous_ledger_secret = PreviousLedgerSecretInfo(
              std::move(encrypted_previous_secret),
              version_previous_secret,
              encrypted_ls->get_version_of_previous_write()),
-           latest_ls_version});
+           .next_version = latest_ls_version});
       }
       else
       {
-        encrypted_ls->put({std::nullopt, latest_ls_version});
+        encrypted_ls->put(
+          {.previous_ledger_secret = std::nullopt,
+           .next_version = latest_ls_version});
       }
     }
 

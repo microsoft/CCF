@@ -106,7 +106,7 @@ namespace ccf::kv
 
       SizeKvStoreSerialiser size_serialiser(
         e,
-        TxID{pimpl->commit_view, NoVersion},
+        TxID{.view = pimpl->commit_view, .seqno = NoVersion},
         EntryType::WriteSetWithCommitEvidenceAndClaims,
         entry_flags,
         // Both digests are fixed-size, so their values do not affect the
@@ -151,7 +151,8 @@ namespace ccf::kv
         throw KvSerialiserException("No encryptor set");
       }
 
-      commit_evidence = e->get_commit_evidence({pimpl->commit_view, version});
+      commit_evidence =
+        e->get_commit_evidence({.view = pimpl->commit_view, .seqno = version});
       LOG_TRACE_FMT("Commit evidence: {}", commit_evidence);
       ccf::crypto::Sha256Hash tx_commit_evidence_digest(commit_evidence);
       commit_evidence_digest = tx_commit_evidence_digest;
@@ -164,7 +165,7 @@ namespace ccf::kv
 
       RawKvStoreSerialiser serialiser(
         e,
-        {pimpl->commit_view, version},
+        {.view = pimpl->commit_view, .seqno = version},
         EntryType::WriteSetWithCommitEvidenceAndClaims,
         entry_flags,
         tx_commit_evidence_digest,
@@ -414,7 +415,7 @@ namespace ccf::kv
         auto claims_ = claims;
 
         auto result = pimpl->store->commit(
-          {pimpl->commit_view, version},
+          {.view = pimpl->commit_view, .seqno = version},
           std::make_unique<MovePendingTx>(
             std::move(data),
             std::move(claims_),

@@ -76,7 +76,11 @@ namespace http
       ccf::http::HeaderMap&& headers,
       std::vector<uint8_t>&& body) override
     {
-      received.emplace(Request{method, std::string(url), headers, body});
+      received.emplace(Request{
+        .method = method,
+        .url = std::string(url),
+        .headers = headers,
+        .body = body});
     }
   };
 
@@ -99,7 +103,8 @@ namespace http
       ccf::http::HeaderMap&& headers,
       std::vector<uint8_t>&& body) override
     {
-      received.emplace(Response{status, headers, body});
+      received.emplace(
+        Response{.status = status, .headers = headers, .body = body});
     }
   };
 

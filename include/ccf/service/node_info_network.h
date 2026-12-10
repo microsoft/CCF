@@ -126,7 +126,8 @@ namespace ccf
       {
         RedirectionResolverConfig to_primary;
         RedirectionResolverConfig to_backup{
-          RedirectionResolutionKind::NodeByRole, {{"role", "backup"}}};
+          .kind = RedirectionResolutionKind::NodeByRole,
+          .target = {{"role", "backup"}}};
 
         bool operator==(const Redirections& other) const = default;
       };
