@@ -1125,15 +1125,14 @@ namespace ccf
 
       // The service signs with the keys in the response, which must be the
       // ones the operator expects
-      const auto mismatch = service_identity_mismatch(
-        resp.network_info->identity,
-        startup_inputs.join_service_cert,
-        startup_inputs.join_pq_service_cert);
-      if (mismatch.has_value())
+      if (!service_identity_matches(
+            resp.network_info->identity,
+            startup_inputs.join_service_cert,
+            startup_inputs.join_pq_service_cert))
       {
-        LOG_FAIL_FMT("{}", mismatch.value());
         network.tables->set_readiness(ccf::kv::StoreReadiness::Failed);
-        runtime_control.report_fatal_error(mismatch.value());
+        runtime_control.report_fatal_error(
+          "Service does not match the configured service certificates");
         return;
       }
 

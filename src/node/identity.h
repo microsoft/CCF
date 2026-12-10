@@ -8,6 +8,7 @@
 #include "ccf/crypto/verifier.h"
 #include "crypto/certs.h"
 #include "crypto/openssl/ec_key_pair.h"
+#include "ds/internal_logger.h"
 
 #include <openssl/crypto.h>
 #include <optional>
@@ -153,11 +154,11 @@ namespace ccf
     }
   };
 
-  // Compares the keys which a service signs with to the certificates supplied
-  // by an operator, and describes the first difference. Renewal re-issues a
-  // certificate for the same key, so the certificates themselves are not
-  // compared.
-  inline std::optional<std::string> service_identity_mismatch(
+  // Whether a service signs with the keys of the certificates supplied by an
+  // operator, logging the first difference. Renewal re-issues a certificate for
+  // the same key, so the certificates themselves are not compared. Throws if a
+  // key is unreadable, which is not a mismatch.
+  inline bool service_identity_matches(
     const NetworkIdentity& identity,
     const std::vector<uint8_t>& service_cert,
     const std::optional<std::vector<uint8_t>>& pq_service_cert)
@@ -171,27 +172,33 @@ namespace ccf
       ccf::crypto::make_ec_key_pair(identity.priv_key)->public_key_der() !=
       certificate_key(service_cert))
     {
-      return "Service does not match the configured service certificate: the "
-             "service has another identity";
+      LOG_FAIL_FMT(
+        "Service does not match the configured service certificate: the "
+        "service has another identity");
+      return false;
     }
 
     if (!pq_service_cert.has_value())
     {
-      return std::nullopt;
+      return true;
     }
 
     const auto pq_key_pair = identity.get_pq_key_pair();
     if (pq_key_pair == nullptr)
     {
-      return "Service does not match the configured ML-DSA service "
-             "certificate: the service has no ML-DSA identity";
+      LOG_FAIL_FMT(
+        "Service does not match the configured ML-DSA service certificate: "
+        "the service has no ML-DSA identity");
+      return false;
     }
     if (
       pq_key_pair->public_key_der() != certificate_key(pq_service_cert.value()))
     {
-      return "Service does not match the configured ML-DSA service "
-             "certificate: the service has another ML-DSA identity";
+      LOG_FAIL_FMT(
+        "Service does not match the configured ML-DSA service certificate: "
+        "the service has another ML-DSA identity");
+      return false;
     }
-    return std::nullopt;
+    return true;
   }
 }
