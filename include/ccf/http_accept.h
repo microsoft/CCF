@@ -85,10 +85,34 @@ namespace ccf::http
 
     std::vector<AcceptHeaderField> fields;
 
+    // A decimal between 0 and 1, as in RFC 9110's qvalue but allowing any
+    // number of fractional digits. This is checked on the text, as a value
+    // slightly above 1 would be rounded to 1 when converted
+    const auto is_qvalue = [](std::string_view q) {
+      if (q.empty() || (q[0] != '0' && q[0] != '1'))
+      {
+        return false;
+      }
+
+      if (q.size() == 1)
+      {
+        return true;
+      }
+
+      if (q[1] != '.')
+      {
+        return false;
+      }
+
+      const auto fraction = q.substr(2);
+      return fraction.find_first_not_of(q[0] == '1' ? "0" : "0123456789") ==
+        std::string_view::npos;
+    };
+
     const auto elements = ccf::nonstd::split(s, ",");
     for (const auto& element : elements)
     {
-      const auto [types, q_string] = ccf::nonstd::split_1(element, ";q=");
+      const auto [types, q_params] = ccf::nonstd::split_1(element, ";q=");
       const auto [type, subtype] = ccf::nonstd::split_1(types, "/");
       if (type.empty() || subtype.empty())
       {
@@ -100,14 +124,18 @@ namespace ccf::http
       }
 
       float q_factor = 1.0f;
-      if (!q_string.empty())
+      if (!q_params.empty())
       {
-        // Only accept a plain decimal in [0, 1], consuming the whole string
+        // The quality-value ends at any following parameter, and may be
+        // surrounded by optional whitespace
+        const auto q_string =
+          ccf::nonstd::trim(q_params.substr(0, q_params.find(';')), " \t");
+
+        // Validating the text first also means that NaN can never reach the
+        // sort below
         const auto [p, ec] = std::from_chars(
           q_string.begin(), q_string.end(), q_factor, std::chars_format::fixed);
-        // Also false for NaN, which must not reach the sort below
-        const bool in_range = q_factor >= 0.0f && q_factor <= 1.0f;
-        if (ec != std::errc() || p != q_string.end() || !in_range)
+        if (!is_qvalue(q_string) || ec != std::errc() || p != q_string.end())
         {
           throw ccf::RpcException(
             HTTP_STATUS_BAD_REQUEST,

@@ -1265,7 +1265,17 @@ DOCTEST_TEST_CASE("Parse Accept header")
   {
     // Quality-values must be plain decimals in [0, 1]
     for (const auto* q :
-         {"nan", "inf", "-0.5", "1.5", "1e10", "1e-1", "0x1p-1", "0.5x", "+1"})
+         {"nan",
+          "inf",
+          "-0.5",
+          "1.5",
+          "1.001",
+          "1.00000001",
+          "1e10",
+          "1e-1",
+          "0x1p-1",
+          "0.5x",
+          "+1"})
     {
       const auto header = std::format("foo/bar;q={}", q);
       DOCTEST_CAPTURE(header);
@@ -1278,6 +1288,19 @@ DOCTEST_TEST_CASE("Parse Accept header")
       DOCTEST_CAPTURE(header);
       DOCTEST_REQUIRE_NOTHROW(ccf::http::parse_accept_header(header));
     }
+  }
+
+  {
+    // Quality-values may be followed by whitespace or further parameters
+    const auto fields = ccf::http::parse_accept_header(
+      "foo/bar;q=0.5\t, foo/baz;q=0.25;ext=1, foo/*;q=0.125\t;ext=1");
+    DOCTEST_REQUIRE(fields.size() == 3);
+    DOCTEST_REQUIRE(
+      fields[0] == ccf::http::AcceptHeaderField{"foo", "bar", 0.5f});
+    DOCTEST_REQUIRE(
+      fields[1] == ccf::http::AcceptHeaderField{"foo", "baz", 0.25f});
+    DOCTEST_REQUIRE(
+      fields[2] == ccf::http::AcceptHeaderField{"foo", "*", 0.125f});
   }
 
   {
