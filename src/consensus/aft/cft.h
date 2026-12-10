@@ -258,7 +258,7 @@ namespace aft
       // is not called from Store::commit() under the KV version lock, so it
       // can be read under the lock rather than made atomic. std::optional<
       // NodeId> could not be made atomic in any case.
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
       return leader_id;
     }
 
@@ -473,7 +473,7 @@ namespace aft
     {
       // When receiving append entries as a follower, all security domains will
       // be deserialised
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
       public_only = false;
     }
 
@@ -487,7 +487,7 @@ namespace aft
           "Can't force leadership if there is already a leader");
       }
 
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
       state->current_view += starting_view_change;
       become_leader();
     }
@@ -506,7 +506,7 @@ namespace aft
           "Can't force leadership if there is already a leader");
       }
 
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
       state->current_view = term;
       state->last_idx = index;
       state->commit_idx = commit_idx_;
@@ -524,7 +524,7 @@ namespace aft
     {
       // This should only be called when the node resumes from a snapshot and
       // before it has received any append entries.
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
 
       trace::init_as_backup(*state, index, term);
 
@@ -545,26 +545,26 @@ namespace aft
 
     Index get_committed_seqno() override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
       return get_commit_idx_unsafe();
     }
 
     Term get_view() override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
       return state->current_view;
     }
 
     std::pair<Term, Index> get_committed_txid() override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
       ccf::SeqNo commit_idx = get_commit_idx_unsafe();
       return {get_term_internal(commit_idx), commit_idx};
     }
 
     Term get_view(Index idx) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
       return get_term_internal(idx);
     }
 
@@ -669,14 +669,14 @@ namespace aft
 
     Configuration::Nodes get_latest_configuration() override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
       return get_latest_configuration_unsafe();
     }
 
     ccf::kv::ConsensusDetails get_details() override
     {
       ccf::kv::ConsensusDetails details;
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
       details.primary_id = leader_id;
       details.current_view = state->current_view;
       details.ticking = ticking;
@@ -701,7 +701,7 @@ namespace aft
 
     bool replicate(const ccf::kv::BatchVector& entries, Term term) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
 
       if (state->leadership_state.load() != ccf::kv::LeadershipState::Leader)
       {
@@ -1266,7 +1266,7 @@ namespace aft
             r.prev_idx,
             prev_term,
             r.prev_term);
-          const ccf::TxID rejected_tx{r.prev_term, r.prev_idx};
+          const ccf::TxID rejected_tx{.view = r.prev_term, .seqno = r.prev_idx};
           send_append_entries_response_nack(from, rejected_tx);
         }
         return;
@@ -1422,7 +1422,7 @@ namespace aft
           return;
         }
 
-        ccf::TxID expected{r.term_of_idx, i};
+        ccf::TxID expected{.view = r.term_of_idx, .seqno = i};
         auto ds = store->deserialize(entry, public_only, expected);
         if (ds == nullptr)
         {
@@ -1644,7 +1644,7 @@ namespace aft
     void recv_append_entries_response(
       const ccf::NodeId& from, AppendEntriesResponse r)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
 
       auto node = all_other_nodes.find(from);
       if (node == all_other_nodes.end())
@@ -1899,7 +1899,7 @@ namespace aft
 
     void recv_request_vote(const ccf::NodeId& from, RequestVote r)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
 
       trace::recv_request_vote(*state, r, from.value());
 
@@ -1908,7 +1908,7 @@ namespace aft
 
     void recv_request_pre_vote(const ccf::NodeId& from, RequestPreVote r)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
 
       trace::recv_request_vote(*state, r, from.value());
 
@@ -1965,7 +1965,7 @@ namespace aft
       RequestVoteResponse r,
       ElectionType election_type)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
 
       trace::recv_request_vote_response(*state, r, from.value());
 
@@ -2088,7 +2088,7 @@ namespace aft
     void recv_propose_request_vote(
       const ccf::NodeId& from, ProposeRequestVote r)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
 
       trace::recv_propose_request_vote(*state, r, from.value());
 
@@ -2590,7 +2590,7 @@ namespace aft
           }
         }
 
-        sort(match.begin(), match.end());
+        std::ranges::sort(match);
         auto confirmed = match.at((match.size() - 1) / 2);
 
         lowest_confirmed = std::min(lowest_confirmed, confirmed);
@@ -2924,7 +2924,7 @@ namespace aft
   public:
     void nominate_successor() override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state->lock);
+      std::scoped_lock guard(state->lock);
       trace::nomination(*state);
       nominate_successor_unsafe();
     }

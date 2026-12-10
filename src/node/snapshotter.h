@@ -17,6 +17,7 @@
 #include "tasks/ordered_tasks.h"
 #include "tasks/task_system.h"
 
+#include <algorithm>
 #include <chrono>
 #include <deque>
 #include <format>
@@ -295,9 +296,9 @@ namespace ccf
           [&] {
             auto tx = store->create_tx();
             tx.rw<SnapshotEvidence>(Tables::SNAPSHOT_EVIDENCE)
-              ->put({snapshot_hash, snapshot_version});
+              ->put({.hash = snapshot_hash, .version = snapshot_version});
             tx.rw<SnapshotStatusValue>(Tables::SNAPSHOT_STATUS)
-              ->put({snapshot_version, timestamp_ns});
+              ->put({.version = snapshot_version, .timestamp = timestamp_ns});
 
             const auto rc =
               tx.commit(cd, capture_ws_digest_and_commit_evidence);
@@ -326,7 +327,7 @@ namespace ccf
         // Without evidence this snapshot can never be released, so drop it
         // rather than let it count against max_pending_snapshots_count
         // until the next rollback. A rollback may already have removed it.
-        std::lock_guard<ccf::ds::Mutex> guard(lock);
+        std::scoped_lock guard(lock);
         pending_snapshots.erase(generation);
         return;
       }
@@ -380,10 +381,8 @@ namespace ccf
              (std::next(next_snapshot_indices.begin())->idx <= idx))
       {
         const auto coalesced_idx = next_snapshot_indices.front().idx;
-        const auto has_pending_snapshot = std::any_of(
-          pending_snapshots.begin(),
-          pending_snapshots.end(),
-          [coalesced_idx](const auto& entry) {
+        const auto has_pending_snapshot = std::ranges::any_of(
+          pending_snapshots, [coalesced_idx](const auto& entry) {
             return entry.second.version == coalesced_idx;
           });
 
@@ -467,7 +466,7 @@ namespace ccf
       // After public recovery, the first node should have restored all
       // snapshot indices in next_snapshot_indices so that snapshot
       // generation can continue at the correct interval
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       last_snapshot_idx = next_snapshot_indices.back().idx;
       last_snapshot_time = Clock::now();
@@ -475,13 +474,13 @@ namespace ccf
 
     void set_snapshot_generation(bool enabled)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       snapshot_generation_enabled = enabled;
     }
 
     void init_from_snapshot_status(const SnapshotStatus& status)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       const auto timestamp = time_point_from_snapshot_status(status.timestamp);
       last_snapshot_idx = status.version;
@@ -527,7 +526,7 @@ namespace ccf
 
     bool should_schedule_snapshot(::consensus::Index threshold_idx) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       return should_schedule_snapshot_unsafe(threshold_idx);
     }
 
@@ -535,7 +534,7 @@ namespace ccf
     {
       // Returns true if the committable idx will require the generation of a
       // snapshot, and thus a new ledger chunk
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       CCF_ASSERT_FMT(
         idx >= next_snapshot_indices.back().idx,
@@ -568,7 +567,7 @@ namespace ccf
     void record_cose_signatures(
       ::consensus::Index idx, const CoseSignatureMap& cose_sigs)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       for (auto& [_, pending_snapshot] : pending_snapshots)
       {
@@ -595,7 +594,7 @@ namespace ccf
     void record_serialised_tree(
       ::consensus::Index idx, const std::vector<uint8_t>& tree)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       for (auto& [_, pending_snapshot] : pending_snapshots)
       {
@@ -621,7 +620,7 @@ namespace ccf
     void record_snapshot_evidence_idx(
       ::consensus::Index idx, const SnapshotHash& snapshot)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       for (auto& [_, pending_snapshot] : pending_snapshots)
       {
@@ -641,7 +640,7 @@ namespace ccf
     // globally committed baseline aligned with replicated state.
     void record_snapshot_status(const SnapshotStatus& status)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       const auto timestamp = time_point_from_snapshot_status(status.timestamp);
       last_snapshot_idx = status.version;
@@ -694,7 +693,7 @@ namespace ccf
       // that a snapshot was generated.
 
       ccf::kv::ScopedStoreMapsLock maps_lock(store);
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       // Prune all but one of the requested snapshots below idx and also take
       // the opportunity to release any pending snapshots which now have commit
@@ -752,7 +751,7 @@ namespace ccf
 
     void rollback(::consensus::Index idx) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       while (!next_snapshot_indices.empty() &&
              (next_snapshot_indices.back().idx > idx))

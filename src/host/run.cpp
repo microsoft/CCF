@@ -579,7 +579,8 @@ namespace ccf
         "2TX reconfiguration is experimental, disabled in release mode");
       ccf::logger::write_fatal_diagnostic(
         "2TX reconfiguration is disabled in release mode");
-      return CreateNodeStatus::ReconfigurationMethodNotSupported;
+      return std::to_underlying(
+        CreateNodeStatus::ReconfigurationMethodNotSupported);
     }
 
     // The stop callback's owner must outlive RuntimeControl, but the runtime
@@ -605,7 +606,12 @@ namespace ccf
         enclave.reset();
         transport.shutdown();
       }
-    } cleanup{enclave, *node, curl_libuv_context, sigterm, sighup};
+    } cleanup{
+      .enclave = enclave,
+      .transport = *node,
+      .curl_context = curl_libuv_context,
+      .sigterm = sigterm,
+      .sighup = sighup};
 
     auto failure_status = CreateNodeStatus::EnclaveInitFailed;
     try
@@ -633,7 +639,7 @@ namespace ccf
       LOG_FAIL_FMT("Error starting node: {}", e.what());
       ccf::logger::write_fatal_diagnostic(
         "Node startup failed; see stdout logs for details");
-      return failure_status;
+      return std::to_underlying(failure_status);
     }
 
     run_enclave_threads(config, *enclave);
@@ -644,7 +650,7 @@ namespace ccf
     catch (const std::exception& e)
     {
       LOG_FAIL_FMT("Exception in ccf::run: {}", e.what());
-      return CreateNodeStatus::InternalError;
+      return std::to_underlying(CreateNodeStatus::InternalError);
     }
 
     return std::nullopt;
@@ -656,7 +662,7 @@ namespace ccf
     // See https://gcc.gnu.org/bugzilla/show_bug.cgi?id=77704
     // This workaround is from the mailing list - avoid unprotected lazy
     // initialisation by eagerly initialising every value now.
-#if defined(__GLIBCXX__)
+#ifdef __GLIBCXX__
     {
       const auto& ct(std::use_facet<std::ctype<char>>(std::locale()));
 
@@ -960,7 +966,7 @@ namespace ccf
       ccf::logger::write_fatal_diagnostic(
         "Unhandled exception while running the node; see stdout logs for "
         "details");
-      inner_ret = CreateNodeStatus::InternalError;
+      inner_ret = std::to_underlying(CreateNodeStatus::InternalError);
     }
 
     constexpr size_t max_close_iterations = 1000;
@@ -1012,13 +1018,13 @@ namespace ccf
       LOG_FAIL_FMT("Unhandled exception in ccf::run: {}", e.what());
       ccf::logger::write_fatal_diagnostic(
         std::format("Unhandled exception in CCF node: {}", e.what()));
-      return CreateNodeStatus::InternalError;
+      return std::to_underlying(CreateNodeStatus::InternalError);
     }
     catch (...)
     {
       LOG_FAIL_FMT("Unhandled exception in ccf::run");
       ccf::logger::write_fatal_diagnostic("Unhandled exception in CCF node");
-      return CreateNodeStatus::InternalError;
+      return std::to_underlying(CreateNodeStatus::InternalError);
     }
   }
 }

@@ -464,7 +464,6 @@ class CCFRemote:
         enclave_file,
         workspace,
         common_dir,
-        binary_name=None,
         label="",
         binary_dir=".",
         local_node_id=None,
@@ -478,7 +477,6 @@ class CCFRemote:
         curve_id=None,
         version=None,
         log_level="Info",
-        major_version=None,
         node_address=None,
         config_file=None,
         join_timer_s=None,
@@ -565,12 +563,7 @@ class CCFRemote:
         self.node_address_file = f"{local_node_id}.node_address"
         self.rpc_addresses_file = f"{local_node_id}.rpc_addresses"
 
-        # 7.x releases combined binaries and removed the separate cchost entry-point
-        if major_version is None or major_version >= 7:
-            self.BIN = enclave_file
-        else:
-            assert binary_name, "binary_name must be provided when major_version < 7"
-            self.BIN = infra.path.build_bin_path(binary_name, binary_dir=binary_dir)
+        self.BIN = enclave_file
 
         self.common_dir = common_dir
         self.pub_host = host.get_primary_interface().public_host
@@ -687,7 +680,7 @@ class CCFRemote:
                 "pq_service_certificate_file", self.pq_service_cert_file
             )
 
-        elif major_version is None or major_version > 1:
+        else:
             loader = FileSystemLoader(binary_dir)
             t_env = Environment(loader=loader, autoescape=select_autoescape())
             t = t_env.get_template(self.TEMPLATE_CONFIGURATION_FILE)
@@ -808,19 +801,6 @@ class CCFRemote:
                             "max_request_target_size", None
                         )
 
-                # Enclave config removed from 7.x onwards.
-                if major_version is not None and major_version < 7:
-                    enclave_platform = infra.platform_detection.get_platform()
-                    enclave_platform = (
-                        "Virtual"
-                        if enclave_platform.lower() == "virtual"
-                        else enclave_platform.upper()
-                    )
-                    j["enclave"] = {
-                        "type": "Release",
-                        "platform": enclave_platform,
-                    }
-
                 json.dump(j, f, indent=2)
 
         exe_files += [self.BIN, enclave_file] + self.DEPS
@@ -844,24 +824,9 @@ class CCFRemote:
             bin_path,
             "--config",
             os.path.basename(config_file),
+            "--log-level",
+            log_level,
         ]
-
-        if v is None or v >= Version("7.0.0.dev0"):
-            cmd += [
-                "--log-level",
-                log_level,
-            ]
-        elif v >= Version("4.0.5"):
-            cmd += [
-                "--enclave-log-level",
-                log_level,
-            ]
-
-        if v is not None and v >= Version("4.0.11") and v <= Version("7.0.0-dev1"):
-            cmd += [
-                "--enclave-file",
-                self.enclave_file,
-            ]
 
         if start_type == StartType.start:
             members_info = kwargs.get("members_info")

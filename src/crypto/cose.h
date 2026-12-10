@@ -182,6 +182,12 @@ namespace ccf
       return cose_alg == alg::PS256 || cose_alg == alg::PS384 ||
         cose_alg == alg::PS512;
     }
+
+    static bool is_mldsa_alg(int64_t cose_alg)
+    {
+      return cose_alg == alg::ML_DSA_44 || cose_alg == alg::ML_DSA_65 ||
+        cose_alg == alg::ML_DSA_87;
+    }
   }
 
   namespace cwt::header

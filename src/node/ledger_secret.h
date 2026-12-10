@@ -53,7 +53,7 @@ namespace ccf
       std::vector<uint8_t>& cipher,
       uint8_t tag[ccf::crypto::GCM_SIZE_TAG])
     {
-      std::lock_guard<ccf::ds::Mutex> guard(context_lock);
+      std::scoped_lock guard(context_lock);
       context->encrypt(iv, plain, aad, cipher, tag);
     }
 
@@ -64,7 +64,7 @@ namespace ccf
       std::span<uint8_t> cipher,
       uint8_t tag[ccf::crypto::GCM_SIZE_TAG])
     {
-      std::lock_guard<ccf::ds::Mutex> guard(context_lock);
+      std::scoped_lock guard(context_lock);
       context->encrypt(iv, plain, aad, cipher, tag);
     }
 
@@ -75,7 +75,7 @@ namespace ccf
       std::span<const uint8_t> aad,
       std::vector<uint8_t>& plain)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(context_lock);
+      std::scoped_lock guard(context_lock);
       return context->decrypt(iv, tag, cipher, aad, plain);
     }
 

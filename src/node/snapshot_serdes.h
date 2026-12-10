@@ -82,8 +82,8 @@ namespace ccf
       serialized::peek<ccf::kv::SerialisedEntryHeader>(data, size);
     const auto receipt_offset = snapshot_receipt_offset(header, size);
     return {
-      std::span(snapshot).first(receipt_offset),
-      std::span(snapshot).subspan(receipt_offset)};
+      .header_and_body = std::span(snapshot).first(receipt_offset),
+      .receipt = std::span(snapshot).subspan(receipt_offset)};
   }
 
   static void verify_snapshot_digest(
@@ -523,10 +523,10 @@ namespace ccf
     }
 
     return {
-      std::move(receipts.at(IdentityType::CLASSICAL)),
-      std::move(pq_receipt),
-      std::move(reference->merkle_root),
-      ccf::crypto::Sha256Hash::from_span(
+      .classical_receipt = std::move(receipts.at(IdentityType::CLASSICAL)),
+      .pq_receipt = std::move(pq_receipt),
+      .merkle_root = std::move(reference->merkle_root),
+      .claims_digest = ccf::crypto::Sha256Hash::from_span(
         std::span(reference->claims_digest)
           .first<ccf::crypto::Sha256Hash::SIZE>())};
   }
@@ -781,9 +781,11 @@ namespace ccf
     for (const auto& [identity_type, cose_signature] : cose_sigs)
     {
       ccf::cose::edit::desc::Value desc{
-        ccf::cose::edit::pos::AtKey{ccf::cose::header::iana::INCLUSION_PROOFS},
-        ccf::cose::header::iana::VDP,
-        merkle_proof};
+        .position =
+          ccf::cose::edit::pos::AtKey{
+            ccf::cose::header::iana::INCLUSION_PROOFS},
+        .key = ccf::cose::header::iana::VDP,
+        .value = merkle_proof};
       receipts.emplace(
         identity_type,
         ccf::cose::edit::set_unprotected_header(cose_signature, desc));

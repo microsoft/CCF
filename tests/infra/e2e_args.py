@@ -9,6 +9,7 @@ from pathlib import Path
 
 from loguru import logger as LOG
 
+import infra.crypto
 import infra.interfaces
 import infra.network
 import infra.path
@@ -43,7 +44,7 @@ CLI_ARGUMENT_CONFIG_PATHS = {
     "throws_if_reqs_not_met": None,
     "subject_name": "node_certificate.subject_name",
     "subject_alt_names": None,
-    "participants_curve": None,
+    "participants_key_params": None,
     "join_timer_s": "command.join.retry_timeout",
     "initial_member_count": None,
     "initial_operator_provisioner_count": None,
@@ -495,11 +496,11 @@ def cli_args(
         default=[],
     )
     parser.add_argument(
-        "--participants-curve",
-        help="Curve to use for member and user identities",
-        default=infra.network.EllipticCurve.secp384r1.name,
-        type=lambda curve: infra.network.EllipticCurve[curve],
-        choices=list(infra.network.EllipticCurve),
+        "--participants-key-params",
+        help="Key parameters to use for member and user identities",
+        default=infra.crypto.ECKeyParams(infra.crypto.EllipticCurve.secp384r1),
+        type=infra.crypto.parse_key_params,
+        choices=list(infra.crypto.ALL_KEY_PARAMS),
     )
     parser.add_argument(
         "--join-timer-s",

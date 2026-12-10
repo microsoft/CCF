@@ -79,7 +79,7 @@ namespace ccf::ds
     auto it = begin;
     for (size_t i = 0; i < str.size(); i += 2, ++it)
     {
-      *it = hex_base * hex_char_to_int(str[i]) + hex_char_to_int(str[i + 1]);
+      *it = (hex_base * hex_char_to_int(str[i])) + hex_char_to_int(str[i + 1]);
     }
   }
 

@@ -155,11 +155,7 @@ namespace ccf
         expected_from.to_str()));
     }
 
-    if (!std::equal(
-          endorsement.endorsing_key.begin(),
-          endorsement.endorsing_key.end(),
-          expected_key.begin(),
-          expected_key.end()))
+    if (!std::ranges::equal(endorsement.endorsing_key, expected_key))
     {
       throw std::logic_error(std::format(
         "Self-endorsement at {} is signed by public key {}, which is not the "

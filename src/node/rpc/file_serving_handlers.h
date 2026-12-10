@@ -13,6 +13,7 @@
 #include "snapshots/filenames.h"
 
 #include <format>
+#include <utility>
 #include <variant>
 
 namespace ccf::node
@@ -299,7 +300,7 @@ namespace ccf::node
         }
       }
 
-      return FileRange{range_start, range_end};
+      return FileRange{.start = range_start, .end = range_end};
     }
   }
 
@@ -578,7 +579,7 @@ namespace ccf::node
 
       // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
       f.read(reinterpret_cast<char*>(contents.data()), contents.size());
-      if (static_cast<size_t>(f.gcount()) != size)
+      if (std::cmp_not_equal(f.gcount(), size))
       {
         return std::nullopt;
       }

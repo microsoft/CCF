@@ -1,11 +1,7 @@
 ---
-# The checks below introduced after clang-tidy 18 are disabled until their
-# existing findings are addressed: bugprone-nondeterministic-pointer-iteration-order,
-# cert-int09-c, cppcoreguidelines-use-enum-class, misc-use-internal-linkage,
-# modernize-use-designated-initializers, modernize-use-integer-sign-comparison,
-# modernize-use-ranges, modernize-use-scoped-lock, portability-avoid-pragma-once,
-# readability-enum-initial-value, readability-math-missing-parentheses,
-# readability-use-concise-preprocessor-directives, readability-use-std-min-max.
+# Checks introduced after clang-tidy 18 and still disabled below have existing
+# findings to address first. portability-avoid-pragma-once stays disabled, as
+# CCF headers use #pragma once by convention.
 Checks: >
   clang-diagnostic-*,
   clang-analyzer-*,
@@ -17,7 +13,6 @@ Checks: >
   -bugprone-reserved-identifier,
   -bugprone-macro-parentheses,
   -bugprone-branch-clone,
-  -bugprone-nondeterministic-pointer-iteration-order,
   cert-*,
   -cert-con36-c,
   -cert-dcl37-c,
@@ -26,7 +21,6 @@ Checks: >
   -cert-dcl50-cpp,
   -cert-dcl51-cpp,
   -cert-dcl21-cpp,
-  -cert-int09-c,
   concurrency-*,
   cppcoreguidelines-*,
   -cppcoreguidelines-avoid-do-while,
@@ -46,7 +40,6 @@ Checks: >
   -cppcoreguidelines-non-private-member-variables-in-classes,
   -cppcoreguidelines-special-member-functions,
   -cppcoreguidelines-avoid-magic-numbers,
-  -cppcoreguidelines-use-enum-class,
   misc-*,
   -misc-const-correctness,
   -misc-include-cleaner,
@@ -56,10 +49,6 @@ Checks: >
   modernize-*,
   -modernize-use-trailing-return-type,
   -modernize-avoid-c-arrays,
-  -modernize-use-designated-initializers,
-  -modernize-use-integer-sign-comparison,
-  -modernize-use-ranges,
-  -modernize-use-scoped-lock,
   performance-*,
   -performance-avoid-endl,
   -performance-unnecessary-value-param,
@@ -72,10 +61,6 @@ Checks: >
   -readability-convert-member-functions-to-static,
   -readability-uppercase-literal-suffix,
   -readability-magic-numbers,
-  -readability-enum-initial-value,
-  -readability-math-missing-parentheses,
-  -readability-use-concise-preprocessor-directives,
-  -readability-use-std-min-max,
 
 CheckOptions:
   - key: readability-function-cognitive-complexity.IgnoreMacros

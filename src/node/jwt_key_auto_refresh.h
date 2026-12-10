@@ -126,7 +126,10 @@ namespace ccf
           std::min(initial_retry_delay_s, refresh_interval_s);
         const auto it =
           retry_states
-            .try_emplace(issuer, RetryState{initial_delay_s, 0, nullptr})
+            .try_emplace(
+              issuer,
+              RetryState{
+                .delay_s = initial_delay_s, .generation = 0, .task = nullptr})
             .first;
         auto& retry_state = it->second;
         if (retry_state.task != nullptr && !retry_state.task->is_cancelled())
@@ -386,7 +389,7 @@ namespace ccf
       }
 
       // call internal endpoint to update keys
-      auto msg = SetJwtPublicSigningKeys{issuer, jwks};
+      auto msg = SetJwtPublicSigningKeys{.issuer = issuer, .jwks = jwks};
 
       if (send_refresh_jwt_keys(msg))
       {

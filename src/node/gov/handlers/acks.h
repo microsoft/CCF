@@ -156,7 +156,8 @@ namespace ccf::gov::endpoints
           ack.state_digest = history.get_root().hex_str();
           acks_handle->put(member_id, ack);
 
-          const api::StateDigest body{member_id, ack.state_digest};
+          const api::StateDigest body{
+            .member_id = member_id, .state_digest = ack.state_digest};
           ctx.rpc_ctx->set_response_json(body, HTTP_STATUS_OK);
           return;
         }

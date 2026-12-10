@@ -82,35 +82,35 @@ namespace ccf
 
     Counts get(const ccf::ListenInterfaceID& id)
     {
-      std::lock_guard<std::mutex> guard(mutex);
+      std::scoped_lock guard(mutex);
       auto it = counts.find(id);
       return it == counts.end() ? Counts{} : it->second;
     }
 
     void report_parsing_error(const ccf::ListenInterfaceID& id) override
     {
-      std::lock_guard<std::mutex> guard(mutex);
+      std::scoped_lock guard(mutex);
       ++counts[id].parsing;
     }
 
     void report_request_payload_too_large_error(
       const ccf::ListenInterfaceID& id) override
     {
-      std::lock_guard<std::mutex> guard(mutex);
+      std::scoped_lock guard(mutex);
       ++counts[id].payload_too_large;
     }
 
     void report_request_header_too_large_error(
       const ccf::ListenInterfaceID& id) override
     {
-      std::lock_guard<std::mutex> guard(mutex);
+      std::scoped_lock guard(mutex);
       ++counts[id].header_too_large;
     }
 
     void report_request_target_too_long_error(
       const ccf::ListenInterfaceID& id) override
     {
-      std::lock_guard<std::mutex> guard(mutex);
+      std::scoped_lock guard(mutex);
       ++counts[id].request_target_too_long;
     }
 
@@ -244,13 +244,13 @@ namespace ccf
 
     std::shared_ptr<CustomProtocolSubsystem> get_custom_protocol_subsystem()
     {
-      std::lock_guard<std::mutex> guard(subsystems_mutex);
+      std::scoped_lock guard(subsystems_mutex);
       return custom_protocol_subsystem;
     }
 
     std::shared_ptr<CommitCallbackSubsystem> get_commit_callbacks_subsystem()
     {
-      std::lock_guard<std::mutex> guard(subsystems_mutex);
+      std::scoped_lock guard(subsystems_mutex);
       return commit_callbacks_subsystem;
     }
 
@@ -353,7 +353,7 @@ namespace ccf
       {
         // li->bridge is assigned by listen() before the transport is started,
         // and so before it can accept anything and reach here.
-        std::lock_guard<std::mutex> guard(connection_interfaces_mutex);
+        std::scoped_lock guard(connection_interfaces_mutex);
         connection_transports[conn_id] = li->bridge;
       }
 
@@ -376,7 +376,7 @@ namespace ccf
     void release_connection(ListenInterface* li, ::tcp::ConnID conn_id)
     {
       {
-        std::lock_guard<std::mutex> guard(connection_interfaces_mutex);
+        std::scoped_lock guard(connection_interfaces_mutex);
         connection_transports.erase(conn_id);
       }
       decrement_interface_sessions(li);
@@ -473,7 +473,7 @@ namespace ccf
     void send_udp_reply(
       const std::string& name, ::tcp::ConnID id, std::span<const uint8_t> data)
     {
-      std::lock_guard<std::mutex> guard(interfaces_mutex);
+      std::scoped_lock guard(interfaces_mutex);
       auto it = udp_interfaces.find(name);
       if (it == udp_interfaces.end())
       {
@@ -500,7 +500,7 @@ namespace ccf
     void close_udp_session(
       const std::string& name, ListenInterface* li, ::tcp::ConnID id)
     {
-      std::lock_guard<std::mutex> guard(interfaces_mutex);
+      std::scoped_lock guard(interfaces_mutex);
       auto it = udp_interfaces.find(name);
       if (it == udp_interfaces.end())
       {
@@ -570,7 +570,7 @@ namespace ccf
       const sockaddr_storage& peer,
       socklen_t peerlen)
     {
-      std::lock_guard<std::mutex> guard(interfaces_mutex);
+      std::scoped_lock guard(interfaces_mutex);
       sweep_idle_udp_sessions(li, udp);
 
       const auto key = peer_key(peer, peerlen);
@@ -640,7 +640,11 @@ namespace ccf
 
       udp->peer_by_id.emplace(conn_id, key);
       udp->sessions_by_peer.emplace(
-        key, UdpSession{session, conn_id, std::chrono::steady_clock::now()});
+        key,
+        UdpSession{
+          .session = session,
+          .conn_id = conn_id,
+          .last_active = std::chrono::steady_clock::now()});
       return session;
     }
 
@@ -680,7 +684,7 @@ namespace ccf
       std::vector<std::shared_ptr<OpenSSLSessionManager>> bridges;
       std::vector<std::shared_ptr<ccf::tls::DatagramServer>> datagram_servers;
       {
-        std::lock_guard<std::mutex> guard(interfaces_mutex);
+        std::scoped_lock guard(interfaces_mutex);
         for (auto& [name, li] : interfaces)
         {
           if (li->bridge != nullptr)
@@ -714,7 +718,7 @@ namespace ccf
     uint16_t listen(
       const std::string& name, const std::string& host, const std::string& port)
     {
-      std::lock_guard<std::mutex> guard(interfaces_mutex);
+      std::scoped_lock guard(interfaces_mutex);
       auto it = interfaces.find(name);
       if (it == interfaces.end())
       {
@@ -781,7 +785,7 @@ namespace ccf
     uint16_t listen_udp(
       const std::string& name, const std::string& host, const std::string& port)
     {
-      std::lock_guard<std::mutex> guard(interfaces_mutex);
+      std::scoped_lock guard(interfaces_mutex);
       auto li_it = interfaces.find(name);
       if (li_it == interfaces.end())
       {
@@ -839,7 +843,7 @@ namespace ccf
       // interfaces_mutex, so no manager lock may be held across a send.
       std::shared_ptr<OpenSSLSessionManager> bridge;
       {
-        std::lock_guard<std::mutex> guard(connection_interfaces_mutex);
+        std::scoped_lock guard(connection_interfaces_mutex);
         auto it = connection_transports.find(id);
         if (it != connection_transports.end())
         {
@@ -865,7 +869,7 @@ namespace ccf
     ccf::SessionMetrics get_session_metrics() override
     {
       ccf::SessionMetrics sm;
-      std::lock_guard<std::mutex> guard(interfaces_mutex);
+      std::scoped_lock guard(interfaces_mutex);
       for (auto& [name, li] : interfaces)
       {
         const auto counts = error_counts->get(name);
@@ -876,11 +880,11 @@ namespace ccf
         errs.request_target_too_long = counts.request_target_too_long;
 
         sm.interfaces[name] = {
-          li->open_sessions.load(),
-          li->peak_sessions.load(),
-          li->max_open_sessions_soft,
-          li->max_open_sessions_hard,
-          errs};
+          .active = li->open_sessions.load(),
+          .peak = li->peak_sessions.load(),
+          .soft_cap = li->max_open_sessions_soft,
+          .hard_cap = li->max_open_sessions_hard,
+          .errors = errs};
       }
       sm.active = active_sessions.load();
       sm.peak = peak_sessions.load();
@@ -904,7 +908,7 @@ namespace ccf
       const ccf::crypto::Pem& cert,
       const ccf::crypto::Pem& pk)
     {
-      std::lock_guard<std::mutex> guard(interfaces_mutex);
+      std::scoped_lock guard(interfaces_mutex);
       certs[authority] = {cert.str(), pk.str()};
       for (auto& [name, li] : interfaces)
       {
@@ -920,14 +924,14 @@ namespace ccf
     void set_idle_connection_timeout(
       std::optional<std::chrono::milliseconds> timeout)
     {
-      std::lock_guard<std::mutex> guard(interfaces_mutex);
+      std::scoped_lock guard(interfaces_mutex);
       idle_connection_timeout = timeout;
     }
 
     void update_listening_interface_options(
       const ccf::NodeInfoNetwork& node_info) override
     {
-      std::lock_guard<std::mutex> guard(interfaces_mutex);
+      std::scoped_lock guard(interfaces_mutex);
       for (const auto& [name, interface] : node_info.rpc_interfaces)
       {
         auto it = interfaces.find(name);
@@ -962,14 +966,14 @@ namespace ccf
     void set_custom_protocol_subsystem(
       std::shared_ptr<CustomProtocolSubsystem> cpss) override
     {
-      std::lock_guard<std::mutex> guard(subsystems_mutex);
+      std::scoped_lock guard(subsystems_mutex);
       custom_protocol_subsystem = std::move(cpss);
     }
 
     void set_commit_callbacks_subsystem(
       std::shared_ptr<CommitCallbackSubsystem> fcss) override
     {
-      std::lock_guard<std::mutex> guard(subsystems_mutex);
+      std::scoped_lock guard(subsystems_mutex);
       commit_callbacks_subsystem = std::move(fcss);
     }
   };

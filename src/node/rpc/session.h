@@ -58,7 +58,7 @@ namespace ccf
           {
             session.on_inbound_consumed(bytes);
           }
-        } report{*self, data.size()};
+        } report{.session = *self, .bytes = data.size()};
 
         if (self->is_closing.load())
         {

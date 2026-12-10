@@ -600,7 +600,7 @@ namespace asynchost
             max_size.value());
           return {0, 0};
         }
-        size_t to_ = from + (to - from) / 2;
+        size_t to_ = from + ((to - from) / 2);
         LOG_TRACE_FMT(
           "Requesting ledger entries from {} to {} in file {} but size {} > "
           "max size {}: now requesting up to {}",
@@ -639,7 +639,8 @@ namespace asynchost
       auto [size, to_] = entries_size(from, to, max_size);
       if (size == 0)
       {
-        return LedgerReadResult{{}, from, true};
+        return LedgerReadResult{
+          .data = {}, .end_idx = from, .limit_exceeded = true};
       }
       std::vector<uint8_t> entries(size);
       checked_seek(positions.at(from - start_idx), SEEK_SET);
@@ -661,7 +662,7 @@ namespace asynchost
         }
       }
 
-      return LedgerReadResult{entries, to_};
+      return LedgerReadResult{.data = entries, .end_idx = to_};
     }
 
     // Random access to a completed-chunk representation of a range of entries:
@@ -1202,6 +1203,8 @@ namespace asynchost
         return files.end();
       }
 
+      // The comparator is heterogeneous, which std::ranges does not accept
+      // NOLINTNEXTLINE(modernize-use-ranges)
       auto f = std::upper_bound(
         files.begin(),
         files.end(),
@@ -1297,6 +1300,8 @@ namespace asynchost
       if (!read_cache_only)
       {
         // First, check if the file is in the list of files open for writing
+        // The comparator is heterogeneous, which std::ranges does not accept
+        // NOLINTNEXTLINE(modernize-use-ranges)
         auto f = std::upper_bound(
           files.rbegin(),
           files.rend(),
@@ -1350,10 +1355,7 @@ namespace asynchost
       // During recovery or other low-knowledge batch operations, we might
       // request entries past the end of the ledger - truncate to the true end
       // here.
-      if (to > last_idx)
-      {
-        to = last_idx;
-      }
+      to = std::min(to, last_idx);
 
       LedgerReadResult rr;
       rr.end_idx = to;
@@ -1645,10 +1647,7 @@ namespace asynchost
 
         const auto main_ledger_dir_last_idx =
           get_latest_file(false)->get_last_idx();
-        if (main_ledger_dir_last_idx > last_idx)
-        {
-          last_idx = main_ledger_dir_last_idx;
-        }
+        last_idx = std::max(main_ledger_dir_last_idx, last_idx);
       }
       else
       {
@@ -1858,7 +1857,10 @@ namespace asynchost
       auto header =
         serialized::peek<ccf::kv::SerialisedEntryHeader>(data, size);
 
-      if ((header.flags & ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_BEFORE) != 0)
+      if (
+        (header.flags &
+         std::to_underlying(ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_BEFORE)) !=
+        0)
       {
         LOG_TRACE_FMT(
           "Forcing ledger chunk before entry as required by the entry header "
@@ -1873,7 +1875,9 @@ namespace asynchost
       }
 
       bool force_chunk_after =
-        (header.flags & ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_AFTER) != 0;
+        (header.flags &
+         std::to_underlying(ccf::kv::EntryFlags::FORCE_LEDGER_CHUNK_AFTER)) !=
+        0;
       if (force_chunk_after)
       {
         if (!committable)

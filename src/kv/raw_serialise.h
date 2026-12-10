@@ -40,7 +40,7 @@ namespace ccf::kv
       {
         throw std::length_error("Serialised payload size overflow");
       }
-      return sizeof(size_t) + count * element_size;
+      return sizeof(size_t) + (count * element_size);
     }
 
     /** Number of bytes written by append(entry).

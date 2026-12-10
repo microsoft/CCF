@@ -23,6 +23,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ccf::crypto::OpenSSL
@@ -291,7 +292,8 @@ namespace ccf::crypto::OpenSSL
     auto read = BIO_read(mem, buf.data(), pem_prefix_len);
     BIO_reset(mem);
     if (
-      read != pem_prefix_len || std::memcmp(buf.data(), pem_prefix, read) != 0)
+      std::cmp_not_equal(read, pem_prefix_len) ||
+      std::memcmp(buf.data(), pem_prefix, read) != 0)
     {
       return nullptr;
     }
@@ -343,8 +345,9 @@ namespace ccf::crypto::OpenSSL
       CHECK1(ASN1_TIME_to_tm(X509_get0_notAfter(x509), &not_after));
 
       const X509ValidityPeriod certificate_validity_period{
-        ccf::nonstd::SystemClock::from_time_t(timegm(&not_before)),
-        ccf::nonstd::SystemClock::from_time_t(timegm(&not_after))};
+        .not_before =
+          ccf::nonstd::SystemClock::from_time_t(timegm(&not_before)),
+        .not_after = ccf::nonstd::SystemClock::from_time_t(timegm(&not_after))};
 
       if (!common_validity_period.has_value())
       {

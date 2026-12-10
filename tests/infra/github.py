@@ -12,6 +12,8 @@ import requests
 from loguru import logger as LOG
 from packaging.version import Version  # type: ignore
 
+import infra
+
 REPOSITORY_NAME = "microsoft/CCF"
 REMOTE_URL = f"https://github.com/{REPOSITORY_NAME}"
 BRANCH_RELEASE_PREFIX = "release/"
@@ -298,7 +300,7 @@ class Repository:
             if is_release_branch(branch)
             else None
         )
-        major_version = 7
+        major_version = infra.MIN_SUPPORTED_VERSION.major
         while max_major_version is None or major_version <= max_major_version:
             tag = self.get_latest_tag_for_major_version(major_version)
             if tag is None:
@@ -308,24 +310,17 @@ class Repository:
             major_version += 1
         return releases
 
-    def install_release(self, tag, platform="snp"):
+    def install_release(self, tag):
+        if get_version_from_tag_name(tag) < infra.MIN_SUPPORTED_VERSION:
+            raise ValueError(
+                f"Unsupported node version {tag}: minimum is {infra.MIN_SUPPORTED_VERSION}"
+            )
         stripped_tag = strip_release_tag_name(tag)
         install_directory = f"{INSTALL_DIRECTORY_PREFIX}{stripped_tag}"
-        if (
-            Version("3.0.0-rc1")
-            <= get_version_from_tag_name(tag)
-            < Version("7.0.0.dev1")
-        ):
-            install_path = os.path.abspath(
-                os.path.join(
-                    install_directory, f"{INSTALL_DIRECTORY_SUB_PATH}_{platform}"
-                )
-            )
-        else:
-            install_path = os.path.abspath(
-                os.path.join(install_directory, INSTALL_DIRECTORY_SUB_PATH)
-            )
-        package_url = get_package_url_from_tag_name(tag, platform)
+        install_path = os.path.abspath(
+            os.path.join(install_directory, INSTALL_DIRECTORY_SUB_PATH)
+        )
+        package_url = get_package_url_from_tag_name(tag)
         installed_file_path = os.path.join(install_path, INSTALL_SUCCESS_FILE)
 
         # Skip downloading release if it already exists
@@ -458,9 +453,7 @@ class Repository:
             LOG.debug(f"{branch} is development branch")
             return None
 
-    def install_latest_lts_for_branch(
-        self, branch, this_release_branch_only, platform="snp"
-    ):
+    def install_latest_lts_for_branch(self, branch, this_release_branch_only):
         latest_tag = self.get_latest_released_tag_for_branch(
             branch, this_release_branch_only
         )
@@ -468,30 +461,11 @@ class Repository:
         if not latest_tag:
             return (None, None)
 
-        if get_version_from_tag_name(latest_tag).major < 6:
-            # Target Azure Linux, which is only supported from 6.x onwards by forcing level-up to 6.0.0.
-            LOG.info(
-                f"Bump up the tag to 6.x: this_release_branch_only={this_release_branch_only}, branch={branch}, latest_tag={latest_tag}"
-            )
-            tags = sorted(
-                (
-                    tag
-                    for tag in self.tags
-                    if (
-                        get_version_from_tag_name(tag) >= Version("6.0.0.dev0")
-                        and tag not in self.g.tags_for_current_commit
-                    )
-                ),
-                key=get_version_from_tag_name,
-                reverse=True,
-            )
-            latest_tag = tags[0]
+        return self.install_release(latest_tag)
 
-        return self.install_release(latest_tag, platform)
-
-    def install_next_lts_for_branch(self, branch, platform="snp"):
+    def install_next_lts_for_branch(self, branch):
         next_tag = self.get_first_tag_for_next_release_branch(branch)
-        return self.install_release(next_tag, platform) if next_tag else (None, None)
+        return self.install_release(next_tag) if next_tag else (None, None)
 
 
 if __name__ == "__main__":

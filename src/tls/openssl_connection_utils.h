@@ -15,6 +15,7 @@
 #include <string>
 #include <sys/socket.h>
 #include <system_error>
+#include <utility>
 #include <uv.h>
 
 namespace ccf::tls::details
@@ -51,7 +52,7 @@ namespace ccf::tls::details
                               int value) -> std::optional<SocketOptionError> {
       if (setsockopt(fd, level, option, &value, sizeof(value)) != 0)
       {
-        return SocketOptionError{option_name, errno};
+        return SocketOptionError{.option = option_name, .error = errno};
       }
       return std::nullopt;
     };
@@ -81,7 +82,7 @@ namespace ccf::tls::details
     const int one = 1;
     if (setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one)) != 0)
     {
-      return SocketOptionError{"TCP_QUICKACK", errno};
+      return SocketOptionError{.option = "TCP_QUICKACK", .error = errno};
     }
     return std::nullopt;
   }
@@ -153,8 +154,8 @@ namespace ccf::tls::details
     if (
       timeout &&
       (timeout->count() <= 0 ||
-       static_cast<uint64_t>(timeout->count()) >
-         std::numeric_limits<unsigned int>::max()))
+       std::cmp_greater(
+         timeout->count(), std::numeric_limits<unsigned int>::max())))
     {
       throw std::invalid_argument(
         "TCP user timeout must fit a positive uint32");

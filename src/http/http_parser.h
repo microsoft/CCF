@@ -76,7 +76,11 @@ namespace http
       ccf::http::HeaderMap&& headers,
       std::vector<uint8_t>&& body) override
     {
-      received.emplace(Request{method, std::string(url), headers, body});
+      received.emplace(Request{
+        .method = method,
+        .url = std::string(url),
+        .headers = headers,
+        .body = body});
     }
   };
 
@@ -99,15 +103,17 @@ namespace http
       ccf::http::HeaderMap&& headers,
       std::vector<uint8_t>&& body) override
     {
-      received.emplace(Response{status, headers, body});
+      received.emplace(
+        Response{.status = status, .headers = headers, .body = body});
     }
   };
 
-  enum State : uint8_t
+  enum class State : uint8_t
   {
     DONE,
     IN_MESSAGE
   };
+  using enum State;
 
   static int on_msg_begin(llhttp_t* parser);
   static int on_url(llhttp_t* parser, const char* at, size_t length);

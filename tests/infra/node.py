@@ -60,7 +60,6 @@ class State(Enum):
     PART_OF_NETWORK = "PartOfNetwork"
     READING_PUBLIC_LEDGER = "ReadingPublicLedger"
     READING_PRIVATE_LEDGER = "ReadingPrivateLedger"
-    VERIFYING_SNAPSHOT = "VerifyingSnapshot"  # < 3.x nodes only
 
 
 def is_addr_local(host, port):
@@ -172,6 +171,14 @@ class Node:
         # nodes or networks
         self.host = copy.deepcopy(host)
         self.version = version
+        if (
+            version is not None
+            and ccf._versionifier.to_python_version(version)
+            < infra.MIN_SUPPORTED_VERSION
+        ):
+            raise ValueError(
+                f"Unsupported node version {version}: minimum is {infra.MIN_SUPPORTED_VERSION}"
+            )
         self.major_version = (
             Version(strip_version(self.version)).release[0]
             if self.version is not None
@@ -197,18 +204,14 @@ class Node:
             # Main RPC interface determines remote implementation
             if interface_name == infra.interfaces.PRIMARY_RPC_INTERFACE:
                 if rpc_interface.protocol == "local":
-                    if not self.major_version or self.major_version > 1:
-                        if ":" in rpc_interface.host:
-                            # IPv6 addresses (e.g. ::1 from expand_localhost())
-                            # are not compatible with the IPv4-based client
-                            # interface used for partition simulation. Skip
-                            # client interface binding for IPv6.
-                            self.node_client_host = None
-                        else:
-                            self.node_client_host = str(
-                                ipaddress.ip_address(BASE_NODE_CLIENT_HOST)
-                                + self.local_node_id
-                            )
+                    if ":" in rpc_interface.host:
+                        # Partition simulation uses an IPv4 client interface.
+                        self.node_client_host = None
+                    else:
+                        self.node_client_host = str(
+                            ipaddress.ip_address(BASE_NODE_CLIENT_HOST)
+                            + self.local_node_id
+                        )
                 else:
                     assert False, f"{rpc_interface.protocol} is not 'local://'"
 
@@ -224,25 +227,6 @@ class Node:
                 tls_interface = self.host.node_to_node_tls_interface
                 if tls_interface is not None and tls_interface.host == "localhost":
                     tls_interface.host = rpc_interface.host
-
-            # These helpers use the underscored ledger chunk endpoint, which is
-            # only supported from 7.0.0-dev13 onwards.
-            if (
-                self.version is not None
-                and Version(strip_version(self.version)) <= Version("7.0.0-dev12")
-                and rpc_interface.enabled_operator_features
-                and "LedgerChunkRead" in rpc_interface.enabled_operator_features
-            ):
-                rpc_interface.enabled_operator_features.remove("LedgerChunkRead")
-
-            # SnapshotCreate operator feature is only supported from 7.0.0-dev14 onwards
-            if (
-                self.version is not None
-                and Version(strip_version(self.version)) <= Version("7.0.0-dev13")
-                and rpc_interface.enabled_operator_features
-                and "SnapshotCreate" in rpc_interface.enabled_operator_features
-            ):
-                rpc_interface.enabled_operator_features.remove("SnapshotCreate")
 
     def __hash__(self):
         return self.local_node_id
@@ -336,16 +320,7 @@ class Node:
         Creates a CCFRemote instance, sets it up (connects, creates the directory
         and ships over the files)
         """
-        if self.version is None or Version(strip_version(self.version)) > Version(
-            "7.0.0-dev1"
-        ):
-            lib_path = infra.path.build_bin_path(lib_name, binary_dir=self.binary_dir)
-        else:
-            lib_path = infra.path.build_lib_path(
-                lib_name,
-                library_dir=self.library_dir,
-                version=self.version,
-            )
+        lib_path = infra.path.build_bin_path(lib_name, binary_dir=self.binary_dir)
         self.common_dir = common_dir
         members_info = members_info or []
         self.label = label
@@ -363,11 +338,6 @@ class Node:
             lib_path,
             workspace,
             common_dir,
-            binary_name=(
-                "cchost"
-                if self.major_version is not None and self.major_version < 7
-                else None
-            ),
             binary_dir=self.binary_dir,
             label=label,
             local_node_id=self.local_node_id,
@@ -379,7 +349,6 @@ class Node:
             node_client_interface=self.node_client_host,
             members_info=members_info,
             version=self.version,
-            major_version=self.major_version,
             node_data_json_file=self.initial_node_data_json_file,
             host_data_transparent_statement_path=self.host_data_transparent_statement_path,
             **kwargs,
@@ -470,60 +439,26 @@ class Node:
             interface.port = port
 
     def _read_ports(self):
-        if self.major_version is None or self.major_version > 1:
-            if self.remote.node_address_file is not None:
-                node_address_file = os.path.join(
-                    self.common_dir, self.remote.node_address_file
-                )
-                node_interfaces = {
-                    infra.interfaces.NODE_TO_NODE_INTERFACE_NAME: self.n2n_interface
-                }
-                tls_interface = self.host.node_to_node_tls_interface
-                if tls_interface is not None:
-                    node_interfaces["node_to_node_tls_interface"] = tls_interface
-                self._resolve_address(node_address_file, node_interfaces)
+        if self.remote.node_address_file is not None:
+            node_address_file = os.path.join(
+                self.common_dir, self.remote.node_address_file
+            )
+            node_interfaces = {
+                infra.interfaces.NODE_TO_NODE_INTERFACE_NAME: self.n2n_interface
+            }
+            tls_interface = self.host.node_to_node_tls_interface
+            if tls_interface is not None:
+                node_interfaces["node_to_node_tls_interface"] = tls_interface
+            self._resolve_address(node_address_file, node_interfaces)
 
-            if self.remote.rpc_addresses_file is not None:
-                rpc_address_file = os.path.join(
-                    self.common_dir, self.remote.rpc_addresses_file
-                )
-                self._resolve_address(rpc_address_file, self.host.rpc_interfaces)
-                #  In the infra, public RPC port is always the same as local RPC port
-                for interface in self.host.rpc_interfaces.values():
-                    interface.public_port = interface.port
-        else:
-            # Legacy 1.x nodes
-            if self.remote.node_address_file is not None:
-                node_address_file = os.path.join(
-                    self.common_dir, self.remote.node_address_file
-                )
-                with open(node_address_file, "r", encoding="utf-8") as f:
-                    _, node_port = f.read().splitlines()
-                    node_port = int(node_port)
-                    if self.n2n_interface.port != 0:
-                        assert (
-                            node_port == self.n2n_interface.port
-                        ), f"Unexpected change in node port from {self.n2n_interface.port} to {node_port}"
-                    self.n2n_interface.port = node_port
-
-            if self.remote.rpc_addresses_file is not None:
-                rpc_address_file = os.path.join(
-                    self.common_dir, self.remote.rpc_addresses_file
-                )
-                with open(rpc_address_file, "r", encoding="utf-8") as f:
-                    lines = f.read().splitlines()
-                    it = [iter(lines)] * 2
-                for (_, rpc_port), rpc_interface in zip(
-                    zip(*it), self.host.rpc_interfaces.values()
-                ):
-                    rpc_port = int(rpc_port)
-                    if rpc_interface.port != 0:
-                        assert (
-                            rpc_port == rpc_interface.port
-                        ), f"Unexpected change in RPC port from {rpc_interface.port} to {rpc_port}"
-                    rpc_interface.port = int(rpc_port)
-                    # In the infra, public RPC port is always the same as local RPC port
-                    rpc_interface.public_port = rpc_interface.port
+        if self.remote.rpc_addresses_file is not None:
+            rpc_address_file = os.path.join(
+                self.common_dir, self.remote.rpc_addresses_file
+            )
+            self._resolve_address(rpc_address_file, self.host.rpc_interfaces)
+            # In the infra, public RPC port is always the same as local RPC port.
+            for interface in self.host.rpc_interfaces.values():
+                interface.public_port = interface.port
 
     def stop(self):
         if self.remote and self.network_state is not NodeNetworkState.stopped:

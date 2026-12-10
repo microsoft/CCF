@@ -56,10 +56,13 @@ namespace ccf::js::extensions
       };
 
       std::map<std::string, ArgsSpec> funcs_to_args;
-      funcs_to_args["validate"] = {{"input"}, {}};
+      funcs_to_args["validate"] = {
+        .required_args = {"input"}, .optional_args = {}};
       funcs_to_args["resolve"] = {
-        {"proposal", "proposerId", "votes"}, {"proposalId"}};
-      funcs_to_args["apply"] = {{"proposal", "proposerId"}, {}};
+        .required_args = {"proposal", "proposerId", "votes"},
+        .optional_args = {"proposalId"}};
+      funcs_to_args["apply"] = {
+        .required_args = {"proposal", "proposerId"}, .optional_args = {}};
       for (const auto& [fn_name, args_spec] : funcs_to_args)
       {
         try

@@ -534,12 +534,12 @@ def test_recovery_member_changes_rejected_during_recovery(network, args):
     old_primary, _ = network.find_primary()
 
     pending_recovery_member = network.consortium.generate_and_add_new_member(
-        old_primary, args.participants_curve
+        old_primary, args.participants_key_params
     )
 
     set_member_proposal, _, set_member_vote = (
         network.consortium.generate_and_propose_new_member(
-            old_primary, args.participants_curve
+            old_primary, args.participants_key_params
         )
     )
 
@@ -596,7 +596,7 @@ def test_recovery_member_changes_rejected_during_recovery(network, args):
 
     assert_proposal_not_created(
         lambda: recovered_network.consortium.generate_and_propose_new_member(
-            primary, args.participants_curve
+            primary, args.participants_key_params
         )
     )
     assert_proposal_not_created(
@@ -1583,7 +1583,7 @@ def run_recover_service_from_files(
             network.consortium.remove_user(primary, user_id)
 
         new_user_local_id = "recovery_user"
-        new_user = network.create_user(new_user_local_id, args.participants_curve)
+        new_user = network.create_user(new_user_local_id, args.participants_key_params)
         LOG.info(f"Adding new user {new_user.service_id}")
         network.consortium.add_user(primary, new_user.local_id)
 
@@ -2675,7 +2675,7 @@ def run_recover_via_added_recovery_owner(args):
         # Add a recovery owner after opening the network
         recovery_owner = network.consortium.generate_and_add_new_member(
             primary,
-            curve=args.participants_curve,
+            key_params=args.participants_key_params,
             recovery_role=infra.member.RecoveryRole.Owner,
         )
         r = recovery_owner.ack(primary)

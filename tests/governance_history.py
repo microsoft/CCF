@@ -6,6 +6,7 @@ import http
 import json
 
 import cbor2
+import ccf.cose
 import ccf.ledger
 import ccf.read_ledger
 import ccf.signatures
@@ -16,7 +17,6 @@ import infra.doc
 import infra.logging_app as app
 import infra.network
 import suite.test_requirements as reqs
-from ccf.cose import cert_fingerprint
 from ccf.tx_id import TxID
 from infra.proposal import ProposalState
 from loguru import logger as LOG
@@ -27,6 +27,7 @@ def check_operations(ledger, operations, expect_detached_proposals=True):
     LOG.debug("Audit the ledger file for governance operations")
 
     members = {}
+    member_public_keys = {}
     embedded_proposals = []
     for chunk in ledger:
         for tr in chunk:
@@ -34,11 +35,19 @@ def check_operations(ledger, operations, expect_detached_proposals=True):
             if "public:ccf.gov.members.certs" in tables:
                 members_table = tables["public:ccf.gov.members.certs"]
                 for member_id, member_cert in members_table.items():
-                    members[member_id] = member_cert
+                    if member_cert is not None:
+                        members[member_id] = member_cert
+            if "public:ccf.gov.members.public_keys" in tables:
+                member_keys_table = tables["public:ccf.gov.members.public_keys"]
+                for member_id, member_key in member_keys_table.items():
+                    if member_key is not None:
+                        member_public_keys[member_id] = member_key
 
             if "public:ccf.gov.history" in tables:
                 governance_history_table = tables["public:ccf.gov.history"]
                 for member_id, signed_request in governance_history_table.items():
+                    if signed_request is None:
+                        continue
                     assert member_id in members
                     signed_request = json.loads(signed_request)
 
@@ -69,14 +78,22 @@ def check_operations(ledger, operations, expect_detached_proposals=True):
             if "public:ccf.gov.cose_history" in tables:
                 cose_history_table = tables["public:ccf.gov.cose_history"]
                 for member_id, cose_sign1 in cose_history_table.items():
-                    assert member_id in members
-                    cert = members[member_id]
+                    if cose_sign1 is None:
+                        continue
+                    assert member_id in members or member_id in member_public_keys
 
                     cose_sign1 = base64.b64decode(cose_sign1)
-                    msg = cwt.COSEMessage.loads(cose_sign1)
-                    assert msg.type == cwt.COSETypes.SIGN1, msg
-                    assert "ccf.gov.msg.type" in msg.protected, msg.protected
-                    msg_type = msg.protected["ccf.gov.msg.type"]
+                    tag = cbor2.loads(cose_sign1)
+                    assert (
+                        isinstance(tag, cbor2.CBORTag)
+                        and tag.tag == 18
+                        and isinstance(tag.value, (list, tuple))
+                        and len(tag.value) == 4
+                    ), tag
+                    phdr_bytes, _, msg_payload, _ = tag.value
+                    protected = cbor2.loads(phdr_bytes)
+                    assert "ccf.gov.msg.type" in protected, protected
+                    msg_type = protected["ccf.gov.msg.type"]
 
                     # Proposal creation always writes the signed proposal
                     # body to public:ccf.gov.proposals in the same
@@ -96,21 +113,26 @@ def check_operations(ledger, operations, expect_detached_proposals=True):
                             if proposal is not None
                         }
                         ((proposal_id, proposal_body),) = proposals.items()
-                        if msg.payload is None:
+                        if msg_payload is None:
                             detached_payload = proposal_body
                         else:
                             embedded_proposals.append(proposal_id.decode())
                     else:
-                        assert msg.payload is not None, msg
+                        assert msg_payload is not None, tag
 
-                    cose_ctx = cwt.COSE.new()
-                    cert_pem = cert.decode()
-                    cose_key = cwt.COSEKey.from_pem(
-                        cert_pem, kid=cert_fingerprint(cert_pem)
-                    )
-                    phdr, uhdr, payload = cose_ctx.decode_with_headers(
-                        cose_sign1, cose_key, detached_payload=detached_payload
-                    )
+                    if member_id in members:
+                        phdr, uhdr, payload = ccf.cose.verify_cose_sign1_with_cert(
+                            members[member_id],
+                            cose_sign1,
+                            use_key=False,
+                            payload=detached_payload,
+                        )
+                    else:
+                        phdr, uhdr, payload = ccf.cose.verify_cose_sign1_with_did_key(
+                            member_id.decode(),
+                            cose_sign1,
+                            payload=detached_payload,
+                        )
 
                     if msg_type == "ballot":
                         assert "ballot" in json.loads(payload), payload
@@ -367,7 +389,8 @@ def run(args):
             _,
             careful_vote,
         ) = network.consortium.generate_and_propose_new_member(
-            primary, curve=infra.network.EllipticCurve.secp256r1
+            primary,
+            key_params=infra.crypto.ECKeyParams(infra.crypto.EllipticCurve.secp256r1),
         )
         member = network.consortium.get_member_by_local_id(
             new_member_proposal.proposer_id
@@ -386,7 +409,8 @@ def run(args):
 
         LOG.info("Create new proposal but withdraw it before it is accepted")
         new_member_proposal, _, _ = network.consortium.generate_and_propose_new_member(
-            primary, curve=infra.network.EllipticCurve.secp256r1
+            primary,
+            key_params=infra.crypto.ECKeyParams(infra.crypto.EllipticCurve.secp256r1),
         )
         member = network.consortium.get_member_by_local_id(
             new_member_proposal.proposer_id

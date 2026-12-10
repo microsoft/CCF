@@ -67,9 +67,9 @@ namespace ccf
             cfg_delta.try_emplace(
               node_id,
               NodeAddr{
-                host,
-                port,
-                ni.node_to_node_tls_interface ?
+                .hostname = host,
+                .port = port,
+                .tls_address = ni.node_to_node_tls_interface ?
                   std::make_optional(
                     ni.node_to_node_tls_interface->published_address) :
                   std::nullopt});

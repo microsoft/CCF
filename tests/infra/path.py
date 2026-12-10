@@ -6,42 +6,6 @@ from contextlib import contextmanager
 from shutil import copy2, rmtree
 
 from loguru import logger as LOG
-from packaging.version import Version  # type: ignore
-
-import infra.node
-import infra.platform_detection
-
-
-def build_lib_path(lib_name, library_dir=".", version=None):
-    if not lib_name.startswith("lib"):
-        lib_name = f"lib{lib_name}"
-
-    if version is None or Version(infra.node.strip_version(version)).major >= 7:
-        ext = ".so"
-    else:
-        if infra.platform_detection.is_virtual():
-            ext = ".virtual.so"
-        elif infra.platform_detection.is_snp():
-            ext = ".snp.so"
-
-    if infra.platform_detection.is_virtual():
-        mode = "Virtual mode"
-    elif infra.platform_detection.is_snp():
-        mode = "SNP enclave"
-    else:
-        raise ValueError(
-            f"Unexpected platform: {infra.platform_detection.get_platform()}"
-        )
-
-    if os.path.isfile(lib_name):
-        if ext not in lib_name:
-            raise ValueError(
-                f"{mode} requires {ext} enclave image (could not find {lib_name})"
-            )
-        return lib_name
-    else:
-        # Make sure relative paths include current directory. Absolute paths will be unaffected
-        return os.path.join(library_dir, os.path.normpath(f"{lib_name}{ext}"))
 
 
 def build_bin_path(bin_name, binary_dir="."):

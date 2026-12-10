@@ -26,7 +26,7 @@
 // directly unencrypted to host disk
 // #define PLAINTEXT_CACHE
 
-#if defined(PLAINTEXT_CACHE)
+#ifdef PLAINTEXT_CACHE
 #  pragma message( \
     "PLAINTEXT_CACHE should only be used for debugging, and not enabled for enclave builds")
 #endif
@@ -238,7 +238,7 @@ namespace ccf::indexing
       // publishes its size before its write is queued, so a fetch ordered
       // after that store always accepts the resulting file.
       const auto max_size = max_stored_size.load();
-      if (static_cast<std::uintmax_t>(file_size) > max_size)
+      if (std::cmp_greater(file_size, max_size))
       {
         LOG_FAIL_FMT(
           "LFS file {} is {} bytes, larger than any stored blob ({} bytes)",
@@ -351,7 +351,7 @@ namespace ccf::indexing
     FetchResultPtr fetch(const LFSKey& key) override
     {
       const auto obfuscated = obfuscate_key(key);
-      std::lock_guard<ccf::ds::Mutex> guard(pending_access);
+      std::scoped_lock guard(pending_access);
       auto it = pending.find(obfuscated);
 
       FetchResultPtr result;
@@ -424,7 +424,7 @@ namespace ccf::indexing
 
           // Drop the pending entry, unless a newer fetch has already replaced
           // it with a different result.
-          std::lock_guard<ccf::ds::Mutex> guard(pending_access);
+          std::scoped_lock guard(pending_access);
           auto it = pending.find(obfuscated);
           if (it != pending.end() && it->second.lock() == result)
           {

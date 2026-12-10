@@ -16,6 +16,7 @@
 #include <format>
 #include <fstream>
 #include <limits>
+#include <utility>
 
 namespace ccf
 {
@@ -238,7 +239,7 @@ namespace ccf
       add_directory(directory, true);
     }
 
-    std::sort(files.begin(), files.end(), [](const auto& lhs, const auto& rhs) {
+    std::ranges::sort(files, [](const auto& lhs, const auto& rhs) {
       if (lhs.start_idx != rhs.start_idx)
       {
         return lhs.start_idx < rhs.start_idx;
@@ -274,7 +275,7 @@ namespace ccf
     }
 
     const auto file_size = static_cast<std::streamoff>(file.tellg());
-    if (file_size < static_cast<std::streamoff>(sizeof(size_t)))
+    if (std::cmp_less(file_size, sizeof(size_t)))
     {
       throw std::logic_error(
         std::format("Ledger file {} is too small", ledger_file.path.string()));
@@ -299,9 +300,7 @@ namespace ccf
     const auto entries_end = positions_offset == 0 ?
       file_size :
       static_cast<std::streamoff>(positions_offset);
-    if (
-      entries_end < static_cast<std::streamoff>(sizeof(size_t)) ||
-      entries_end > file_size)
+    if (std::cmp_less(entries_end, sizeof(size_t)) || entries_end > file_size)
     {
       throw std::logic_error(std::format(
         "Ledger file {} has invalid positions table offset {}",
@@ -309,7 +308,10 @@ namespace ccf
         positions_offset));
     }
 
-    return {std::move(file), entries_end, positions_offset == 0};
+    return {
+      .file = std::move(file),
+      .entries_end = entries_end,
+      .allow_partial_tail = positions_offset == 0};
   }
 
   static std::optional<std::vector<uint8_t>>
@@ -323,9 +325,7 @@ namespace ccf
     }
 
     const auto remaining = reader.entries_end - reader.file.tellg();
-    if (
-      remaining <
-      static_cast<std::streamoff>(sizeof(ccf::kv::SerialisedEntryHeader)))
+    if (std::cmp_less(remaining, sizeof(ccf::kv::SerialisedEntryHeader)))
     {
       if (reader.allow_partial_tail)
       {
@@ -346,7 +346,7 @@ namespace ccf
     }
 
     const auto body_remaining = reader.entries_end - reader.file.tellg();
-    if (header.size == 0 || header.size > static_cast<size_t>(body_remaining))
+    if (header.size == 0 || std::cmp_greater(header.size, body_remaining))
     {
       if (reader.allow_partial_tail)
       {
