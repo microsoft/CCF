@@ -192,8 +192,8 @@ jobs:
           cd build_fuzz
           rm -f CMakeCache.txt
           cmake -GNinja -DFUZZING=ON -DSAN=ON -DUSE_SNMALLOC=OFF ..
-          ninja cbor_fuzz_test msgpack_fuzz_test
-          mkdir -p fuzz-live/cbor fuzz-live/msgpack fuzz-artifacts/cbor fuzz-artifacts/msgpack
+          ninja cbor_fuzz_test msgpack_fuzz_test http_accept_fuzz_test
+          mkdir -p fuzz-live/cbor fuzz-live/msgpack fuzz-live/http_accept fuzz-artifacts/cbor fuzz-artifacts/msgpack fuzz-artifacts/http_accept
           ./cbor_fuzz_test fuzz-live/cbor ../src/crypto/test/cbor_fuzz_corpus \
             -max_total_time=60 \
             -artifact_prefix="$PWD/fuzz-artifacts/cbor/"
@@ -203,6 +203,12 @@ jobs:
             -timeout=2 \
             -rss_limit_mb=1024 \
             -artifact_prefix="$PWD/fuzz-artifacts/msgpack/"
+          ./http_accept_fuzz_test fuzz-live/http_accept ../src/http/test/http_accept_fuzz_corpus \
+            -max_total_time=60 \
+            -max_len=8192 \
+            -timeout=2 \
+            -rss_limit_mb=1024 \
+            -artifact_prefix="$PWD/fuzz-artifacts/http_accept/"
 
       - name: "Upload logs"
         if: success() || failure()
