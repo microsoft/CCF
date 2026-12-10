@@ -302,12 +302,12 @@ namespace ccf::gov::endpoints
     ccf::MemberPublicEncryptionKeys::ReadOnlyHandle* member_enc_keys_handle)
   {
     api::Member member{
-      member_id,
-      member_details.status,
-      member_details.member_data,
-      std::nullopt,
-      std::nullopt,
-      ccf::MemberRecoveryRole::NonParticipant};
+      .member_id = member_id,
+      .status = member_details.status,
+      .member_data = member_details.member_data,
+      .certificate = std::nullopt,
+      .public_encryption_key = std::nullopt,
+      .recovery_role = ccf::MemberRecoveryRole::NonParticipant};
 
     const auto cert = member_certs_handle->get(member_id);
     if (cert.has_value())
@@ -348,10 +348,12 @@ namespace ccf::gov::endpoints
   {
     const auto user_info = user_info_handle->get(user_id);
     return {
-      user_id,
-      user_cert.has_value() ? std::make_optional(user_cert->str()) :
-                              std::nullopt,
-      user_info.has_value() ? user_info->user_data : nlohmann::json(nullptr)};
+      .user_id = user_id,
+      .certificate = user_cert.has_value() ?
+        std::make_optional(user_cert->str()) :
+        std::nullopt,
+      .user_data =
+        user_info.has_value() ? user_info->user_data : nlohmann::json(nullptr)};
   }
 
   inline api::Node produce_node_description(
@@ -360,13 +362,13 @@ namespace ccf::gov::endpoints
     ccf::NodeEndorsedCertificates::ReadOnlyHandle* node_endorsed_certs_handle)
   {
     api::Node node{
-      node_id,
-      node_info.status,
-      node_info.node_data,
-      std::nullopt,
-      node_info.retired_committed,
-      nlohmann::json::object(),
-      {}};
+      .node_id = node_id,
+      .status = node_info.status,
+      .node_data = node_info.node_data,
+      .certificate = std::nullopt,
+      .retired_committed = node_info.retired_committed,
+      .quote_info = nlohmann::json::object(),
+      .rpc_interfaces = {}};
 
     const auto endorsed_cert = node_endorsed_certs_handle->get(node_id);
     if (endorsed_cert.has_value())
@@ -426,7 +428,8 @@ namespace ccf::gov::endpoints
     for (const auto& [interface_id, net_interface] : node_info.rpc_interfaces)
     {
       api::NetworkInterface rpc_interface{
-        net_interface.published_address, net_interface.app_protocol};
+        .published_address = net_interface.published_address,
+        .protocol = net_interface.app_protocol};
       if (!rpc_interface.protocol.has_value())
       {
         GOV_INFO_FMT("RPC interface {} has no protocol", interface_id);
@@ -873,7 +876,8 @@ namespace ccf::gov::endpoints
                 response_body.issuers.emplace(
                   issuer_id,
                   api::JwtIssuer{
-                    metadata.auto_refresh, metadata.ca_cert_bundle_name});
+                    .auto_refresh = metadata.auto_refresh,
+                    .ca_cert_bundle_name = metadata.ca_cert_bundle_name});
                 return true;
               });
           }

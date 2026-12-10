@@ -591,7 +591,12 @@ namespace ccf
         enclave.reset();
         transport.shutdown();
       }
-    } cleanup{enclave, *node, curl_libuv_context, sigterm, sighup};
+    } cleanup{
+      .enclave = enclave,
+      .transport = *node,
+      .curl_context = curl_libuv_context,
+      .sigterm = sigterm,
+      .sighup = sighup};
 
     try
     {

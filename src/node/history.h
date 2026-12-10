@@ -37,8 +37,6 @@
 #include <vector>
 
 #define HAVE_OPENSSL
-// merklecpp traces are off by default, even when CCF tracing is enabled
-// #include "merklecpp_trace.h"
 #include <merklecpp/merklecpp.h>
 
 namespace ccf
@@ -626,7 +624,7 @@ namespace ccf
 
       // Delay taking this lock until _after_ the read above, to avoid lock
       // inversions
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
 
       CCF_ASSERT_FMT(
         !replicated_state_tree.in_range(1),
@@ -645,14 +643,14 @@ namespace ccf
 
     ccf::crypto::Sha256Hash get_replicated_state_root() override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
       return replicated_state_tree.get_root();
     }
 
     std::tuple<ccf::TxID, ccf::crypto::Sha256Hash, ccf::kv::Term>
     get_replicated_state_txid_and_root() override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
       return {
         {term_of_last_version,
          static_cast<ccf::kv::Version>(replicated_state_tree.end_index())},
@@ -728,7 +726,7 @@ namespace ccf
 
     std::vector<uint8_t> serialise_tree(size_t to) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
       if (to <= replicated_state_tree.end_index())
       {
         return replicated_state_tree.serialise(
@@ -742,7 +740,7 @@ namespace ccf
     {
       // This should only be called once, when the store first knows about its
       // term
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
       term_of_last_version = t;
       term_of_next_version = t;
     }
@@ -750,7 +748,7 @@ namespace ccf
     void rollback(
       const ccf::TxID& tx_id, ccf::kv::Term term_of_next_version_) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
       LOG_TRACE_FMT("Rollback to {}.{}", tx_id.view, tx_id.seqno);
       term_of_last_version = tx_id.view;
       term_of_next_version = term_of_next_version_;
@@ -760,7 +758,7 @@ namespace ccf
 
     void compact(ccf::kv::Version v) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
       // Receipts can only be retrieved to the flushed index. Keep a range of
       // history so that a range of receipts are available.
       if (v > MAX_HISTORY_LEN)
@@ -844,20 +842,20 @@ namespace ccf
 
     std::vector<uint8_t> get_proof(ccf::kv::Version index) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
       return replicated_state_tree.get_proof(index).to_v();
     }
 
     bool verify_proof(const std::vector<uint8_t>& v) override
     {
       Proof proof(v);
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
       return replicated_state_tree.verify(proof);
     }
 
     std::vector<uint8_t> get_raw_leaf(uint64_t index) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
       auto leaf = replicated_state_tree.get_leaf(index);
       return {leaf.h.begin(), leaf.h.end()};
     }
@@ -866,7 +864,7 @@ namespace ccf
     {
       ccf::crypto::Sha256Hash rh(data);
       log_hash(rh, APPEND);
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
       replicated_state_tree.append(rh);
     }
 
@@ -876,7 +874,7 @@ namespace ccf
         std::nullopt) override
     {
       log_hash(digest, APPEND);
-      std::lock_guard<ccf::ds::Mutex> guard(state_lock);
+      std::scoped_lock guard(state_lock);
       if (expected_term_of_next_version.has_value())
       {
         if (expected_term_of_next_version.value() != term_of_next_version)

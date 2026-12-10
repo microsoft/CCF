@@ -150,20 +150,26 @@ namespace asynchost
       if (!read_result.has_value())
       {
         return {
-          from, requested_to, ::consensus::LedgerRangeStatus::NotFound, {}};
+          .from = from,
+          .to = requested_to,
+          .status = ::consensus::LedgerRangeStatus::NotFound,
+          .entries = {}};
       }
 
       if (read_result->limit_exceeded)
       {
         return {
-          from, requested_to, ::consensus::LedgerRangeStatus::TooLarge, {}};
+          .from = from,
+          .to = requested_to,
+          .status = ::consensus::LedgerRangeStatus::TooLarge,
+          .entries = {}};
       }
 
       return {
-        from,
-        read_result->end_idx,
-        ::consensus::LedgerRangeStatus::Found,
-        std::move(read_result->data)};
+        .from = from,
+        .to = read_result->end_idx,
+        .status = ::consensus::LedgerRangeStatus::Found,
+        .entries = std::move(read_result->data)};
     }
 
     ::consensus::LedgerRangeResult read_mutable_range(

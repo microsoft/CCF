@@ -10,11 +10,13 @@ from dataclasses import dataclass
 from enum import Enum, Flag, IntEnum, auto
 from hashlib import sha256
 from types import TracebackType
-from typing import Any, BinaryIO, Self, overload
+from typing import Any, BinaryIO, Self, cast, overload
 
 from cryptography.hazmat.backends import default_backend
+from cryptography.hazmat.primitives.asymmetric import mldsa
 from cryptography.x509 import load_pem_x509_certificate
 
+import ccf.cose
 import ccf.receipt
 from ccf import signatures
 from ccf.merkletree import MerkleTree
@@ -1053,15 +1055,17 @@ class Snapshot(Entry):
     """
     Utility used to parse the content of a snapshot file.
 
-    Committed snapshots carry an embedded COSE receipt of their evidence transaction, which is verified against the service identity recorded in the snapshot.
+    Committed snapshots carry embedded COSE receipts of their evidence transaction, one per service signing identity, each of which is verified against the corresponding service identity recorded in the snapshot.
     """
 
     _filename: str
+    _receipts: dict[signatures.IdentityType, bytes]
 
     def __init__(self, filename: str):
         super().__init__(SimpleBuffer.from_file(filename))
         self._filename = filename
         self._file_size = os.path.getsize(filename)
+        self._receipts = {}
 
         if self._file_size == 0:
             raise InvalidSnapshotException(f"{filename} is currently empty")
@@ -1098,20 +1102,68 @@ class Snapshot(Entry):
     def get_len(self) -> int:
         return self._file_size
 
-    def _verify_snapshot_receipt(self, receipt_bytes: bytes, snapshot_digest: bytes):
+    def get_receipts(self) -> dict[signatures.IdentityType, bytes]:
+        """
+        Return the verified COSE receipts of the snapshot evidence transaction, by service signing identity type.
+
+        :return: COSE_Sign1 receipts by identity type, empty for a snapshot which is not committed.
+        """
+        return dict(self._receipts)
+
+    @staticmethod
+    def _parse_snapshot_receipts(
+        receipt_bytes: bytes,
+    ) -> dict[signatures.IdentityType, bytes]:
         if not receipt_bytes:
             raise InvalidSnapshotException("Empty snapshot receipt")
 
-        if receipt_bytes[0] != ENCODED_COSE_SIGN1_TAG:
+        # Snapshots written by 7.x carry a single COSE_Sign1 receipt, of the
+        # CLASSICAL identity
+        if receipt_bytes[0] == ENCODED_COSE_SIGN1_TAG:
+            return {signatures.IdentityType.CLASSICAL: receipt_bytes}
+
+        try:
+            decoded = ccf.cose.decode_cbor(receipt_bytes, name="snapshot receipts")
+            receipts = {
+                signatures.IdentityType(key): receipt
+                for key, receipt in sorted(decoded.items())
+            }
+        except (AttributeError, TypeError, ValueError) as exc:
             raise InvalidSnapshotException(
-                "Snapshot receipt is not a COSE_Sign1 receipt"
+                "Snapshot receipt is not a COSE_Sign1 receipt or a map of COSE_Sign1 receipts by identity type"
+            ) from exc
+
+        if (
+            signatures.IdentityType.CLASSICAL not in receipts
+            or any(type(key) is not int for key in decoded)
+            or any(type(receipt) is not bytes for receipt in receipts.values())
+        ):
+            raise InvalidSnapshotException(
+                "Snapshot receipts are not a map from integer identity type to byte string, including a CLASSICAL receipt"
             )
+        return receipts
 
-        ccf.receipt.verify_cose(
-            receipt_bytes, self._service_public_key(), snapshot_digest
-        )
+    def _verify_snapshot_receipt(self, receipt_bytes: bytes, snapshot_digest: bytes):
+        receipts = self._parse_snapshot_receipts(receipt_bytes)
+        # CCF claims and signed root of each receipt, CLASSICAL first
+        signed: list[tuple[Any, bytes]] = []
+        for identity_type, receipt in receipts.items():
+            phdr, signed_root = ccf.receipt.verify_cose_with_root(
+                receipt, self._service_public_key(identity_type), snapshot_digest
+            )
+            claims = cast(dict[Any, Any], phdr.get("ccf.v1"))
+            if type(claims) is not dict or type(claims.get("txid")) is not str:
+                raise InvalidSnapshotException(
+                    f"{identity_type.name} snapshot receipt has no transaction ID"
+                )
+            signed.append((claims, signed_root))
+            if signed[-1] != signed[0]:
+                raise InvalidSnapshotException(
+                    f"{identity_type.name} snapshot receipt does not match the CLASSICAL snapshot receipt"
+                )
+        self._receipts = receipts
 
-    def _service_public_key(self):
+    def _service_public_key(self, identity_type: signatures.IdentityType):
         service_info_table = (
             self.get_public_domain().get_tables().get(SERVICE_INFO_TABLE_NAME)
         )
@@ -1126,11 +1178,24 @@ class Snapshot(Entry):
                 "Snapshot is missing service info for COSE receipt verification"
             )
 
-        service_info_json = json.loads(service_info)
-        cert = load_pem_x509_certificate(
-            service_info_json["cert"].encode("ascii"), default_backend()
-        )
-        return cert.public_key()
+        is_pq = identity_type == signatures.IdentityType.PQ
+        cert_field = "pq_cert" if is_pq else "cert"
+        cert_pem = json.loads(service_info).get(cert_field)
+        if cert_pem is None:
+            raise InvalidSnapshotException(
+                f"Snapshot is missing the {identity_type.name} service certificate for COSE receipt verification"
+            )
+        public_key = load_pem_x509_certificate(
+            cert_pem.encode("ascii"), default_backend()
+        ).public_key()
+        if is_pq != isinstance(
+            public_key,
+            (mldsa.MLDSA44PublicKey, mldsa.MLDSA65PublicKey, mldsa.MLDSA87PublicKey),
+        ):
+            raise InvalidSnapshotException(
+                f"Snapshot {cert_field} is not a {identity_type.name} service certificate"
+            )
+        return public_key
 
 
 class TransactionIterator:

@@ -149,9 +149,11 @@ namespace ccf::sealing
     auto wrapped_latest_ls = ls_wrapping_key.wrap(latest_ledger_secret);
     auto* sealed_ledger_secrets = tx.rw<SealedShares>(Tables::SEALED_SHARES);
     sealed_ledger_secrets->put(
-      {wrapped_latest_ls,
-       compute_encrypted_sealed_shares(tx, ls_wrapping_key),
-       latest_ledger_secret->previous_secret_stored_version});
+      {.wrapped_latest_ledger_secret = wrapped_latest_ls,
+       .encrypted_wrapping_keys =
+         compute_encrypted_sealed_shares(tx, ls_wrapping_key),
+       .previous_secret_stored_version =
+         latest_ledger_secret->previous_secret_stored_version});
   }
 
   crypto::RSAKeyPairPtr unseal_recovery_key(
