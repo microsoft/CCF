@@ -798,7 +798,7 @@ def test_operator_provisioner_proposals_and_votes(network, args):
     # Create an operator provisioner
     operator_provisioner = network.consortium.generate_and_add_new_member(
         remote_node=node,
-        curve=args.participants_curve,
+        key_params=args.participants_key_params,
         member_data={"is_operator_provisioner": True},
     )
     operator_provisioner.ack(node)
@@ -810,7 +810,7 @@ def test_operator_provisioner_proposals_and_votes(network, args):
         network.consortium.share_script,
         recovery_role=infra.member.RecoveryRole.NonParticipant,
         key_generator=network.consortium.key_generator,
-        curve=args.participants_curve,
+        key_params=args.participants_key_params,
         authenticate_session=network.consortium.authenticate_session,
         gov_api_impl=network.consortium.gov_api_impl,
     )
@@ -871,7 +871,7 @@ def test_actions(network, args):
 
     # Add new user twice (with and without user data)
     new_user_local_id = "js_user"
-    new_user = network.create_user(new_user_local_id, args.participants_curve)
+    new_user = network.create_user(new_user_local_id, args.participants_key_params)
     LOG.info(f"Adding new user {new_user.service_id}")
 
     user_data = None
@@ -955,12 +955,12 @@ def test_actions(network, args):
 
     # Set member
     new_member = network.consortium.generate_and_add_new_member(
-        node, args.participants_curve
+        node, args.participants_key_params
     )
 
     member_data = {"foo": "bar"}
     new_member = network.consortium.generate_and_add_new_member(
-        node, args.participants_curve, member_data=member_data
+        node, args.participants_key_params, member_data=member_data
     )
 
     # Remove member

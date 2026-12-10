@@ -8,6 +8,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT
 #include "ccf/app_interface.h"
 #include "ccf/crypto/ecdsa.h"
+#include "ccf/crypto/mldsa_key_pair.h"
 #include "ccf/ds/locking.h"
 #include "ccf/json_handler.h"
 #include "ccf/kv/map.h"
@@ -1091,6 +1092,246 @@ TEST_CASE("DID COSE authentication needs no certificate")
       error ==
       (member ? "Signer is not a known member" : "Signer is not a known user"));
   }
+}
+
+TEST_CASE("ML-DSA COSE authentication")
+{
+  using namespace tav::cbor;
+  using tav::cbor::make_signed;
+  using ParamSet = ccf::crypto::MLDSAParameterSet;
+
+  const std::vector<std::pair<ParamSet, int64_t>> cases = {
+    {ParamSet::ML_DSA_44, ccf::cose::alg::ML_DSA_44},
+    {ParamSet::ML_DSA_65, ccf::cose::alg::ML_DSA_65},
+    {ParamSet::ML_DSA_87, ccf::cose::alg::ML_DSA_87},
+  };
+
+  const auto make_cose_request =
+    [](
+      const std::string& kid_str,
+      int64_t alg,
+      const std::vector<uint8_t>& payload,
+      const std::function<std::vector<uint8_t>(std::span<const uint8_t>)>& sign,
+      const std::optional<std::string>& msg_type = std::nullopt,
+      const std::string& msg_type_header = "ccf.gov.msg.type") {
+      const std::vector<uint8_t> kid(kid_str.begin(), kid_str.end());
+      std::vector<std::pair<Value, Value>> headers;
+      headers.emplace_back(
+        make_signed(ccf::cose::header::iana::ALG), make_signed(alg));
+      headers.emplace_back(
+        make_signed(ccf::cose::header::iana::KID), make_bytes(kid));
+      headers.emplace_back(
+        make_string("ccf.gov.msg.created_at"), make_signed(1));
+      if (msg_type.has_value())
+      {
+        headers.emplace_back(
+          make_string(msg_type_header), make_string(*msg_type));
+      }
+      const auto phdr = make_map(std::move(headers)).det_serialize();
+      const auto tbs = ccf::cose::make_cose_sign1_tbs(phdr, payload);
+      const auto signature = sign(tbs);
+      return ccf::cose::make_cose_sign1_envelope(
+        phdr, payload, signature, false);
+    };
+
+  const auto make_ctx = [](const std::vector<uint8_t>& envelope) {
+    auto request = create_simple_request();
+    request.set_header(
+      ccf::http::headers::CONTENT_TYPE,
+      ccf::http::headervalues::contenttype::COSE);
+    request.set_body(&envelope);
+    return ccf::make_rpc_context(anonymous_session, request.build_request());
+  };
+
+  for (const auto& [param_set, alg] : cases)
+  {
+    const auto key = ccf::crypto::make_mldsa_key_pair(param_set);
+    const auto cert = key->self_sign("CN=mldsa", valid_from, valid_to);
+    const auto did =
+      ccf::crypto::did_key_from_public_key_der(key->public_key_der());
+    const auto sign = [&](std::span<const uint8_t> tbs) {
+      return key->sign(tbs);
+    };
+
+    for (const auto member : {false, true})
+    {
+      for (const auto use_did : {false, true})
+      {
+        CAPTURE(param_set);
+        CAPTURE(member);
+        CAPTURE(use_did);
+
+        ccf::kv::Store store;
+        auto tx = store.create_tx();
+        std::string id;
+        if (member)
+        {
+          if (use_did)
+          {
+            NewMember enrollment;
+            enrollment.did_key = did;
+            id = InternalTablesAccess::add_member(tx, enrollment);
+            REQUIRE(id == did);
+            REQUIRE_FALSE(tx.ro<MemberCerts>(Tables::MEMBER_CERTS)->has(did));
+          }
+          else
+          {
+            id = InternalTablesAccess::add_member(tx, cert);
+            REQUIRE(tx.ro<MemberCerts>(Tables::MEMBER_CERTS)->has(id));
+          }
+        }
+        else
+        {
+          if (use_did)
+          {
+            id = did;
+            tx.rw<UserPublicKeys>(Tables::USER_PUBLIC_KEYS)
+              ->put(did, key->public_key_der());
+          }
+          else
+          {
+            id = InternalTablesAccess::add_user(tx, {cert});
+            REQUIRE(tx.ro<UserCerts>(Tables::USER_CERTS)->has(id));
+          }
+        }
+
+        const std::vector<uint8_t> payload = {'m', 'l', 'd', 's', 'a'};
+        const auto envelope = make_cose_request(
+          id,
+          alg,
+          payload,
+          sign,
+          "test_msg",
+          member ? "ccf.gov.msg.type" : "ccf.msg.type");
+        auto ctx = make_ctx(envelope);
+
+        std::unique_ptr<AuthnPolicy> policy;
+        if (member)
+        {
+          policy = std::make_unique<MemberCOSESign1AuthnPolicy>();
+        }
+        else
+        {
+          policy = std::make_unique<UserCOSESign1AuthnPolicy>();
+        }
+
+        std::string error;
+        auto caller = policy->authenticate(tx, ctx, error);
+        REQUIRE(caller != nullptr);
+        if (member)
+        {
+          const auto* identity =
+            dynamic_cast<MemberCOSESign1AuthnIdentity*>(caller.get());
+          REQUIRE(identity != nullptr);
+          CHECK(identity->member_id == id);
+          if (use_did)
+          {
+            CHECK(identity->member_cert.empty());
+          }
+          else
+          {
+            CHECK(identity->member_cert == cert);
+          }
+
+          ActiveMemberCOSESign1AuthnPolicy active_policy;
+          CHECK(active_policy.authenticate(tx, ctx, error) == nullptr);
+          CHECK(error == "Signer is not an ACTIVE member");
+
+          InternalTablesAccess::activate_member(tx, id);
+          auto active_caller = active_policy.authenticate(tx, ctx, error);
+          REQUIRE(active_caller != nullptr);
+          const auto* active_identity =
+            dynamic_cast<MemberCOSESign1AuthnIdentity*>(active_caller.get());
+          REQUIRE(active_identity != nullptr);
+          CHECK(active_identity->member_id == id);
+        }
+        else
+        {
+          const auto* identity =
+            dynamic_cast<UserCOSESign1AuthnIdentity*>(caller.get());
+          REQUIRE(identity != nullptr);
+          CHECK(identity->user_id == id);
+          if (use_did)
+          {
+            CHECK(identity->user_cert.empty());
+          }
+          else
+          {
+            CHECK(identity->user_cert == cert);
+          }
+
+          TypedUserCOSESign1AuthnPolicy typed_policy("test_msg");
+          REQUIRE(typed_policy.authenticate(tx, ctx, error) != nullptr);
+
+          TypedUserCOSESign1AuthnPolicy wrong_type_policy("other_msg");
+          CHECK(wrong_type_policy.authenticate(tx, ctx, error) == nullptr);
+        }
+
+        // Corrupted signature fails verification.
+        auto corrupted = envelope;
+        corrupted.back() ^= 1;
+        CHECK(policy->authenticate(tx, make_ctx(corrupted), error) == nullptr);
+        CHECK(error == "Failed to validate COSE Sign1");
+
+        // Mismatched ML-DSA parameter set in protected header fails.
+        const auto wrong_mldsa_alg = alg == ccf::cose::alg::ML_DSA_65 ?
+          ccf::cose::alg::ML_DSA_44 :
+          ccf::cose::alg::ML_DSA_65;
+        const auto wrong_alg_env =
+          make_cose_request(id, wrong_mldsa_alg, payload, sign);
+        CHECK(
+          policy->authenticate(tx, make_ctx(wrong_alg_env), error) == nullptr);
+        CHECK(error == "Failed to validate COSE Sign1");
+
+        // ECDSA algorithm header with ML-DSA key fails.
+        const auto ecdsa_alg_env =
+          make_cose_request(id, ccf::cose::alg::ES384, payload, sign);
+        CHECK(
+          policy->authenticate(tx, make_ctx(ecdsa_alg_env), error) == nullptr);
+        CHECK(error == "Failed to validate COSE Sign1");
+      }
+    }
+  }
+
+  // ML-DSA algorithm header with enrolled EC key fails for both member and
+  // user.
+  const auto ec_key =
+    ccf::crypto::make_ec_key_pair(ccf::crypto::CurveID::SECP384R1);
+  const auto ec_did =
+    ccf::crypto::did_key_from_public_key_der(ec_key->public_key_der());
+  const auto ec_sign = [&](std::span<const uint8_t> tbs) {
+    return ccf::crypto::ecdsa_sig_der_to_p1363(
+      ec_key->sign(tbs), ec_key->get_curve_id());
+  };
+  const auto mldsa_alg_ec_sig = make_cose_request(
+    ec_did, ccf::cose::alg::ML_DSA_65, {'t', 'e', 's', 't'}, ec_sign);
+  ccf::kv::Store store;
+  auto tx = store.create_tx();
+  NewMember ec_member;
+  ec_member.did_key = ec_did;
+  REQUIRE(InternalTablesAccess::add_member(tx, ec_member) == ec_did);
+  tx.rw<UserPublicKeys>(Tables::USER_PUBLIC_KEYS)
+    ->put(ec_did, ec_key->public_key_der());
+  std::string error;
+  MemberCOSESign1AuthnPolicy member_policy;
+  CHECK(
+    member_policy.authenticate(tx, make_ctx(mldsa_alg_ec_sig), error) ==
+    nullptr);
+  CHECK(error == "Failed to validate COSE Sign1");
+  UserCOSESign1AuthnPolicy user_policy;
+  CHECK(
+    user_policy.authenticate(tx, make_ctx(mldsa_alg_ec_sig), error) == nullptr);
+  CHECK(error == "Failed to validate COSE Sign1");
+
+  // Unsupported algorithms (e.g., RSA-PSS) are still rejected before lookup.
+  const auto ps256_env = make_cose_request(
+    ec_did, ccf::cose::alg::PS256, {'t', 'e', 's', 't'}, ec_sign);
+  CHECK(member_policy.authenticate(tx, make_ctx(ps256_env), error) == nullptr);
+  CHECK(
+    error == std::format("Unsupported algorithm: {}", ccf::cose::alg::PS256));
+  CHECK(user_policy.authenticate(tx, make_ctx(ps256_env), error) == nullptr);
+  CHECK(
+    error == std::format("Unsupported algorithm: {}", ccf::cose::alg::PS256));
 }
 
 TEST_CASE("No certs table")
