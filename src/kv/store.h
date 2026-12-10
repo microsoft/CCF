@@ -180,7 +180,7 @@ namespace ccf::kv
         return false;
       }
       {
-        std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+        std::scoped_lock vguard(version_lock);
         version = v;
         last_replicated = version;
         term_of_last_version = term;
@@ -346,7 +346,7 @@ namespace ccf::kv
     std::shared_ptr<AbstractMap> get_map(
       ccf::kv::Version v, const std::string& map_name) override
     {
-      std::lock_guard<ccf::ds::Mutex> mguard(maps_lock);
+      std::scoped_lock mguard(maps_lock);
       return get_map_internal(v, map_name);
     }
 
@@ -645,7 +645,7 @@ namespace ccf::kv
       std::vector<uint8_t> hash_at_snapshot;
       std::vector<Version> view_history_;
       {
-        std::lock_guard<ccf::ds::Mutex> mguard(maps_lock);
+        std::scoped_lock mguard(maps_lock);
 
         OrderedChanges changes;
         MapCollection new_maps;
@@ -792,7 +792,7 @@ namespace ccf::kv
         }
 
         {
-          std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+          std::scoped_lock vguard(version_lock);
           version = v;
           last_replicated = v;
           // Snapshots are only generated at signature seqnos
@@ -843,7 +843,7 @@ namespace ccf::kv
         chunker->compacted_to(v);
       }
 
-      std::lock_guard<ccf::ds::Mutex> mguard(maps_lock);
+      std::scoped_lock mguard(maps_lock);
 
       if (v > current_version())
       {
@@ -852,7 +852,7 @@ namespace ccf::kv
         {
           // The no-op is only traced faithfully if no version was allocated
           // since the check above.
-          std::lock_guard<ccf::ds::Mutex> trace_vguard(version_lock);
+          std::scoped_lock trace_vguard(version_lock);
           if (v <= version)
           {
             trace::unsupported(
@@ -884,7 +884,7 @@ namespace ccf::kv
       }
 
       {
-        std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+        std::scoped_lock vguard(version_lock);
         compacted = v;
 
         auto h = get_history();
@@ -910,13 +910,13 @@ namespace ccf::kv
       // at the specified version.
       // No transactions can be prepared or committed during rollback.
 
-      std::lock_guard<ccf::ds::Mutex> mguard(maps_lock);
+      std::scoped_lock mguard(maps_lock);
 
 #ifdef CCF_KV_TRACING
       trace::Rollback trace_rollback(this);
 #endif
       {
-        std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+        std::scoped_lock vguard(version_lock);
         if (tx_id.seqno < compacted)
         {
           KV_TRACE(trace_rollback.rejected(tx_id.seqno, term_of_next_version_));
@@ -1041,7 +1041,7 @@ namespace ccf::kv
     {
       // Note: This should only be called once, when the store is first
       // initialised. term_of_next_version is later updated via rollback.
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       KV_TRACE(trace::initialise_term(this));
       if (term_of_next_version != 0)
       {
@@ -1107,7 +1107,7 @@ namespace ccf::kv
       // rather than with the actual value read. As a result, they don't
       // need snapshot isolation on the map state, and so do not need to
       // lock each of the maps before creating the transaction.
-      std::lock_guard<ccf::ds::Mutex> mguard(maps_lock);
+      std::scoped_lock mguard(maps_lock);
 
       for (auto r = d.start_map(); r.has_value(); r = d.start_map())
       {
@@ -1166,14 +1166,14 @@ namespace ccf::kv
     ccf::TxID current_txid() override
     {
       // Must lock in case the version or read term is being incremented.
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       return current_txid_unsafe();
     }
 
     std::pair<TxID, Term> current_txid_and_commit_term() override
     {
       // Must lock in case the version or commit term is being incremented.
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       KV_TRACE(trace::snapshot(this, version, term_of_next_version));
       return {current_txid_unsafe(), term_of_next_version};
     }
@@ -1200,7 +1200,7 @@ namespace ccf::kv
         return CommitResult::SUCCESS;
       }
 
-      std::lock_guard<ccf::ds::Mutex> cguard(commit_lock);
+      std::scoped_lock cguard(commit_lock);
 
       LOG_DEBUG_FMT(
         "Store::commit {}{}",
@@ -1231,7 +1231,7 @@ namespace ccf::kv
       auto h = get_history();
 
       {
-        std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+        std::scoped_lock vguard(version_lock);
         if (txid.view != term_of_next_version)
         {
           // This can happen when a transaction started before a view change,
@@ -1325,7 +1325,7 @@ namespace ccf::kv
           std::nullopt;
 
         {
-          std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+          std::scoped_lock vguard(version_lock);
           // A rollback can only discard this batch's writes by truncating,
           // which requires its target to be below `version` and therefore
           // increments rollback_count. A rollback that does not truncate
@@ -1383,7 +1383,7 @@ namespace ccf::kv
 
       if (c->replicate(batch, replication_view))
       {
-        std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+        std::scoped_lock vguard(version_lock);
         if (
           last_replicated == previous_last_replicated &&
           previous_rollback_count == rollback_count)
@@ -1399,7 +1399,7 @@ namespace ccf::kv
 
     bool should_schedule_snapshot()
     {
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       if (snapshotter)
       {
         return snapshotter->should_schedule_snapshot(last_committable);
@@ -1412,7 +1412,7 @@ namespace ccf::kv
       Term expected_term,
       Version expected_rollback_count) override
     {
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       if (
         term_of_next_version != expected_term ||
         rollback_count != expected_rollback_count)
@@ -1431,7 +1431,7 @@ namespace ccf::kv
 
     bool should_create_ledger_chunk(Version version) override
     {
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       return should_create_ledger_chunk_unsafe(version);
     }
 
@@ -1488,7 +1488,7 @@ namespace ccf::kv
         return std::nullopt;
       }
 
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       // If rollback updates the term before this lock is acquired, reject the
       // transaction before map writes are applied. If version allocation wins
       // the race, rollback observes the new version and truncates those writes.
@@ -1518,7 +1518,7 @@ namespace ccf::kv
         return std::nullopt;
       }
 
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       next_version_unsafe();
 
       return TxID{.view = term_of_next_version, .seqno = version};
@@ -1526,7 +1526,7 @@ namespace ccf::kv
 
     size_t committable_gap() override
     {
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       return version - last_committable;
     }
 
@@ -1666,7 +1666,7 @@ namespace ccf::kv
 
     std::pair<Version, Version> materialised_read_state() override
     {
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       // Consensus may compact synchronously in replicate(), before
       // last_replicated is advanced. Both versions are complete prefixes.
       return {
@@ -1718,7 +1718,7 @@ namespace ccf::kv
 
     ReservedTx create_reserved_tx(const TxID& tx_id)
     {
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       return {this, term_of_last_version, tx_id, rollback_count.load()};
     }
 
@@ -1729,7 +1729,7 @@ namespace ccf::kv
       bool force_ledger_chunk,
       bool snapshot_at_next_signature) override
     {
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       if (
         term_of_next_version != expected_term ||
         rollback_count != expected_rollback_count)
@@ -1752,13 +1752,13 @@ namespace ccf::kv
 
     void set_flag(StoreFlag f) override
     {
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       set_flag_unsafe(f);
     }
 
     bool flag_enabled(StoreFlag f) override
     {
-      std::lock_guard<ccf::ds::Mutex> vguard(version_lock);
+      std::scoped_lock vguard(version_lock);
       return flag_enabled_unsafe(f);
     }
 

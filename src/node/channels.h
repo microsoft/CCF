@@ -968,7 +968,7 @@ namespace ccf
 
     bool channel_open()
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       return recv_key != nullptr && send_key != nullptr;
     }
 
@@ -988,7 +988,7 @@ namespace ccf
       std::span<const uint8_t> aad,
       std::span<const uint8_t> plain = {})
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       return send_unsafe(type, aad, plain);
     }
@@ -996,7 +996,7 @@ namespace ccf
     bool recv_authenticated(
       std::span<const uint8_t> aad, const uint8_t*& data, size_t& size)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       // Receive authenticated message, modifying data to point to the start of
       // the non-authenticated plaintext payload
@@ -1026,7 +1026,7 @@ namespace ccf
     std::optional<std::vector<uint8_t>> recv_encrypted(
       std::span<const uint8_t> aad, const uint8_t*& data, size_t& size)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       // Receive encrypted message, returning the decrypted payload
       if (recv_key == nullptr)
@@ -1055,7 +1055,7 @@ namespace ccf
 
     void close_channel()
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       transport->close(peer_id);
       reset_key_exchange();
@@ -1067,7 +1067,7 @@ namespace ccf
 
     bool recv_key_exchange_message(const uint8_t* data, size_t size)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       try
       {

@@ -63,7 +63,7 @@ namespace ccf
           "Node-to-node message limit has not yet been set");
       }
 
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       auto search = channels.find(peer_id);
       if (search != channels.end())
@@ -147,7 +147,7 @@ namespace ccf
     void set_endorsed_node_cert(
       const ccf::crypto::Pem& endorsed_node_cert) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       this_node->endorsed_node_cert = endorsed_node_cert;
     }
 
@@ -163,7 +163,7 @@ namespace ccf
 
     void tick(std::chrono::milliseconds elapsed) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       if (idle_timeout.has_value())
       {
@@ -202,7 +202,7 @@ namespace ccf
     // Only used by tests.
     bool have_channel(const ccf::NodeId& nid)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       return channels.contains(nid);
     }
 
@@ -289,7 +289,7 @@ namespace ccf
 
     void close_channel(const NodeId& peer_id) override
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       auto search = channels.find(peer_id);
       if (search != channels.end())

@@ -75,7 +75,7 @@ namespace ccf
 
     ValidityPeriod get_validity_period(const DER& der)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(periods_lock);
+      std::scoped_lock guard(periods_lock);
 
       auto it = periods.find(der);
       if (it == periods.end())
