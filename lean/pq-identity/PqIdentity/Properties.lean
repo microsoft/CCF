@@ -4,6 +4,7 @@ public import PqIdentity.Model
 public import CCF.Execution
 
 import PqIdentity.Proofs.Deadlock
+import PqIdentity.Proofs.Liveness
 import PqIdentity.Proofs.Safety
 import PqIdentity.Proofs.Witnesses
 
@@ -16,7 +17,9 @@ abandoned, and every node starts a timer. A node that does not hold the private 
 its timer fires shuts down, and the primary, once its own timer has fired, activates the
 identity. The configuration is not changed.
 
-Requirement numbers refer to the README. The last section states what the rollout can
+Requirement numbers refer to the README. The progress section states when the rollout
+completes: a majority that holds the key can activate the identity, and a primary that
+holds the key and stays primary eventually does. The section after it states what the rollout can
 cost: a node that does not hold the key can still be elected before it shuts down, the
 timeouts can leave the service without a quorum, and a rollout whose key is lost cannot
 be abandoned.
@@ -358,6 +361,134 @@ theorem key_holding_majority_elects_signer_witness
         ∧ state.trusted.length < 2 * configurationVotes state.trusted voters
         ∧ step state .sign = none := by
   exact Proofs.Witnesses.key_holding_majority_elects_signer_witness
+
+/-! ## Progress: the rollout completes when the private key reached a majority in time -/
+
+/-- While the key is being distributed, a running, started majority of the configuration
+that holds the private key can complete the rollout in at most three steps: it elects one
+of its nodes, the timer of that node fires if it has not yet, and the node activates the
+identity and can sign with it. -/
+theorem key_holding_majority_can_activate
+    : forall (config : Config) (state : State) (key : KeyId) (node : NodeId)
+              (voters : List NodeId),
+        (state.phase = .distributing key
+          /\ node ∈ voters
+          /\ voters.Nodup
+          /\ (∀ voter ∈ voters,
+                voter ∈ state.trusted
+                ∧ voter ∉ state.crashed
+                ∧ voter ∉ state.unstarted
+                ∧ voter ∈ state.holders)
+          /\ state.trusted.length < 2 * configurationVotes state.trusted voters)
+        -> ∃ actions later,
+            actions.length ≤ 3
+            ∧ CCF.Execution.Run (transitionSystem config) state actions later
+            ∧ later.phase = .active key
+            ∧ later.primary = some (node, voters)
+            ∧ CanSign later node := by
+  exact Proofs.key_holding_majority_can_activate
+
+/-- Witness: a behaviour in which, while the key is being distributed, such a majority
+exists. -/
+theorem key_holding_majority_can_activate_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (key : KeyId)
+        (node : NodeId) (voters : List NodeId),
+        state ∈ behaviour
+        ∧ state.phase = .distributing key
+        ∧ node ∈ voters
+        ∧ voters.Nodup
+        ∧ (∀ voter ∈ voters,
+            voter ∈ state.trusted
+            ∧ voter ∉ state.crashed
+            ∧ voter ∉ state.unstarted
+            ∧ voter ∈ state.holders)
+        ∧ state.trusted.length < 2 * configurationVotes state.trusted voters := by
+  exact Proofs.Witnesses.key_holding_majority_can_activate_witness
+
+/-- Eventual activation. Take a behaviour, finite or infinite, that reaches a state in
+which the key is being distributed and the primary is started, can sign and holds the
+private key. Assume that from then on:
+
+- the primary stays: no election takes place, the primary does not stop, and its
+  retirement is not committed;
+- the timer of the primary is weakly fair: it fires, unless it cannot;
+- the activation is weakly fair: it happens, unless it is disabled.
+
+Then the behaviour reaches a state in which that key is the identity. -/
+theorem stable_key_holding_primary_eventually_activates
+    : forall (config : Config) (behaviour : Behaviour config) (start : Nat)
+              (state : State) (key : KeyId) (primary : NodeId) (voters : List NodeId),
+        (behaviour.stateAt start = some state
+          /\ state.phase = .distributing key
+          /\ state.primary = some (primary, voters)
+          /\ primary ∈ state.holders
+          /\ CanSign state primary
+          /\ primary ∉ state.unstarted
+          /\ (∀ index action,
+                start ≤ index
+                -> behaviour.actionAt index = some action
+                -> (∀ node electors, action ≠ .elect node electors)
+                    ∧ action ≠ .crash primary
+                    ∧ action ≠ .completeRetirement primary)
+          /\ (∀ index current,
+                start ≤ index
+                -> behaviour.stateAt index = some current
+                -> ∃ later,
+                    index ≤ later
+                    ∧ (behaviour.actionAt later = some (.timeout primary)
+                        ∨ ∃ reached,
+                            behaviour.stateAt later = some reached
+                            ∧ step reached (.timeout primary) = none))
+          /\ (∀ index current,
+                start ≤ index
+                -> behaviour.stateAt index = some current
+                -> ∃ later,
+                    index ≤ later
+                    ∧ (behaviour.actionAt later = some .activate
+                        ∨ ∃ reached,
+                            behaviour.stateAt later = some reached
+                            ∧ step reached .activate = none)))
+        -> ∃ index active,
+            start ≤ index
+            ∧ behaviour.stateAt index = some active
+            ∧ active.phase = .active key := by
+  exact Proofs.stable_key_holding_primary_eventually_activates
+
+/-- Witness: a behaviour that satisfies every assumption of the eventual activation. -/
+theorem stable_key_holding_primary_eventually_activates_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (start : Nat) (state : State)
+        (key : KeyId) (primary : NodeId) (voters : List NodeId),
+        behaviour.stateAt start = some state
+        ∧ state.phase = .distributing key
+        ∧ state.primary = some (primary, voters)
+        ∧ primary ∈ state.holders
+        ∧ CanSign state primary
+        ∧ primary ∉ state.unstarted
+        ∧ (∀ index action,
+            start ≤ index
+            -> behaviour.actionAt index = some action
+            -> (∀ node electors, action ≠ .elect node electors)
+                ∧ action ≠ .crash primary
+                ∧ action ≠ .completeRetirement primary)
+        ∧ (∀ index current,
+            start ≤ index
+            -> behaviour.stateAt index = some current
+            -> ∃ later,
+                index ≤ later
+                ∧ (behaviour.actionAt later = some (.timeout primary)
+                    ∨ ∃ reached,
+                        behaviour.stateAt later = some reached
+                        ∧ step reached (.timeout primary) = none))
+        ∧ (∀ index current,
+            start ≤ index
+            -> behaviour.stateAt index = some current
+            -> ∃ later,
+                index ≤ later
+                ∧ (behaviour.actionAt later = some .activate
+                    ∨ ∃ reached,
+                        behaviour.stateAt later = some reached
+                        ∧ step reached .activate = none)) := by
+  exact Proofs.Witnesses.stable_key_holding_primary_eventually_activates_witness
 
 /-! ## What the rollout can cost -/
 

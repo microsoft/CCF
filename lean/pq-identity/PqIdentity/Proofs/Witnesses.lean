@@ -483,4 +483,162 @@ theorem timeouts_can_leave_no_quorum
   simp only [List.length_cons, List.length_nil] at majority
   omega
 
+theorem key_holding_majority_can_activate_witness
+    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
+        (state : State) (key : KeyId) (node : NodeId) (voters : List NodeId),
+        state ∈ behaviour
+        ∧ state.phase = .distributing key
+        ∧ node ∈ voters
+        ∧ voters.Nodup
+        ∧ (∀ voter ∈ voters,
+            voter ∈ state.trusted
+            ∧ voter ∉ state.crashed
+            ∧ voter ∉ state.unstarted
+            ∧ voter ∈ state.holders)
+        ∧ state.trusted.length < 2 * configurationVotes state.trusted voters := by
+  obtain ⟨behaviour, member⟩ := run_member (config := fiveNodes) (by decide) received (by decide)
+  exact ⟨
+    fiveNodes,
+    behaviour,
+    _,
+    0,
+    1,
+    [1, 2, 3],
+    member,
+    by decide,
+    by decide,
+    by decide,
+    by decide,
+    by decide
+  ⟩
+
+/-- Pair each action with the state it reaches, stopping at the first disabled action. -/
+def record (state : State) : List Action -> List (Action × State)
+  | [] => []
+  | action :: rest =>
+      match step state action with
+      | some next => (action, next) :: record next rest
+      | none => []
+
+theorem record_valid (config : Config) (actions : List Action) (state : State)
+    : CCF.Execution.StepsFrom (transitionSystem config) state (record state actions) := by
+  induction actions generalizing state with
+  | nil => exact trivial
+  | cons action rest ih =>
+      unfold record
+      split
+      · rename_i next enabled
+        exact ⟨enabled, ih next⟩
+      · exact trivial
+
+/-- The behaviour that performs the rollout and stops. -/
+def rolloutBehaviour : CCF.Execution.Behaviour (transitionSystem fiveNodes) :=
+  CCF.Execution.ofSteps (initialState fiveNodes) (record (initialState fiveNodes) rollout)
+    ⟨by decide, rfl⟩ (record_valid fiveNodes rollout (initialState fiveNodes))
+
+theorem rolloutBehaviour_stateAt (index : Nat)
+    : rolloutBehaviour.stateAt index
+      = (initialState fiveNodes
+          :: (record (initialState fiveNodes) rollout).map Prod.snd)[index]? :=
+  CCF.Execution.ofSteps_stateAt index
+
+theorem rolloutBehaviour_actionAt (index : Nat)
+    : rolloutBehaviour.actionAt index
+      = ((record (initialState fiveNodes) rollout).map Prod.fst)[index]? :=
+  CCF.Execution.ofSteps_actionAt index
+
+theorem rolloutBehaviour_ends {index : Nat} {current : State}
+    (present : rolloutBehaviour.stateAt index = some current)
+    : index ≤ 8 := by
+  rw [rolloutBehaviour_stateAt] at present
+  obtain ⟨bound, _⟩ := List.getElem?_eq_some_iff.mp present
+  have length
+      : (initialState fiveNodes
+            :: (record (initialState fiveNodes) rollout).map Prod.snd).length
+        = 9 := by
+    decide
+  omega
+
+theorem rolloutBehaviour_last
+    : rolloutBehaviour.stateAt 8 = some (run fiveNodes rollout) := by
+  rw [rolloutBehaviour_stateAt]
+  decide
+
+theorem stable_key_holding_primary_eventually_activates_witness
+    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
+        (start : Nat) (state : State) (key : KeyId) (primary : NodeId)
+        (voters : List NodeId),
+        behaviour.stateAt start = some state
+        ∧ state.phase = .distributing key
+        ∧ state.primary = some (primary, voters)
+        ∧ primary ∈ state.holders
+        ∧ CanSign state primary
+        ∧ primary ∉ state.unstarted
+        ∧ (∀ index action,
+            start ≤ index
+            -> behaviour.actionAt index = some action
+            -> (∀ node electors, action ≠ .elect node electors)
+                ∧ action ≠ .crash primary
+                ∧ action ≠ .completeRetirement primary)
+        ∧ (∀ index current,
+            start ≤ index
+            -> behaviour.stateAt index = some current
+            -> ∃ later,
+                index ≤ later
+                ∧ (behaviour.actionAt later = some (.timeout primary)
+                    ∨ ∃ reached,
+                        behaviour.stateAt later = some reached
+                        ∧ step reached (.timeout primary) = none))
+        ∧ (∀ index current,
+            start ≤ index
+            -> behaviour.stateAt index = some current
+            -> ∃ later,
+                index ≤ later
+                ∧ (behaviour.actionAt later = some .activate
+                    ∨ ∃ reached,
+                        behaviour.stateAt later = some reached
+                        ∧ step reached .activate = none)) := by
+  refine ⟨
+    fiveNodes,
+    rolloutBehaviour,
+    6,
+    run fiveNodes received,
+    0,
+    1,
+    [1, 2, 3],
+    ?_,
+    by decide,
+    by decide,
+    by decide,
+    by decide,
+    by decide,
+    ?_,
+    ?_,
+    ?_
+  ⟩
+  · rw [rolloutBehaviour_stateAt]
+    decide
+  · intro index action after chosen
+    rw [rolloutBehaviour_actionAt] at chosen
+    obtain ⟨bound, found⟩ := List.getElem?_eq_some_iff.mp chosen
+    have length : ((record (initialState fiveNodes) rollout).map Prod.fst).length = 8 := by
+      decide
+    obtain rfl | rfl : index = 6 ∨ index = 7 := by omega
+    · obtain rfl : Action.timeout 1 = action := found
+      exact ⟨fun _ _ same => (by cases same), by decide, by decide⟩
+    · obtain rfl : Action.activate = action := found
+      exact ⟨fun _ _ same => (by cases same), by decide, by decide⟩
+  · intro index current _ present
+    exact ⟨
+      8,
+      rolloutBehaviour_ends present,
+      Or.inr ⟨run fiveNodes rollout, rolloutBehaviour_last, by decide⟩
+    ⟩
+  · intro index current _ present
+    exact ⟨
+      8,
+      rolloutBehaviour_ends present,
+      Or.inr ⟨run fiveNodes rollout, rolloutBehaviour_last, by decide⟩
+    ⟩
+
 end PqIdentity.Proofs.Witnesses

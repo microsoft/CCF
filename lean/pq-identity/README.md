@@ -40,9 +40,11 @@ The state holds the committed service state, the set of nodes holding the privat
 
 The model is deliberately abstract.
 It has no clock: a timer may fire at any point after the commitment, so the length of the timeout is not modelled.
-Every node acts on the committed state, so replication lag and uncommitted transactions, including the rollback of an uncommitted activation, are not modelled.
+Every node acts on the committed state, so replication lag and uncommitted transactions are not modelled.
+In the design, a node without the key shuts down as soon as it sees a transaction signed with the identity, even one that is later rolled back; the design accepts losing that node, and the model cannot express it.
 Committing does not need acknowledgements from a quorum, and an election needs the votes of a majority of the current configuration only, so the model permits more commits and elections than the implementation would.
-The model covers safety and deadlock freedom, and that the actions a node needs are enabled, but not eventual progress.
+Eventual progress is stated for behaviours of the model, which can be infinite, under explicit assumptions: a primary that stays primary, and weak fairness of its timer and of the activation.
+Because the model has no clock, "in time" means before the timer of a node fires, and no bound on the time to activate is proved.
 
 ## Requirements
 
@@ -60,6 +62,7 @@ The model covers safety and deadlock freedom, and that the actions a node needs 
 Requirements 2, 3, 4 and 6 hold unconditionally.
 For requirement 5, the theorems state exactly which nodes shut down, that every node still running after its timeout holds the key, and that a running majority of the configuration that holds the key can elect a node that can sign.
 The rollout does not guarantee that such a majority exists.
+The progress section of `Properties.lean` states what happens when it does: the majority can activate the identity in at most three steps, and a primary that holds the key and stays primary eventually activates it.
 The last section of `Properties.lean` states the cost: a node without the key can be elected before it shuts down and cannot commit anything, the timeouts can leave the service without a quorum, and a key that is lost before it is sent is never activated.
 The last two need a disaster recovery.
 

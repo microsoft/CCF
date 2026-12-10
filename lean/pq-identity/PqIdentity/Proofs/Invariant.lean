@@ -32,6 +32,7 @@ structure Invariant (state : State) : Prop where
   wireHybrid : ∀ transfer ∈ state.wire, transfer.group = .hybrid
   wireTrusted : ∀ transfer ∈ state.wire, Entry.trust transfer.target ∈ state.ledger
   trustedLogged : ∀ node ∈ state.trusted, Entry.trust node ∈ state.ledger
+  retiringLogged : ∀ node ∈ state.retiring, Entry.trust node ∈ state.ledger
   provenance
     : ∀ node ∈ state.holders,
         ∀ key,
@@ -154,6 +155,7 @@ theorem invariant_init {config : Config} : Invariant (initialState config) where
   trustedLogged := by
     intro node member
     exact List.mem_map.mpr ⟨node, member, rfl⟩
+  retiringLogged := by simp [initialState]
   provenance := by simp [initialState]
   committedCurrent := by simp [initialState]
   activationLogged := by simp [initialState]
@@ -211,6 +213,8 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
             rcases List.mem_cons.mp inside with rfl | old
             · simp
             · exact List.mem_append_left _ (inv.trustedLogged member old)
+          retiringLogged :=
+            fun member inside => List.mem_append_left _ (inv.retiringLogged member inside)
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
@@ -254,7 +258,7 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
                   live
       }
   | retire node =>
-      obtain ⟨_, _, _, _, _, rfl⟩ := retire_some enabled
+      obtain ⟨_, _, _, _, wasTrusted, rfl⟩ := retire_some enabled
       exact {
         inv with
           wireTrusted :=
@@ -263,6 +267,11 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
             fun other inside =>
               List.mem_append_left _
                 (inv.trustedLogged other (List.mem_filter.mp inside).1)
+          retiringLogged := by
+            intro other inside
+            rcases List.mem_cons.mp inside with rfl | old
+            · exact List.mem_append_left _ (inv.trustedLogged other wasTrusted)
+            · exact List.mem_append_left _ (inv.retiringLogged other old)
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
@@ -287,6 +296,10 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
             fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
           trustedLogged :=
             fun other inside => List.mem_append_left _ (inv.trustedLogged other inside)
+          retiringLogged :=
+            fun other inside =>
+              List.mem_append_left _
+                (inv.retiringLogged other (List.mem_filter.mp inside).1)
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
@@ -307,6 +320,8 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
             fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
           trustedLogged :=
             fun member inside => List.mem_append_left _ (inv.trustedLogged member inside)
+          retiringLogged :=
+            fun member inside => List.mem_append_left _ (inv.retiringLogged member inside)
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
@@ -333,6 +348,8 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
         trustedLogged :=
           fun member inside => List.mem_append_left _ (inv.trustedLogged member inside)
+        retiringLogged :=
+          fun member inside => List.mem_append_left _ (inv.retiringLogged member inside)
         provenance := by
           intro holder held key current
           obtain rfl := List.mem_singleton.mp held
@@ -440,6 +457,8 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
         trustedLogged :=
           fun member inside => List.mem_append_left _ (inv.trustedLogged member inside)
+        retiringLogged :=
+          fun member inside => List.mem_append_left _ (inv.retiringLogged member inside)
         provenance := by
           intro member held current currentKey
           obtain rfl : key = current := by simpa [Phase.key?] using currentKey
@@ -476,6 +495,8 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
             fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
           trustedLogged :=
             fun member inside => List.mem_append_left _ (inv.trustedLogged member inside)
+          retiringLogged :=
+            fun member inside => List.mem_append_left _ (inv.retiringLogged member inside)
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
