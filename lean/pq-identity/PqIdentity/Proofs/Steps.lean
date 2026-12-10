@@ -138,7 +138,8 @@ theorem revoke_some {state next : State} {node : NodeId}
   obtain ⟨absent, rfl⟩ := ite_some body
   exact ⟨primary, voters, found, can, absent, rfl⟩
 
-theorem propose_some {state next : State} (enabled : propose state = some next)
+theorem propose_some {state next : State} {key : KeyId}
+    (enabled : propose state key = some next)
     : ∃ primary voters,
         state.primary = some (primary, voters)
         ∧ CanSign state primary
@@ -146,11 +147,9 @@ theorem propose_some {state next : State} (enabled : propose state = some next)
         ∧ next
           = {
             state with
-              phase := .distributing state.nextKey
-              nextKey := state.nextKey + 1
+              phase := .distributing key
               holders := [primary]
-              expired := []
-              ledger := state.ledger ++ [.commitment state.nextKey primary]
+              ledger := state.ledger ++ [.commitment key primary]
           } := by
   obtain ⟨primary, voters, found, can, body⟩ := withCommitter_some enabled
   obtain ⟨idle, rfl⟩ := ite_some body
@@ -224,25 +223,6 @@ theorem activate_some {state next : State} (enabled : activate state = some next
   · rename_i key current
     obtain ⟨⟨expired, holder⟩, rfl⟩ := ite_some body
     exact ⟨primary, voters, key, found, can, current, expired, holder, rfl⟩
-  · cases body
-
-theorem abandon_some {state next : State} (enabled : abandon state = some next)
-    : ∃ primary voters key,
-        state.primary = some (primary, voters)
-        ∧ CanSign state primary
-        ∧ state.phase = .distributing key
-        ∧ next
-          = {
-            state with
-              phase := .idle
-              holders := []
-              expired := []
-              ledger := state.ledger ++ [.abandon key]
-          } := by
-  obtain ⟨primary, voters, found, can, body⟩ := withCommitter_some enabled
-  split at body
-  · rename_i key current
-    exact ⟨primary, voters, key, found, can, current, (Option.some.inj body).symm⟩
   · cases body
 
 theorem sign_some {state next : State} (enabled : sign state = some next)

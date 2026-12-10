@@ -11,14 +11,15 @@ import PqIdentity.Proofs.Witnesses
 
 /-!
 The requirements of the live ML-DSA service identity rollout as theorems over
-`Model.transitionSystem`. Once the public key is committed, every node starts a timer.
-A node that does not hold the private key when its timer fires shuts down, and the
-primary, once its own timer has fired, activates the identity. The configuration is not
-changed.
+`Model.transitionSystem`. Once the public key is committed the rollout cannot be
+abandoned, and every node starts a timer. A node that does not hold the private key when
+its timer fires shuts down, and the primary, once its own timer has fired, activates the
+identity. The configuration is not changed.
 
 Requirement numbers refer to the README. The last section states what the rollout can
-cost: a node that does not hold the key can still be elected before it shuts down, and
-the timeouts can leave the service without a quorum.
+cost: a node that does not hold the key can still be elected before it shuts down, the
+timeouts can leave the service without a quorum, and a rollout whose key is lost cannot
+be abandoned.
 -/
 
 namespace PqIdentity.Properties
@@ -141,21 +142,22 @@ theorem activated_identity_is_current_witness
         state ∈ behaviour ∧ Entry.activation key ∈ state.ledger := by
   exact Proofs.Witnesses.activated_identity_is_current_witness
 
-/-- The key of an abandoned rollout is never distributed or activated again. -/
-theorem abandoned_key_never_returns
+/-- Once a public key is committed the rollout cannot be abandoned or restarted: that key
+is the one being distributed, or the identity. -/
+theorem committed_key_stays_current
     : forall (config : Config) (behaviour : Behaviour config) (state : State),
         (state ∈ behaviour)
-        -> ∀ key, Entry.abandon key ∈ state.ledger -> state.phase.key? ≠ some key := by
-  exact Proofs.abandoned_key_never_returns
+        -> ∀ key generator,
+            Entry.commitment key generator ∈ state.ledger
+            -> state.phase.key? = some key := by
+  exact Proofs.committed_key_stays_current
 
-/-- Witness: a behaviour that abandons a rollout and starts another. -/
-theorem abandoned_key_never_returns_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state : State)
-        (abandoned current : KeyId),
-        state ∈ behaviour
-        ∧ Entry.abandon abandoned ∈ state.ledger
-        ∧ state.phase.key? = some current := by
-  exact Proofs.Witnesses.abandoned_key_never_returns_witness
+/-- Witness: a behaviour whose ledger records the commitment of a public key. -/
+theorem committed_key_stays_current_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (key : KeyId)
+        (generator : NodeId),
+        state ∈ behaviour ∧ Entry.commitment key generator ∈ state.ledger := by
+  exact Proofs.Witnesses.committed_key_stays_current_witness
 
 /-- Every signature transaction after the activation is also signed with the activated
 key. -/
@@ -382,9 +384,8 @@ theorem keyless_primary_cannot_commit
           /\ state.primary = some (primary, voters)
           /\ primary ∉ state.holders)
         -> step state .sign = none
-            ∧ step state .propose = none
             ∧ step state .activate = none
-            ∧ step state .abandon = none
+            ∧ (∀ key, step state (.propose key) = none)
             ∧ ∀ node,
                 step state (.trust node) = none
                 ∧ step state (.retire node) = none
@@ -410,6 +411,31 @@ theorem timeouts_can_leave_no_quorum
         ∧ state.phase = .distributing key
         ∧ (∀ node voters, step state (.elect node voters) = none) := by
   exact Proofs.Witnesses.timeouts_can_leave_no_quorum
+
+/-- If every node that held the private key stops before any message carrying it was
+sent, the key is lost. The rollout cannot be abandoned, so the identity is never
+activated and no node ever holds the key again. -/
+theorem lost_key_is_never_activated
+    : forall (config : Config) (state later : State) (key : KeyId)
+              (actions : List Action),
+        (state.phase = .distributing key
+          /\ state.holders = []
+          /\ state.wire = []
+          /\ CCF.Execution.Run (transitionSystem config) state actions later)
+        -> later.phase = .distributing key ∧ later.holders = [] := by
+  exact Proofs.lost_key_is_never_activated
+
+/-- Witness: a behaviour in which the node that generated the key stops before sending
+it, and the service continues. -/
+theorem lost_key_is_never_activated_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state later : State)
+        (key : KeyId) (action : Action),
+        state ∈ behaviour
+        ∧ state.phase = .distributing key
+        ∧ state.holders = []
+        ∧ state.wire = []
+        ∧ CCF.Execution.Run (transitionSystem config) state [action] later := by
+  exact Proofs.Witnesses.lost_key_is_never_activated_witness
 
 /-! ## Deadlock freedom -/
 

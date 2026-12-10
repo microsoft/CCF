@@ -129,19 +129,18 @@ def revoke (state : State) (node : NodeId) : Option State :=
       else
         none
 
-/-- The primary generates a fresh key, keeps the private key and commits the public key. -/
-def propose (state : State) : Option State :=
+/-- The primary generates a key, keeps the private key and commits the public key. This
+starts the only rollout of the service: there is no transition back to `idle`. -/
+def propose (state : State) (key : KeyId) : Option State :=
   withCommitter state
     fun primary =>
       if state.phase = .idle then
         some
           {
             state with
-              phase := .distributing state.nextKey
-              nextKey := state.nextKey + 1
+              phase := .distributing key
               holders := [primary]
-              expired := []
-              ledger := state.ledger ++ [.commitment state.nextKey primary]
+              ledger := state.ledger ++ [.commitment key primary]
           }
       else
         none
@@ -211,23 +210,6 @@ def activate (state : State) : Option State :=
             none
       | _ => none
 
-/-- Governance abandons the rollout in progress before the activation. Its key is never
-used, and the timers of the nodes still running are cancelled. -/
-def abandon (state : State) : Option State :=
-  withCommitter state
-    fun _ =>
-      match state.phase with
-      | .distributing key =>
-          some
-            {
-              state with
-                phase := .idle
-                holders := []
-                expired := []
-                ledger := state.ledger ++ [.abandon key]
-            }
-      | _ => none
-
 /-- The primary emits a signature transaction, signed with the ML-DSA key exactly when
 the identity is active. -/
 def sign (state : State) : Option State :=
@@ -263,12 +245,11 @@ def step (state : State) (action : Action) : Option State :=
   | .retire node => retire state node
   | .completeRetirement node => completeRetirement state node
   | .revoke node => revoke state node
-  | .propose => propose state
+  | .propose key => propose state key
   | .send source target group => send state source target group
   | .deliver transfer => deliver state transfer
   | .timeout node => timeout state node
   | .activate => activate state
-  | .abandon => abandon state
   | .sign => sign state
   | .shutDown node => shutDown state node
 

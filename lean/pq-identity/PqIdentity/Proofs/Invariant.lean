@@ -38,14 +38,9 @@ structure Invariant (state : State) : Prop where
           state.phase.key? = some key
           -> Entry.commitment key node ∈ state.ledger
               ∨ ∃ transfer ∈ state.wire, transfer.target = node ∧ transfer.key = key
-  currentFresh : ∀ key, state.phase.key? = some key -> key < state.nextKey
-  committedFresh
+  committedCurrent
     : ∀ key generator,
-        Entry.commitment key generator ∈ state.ledger -> key < state.nextKey
-  abandonedStale
-    : ∀ key,
-        Entry.abandon key ∈ state.ledger
-        -> key < state.nextKey ∧ state.phase.key? ≠ some key
+        Entry.commitment key generator ∈ state.ledger -> state.phase.key? = some key
   activationLogged
     : ∀ key, Entry.activation key ∈ state.ledger -> state.phase = .active key
   dualSigned
@@ -58,6 +53,7 @@ structure Invariant (state : State) : Prop where
     : JoinersHold state.ledger state.phase.key? state.trusted state.unstarted
         state.crashed state.holders
   expiredHold : ∀ node ∈ state.expired, node ∉ state.crashed -> node ∈ state.holders
+  idleUnexpired : state.phase = .idle -> state.expired = []
 
 theorem mem_append_singleton {entry added : Entry} {ledger : List Entry}
     (member : entry ∈ ledger ++ [added]) (distinct : entry ≠ added)
@@ -159,9 +155,7 @@ theorem invariant_init {config : Config} : Invariant (initialState config) where
     intro node member
     exact List.mem_map.mpr ⟨node, member, rfl⟩
   provenance := by simp [initialState]
-  currentFresh := by simp [initialState, Phase.key?]
-  committedFresh := by simp [initialState]
-  abandonedStale := by simp [initialState]
+  committedCurrent := by simp [initialState]
   activationLogged := by simp [initialState]
   dualSigned := by
     intro first second key pq _ activated _
@@ -172,6 +166,7 @@ theorem invariant_init {config : Config} : Invariant (initialState config) where
     have member := List.mem_of_getElem? committed
     simp [initialState] at member
   expiredHold := by simp [initialState]
+  idleUnexpired := by simp [initialState]
 
 theorem invariant_step {state next : State} {action : Action} (inv : Invariant state)
     (enabled : step state action = some next)
@@ -219,12 +214,9 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
-          committedFresh :=
+          committedCurrent :=
             fun key generator logged =>
-              inv.committedFresh key generator (mem_append_singleton logged (by simp))
-          abandonedStale :=
-            fun key logged =>
-              inv.abandonedStale key (mem_append_singleton logged (by simp))
+              inv.committedCurrent key generator (mem_append_singleton logged (by simp))
           activationLogged :=
             fun key logged =>
               inv.activationLogged key (mem_append_singleton logged (by simp))
@@ -274,12 +266,9 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
-          committedFresh :=
+          committedCurrent :=
             fun key generator logged =>
-              inv.committedFresh key generator (mem_append_singleton logged (by simp))
-          abandonedStale :=
-            fun key logged =>
-              inv.abandonedStale key (mem_append_singleton logged (by simp))
+              inv.committedCurrent key generator (mem_append_singleton logged (by simp))
           activationLogged :=
             fun key logged =>
               inv.activationLogged key (mem_append_singleton logged (by simp))
@@ -301,12 +290,9 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
-          committedFresh :=
+          committedCurrent :=
             fun key generator logged =>
-              inv.committedFresh key generator (mem_append_singleton logged (by simp))
-          abandonedStale :=
-            fun key logged =>
-              inv.abandonedStale key (mem_append_singleton logged (by simp))
+              inv.committedCurrent key generator (mem_append_singleton logged (by simp))
           activationLogged :=
             fun key logged =>
               inv.activationLogged key (mem_append_singleton logged (by simp))
@@ -324,20 +310,23 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
-          committedFresh :=
+          committedCurrent :=
             fun key generator logged =>
-              inv.committedFresh key generator (mem_append_singleton logged (by simp))
-          abandonedStale :=
-            fun key logged =>
-              inv.abandonedStale key (mem_append_singleton logged (by simp))
+              inv.committedCurrent key generator (mem_append_singleton logged (by simp))
           activationLogged :=
             fun key logged =>
               inv.activationLogged key (mem_append_singleton logged (by simp))
           dualSigned := dualSigned_append inv.dualSigned (by simp)
           joinersHold := joinersHold_append inv.joinersHold (by simp)
       }
-  | propose =>
+  | propose proposed =>
       obtain ⟨primary, _, _, _, idle, rfl⟩ := propose_some enabled
+      have uncommitted
+          : ∀ key generator, Entry.commitment key generator ∉ state.ledger := by
+        intro key generator logged
+        have current := inv.committedCurrent key generator logged
+        rw [idle] at current
+        cases current
       exact {
         wireHybrid := inv.wireHybrid
         wireTrusted :=
@@ -347,25 +336,14 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
         provenance := by
           intro holder held key current
           obtain rfl := List.mem_singleton.mp held
-          obtain rfl : state.nextKey = key := by simpa [Phase.key?] using current
+          obtain rfl : proposed = key := by simpa [Phase.key?] using current
           exact Or.inl (by simp)
-        currentFresh := by
-          intro key current
-          obtain rfl : state.nextKey = key := by simpa [Phase.key?] using current
-          exact Nat.lt_succ_self _
-        committedFresh := by
+        committedCurrent := by
           intro key generator logged
           rcases List.mem_append.mp logged with old | new
-          · exact Nat.lt_succ_of_lt (inv.committedFresh key generator old)
-          · obtain ⟨rfl, _⟩ : key = state.nextKey ∧ generator = primary := by simpa using new
-            exact Nat.lt_succ_self _
-        abandonedStale := by
-          intro key logged
-          have stale := (inv.abandonedStale key (mem_append_singleton logged (by simp))).1
-          refine ⟨Nat.lt_succ_of_lt stale, ?_⟩
-          intro same
-          obtain rfl : state.nextKey = key := by simpa [Phase.key?] using same
-          exact Nat.lt_irrefl _ stale
+          · exact absurd old (uncommitted key generator)
+          · obtain ⟨rfl, _⟩ : key = proposed ∧ generator = primary := by simpa using new
+            rfl
         activationLogged := by
           intro key logged
           have active := inv.activationLogged key (mem_append_singleton logged (by simp))
@@ -374,15 +352,18 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
         dualSigned := dualSigned_append inv.dualSigned (by simp)
         joinersHold := by
           intro first second key generator member ordered firstPresent secondPresent current
-          obtain rfl : state.nextKey = key := by simpa [Phase.key?] using current
           rcases getElem?_append_singleton firstPresent with old | ⟨last, _⟩
-          · exact
-              absurd (inv.committedFresh _ generator (List.mem_of_getElem? old))
-                (Nat.lt_irrefl _)
+          · exact absurd (List.mem_of_getElem? old) (uncommitted key generator)
           · obtain ⟨bound, _⟩ := List.getElem?_eq_some_iff.mp secondPresent
             simp only [List.length_append, List.length_cons, List.length_nil] at bound
             omega
-        expiredHold := by simp
+        expiredHold := by
+          intro node inside
+          rw [inv.idleUnexpired idle] at inside
+          cases inside
+        idleUnexpired := by
+          intro stillIdle
+          cases stillIdle
       }
   | send source target group =>
       obtain ⟨key, current, _, _, trusted, _, hybrid, rfl⟩ := send_some enabled
@@ -429,7 +410,7 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
               List.mem_cons_of_mem _ (inv.expiredHold member inside live)
       }
   | timeout node =>
-      obtain ⟨_, _, _, _, _, _, outcome⟩ := timeout_some enabled
+      obtain ⟨_, distributing, _, _, _, _, outcome⟩ := timeout_some enabled
       rcases outcome with ⟨held, rfl⟩ | ⟨_, rfl⟩
       · exact {
           inv with
@@ -438,6 +419,10 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
               rcases List.mem_cons.mp inside with rfl | old
               · exact held
               · exact inv.expiredHold member old live
+            idleUnexpired := by
+              intro idle
+              rw [distributing] at idle
+              cases idle
         }
       · exact {
           inv with
@@ -459,18 +444,12 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           intro member held current currentKey
           obtain rfl : key = current := by simpa [Phase.key?] using currentKey
           exact (inv.provenance member held key sameKey).imp (List.mem_append_left _) id
-        currentFresh := by
-          intro current currentKey
-          obtain rfl : key = current := by simpa [Phase.key?] using currentKey
-          exact inv.currentFresh key sameKey
-        committedFresh :=
-          fun current generator logged =>
-            inv.committedFresh current generator (mem_append_singleton logged (by simp))
-        abandonedStale := by
-          intro abandoned logged
-          have stale := inv.abandonedStale abandoned (mem_append_singleton logged (by simp))
-          rw [sameKey] at stale
-          exact ⟨stale.1, by simpa [Phase.key?] using stale.2⟩
+        committedCurrent := by
+          intro current generator logged
+          have old :=
+            inv.committedCurrent current generator (mem_append_singleton logged (by simp))
+          rw [distributing] at old
+          exact old
         activationLogged := by
           intro activated logged
           rcases List.mem_append.mp logged with old | new
@@ -485,38 +464,9 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           rw [sameKey] at old
           exact joinersHold_append old (by simp)
         expiredHold := inv.expiredHold
-      }
-  | abandon =>
-      obtain ⟨_, _, key, _, _, distributing, rfl⟩ := abandon_some enabled
-      have sameKey : state.phase.key? = some key := by rw [distributing]; rfl
-      exact {
-        wireHybrid := inv.wireHybrid
-        wireTrusted :=
-          fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
-        trustedLogged :=
-          fun member inside => List.mem_append_left _ (inv.trustedLogged member inside)
-        provenance := by simp
-        currentFresh := by simp [Phase.key?]
-        committedFresh :=
-          fun current generator logged =>
-            inv.committedFresh current generator (mem_append_singleton logged (by simp))
-        abandonedStale := by
-          intro abandoned logged
-          refine ⟨?_, by simp [Phase.key?]⟩
-          rcases List.mem_append.mp logged with old | new
-          · exact (inv.abandonedStale abandoned old).1
-          · obtain rfl : abandoned = key := by simpa using new
-            exact inv.currentFresh abandoned sameKey
-        activationLogged := by
-          intro activated logged
-          have active := inv.activationLogged activated (mem_append_singleton logged (by simp))
-          rw [distributing] at active
-          cases active
-        dualSigned := dualSigned_append inv.dualSigned (by simp)
-        joinersHold := by
-          intro first second current generator member _ _ _ committed
-          simp [Phase.key?] at committed
-        expiredHold := by simp
+        idleUnexpired := by
+          intro stillIdle
+          cases stillIdle
       }
   | sign =>
       obtain ⟨_, _, _, _, rfl⟩ := sign_some enabled
@@ -529,12 +479,9 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           provenance :=
             fun holder held key current =>
               (inv.provenance holder held key current).imp (List.mem_append_left _) id
-          committedFresh :=
+          committedCurrent :=
             fun key generator logged =>
-              inv.committedFresh key generator (mem_append_singleton logged (by simp))
-          abandonedStale :=
-            fun key logged =>
-              inv.abandonedStale key (mem_append_singleton logged (by simp))
+              inv.committedCurrent key generator (mem_append_singleton logged (by simp))
           activationLogged :=
             fun key logged =>
               inv.activationLogged key (mem_append_singleton logged (by simp))

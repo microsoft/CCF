@@ -1,7 +1,7 @@
 # ML-DSA service identity rollout model
 
 An executable Lean model of a live rollout of an ML-DSA service identity, the subject of [#8972](https://github.com/microsoft/CCF/issues/8972).
-Once the public key is committed, every node starts a timer.
+Once the public key is committed the rollout cannot be abandoned, and every node starts a timer.
 A node that does not hold the private key when its timer fires shuts down, and the primary then activates the identity.
 The configuration is not changed.
 It models a design that is not implemented, so there is no trace validation and no mapping to C++ sources.
@@ -33,7 +33,9 @@ The state holds the committed service state, the set of nodes holding the privat
 - After the activation, a started node that does not hold the private key shuts down, whether or not its timer has fired.
 - A node that joins the configuration cannot vote or be elected until it starts.
   From the commitment of a key, whether it is still being distributed or is the identity, it only starts once it has been sent the private key.
-- Governance can abandon the rollout before the activation, retire nodes, and the attestation policy can stop accepting a node.
+- A service runs at most one rollout.
+  Once the public key is committed, governance cannot abandon it.
+- Governance can retire nodes, and the attestation policy can stop accepting a node.
 - Nodes can also fail at any time, losing the key they held.
 
 The model is deliberately abstract.
@@ -58,7 +60,8 @@ The model covers safety and deadlock freedom, and that the actions a node needs 
 Requirements 2, 3, 4 and 6 hold unconditionally.
 For requirement 5, the theorems state exactly which nodes shut down, that every node still running after its timeout holds the key, and that a running majority of the configuration that holds the key can elect a node that can sign.
 The rollout does not guarantee that such a majority exists.
-The last section of `Properties.lean` states the cost as reachable states: a node without the key can be elected before it shuts down and cannot commit anything, and the timeouts can leave the service without a quorum, which needs a disaster recovery.
+The last section of `Properties.lean` states the cost: a node without the key can be elected before it shuts down and cannot commit anything, the timeouts can leave the service without a quorum, and a key that is lost before it is sent is never activated.
+The last two need a disaster recovery.
 
 ## Validation
 

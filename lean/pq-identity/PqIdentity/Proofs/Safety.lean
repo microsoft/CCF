@@ -78,7 +78,7 @@ theorem step_preserves_active {state next : State} {action : Action} {key : KeyI
   | revoke node =>
       obtain ⟨_, _, _, _, _, rfl⟩ := revoke_some enabled
       exact active
-  | propose =>
+  | propose proposed =>
       obtain ⟨_, _, _, _, idle, rfl⟩ := propose_some enabled
       rw [active] at idle
       cases idle
@@ -94,10 +94,6 @@ theorem step_preserves_active {state next : State} {action : Action} {key : KeyI
       cases distributing
   | activate =>
       obtain ⟨_, _, _, _, _, distributing, _, _, rfl⟩ := activate_some enabled
-      rw [active] at distributing
-      cases distributing
-  | abandon =>
-      obtain ⟨_, _, _, _, _, distributing, rfl⟩ := abandon_some enabled
       rw [active] at distributing
       cases distributing
   | sign =>
@@ -124,12 +120,12 @@ theorem activated_identity_is_current (config : Config)
     : ∀ key, Entry.activation key ∈ state.ledger -> state.phase = .active key :=
   (invariant_reachable (behaviour.reachable member)).activationLogged
 
-theorem abandoned_key_never_returns (config : Config)
+theorem committed_key_stays_current (config : Config)
     (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
     (member : state ∈ behaviour)
-    : ∀ key, Entry.abandon key ∈ state.ledger -> state.phase.key? ≠ some key :=
-  fun key logged =>
-    ((invariant_reachable (behaviour.reachable member)).abandonedStale key logged).2
+    : ∀ key generator,
+        Entry.commitment key generator ∈ state.ledger -> state.phase.key? = some key :=
+  (invariant_reachable (behaviour.reachable member)).committedCurrent
 
 theorem signatures_after_activation_are_dual (config : Config)
     (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
@@ -244,9 +240,8 @@ theorem keyless_primary_cannot_commit (state : State) (primary : NodeId)
         ∧ state.primary = some (primary, voters)
         ∧ primary ∉ state.holders)
     : step state .sign = none
-      ∧ step state .propose = none
       ∧ step state .activate = none
-      ∧ step state .abandon = none
+      ∧ (∀ key, step state (.propose key) = none)
       ∧ ∀ node,
           step state (.trust node) = none
           ∧ step state (.retire node) = none
@@ -261,9 +256,88 @@ theorem keyless_primary_cannot_commit (state : State) (primary : NodeId)
   exact ⟨
     blocked _,
     blocked _,
-    blocked _,
-    blocked _,
+    fun _ => blocked _,
     fun _ => ⟨blocked _, blocked _, blocked _, blocked _⟩
   ⟩
+
+/-- The private key is lost: no node holds it and no message carries it. -/
+def KeyLost (state : State) (key : KeyId) : Prop :=
+  state.phase = .distributing key ∧ state.holders = [] ∧ state.wire = []
+
+theorem step_preserves_key_lost {state next : State} {action : Action} {key : KeyId}
+    (lost : KeyLost state key) (enabled : step state action = some next)
+    : KeyLost next key := by
+  obtain ⟨distributing, noHolders, noWire⟩ := lost
+  cases action with
+  | elect node voters =>
+      obtain ⟨_, _, _, _, rfl⟩ := elect_some enabled
+      exact ⟨distributing, noHolders, noWire⟩
+  | crash node =>
+      obtain rfl := crash_some enabled
+      exact ⟨distributing, by simp [noHolders], noWire⟩
+  | trust node =>
+      obtain ⟨_, _, _, _, _, _, rfl⟩ := trust_some enabled
+      exact ⟨distributing, noHolders, noWire⟩
+  | start node =>
+      obtain ⟨_, _, _, rfl⟩ := start_some enabled
+      exact ⟨distributing, noHolders, noWire⟩
+  | retire node =>
+      obtain ⟨_, _, _, _, _, rfl⟩ := retire_some enabled
+      exact ⟨distributing, noHolders, noWire⟩
+  | completeRetirement node =>
+      obtain ⟨_, _, _, _, _, rfl⟩ := completeRetirement_some enabled
+      exact ⟨distributing, noHolders, noWire⟩
+  | revoke node =>
+      obtain ⟨_, _, _, _, _, rfl⟩ := revoke_some enabled
+      exact ⟨distributing, noHolders, noWire⟩
+  | propose proposed =>
+      obtain ⟨_, _, _, _, idle, _⟩ := propose_some enabled
+      rw [distributing] at idle
+      cases idle
+  | send source target group =>
+      obtain ⟨_, _, holder, _⟩ := send_some enabled
+      rw [noHolders] at holder
+      cases holder
+  | deliver transfer =>
+      obtain ⟨sent, _⟩ := deliver_some enabled
+      rw [noWire] at sent
+      cases sent
+  | timeout node =>
+      obtain ⟨_, _, _, _, _, _, outcome⟩ := timeout_some enabled
+      rcases outcome with ⟨held, _⟩ | ⟨_, rfl⟩
+      · rw [noHolders] at held
+        cases held
+      · exact ⟨distributing, noHolders, noWire⟩
+  | activate =>
+      obtain ⟨_, _, _, _, _, _, _, holder, _⟩ := activate_some enabled
+      rw [noHolders] at holder
+      cases holder
+  | sign =>
+      obtain ⟨_, _, _, _, rfl⟩ := sign_some enabled
+      exact ⟨distributing, noHolders, noWire⟩
+  | shutDown node =>
+      obtain ⟨active, _⟩ := shutDown_some enabled
+      rw [distributing] at active
+      cases active
+
+theorem run_preserves_key_lost {config : Config} {state later : State} {key : KeyId}
+    {actions : List Action} (lost : KeyLost state key)
+    (run : CCF.Execution.Run (transitionSystem config) state actions later)
+    : KeyLost later key := by
+  induction run using @CCF.Execution.Run.rec (transitionSystem config) with
+  | nil _ => exact lost
+  | cons transition _ ih => exact ih (step_preserves_key_lost lost transition)
+
+theorem lost_key_is_never_activated (config : Config) (state later : State) (key : KeyId)
+    (actions : List Action)
+    (premises
+      : state.phase = .distributing key
+        ∧ state.holders = []
+        ∧ state.wire = []
+        ∧ CCF.Execution.Run (transitionSystem config) state actions later)
+    : later.phase = .distributing key ∧ later.holders = [] := by
+  obtain ⟨distributing, noHolders, noWire, run⟩ := premises
+  have kept := run_preserves_key_lost ⟨distributing, noHolders, noWire⟩ run
+  exact ⟨kept.1, kept.2.1⟩
 
 end PqIdentity.Proofs

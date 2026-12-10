@@ -49,7 +49,7 @@ def fiveNodes : Config := { nodes := [1, 2, 3, 4, 5] }
 
 /-- Node 1 is elected, generates key 0 and sends it to nodes 2 and 3. -/
 def distribution : List Action :=
-  [.elect 1 [1, 2, 3], .propose, .send 1 2 .hybrid, .send 1 3 .hybrid]
+  [.elect 1 [1, 2, 3], .propose 0, .send 1 2 .hybrid, .send 1 3 .hybrid]
 
 /-- Nodes 2 and 3 receive key 0. Nodes 4 and 5 never receive it. -/
 def received : List Action :=
@@ -74,12 +74,18 @@ def joinerReady : List Action :=
 
 /-- While key 0 is being distributed, node 6 joins and is sent the key. -/
 def joinerDuringDistribution : List Action :=
-  [.elect 1 [1, 2, 3], .propose, .trust 6, .send 1 6 .hybrid, .deliver ⟨1, 6, 0, .hybrid⟩]
+  [
+    .elect 1 [1, 2, 3],
+    .propose 0,
+    .trust 6,
+    .send 1 6 .hybrid,
+    .deliver ⟨1, 6, 0, .hybrid⟩
+  ]
 
 /-- Node 1 generates key 0, and the timers of the four other nodes fire before any of
 them receives it. -/
 def lostQuorum : List Action :=
-  [.elect 1 [1, 2, 3], .propose, .timeout 2, .timeout 3, .timeout 4, .timeout 5]
+  [.elect 1 [1, 2, 3], .propose 0, .timeout 2, .timeout 3, .timeout 4, .timeout 5]
 
 theorem private_key_only_sent_over_hybrid_groups_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
@@ -94,11 +100,11 @@ theorem private_key_release_checks_witness
         (state next : State) (source target : NodeId) (group : Group),
         state ∈ behaviour ∧ step state (.send source target group) = some next := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := fiveNodes) (by decide) [.elect 1 [1, 2, 3], .propose] (by decide)
+    run_member (config := fiveNodes) (by decide) [.elect 1 [1, 2, 3], .propose 0] (by decide)
   obtain ⟨next, enabled⟩ :=
     Option.isSome_iff_exists.mp
       (by decide
-        : (step (run fiveNodes [.elect 1 [1, 2, 3], .propose])
+        : (step (run fiveNodes [.elect 1 [1, 2, 3], .propose 0])
             (.send 1 2 .hybrid)).isSome = true)
   exact ⟨fiveNodes, behaviour, _, next, 1, 2, .hybrid, member, enabled⟩
 
@@ -159,16 +165,44 @@ theorem activated_identity_is_current_witness
   obtain ⟨behaviour, member⟩ := run_member (config := fiveNodes) (by decide) rollout (by decide)
   exact ⟨fiveNodes, behaviour, _, 0, member, by decide⟩
 
-theorem abandoned_key_never_returns_witness
+theorem committed_key_stays_current_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (state : State) (abandoned current : KeyId),
+        (state : State) (key : KeyId) (generator : NodeId),
+        state ∈ behaviour ∧ Entry.commitment key generator ∈ state.ledger := by
+  obtain ⟨behaviour, member⟩ := run_member (config := fiveNodes) (by decide) rollout (by decide)
+  exact ⟨fiveNodes, behaviour, _, 0, 1, member, by decide⟩
+
+/-- Node 1 is elected, generates key 0 and stops before sending it. -/
+def generatorStopped : List Action := [.elect 1 [1, 2, 3], .propose 0, .crash 1]
+
+theorem lost_key_is_never_activated_witness
+    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
+        (state later : State) (key : KeyId) (action : Action),
         state ∈ behaviour
-        ∧ Entry.abandon abandoned ∈ state.ledger
-        ∧ state.phase.key? = some current := by
+        ∧ state.phase = .distributing key
+        ∧ state.holders = []
+        ∧ state.wire = []
+        ∧ CCF.Execution.Run (transitionSystem config) state [action] later := by
   obtain ⟨behaviour, member⟩ :=
-    run_member (config := fiveNodes) (by decide)
-      [.elect 1 [1, 2, 3], .propose, .abandon, .propose] (by decide)
-  exact ⟨fiveNodes, behaviour, _, 0, 1, member, by decide, by decide⟩
+    run_member (config := fiveNodes) (by decide) generatorStopped (by decide)
+  obtain ⟨later, enabled⟩ :=
+    Option.isSome_iff_exists.mp
+      (by decide : (step (run fiveNodes generatorStopped) (.timeout 2)).isSome = true)
+  have finished : CCF.Execution.Run (transitionSystem fiveNodes) later [] later :=
+    CCF.Execution.Run.nil (system := transitionSystem fiveNodes) later
+  exact ⟨
+    fiveNodes,
+    behaviour,
+    _,
+    later,
+    0,
+    .timeout 2,
+    member,
+    by decide,
+    by decide,
+    by decide,
+    CCF.Execution.Run.cons (system := transitionSystem fiveNodes) enabled finished
+  ⟩
 
 theorem signatures_after_activation_are_dual_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
