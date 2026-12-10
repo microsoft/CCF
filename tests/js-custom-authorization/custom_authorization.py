@@ -929,7 +929,7 @@ def test_accept_header(network, args):
 
         r = c.get(
             "/node/commit",
-            headers={"accept": "text/html;q=0.9,image/jpeg;video/mpeg;q=0.8"},
+            headers={"accept": "text/html;q=0.9,image/jpeg,video/mpeg;q=0.8"},
         )
         assert r.status_code == http.HTTPStatus.NOT_ACCEPTABLE.value
 
@@ -945,42 +945,55 @@ def test_accept_header(network, args):
 
         r = c.get(
             "/node/commit",
-            headers={"accept": "text/html;q=0.9,image/jpeg;video/mpeg;q=0.8,*/*;q=0.1"},
+            headers={"accept": "text/html;q=0.9,image/jpeg,video/mpeg;q=0.8,*/*;q=0.1"},
         )
         assert r.status_code == http.HTTPStatus.OK.value
 
         r = c.get(
             "/node/commit",
             headers={
-                "accept": "text/html;q=0.9,image/jpeg;video/mpeg;q=0.8,application/json;q=0.1"
+                "accept": "text/html;q=0.9,image/jpeg,video/mpeg;q=0.8,application/json;q=0.1"
             },
         )
         assert r.status_code == http.HTTPStatus.OK.value
         assert r.headers["content-type"] == "application/json"
 
-        # Quality-values must be decimals between 0 and 1
-        for q in ("nan", "-1", "1.5", "0.5x"):
-            r = c.get("/node/commit", headers={"accept": f"application/json;q={q}"})
-            assert r.status_code == http.HTTPStatus.BAD_REQUEST.value, q
+        # Quality-values must follow RFC 9110's qvalue grammar, and malformed
+        # headers are rejected
+        for header in (
+            "application/json;q=",
+            "application/json;q=nan",
+            "application/json;q=-1",
+            "application/json;q=1.5",
+            "application/json;q=0.5x",
+            "application/json;q=0.3333",
+            "application/json;q=0.5;q=0.2",
+            "*/json",
+            'text/plain;note="unterminated',
+            "image/jpeg;video/mpeg;q=0.8",
+        ):
+            r = c.get("/node/commit", headers={"accept": header})
+            assert r.status_code == http.HTTPStatus.BAD_REQUEST.value, header
 
         # Many entries mixing wildcard and specific types are sorted safely
         r = c.get(
             "/node/commit",
             headers={
-                "accept": "b/c,*/*,b/a,*/c,*/a,b/c,*/*,b/a,*/c,a/a,*/a,a/c,b/c,*/*,b/a,*/*,c/*,*/b,b/c,a/c,b/b"
+                "accept": "b/c,*/*,b/a,c/*,a/*,b/c,*/*,b/a,c/*,a/a,a/*,a/c,b/c,*/*,b/a,*/*,c/*,b/*,b/c,a/c,b/b"
             },
         )
         assert r.status_code == http.HTTPStatus.OK.value
 
-        # Separators within a quoted parameter value are not interpreted
-        r = c.get(
-            "/node/commit",
-            headers={
-                "accept": 'application/ld+json;profile="https://example.org/p;q=1", application/json'
-            },
-        )
-        assert r.status_code == http.HTTPStatus.OK.value
-        assert r.headers["content-type"] == "application/json"
+        # Quoted parameter values (including escaped spaces) and media-type
+        # parameters do not prevent matching application/json
+        for header in (
+            'application/ld+json;profile="https://example.org/p;q=1", application/json',
+            'text/plain;note="a\\ ",application/json',
+            "Application/JSON; charset=utf-8; Q=0.9",
+        ):
+            r = c.get("/node/commit", headers={"accept": header})
+            assert r.status_code == http.HTTPStatus.OK.value, header
+            assert r.headers["content-type"] == "application/json"
 
     return network
 
