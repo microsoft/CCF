@@ -191,6 +191,15 @@ theorem step_consensus {initCfg : Finset NodeID} {state next : State} {action : 
       obtain ⟨rfl, out, _⟩ := servePull_unchanged localSend
       exact Or.inl ((project_stutter uniqueMid responder rfl out).trans
         (project_stutter unique found rfl rfl))
+  | report told _ heard =>
+      have uniqueMid := (stepNode_keys told).symm ▸ unique
+      obtain ⟨_, _, found, localTell, rfl⟩ := stepNode_eq_some told
+      obtain ⟨rfl, out, _⟩ := sendReport_unchanged localTell
+      obtain ⟨_, _, receiver, localHear, rfl⟩ := stepNode_eq_some heard
+      obtain ⟨recorded, silent⟩ := receiveReport_recorded localHear
+      exact Or.inl
+        ((project_stutter uniqueMid receiver (by rw [recorded]) (by rw [silent])).trans
+          (project_stutter unique found rfl out))
   | join sent snap joined =>
       obtain ⟨_, _, found, localSend, rfl⟩ := stepNode_eq_some sent
       obtain ⟨rfl, out, _, snapshot, le⟩ := serveJoin_snapshot localSend

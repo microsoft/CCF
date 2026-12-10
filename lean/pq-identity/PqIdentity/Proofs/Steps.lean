@@ -1,6 +1,7 @@
 module
 
 public import PqIdentity.Proofs.Local
+public import CCF.Proofs.Finset
 
 @[expose] public section
 
@@ -37,6 +38,28 @@ theorem unchanged_committedView {state : State} {node other : NodeID} {before : 
     : committedView (state.applyNodeStep node before effects) other
       = committedView state other := by
   simp only [committedView, unchanged_lookup found, unchanged_rolloutTxs noTx]
+
+theorem report_enabled {state : State} {reporter receiver : NodeID} {key : KeyId}
+    {rs ps after : NodeState} {heard : Effects}
+    (reporterFound : nodeState state reporter = some rs)
+    (told
+      : Node.step state.rolloutTxs reporter rs .sendReport
+        = some (rs, { report := some key }))
+    (receiverFound : nodeState state receiver = some ps)
+    (recorded
+      : Node.step state.rolloutTxs receiver ps (.receiveReport reporter key)
+        = some (after, heard))
+    : (step state (.report reporter receiver)).isSome = true := by
+  have look
+      : nodeState (state.applyNodeStep reporter rs { report := some key }) receiver
+        = some ps := by
+    rw [unchanged_lookup reporterFound]
+    exact receiverFound
+  have txs
+      : (state.applyNodeStep reporter rs { report := some key }).rolloutTxs
+        = state.rolloutTxs :=
+    unchanged_rolloutTxs rfl
+  simp [step, Bind.bind, stepNode, reporterFound, told, look, txs, recorded]
 
 private theorem messages_apply {state : State} {node : NodeID} {before after : NodeState}
     {input : Input} {effects : Effects} (found : nodeState state node = some before)
@@ -80,6 +103,12 @@ theorem pq_key_only_sent_over_attested_hybrid
         unchanged_rolloutTxs (effects := {})
           rfl]
         using h
+  | report told carried heard =>
+      obtain ⟨_, _, _, localTell, rfl⟩ := stepNode_eq_some told
+      obtain ⟨_, _, _, noMessage, _⟩ := sendReport_unchanged localTell
+      obtain ⟨_, _, _, localHear, rfl⟩ := stepNode_eq_some heard
+      obtain ⟨_, rfl⟩ := receiveReport_recorded localHear
+      exact ⟨[], by simp [State.applyNodeStep, State.updateNode, noMessage], by simp⟩
   | join sent snapshot joined =>
       obtain ⟨_, _, found, localSend, rfl⟩ := stepNode_eq_some sent
       obtain ⟨_, _, _, localJoin, rfl⟩ := stepNode_eq_some joined
@@ -130,6 +159,16 @@ theorem serving_requires_committed_activation
       exact (old
               (by simpa only [nodeServingIdentity, unchanged_lookup responder,
                 unchanged_lookup found] using new)).elim
+  | report told carried heard =>
+      obtain ⟨_, _, found, localTell, rfl⟩ := stepNode_eq_some told
+      obtain ⟨rfl, _, tx, _, _⟩ := sendReport_unchanged localTell
+      obtain ⟨_, _, receiver, localHear, rfl⟩ := stepNode_eq_some heard
+      simp only [nodeServingIdentity] at old
+      have h := serving_apply receiver localHear
+        (fun eq => old (by simpa only [nodeServingIdentity, unchanged_lookup found] using eq)) new
+      simpa only [committedView, nodeHeldKeys, unchanged_lookup found,
+        unchanged_rolloutTxs tx]
+        using h
   | join sent snapshot joined =>
       obtain ⟨_, _, found, localSend, rfl⟩ := stepNode_eq_some sent
       obtain ⟨rfl, _, tx, _, _⟩ := serveJoin_snapshot localSend
@@ -141,25 +180,24 @@ theorem serving_requires_committed_activation
         unchanged_rolloutTxs tx]
         using h
 
-theorem timeout_without_key_shuts_down
-    : ∀ (state next : State) (node : NodeID) (key : KeyId),
-        (committedView state node).phase = .distributing key
-        -> key ∉ nodeHeldKeys state node
-        -> step state (.rolloutTimeout node) = some next
-        -> nodeLifecycle next node = some .shutdown ∧ nodeHeldKeys next node = [] := by
-  intro state next node key phase missing ran
+theorem timeout_keeps_node_running
+    : ∀ (state next : State) (node : NodeID),
+        step state (.rolloutTimeout node) = some next
+        -> nodeLifecycle next node = some .running
+            ∧ nodeHeldKeys next node = nodeHeldKeys state node
+            ∧ (nodeState next node).map (·.rolloutTimer) = some .expired := by
+  intro state next node ran
   obtain ⟨before, after, effects, found, localRan, rfl⟩ := stepNode_map_eq_some ran
-  rw [committedView_found found] at phase
-  simp only [nodeHeldKeys, found, Option.map_some, Option.getD_some] at missing
-  by_cases running : before.lifecycle = .running <;>
+  cases phase : (before.committedView state.rolloutTxs).phase <;>
+    by_cases running : before.lifecycle = .running <;>
     by_cases armed : before.rolloutTimer = .armed <;>
-    simp [Node.step, Node.rolloutTimeout, phase, missing, guard, Bind.bind, failure, pure,
-      running, armed] at localRan
+    simp [Node.step, Node.rolloutTimeout, phase, guard, Bind.bind, failure, pure, running,
+      armed] at localRan
   obtain ⟨rfl, rfl⟩ := localRan
   simp [nodeLifecycle, nodeHeldKeys, nodeState_applyNodeStep_eq (effects := {}) found,
-    Node.shutdown]
+    found]
 
-theorem activation_requires_expired_timer_and_key
+theorem activation_requires_expired_timer_key_and_reports
     : ∀ (state next : State) (node : NodeID),
         step state (.writeActivation node) = some next
         -> ∃ key,
@@ -167,24 +205,29 @@ theorem activation_requires_expired_timer_and_key
             ∧ (nodeState state node).map (·.rolloutTimer) = some .expired
             ∧ (nodeState state node).map (·.consensus.role) = some .primary
             ∧ key ∈ nodeHeldKeys state node
+            ∧ (∀ other ∈ (speculativeView state node).trusted,
+                other = node ∨ (other, key) ∈ nodeReports state node)
             ∧ next.rolloutTxs = state.rolloutTxs ++ [.activation key] := by
   intro state next node ran
   obtain ⟨before, after, effects, found, localRan, rfl⟩ := stepNode_map_eq_some ran
-  rw [committedView_found found]
+  rw [committedView_found found, speculativeView_found found]
   cases phase : (before.committedView state.rolloutTxs).phase <;>
     simp only [Node.step, Node.writeActivation, phase, guard, Bind.bind, failure, pure,
       Option.bind_eq_some_iff, reduceCtorEq] at localRan
   rename_i key
   split at localRan
   · rename_i checks
-    obtain ⟨timer, held, role, _, _⟩ := checks
+    obtain ⟨timer, held, role, _, _, unanimous⟩ := checks
     obtain ⟨_, _, appended⟩ := localRan
     simp only [Node.appendRolloutTx, guard, Bind.bind, failure, pure, Option.bind_eq_some_iff,
       Option.some.injEq, Prod.mk.injEq, Prod.exists] at appended
     split at appended
     · obtain ⟨_, _, _, _, _, _, rfl⟩ := appended
       exact ⟨key, rfl, by simp [found, timer], by simp [found, role],
-        by simpa [nodeHeldKeys, found] using held, rfl⟩
+        by simpa [nodeHeldKeys, found] using held,
+        fun other member => by
+          simpa [nodeReports, found] using unanimous other (CCF.Finset.mem_sort.mpr member),
+        rfl⟩
     · simp at appended
   · simp at localRan
 

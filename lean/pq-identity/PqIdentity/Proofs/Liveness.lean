@@ -4,7 +4,7 @@ public import PqIdentity.Model
 public import CCF.Execution
 public import PqIdentity.Properties.Rollout
 
-import PqIdentity.Proofs.Timer
+import PqIdentity.Proofs.Steps
 
 @[expose] public section
 
@@ -45,7 +45,7 @@ private theorem settled_views {state : State} {node : NodeID} {ns : NodeState}
   simp [Node.NodeState.committedView, Node.NodeState.speculativeView,
     Consensus.Model.Node.NodeState.committedLog, commit]
 
-theorem rollout_end_state_is_pq_service
+theorem rollout_end_state_is_pq_service_or_waits
     : ∀ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state : State) (primary : NodeID),
         state ∈ behaviour
@@ -53,18 +53,26 @@ theorem rollout_end_state_is_pq_service
         -> Quiescent state
         -> (committedView state primary).phase ≠ .idle
         -> ∃ key,
-            (committedView state primary).phase = .active key
-            ∧ ∀ node ns,
-                nodeState state node = some ns
-                -> ns.lifecycle = .running
-                -> key ∈ ns.heldKeys
-                    ∧ ns.signingIdentity = .joint key
-                    ∧ ns.servingIdentity = .joint key := by
+            ((committedView state primary).phase = .active key
+              ∧ ∀ node ns,
+                  nodeState state node = some ns
+                  -> ns.lifecycle = .running
+                  -> key ∈ ns.heldKeys
+                      ∧ ns.signingIdentity = .joint key
+                      ∧ ns.servingIdentity = .joint key)
+            ∨ ((committedView state primary).phase = .distributing key
+                ∧ ∃ node ∈ (committedView state primary).trusted,
+                    nodeLifecycle state node ≠ some .running
+                    ∨ key ∉ nodeHeldKeys state node) := by
   intro config behaviour state primary member settled quiet notIdle
   obtain ⟨ps, found, running, role, retired, trusted, logs⟩ := settled
   have views := settled_views found (logs primary ps found running).2
   have pcommitted := committedView_found found
   have pspec := speculativeView_found found
+  have trustedEq
+      : (committedView state primary).trusted
+        = (ps.speculativeView state.rolloutTxs).trusted := by
+    rw [views, pspec]
   cases phase : (committedView state primary).phase with
   | idle => exact (notIdle phase).elim
   | distributing key =>
@@ -83,33 +91,89 @@ theorem rollout_end_state_is_pq_service
           exact (Option.some_ne_none _
                   ((stepNode_enabled found h).symm.trans (quiet primary).1)).elim
       | armed =>
-          by_cases held : key ∈ ps.heldKeys
-          · have h : Node.step state.rolloutTxs primary ps .rolloutTimeout =
-                some ({ ps with rolloutTimer := .expired }, {}) := by
-              simp [Node.step, Node.rolloutTimeout, localPhase, running, timer, held,
-                guard, Bind.bind, pure]
-            have disabled := (quiet primary).2.1
-            exact (Option.some_ne_none _ ((stepNode_enabled found h).symm.trans disabled)).elim
-          · have h : Node.step state.rolloutTxs primary ps .rolloutTimeout =
-                some (Node.shutdown ps, {}) := by
-              simp [Node.step, Node.rolloutTimeout, localPhase, running, timer, held,
-                guard, Bind.bind, pure]
-            have disabled := (quiet primary).2.1
-            exact (Option.some_ne_none _ ((stepNode_enabled found h).symm.trans disabled)).elim
-      | expired =>
-          have held := expired_timer_holds_key (behaviour.reachable member) found timer phase
-          obtain ⟨⟨after, effects⟩, appended⟩ := Option.isSome_iff_exists.mp
-            (activation_append_enabled primary ps _ key running role retired)
-          have h : Node.step state.rolloutTxs primary ps
-              (.writeActivation (rolloutReqId state.rolloutTxs.length)) =
-              some (after, effects) := by
-            simpa [Node.step, Node.writeActivation, localPhase, timer, held, role,
-              localSpec, localTrusted, guard, Bind.bind, pure]
-              using appended
+          have h : Node.step state.rolloutTxs primary ps .rolloutTimeout =
+              some ({ ps with rolloutTimer := .expired }, {}) := by
+            simp [Node.step, Node.rolloutTimeout, localPhase, running, timer,
+              guard, Bind.bind, pure]
           exact (Option.some_ne_none _
-            ((stepNode_enabled found h).symm.trans (quiet primary).2.2.1)).elim
+                  ((stepNode_enabled found h).symm.trans (quiet primary).2.1)).elim
+      | expired =>
+          refine ⟨key, Or.inr ⟨rfl, ?_⟩⟩
+          by_cases held : key ∈ ps.heldKeys
+          · by_cases unanimous
+                : ∀ node ∈ (ps.speculativeView state.rolloutTxs).trusted.sort,
+                    node = primary ∨ (node, key) ∈ ps.reports
+            · obtain ⟨⟨after, effects⟩, appended⟩ := Option.isSome_iff_exists.mp
+                (activation_append_enabled primary ps _ key running role retired)
+              have h : Node.step state.rolloutTxs primary ps
+                  (.writeActivation (rolloutReqId state.rolloutTxs.length)) =
+                  some (after, effects) := by
+                simp only [Node.step, Node.writeActivation, localPhase]
+                rw [show (guard
+                      (ps.rolloutTimer = .expired
+                        ∧ key ∈ ps.heldKeys
+                        ∧ ps.consensus.role = .primary
+                        ∧ (ps.speculativeView state.rolloutTxs).phase = .distributing key
+                        ∧ primary ∈ (ps.speculativeView state.rolloutTxs).trusted
+                        ∧ ∀ node ∈ (ps.speculativeView state.rolloutTxs).trusted.sort,
+                            node = primary ∨ (node, key) ∈ ps.reports)
+                      : Option Unit)
+                    = pure () from
+                  ite_eq_left ⟨timer, held, role, localSpec, localTrusted, unanimous⟩]
+                exact appended
+              exact (Option.some_ne_none _
+                ((stepNode_enabled found h).symm.trans (quiet primary).2.2.1)).elim
+            · have missing
+                  : ∃ node,
+                      node ∈ (ps.speculativeView state.rolloutTxs).trusted.sort
+                      ∧ (node, key) ∉ ps.reports := by
+                apply Classical.byContradiction
+                intro none
+                apply unanimous
+                intro node inSort
+                by_cases reported : (node, key) ∈ ps.reports
+                · exact Or.inr reported
+                · exact (none ⟨node, inSort, reported⟩).elim
+              obtain ⟨node, inSort, silent⟩ := missing
+              refine ⟨node, trustedEq ▸ CCF.Finset.mem_sort.mp inSort, ?_⟩
+              cases look : nodeState state node with
+              | none => exact Or.inl (by simp [nodeLifecycle, look])
+              | some ns =>
+                  by_cases nsRunning : ns.lifecycle = .running
+                  · refine Or.inr ?_
+                    intro nsHeld
+                    have nsHeld : key ∈ ns.heldKeys := by
+                      simpa [nodeHeldKeys, look] using nsHeld
+                    obtain ⟨log, commit⟩ := logs node ns look nsRunning
+                    have nsSpec
+                        : ns.speculativeView state.rolloutTxs
+                          = ps.speculativeView state.rolloutTxs :=
+                      congrArg (viewOfLog state.rolloutTxs) log
+                    have nsCommit
+                        : ns.committedView state.rolloutTxs
+                          = ns.speculativeView state.rolloutTxs :=
+                      (committedView_found look).symm.trans
+                        ((settled_views look commit).trans (speculativeView_found look))
+                    have nsPhase
+                        : (ns.committedView state.rolloutTxs).phase = .distributing key := by
+                      rw [nsCommit, nsSpec, localSpec]
+                    have told : Node.step state.rolloutTxs node ns .sendReport =
+                        some (ns, { report := some key }) := by
+                      simp [Node.step, Node.sendReport, nsPhase, nsRunning, nsHeld,
+                        guard, Bind.bind, pure]
+                    have recorded : Node.step state.rolloutTxs primary ps
+                        (.receiveReport node key) =
+                        some ({ ps with reports := (node, key) :: ps.reports }, {}) := by
+                      simp [Node.step, Node.receiveReport, running, silent,
+                        guard, Bind.bind, pure]
+                    have enabled := report_enabled look told found recorded
+                    rw [(quiet node).2.2.2.2.2 primary] at enabled
+                    cases enabled
+                  · exact Or.inl (by simpa [nodeLifecycle, look] using nsRunning)
+          · exact ⟨primary, trustedEq ▸ localTrusted,
+              Or.inr (by simpa [nodeHeldKeys, found] using held)⟩
   | active key =>
-      refine ⟨key, rfl, ?_⟩
+      refine ⟨key, Or.inl ⟨rfl, ?_⟩⟩
       intro node ns nsFound nsRunning
       obtain ⟨log, commit⟩ := logs node ns nsFound nsRunning
       have nsSpec : ns.speculativeView state.rolloutTxs = ps.speculativeView state.rolloutTxs :=
@@ -127,7 +191,7 @@ theorem rollout_end_state_is_pq_service
             simp [Node.step, Node.applyCommittedActivation, nsActive, nsRunning, present,
               guard, Bind.bind, pure]
           exact (Option.some_ne_none _
-            ((stepNode_enabled nsFound h).symm.trans (quiet node).2.2.2.2)).elim
+            ((stepNode_enabled nsFound h).symm.trans (quiet node).2.2.2.2.1)).elim
       have serving : ns.servingIdentity = .joint key := by
         by_cases identity : ns.servingIdentity = .joint key
         · exact identity
@@ -136,7 +200,7 @@ theorem rollout_end_state_is_pq_service
             simp [Node.step, Node.applyCommittedActivation, nsActive, nsRunning, held, identity,
               guard, Bind.bind, pure]
           exact (Option.some_ne_none _
-            ((stepNode_enabled nsFound h).symm.trans (quiet node).2.2.2.2)).elim
+            ((stepNode_enabled nsFound h).symm.trans (quiet node).2.2.2.2.1)).elim
       have ledger : ledgerIdentity state.rolloutTxs ns.consensus.log = .joint key := by
         rw [nsCommit] at nsActive
         exact congrArg Identity.ofPhase nsActive

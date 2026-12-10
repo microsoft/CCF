@@ -50,7 +50,7 @@ theorem held_key_provenance_witness
       (by decide) (by decide +kernel)
   exact ⟨_, behaviour, state, 2, (1, 0), _, member, held, sent, rfl, rfl⟩
 
-theorem timeout_without_key_shuts_down_witness
+theorem timeout_keeps_node_running_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state next : State) (node : NodeID) (key : KeyId),
         state ∈ behaviour
@@ -65,7 +65,20 @@ theorem timeout_without_key_shuts_down_witness
   obtain ⟨next, stepped⟩ := Option.isSome_iff_exists.mp enabled
   exact ⟨twoNodes, behaviour, state, next, 2, (1, 0), member, dist, keyless, stepped⟩
 
-theorem activation_requires_expired_timer_and_key_witness
+theorem reported_nodes_hold_key_witness
+    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
+        (state : State) (node reporter : NodeID) (key : KeyId),
+        state ∈ behaviour
+        ∧ (reporter, key) ∈ nodeReports state node
+        ∧ nodeLifecycle state reporter = some .running := by
+  obtain ⟨behaviour, state, member, reported, running⟩ :=
+    script_witness twoNodes activationReady
+      (fun state => (2, (1, 0)) ∈ nodeReports state 1
+        ∧ nodeLifecycle state 2 = some .running)
+      (by decide) (by decide +kernel)
+  exact ⟨twoNodes, behaviour, state, 1, 2, (1, 0), member, reported, running⟩
+
+theorem activation_requires_expired_timer_key_and_reports_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state next : State) (node : NodeID),
         state ∈ behaviour ∧ step state (.writeActivation node) = some next := by
@@ -139,7 +152,7 @@ private def completedNode (node : NodeID)
     : NodeState :=
   (nodeState completedState node).get present
 
-theorem rollout_end_state_is_pq_service_witness
+theorem rollout_end_state_is_pq_service_or_waits_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state : State) (primary : NodeID),
         state ∈ behaviour
@@ -180,7 +193,7 @@ theorem rollout_end_state_is_pq_service_witness
     | none => simp [step, stepNode, look]
     | some ns =>
         rcases find_configured keys look with rfl | rfl | rfl <;>
-          exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+          exact ⟨rfl, rfl, rfl, rfl, rfl, fun _ => rfl⟩
 
 theorem consensus_projection_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))

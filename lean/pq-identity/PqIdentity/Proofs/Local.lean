@@ -127,6 +127,30 @@ theorem servePull_unchanged {txs : List TxPayload} {self requester : NodeID}
     simp [Node.step, Node.servePull, hk, guard, Bind.bind, failure, pure] at ran
   grind
 
+theorem sendReport_unchanged {txs : List TxPayload} {self : NodeID}
+    {before after : NodeState} {effects : Effects}
+    (ran : Node.step txs self before .sendReport = some (after, effects))
+    : after = before
+      ∧ effects.outgoing = []
+      ∧ effects.rolloutTx = none
+      ∧ effects.keyMessage = none
+      ∧ ∃ key,
+          effects.report = some key
+          ∧ before.lifecycle = .running
+          ∧ key ∈ before.heldKeys := by
+  cases hp : (before.committedView txs).phase <;>
+    simp [Node.step, Node.sendReport, hp, guard, Bind.bind, failure, pure] at ran
+  grind
+
+theorem receiveReport_recorded {txs : List TxPayload} {self reporter : NodeID}
+    {key : KeyId} {before after : NodeState} {effects : Effects}
+    (ran
+      : Node.step txs self before (.receiveReport reporter key) = some (after, effects))
+    : after = { before with reports := (reporter, key) :: before.reports }
+      ∧ effects = {} := by
+  simp [Node.step, Node.receiveReport, guard, Bind.bind, failure, pure] at ran
+  grind
+
 theorem localConsensus_eq_some {self : NodeID} {before after : NodeState}
     {event : Consensus.Model.Node.Event} {effects : Effects}
     (h : Node.runLocalConsensus self before event = some (after, effects))
@@ -189,11 +213,15 @@ structure LocalFrame {txs : List TxPayload} {self : NodeID} {before : NodeState}
         -> after.signingIdentity = before.signingIdentity
               ∧ (key ∈ before.heldKeys -> key ∈ after.heldKeys)
             ∨ key ∈ after.heldKeys
-  expiredKey
-    : after.rolloutTimer = .expired
-      -> (before.rolloutTimer = .expired ∧ ∀ key ∈ before.heldKeys, key ∈ after.heldKeys)
-          ∨ ∃ key,
-              (before.committedView txs).phase = .distributing key ∧ key ∈ after.heldKeys
+  custody
+    : before.lifecycle ≠ .unstarted
+      -> after.lifecycle ≠ .unstarted
+          ∧ (after.lifecycle = .running
+              -> before.lifecycle = .running
+                  ∧ ∀ key ∈ before.heldKeys, key ∈ after.heldKeys)
+  reportSource
+    : ∀ entry ∈ after.reports,
+        entry ∈ before.reports ∨ input = .receiveReport entry.1 entry.2
   newServing
     : ∀ key,
         before.servingIdentity ≠ .joint key
@@ -236,7 +264,8 @@ theorem localFrame {txs : List TxPayload} {self : NodeID} {before after : NodeSt
   all_goals
     simp only [Node.consensus, Node.sign, Node.commitKey, Node.setAttestationPolicy,
       Node.appendRolloutTx, Node.startRolloutTimer, Node.requestKey, Node.servePull,
-      Node.receiveKey, Node.rolloutTimeout, Node.writeActivation,
+      Node.receiveKey, Node.rolloutTimeout, Node.sendReport, Node.receiveReport,
+      Node.writeActivation,
       Node.updateSigningIdentity, Node.applyCommittedActivation, Node.serveJoin,
       Node.initAsJoiner, Node.crash, Bind.bind, Option.bind_eq_some_iff, guard,
       failure, pure, Option.some.injEq, Prod.mk.injEq, Prod.exists] at ran
@@ -283,6 +312,7 @@ inductive StepTrace (state : State) : State -> Prop where
     (noReceive : ∀ source msg, input ≠ .consensus (.receive source msg))
     (allocation
       : ∀ req, Allocates input req -> req = rolloutReqId state.rolloutTxs.length)
+    (noReport : ∀ reporter key, input ≠ .receiveReport reporter key)
     : StepTrace state next
   | consensusDelivery {envelope next effects}
     (queued : state.consensusNetwork.contains envelope = true)
@@ -300,6 +330,11 @@ inductive StepTrace (state : State) : State -> Prop where
     (asked : stepNode state requester .requestKey = some (mid, request))
     (sent : stepNode mid responder (.servePull requester group) = some (next, response))
     : StepTrace state next
+  | report {reporter receiver mid next sent key recorded}
+    (told : stepNode state reporter .sendReport = some (mid, sent))
+    (carried : sent.report = some key)
+    (heard : stepNode mid receiver (.receiveReport reporter key) = some (next, recorded))
+    : StepTrace state next
   | join {joiner responder group idx mid next response initialized entries}
     (sent : stepNode state responder (.serveJoin joiner group idx) = some (mid, response))
     (snapshot : response.snapshot = some entries)
@@ -316,7 +351,7 @@ theorem stepTrace {state next : State} {action : Action}
       cases action with
       | «local» node input =>
           obtain ⟨⟨_, _⟩, h, rfl⟩ := Option.map_eq_some_iff.mp ran
-          exact .atomic h (by simp) (by simp) (by simp) (by simp [Allocates])
+          exact .atomic h (by simp) (by simp) (by simp) (by simp [Allocates]) (by simp)
       | deliver env =>
           simp only [step, Bind.bind, Option.bind_eq_some_iff, guard, pure, failure] at ran
           split at ran
@@ -330,13 +365,18 @@ theorem stepTrace {state next : State} {action : Action}
       · obtain ⟨_, _, mapped⟩ := ran
         obtain ⟨⟨_, _⟩, h, rfl⟩ := Option.map_eq_some_iff.mp mapped
         exact .atomic h (by intro _ eq; cases eq; assumption) (by simp) (by simp)
-          (by simp [Allocates])
+          (by simp [Allocates]) (by simp)
       · simp at ran
   | pull requester responder group =>
       simp only [step, Bind.bind, Option.bind_eq_some_iff, Prod.exists] at ran
       obtain ⟨_, _, asked, mapped⟩ := ran
       obtain ⟨⟨_, _⟩, sent, rfl⟩ := Option.map_eq_some_iff.mp mapped
       exact .pull asked sent
+  | report reporter receiver =>
+      simp only [step, Bind.bind, Option.bind_eq_some_iff, Prod.exists] at ran
+      obtain ⟨_, _, told, _, _, carried, mapped⟩ := ran
+      obtain ⟨⟨_, _⟩, heard, rfl⟩ := Option.map_eq_some_iff.mp mapped
+      exact .report told carried heard
   | join joiner responder group idx =>
       simp only [step, Bind.bind, Option.bind_eq_some_iff, Prod.exists] at ran
       obtain ⟨_, _, sent, _, snapshot, mapped⟩ := ran
@@ -344,6 +384,6 @@ theorem stepTrace {state next : State} {action : Action}
       exact .join sent snapshot joined
   | _ =>
       obtain ⟨⟨_, _⟩, h, rfl⟩ := Option.map_eq_some_iff.mp ran
-      exact .atomic h (by simp) (by simp) (by simp) (by simp [Allocates])
+      exact .atomic h (by simp) (by simp) (by simp) (by simp [Allocates]) (by simp)
 
 end PqIdentity.Proofs

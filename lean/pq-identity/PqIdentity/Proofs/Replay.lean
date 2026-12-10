@@ -151,7 +151,8 @@ def distribute (holder : NodeID) (targets : List NodeID) (key : KeyId) : List Sc
     fun target =>
       [.act (.pull target holder .hybrid), .act (.deliver ⟨holder, target, key, .hybrid⟩)]
 
-/-- Node 1 has committed key `(1, 0)`; node 2 is ready to pull it (or shut down on timeout). -/
+/-- Node 1 has committed key `(1, 0)`; node 2 is ready to pull it, and keeps running if its
+timer expires first. -/
 def pullReady : List Script :=
   bootstrap [2]
   ++ [.act (.commitKey 1), .act (.sign 1)]
@@ -162,9 +163,10 @@ def pullReady : List Script :=
 def keyReceived : List Script :=
   pullReady ++ distribute 1 [2] (1, 0)
 
-/-- Node 1 appends activation after its timer expires. -/
+/-- Both timers expire and node 2 reports holding the key, so node 1 can append the
+activation. -/
 def activationReady : List Script :=
-  keyReceived ++ [.act (.rolloutTimeout 1), .act (.rolloutTimeout 2)]
+  keyReceived ++ [.act (.rolloutTimeout 1), .act (.rolloutTimeout 2), .act (.report 2 1)]
 
 /-- Node 1 adopts the speculative ledger identity before signing its activation. -/
 def jointSigning : List Script :=

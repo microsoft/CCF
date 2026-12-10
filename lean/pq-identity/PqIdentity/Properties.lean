@@ -14,8 +14,9 @@ import PqIdentity.Proofs.Witnesses
 
 /-!
 Model properties over `Model.transitionSystem`: PQ keys only travel over attested hybrid
-channels, key provenance, signing and serving identity guards, timer and activation checks,
-end-state characterisation, consensus projection, and structural deadlock freedom.
+channels, key provenance, signing and serving identity guards, truthful key reports, timer
+and activation checks, end-state characterisation, consensus projection, and structural
+deadlock freedom.
 
 These are properties of the abstract model, not cryptographic security or implementation
 correspondence.
@@ -125,31 +126,53 @@ theorem serving_requires_committed_activation_witness
         ∧ nodeServingIdentity next node = some (.joint key) := by
   exact Proofs.Witnesses.serving_requires_committed_activation_witness
 
-/-! ## Timer and activation -/
+/-! ## Reports, timer and activation -/
 
-/-- On rollout timer expiry, a node without the distributing key shuts down and drops its
-keys. -/
-theorem timeout_without_key_shuts_down
-    : ∀ (state next : State) (node : NodeID) (key : KeyId),
-        (committedView state node).phase = .distributing key
-        -> key ∉ nodeHeldKeys state node
-        -> step state (.rolloutTimeout node) = some next
-        -> nodeLifecycle next node = some .shutdown ∧ nodeHeldKeys next node = [] := by
-  exact Proofs.timeout_without_key_shuts_down
+/-- A report is truthful for as long as its reporter runs: if `node` has recorded that
+`reporter` holds `key` and `reporter` is running, then `reporter` holds `key`. Reports are
+not written to the ledger. -/
+theorem reported_nodes_hold_key
+    : ∀ (config : Config) (behaviour : Behaviour config) (state : State),
+        state ∈ behaviour
+        -> ∀ node reporter key,
+            (reporter, key) ∈ nodeReports state node
+            -> nodeLifecycle state reporter = some .running
+            -> key ∈ nodeHeldKeys state reporter := by
+  exact Proofs.reported_nodes_hold_key
+
+/-- Witness: a reachable state where a node has recorded the report of a running node. -/
+theorem reported_nodes_hold_key_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state : State)
+        (node reporter : NodeID) (key : KeyId),
+        state ∈ behaviour
+        ∧ (reporter, key) ∈ nodeReports state node
+        ∧ nodeLifecycle state reporter = some .running := by
+  exact Proofs.Witnesses.reported_nodes_hold_key_witness
+
+/-- Rollout timer expiry stops no node: the node keeps running and keeps its keys, whether
+or not it holds the distributing key, and its timer is marked expired. -/
+theorem timeout_keeps_node_running
+    : ∀ (state next : State) (node : NodeID),
+        step state (.rolloutTimeout node) = some next
+        -> nodeLifecycle next node = some .running
+            ∧ nodeHeldKeys next node = nodeHeldKeys state node
+            ∧ (nodeState next node).map (·.rolloutTimer) = some .expired := by
+  exact Proofs.timeout_keeps_node_running
 
 /-- Witness: a reachable `.rolloutTimeout` on a node without the key. -/
-theorem timeout_without_key_shuts_down_witness
+theorem timeout_keeps_node_running_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
         (node : NodeID) (key : KeyId),
         state ∈ behaviour
         ∧ (committedView state node).phase = .distributing key
         ∧ key ∉ nodeHeldKeys state node
         ∧ step state (.rolloutTimeout node) = some next := by
-  exact Proofs.Witnesses.timeout_without_key_shuts_down_witness
+  exact Proofs.Witnesses.timeout_keeps_node_running_witness
 
-/-- Only a primary holding the committed distributing key, whose rollout timer has expired,
-writes `.activation key`. -/
-theorem activation_requires_expired_timer_and_key
+/-- Only a primary holding the committed distributing key, whose rollout timer has expired
+and to which every other node it trusts has reported holding the key, writes
+`.activation key`. -/
+theorem activation_requires_expired_timer_key_and_reports
     : ∀ (state next : State) (node : NodeID),
         step state (.writeActivation node) = some next
         -> ∃ key,
@@ -157,26 +180,30 @@ theorem activation_requires_expired_timer_and_key
             ∧ (nodeState state node).map (·.rolloutTimer) = some .expired
             ∧ (nodeState state node).map (·.consensus.role) = some .primary
             ∧ key ∈ nodeHeldKeys state node
+            ∧ (∀ other ∈ (speculativeView state node).trusted,
+                other = node ∨ (other, key) ∈ nodeReports state node)
             ∧ next.rolloutTxs = state.rolloutTxs ++ [.activation key] := by
-  exact Proofs.activation_requires_expired_timer_and_key
+  exact Proofs.activation_requires_expired_timer_key_and_reports
 
 /-- Witness: a reachable `.writeActivation`. -/
-theorem activation_requires_expired_timer_and_key_witness
+theorem activation_requires_expired_timer_key_and_reports_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
         (node : NodeID),
         state ∈ behaviour ∧ step state (.writeActivation node) = some next := by
-  exact Proofs.Witnesses.activation_requires_expired_timer_and_key_witness
+  exact Proofs.Witnesses.activation_requires_expired_timer_key_and_reports_witness
 
 /-! ## End states -/
 
-/-- Once a rollout has been committed, every reachable end state (consensus settled and no
-rollout hook enabled) is under the new identity: the ledger is `.active key`
-and every running node, including the primary, holds `key` and signs and serves under
-`.joint key`. This is a safety characterisation of end states, not temporal liveness: it
-does not show an end state is reached, and `Settled` has no quorum clause, so a lone
-surviving primary also qualifies. If no node with the key survives, no settled end state
-exists and the service needs DR. -/
-theorem rollout_end_state_is_pq_service
+/-- Once a rollout has been committed, every reachable end state (consensus settled, no
+rollout hook enabled and no new report to make) is one of two. Either the service is under
+the new identity: the ledger is `.active key` and every running node, including the primary,
+holds `key` and signs and serves under `.joint key`. Or the rollout is waiting: the ledger
+is still `.distributing key` and some node of the configuration is not running or does not
+hold `key`. Waiting stops no node, so the service keeps running under the classical
+identity. This is a safety characterisation of end states, not temporal liveness: it does
+not show an end state is reached, and `Settled` has no quorum clause, so a lone surviving
+primary also qualifies. -/
+theorem rollout_end_state_is_pq_service_or_waits
     : ∀ (config : Config) (behaviour : Behaviour config) (state : State)
         (primary : NodeID),
         state ∈ behaviour
@@ -184,24 +211,28 @@ theorem rollout_end_state_is_pq_service
         -> Quiescent state
         -> (committedView state primary).phase ≠ .idle
         -> ∃ key,
-            (committedView state primary).phase = .active key
-            ∧ ∀ node ns,
-                nodeState state node = some ns
-                -> ns.lifecycle = .running
-                -> key ∈ ns.heldKeys
-                    ∧ ns.signingIdentity = .joint key
-                    ∧ ns.servingIdentity = .joint key := by
-  exact Proofs.rollout_end_state_is_pq_service
+            ((committedView state primary).phase = .active key
+              ∧ ∀ node ns,
+                  nodeState state node = some ns
+                  -> ns.lifecycle = .running
+                  -> key ∈ ns.heldKeys
+                      ∧ ns.signingIdentity = .joint key
+                      ∧ ns.servingIdentity = .joint key)
+            ∨ ((committedView state primary).phase = .distributing key
+                ∧ ∃ node ∈ (committedView state primary).trusted,
+                    nodeLifecycle state node ≠ some .running
+                    ∨ key ∉ nodeHeldKeys state node) := by
+  exact Proofs.rollout_end_state_is_pq_service_or_waits
 
 /-- Witness: a reachable settled, quiescent end state after a rollout. -/
-theorem rollout_end_state_is_pq_service_witness
+theorem rollout_end_state_is_pq_service_or_waits_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state : State)
         (primary : NodeID),
         state ∈ behaviour
         ∧ Settled state primary
         ∧ Quiescent state
         ∧ (committedView state primary).phase ≠ .idle := by
-  exact Proofs.Witnesses.rollout_end_state_is_pq_service_witness
+  exact Proofs.Witnesses.rollout_end_state_is_pq_service_or_waits_witness
 
 /-! ## Consensus refinement -/
 

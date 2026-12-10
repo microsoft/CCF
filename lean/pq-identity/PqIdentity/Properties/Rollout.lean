@@ -23,7 +23,8 @@ def Settled (state : State) (primary : NodeID) : Prop :=
         -> ns.consensus.log = ps.consensus.log
             ∧ ns.consensus.commitIndex = ns.consensus.log.length
 
-/-- No rollout hook or timer is enabled on any node. -/
+/-- No rollout hook or timer is enabled on any node, and no node has a new report to
+make. -/
 def Quiescent (state : State) : Prop :=
   ∀ node,
     step state (.startRolloutTimer node) = none
@@ -31,5 +32,6 @@ def Quiescent (state : State) : Prop :=
     ∧ step state (.writeActivation node) = none
     ∧ step state (.updateSigningIdentity node) = none
     ∧ step state (.applyCommittedActivation node) = none
+    ∧ ∀ receiver, step state (.report node receiver) = none
 
 end PqIdentity.Properties

@@ -38,6 +38,9 @@ def nodeState (state : State) (node : NodeID) : Option NodeState :=
 def nodeHeldKeys (state : State) (node : NodeID) : List KeyId :=
   (nodeState state node).map (·.heldKeys) |>.getD []
 
+def nodeReports (state : State) (node : NodeID) : List (NodeID × KeyId) :=
+  (nodeState state node).map (·.reports) |>.getD []
+
 def nodeLifecycle (state : State) (node : NodeID) : Option Lifecycle :=
   (nodeState state node).map (·.lifecycle)
 
@@ -85,7 +88,11 @@ inductive Action where
   | startRolloutTimer (node : NodeID)
   /-- Rollout timer expiry on `node`. -/
   | rolloutTimeout (node : NodeID)
-  /-- Primary `node` with an expired timer writes the activation tx at an odd `ReqID`. -/
+  /-- `reporter` tells `receiver`, off the ledger, that it holds the committed rollout
+  key. -/
+  | report (reporter receiver : NodeID)
+  /-- Primary `node` with an expired timer and a report from every other trusted node
+  writes the activation tx at an odd `ReqID`. -/
   | writeActivation (node : NodeID)
   /-- Local hook on `node`: signing identity follows its log's ledger identity. -/
   | updateSigningIdentity (node : NodeID)
@@ -139,6 +146,10 @@ def step (state : State) : Action -> Option State
       (·.1) <$> stepNode state message.target (.receiveKey message)
   | .startRolloutTimer node => (·.1) <$> stepNode state node .startRolloutTimer
   | .rolloutTimeout node => (·.1) <$> stepNode state node .rolloutTimeout
+  | .report reporter receiver => do
+      let (state, sent) <- stepNode state reporter .sendReport
+      let key <- sent.report
+      (·.1) <$> stepNode state receiver (.receiveReport reporter key)
   | .writeActivation node =>
       (·.1)
       <$> stepNode state node (.writeActivation (rolloutReqId state.rolloutTxs.length))

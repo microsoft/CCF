@@ -24,7 +24,8 @@ theorem step_nodes_keys {state next : State} {action : Action}
   | consensusDelivery _ h =>
       have eq := stepNode_keys h
       exact eq
-  | pull h1 h2 | join h1 _ h2 => exact (stepNode_keys h2).trans (stepNode_keys h1)
+  | pull h1 h2 | report h1 _ h2 | join h1 _ h2 =>
+      exact (stepNode_keys h2).trans (stepNode_keys h1)
 
 theorem reachable_nodes_keys {config : Config} {state : State}
     (reachable : (transitionSystem config).Reachable state)
@@ -124,6 +125,9 @@ private theorem preservesKeys_step {state next : State} {action : Action}
   | pull asked sent =>
       exact preservesKeys (preservesKeys known asked (by simp) (by simp)) sent
         (by simp) (by simp)
+  | report told _ heard =>
+      exact preservesKeys (preservesKeys known told (by simp) (by simp)) heard
+        (by simp) (by simp)
   | join sent snap joined =>
       have middle := preservesKeys known sent (by simp) (by simp)
       have evidence := stepNode_eq_some sent
@@ -184,5 +188,111 @@ theorem sign_requires_ledger_key
   · simpa [nodeHeldKeys, found]
       using (reachable_holdsKeys (behaviour.reachable member) node before found).2 key id
   · simp [Node.step, Node.sign, ledger, guard, Bind.bind, failure, id] at localSign
+
+/-- What a report claims about `reporter`: it has started, and holds `key` while it runs. -/
+private def Holds (state : State) (reporter : NodeID) (key : KeyId) : Prop :=
+  ∀ rs,
+    nodeState state reporter = some rs
+    -> rs.lifecycle ≠ .unstarted ∧ (rs.lifecycle = .running -> key ∈ rs.heldKeys)
+
+private def ReportsTruthful (state : State) : Prop :=
+  ∀ node ns reporter key,
+    nodeState state node = some ns
+    -> (reporter, key) ∈ ns.reports
+    -> Holds state reporter key
+
+private theorem preservesReports {state next : State} {node : NodeID} {input : Input}
+    {eff : Effects} (known : ReportsTruthful state)
+    (ran : stepNode state node input = some (next, eff))
+    (fresh
+      : ∀ reporter key, input = .receiveReport reporter key -> Holds state reporter key)
+    : ReportsTruthful next := by
+  obtain ⟨before, after, found, localRan, rfl⟩ := stepNode_eq_some ran
+  have frame := localFrame localRan
+  intro other ns reporter key look member rs reporterLook
+  have claim : Holds state reporter key := by
+    by_cases same : other = node
+    · subst other
+      rw [nodeState_applyNodeStep_eq (effects := eff) found] at look
+      cases look
+      rcases LocalFrame.reportSource frame (reporter, key) member with old | new
+      · exact known node before reporter key found old
+      · exact fresh reporter key new
+    · rw [nodeState_applyNodeStep_ne (state := state) (after := after) (effects := eff) same]
+        at look
+      exact known other ns reporter key look member
+  by_cases same : reporter = node
+  · subst reporter
+    rw [nodeState_applyNodeStep_eq (effects := eff) found] at reporterLook
+    cases reporterLook
+    obtain ⟨started, held⟩ := claim before found
+    obtain ⟨stillStarted, kept⟩ := LocalFrame.custody frame started
+    exact ⟨stillStarted, fun running => (kept running).2 key (held (kept running).1)⟩
+  · rw [nodeState_applyNodeStep_ne (state := state) (after := after) (effects := eff) same]
+      at reporterLook
+    exact claim rs reporterLook
+
+private theorem preservesReports_step {state next : State} {action : Action}
+    (known : ReportsTruthful state) (ran : step state action = some next)
+    : ReportsTruthful next := by
+  cases stepTrace ran with
+  | atomic ran _ _ _ _ noReport =>
+      exact preservesReports known ran (fun r k h => (noReport r k h).elim)
+  | consensusDelivery _ ran =>
+      exact preservesReports (ran := ran) (by exact known) (by simp)
+  | pull asked sent =>
+      exact preservesReports (preservesReports known asked (by simp)) sent (by simp)
+  | report told carried heard =>
+      have middle := preservesReports known told (by simp)
+      refine preservesReports middle heard ?_
+      intro reporter key eq
+      obtain ⟨rfl, rfl⟩ := Model.Node.Input.receiveReport.inj eq
+      obtain ⟨before, _, found, localTell, rfl⟩ := stepNode_eq_some told
+      obtain ⟨rfl, _, _, _, sentKey, sent, running, held⟩ := sendReport_unchanged localTell
+      obtain rfl := Option.some.inj (sent.symm.trans carried)
+      intro rs look
+      rw [unchanged_lookup found] at look
+      obtain rfl := Option.some.inj (found.symm.trans look)
+      refine ⟨?_, fun _ => held⟩
+      rw [running]
+      exact fun eq => nomatch eq
+  | join sent _ joined =>
+      exact preservesReports (preservesReports known sent (by simp)) joined (by simp)
+
+private theorem reachable_reportsTruthful {config : Config} {state : State}
+    (reachable : (transitionSystem config).Reachable state)
+    : ReportsTruthful state := by
+  induction reachable
+    using @CCF.TransitionSystem.Reachable.rec (transitionSystem config) with
+  | initial initialized =>
+      obtain ⟨rfl, _⟩ := initialized
+      intro node ns reporter key found member
+      simp only [nodeState, Option.map_eq_some_iff] at found
+      obtain ⟨entry, h, rfl⟩ := found
+      have inNodes := List.mem_of_find?_eq_some h
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp inNodes
+      simp at member
+  | step _ ran ih => exact preservesReports_step ih ran
+
+theorem reported_nodes_hold_key
+    : ∀ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
+        (state : State),
+        state ∈ behaviour
+        -> ∀ node reporter key,
+            (reporter, key) ∈ nodeReports state node
+            -> nodeLifecycle state reporter = some .running
+            -> key ∈ nodeHeldKeys state reporter := by
+  intro config behaviour state member node reporter key reported running
+  cases look : nodeState state node with
+  | none => simp [nodeReports, look] at reported
+  | some ns =>
+      cases reporterLook : nodeState state reporter with
+      | none => simp [nodeLifecycle, reporterLook] at running
+      | some rs =>
+          have held :=
+            (reachable_reportsTruthful (behaviour.reachable member) node ns reporter key look
+                (by simpa [nodeReports, look] using reported) rs reporterLook).2
+              (by simpa [nodeLifecycle, reporterLook] using running)
+          simpa [nodeHeldKeys, reporterLook] using held
 
 end PqIdentity.Proofs

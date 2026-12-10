@@ -8,8 +8,8 @@ public import PqIdentity.Model.ServiceTables
 # Local node state and transitions
 
 Everything owned and decided by a single node: its embedded `Consensus.Model.Node.NodeState`,
-lifecycle, RAM-held ML-DSA keys, activated PQ listener, and local key nonce. No function in
-this module inspects any other node's state.
+lifecycle, RAM-held ML-DSA keys, collected key reports, activated PQ listener, and local key
+nonce. No function in this module inspects any other node's state.
 -/
 
 namespace PqIdentity.Model.Node
@@ -33,9 +33,9 @@ structure Message where
 deriving DecidableEq, Repr
 
 /-- Node execution lifecycle: `.unstarted` before joining, `.running` once started,
-`.shutdown` when stopped by the rollout protocol (missing key at timeout or activation),
-or `.crashed` on fault. Both `.shutdown` and `.crashed` drop in-memory keys and stop
-consensus participation. -/
+`.shutdown` when stopped by the rollout protocol (missing key at activation), or `.crashed`
+on fault. Both `.shutdown` and `.crashed` drop in-memory keys and stop consensus
+participation. -/
 inductive Lifecycle where
   | unstarted
   | running
@@ -44,8 +44,8 @@ inductive Lifecycle where
 deriving DecidableEq, Repr
 
 /-- Local rollout timer. Armed on observing `.distributing key` globally committed; expiry
-is nondeterministic (abstract time). An expired timer is kept so that a key holder that
-later becomes primary can still write the activation tx. -/
+is nondeterministic (abstract time). Expiry stops no node: it only lets a primary write the
+activation tx, and is kept so that a node that later becomes primary can still do so. -/
 inductive RolloutTimer where
   | idle
   | armed
@@ -66,6 +66,10 @@ structure NodeState where
   `.joint key` on global commit of `.activation key`. Reset on shutdown or crash. -/
   servingIdentity : Identity := .classical
   rolloutTimer : RolloutTimer := .idle
+  /-- Peers that told this node, off the ledger, that they hold a key. Kept in RAM only
+  (cleared on shutdown or crash), so a new primary relies on the reports it collected
+  itself. -/
+  reports : List (NodeID × KeyId) := []
   /-- Per-node monotonic nonce for generating locally unique `KeyId`s. -/
   keyNonce : Nat := 0
 
@@ -114,9 +118,14 @@ inductive Input where
   | servePull (requester : NodeID) (group : KeyExchangeGroup)
   /-- Install a gossiped private key. -/
   | receiveKey (message : Message)
-  /-- Rollout timer expiry: shut down without the key, else mark the timer expired. -/
+  /-- Rollout timer expiry: mark the timer expired. -/
   | rolloutTimeout
-  /-- Primary with an expired timer and the key writes the activation tx at odd `reqId`. -/
+  /-- Tell a peer, off the ledger, that this node holds the committed rollout key. -/
+  | sendReport
+  /-- Record `reporter`'s report that it holds `key`. -/
+  | receiveReport (reporter : NodeID) (key : KeyId)
+  /-- Primary with an expired timer, the key, and a report from every other trusted node
+  writes the activation tx at odd `reqId`. -/
   | writeActivation (reqId : ReqID)
   /-- Signing identity follows the local log. -/
   | updateSigningIdentity
@@ -137,6 +146,8 @@ structure Effects where
   rolloutTx : Option TxPayload := none
   /-- Private-key message sent to another node. -/
   keyMessage : Option Message := none
+  /-- Key this node reported holding. -/
+  report : Option KeyId := none
   /-- Committed log prefix sent to a joiner. -/
   snapshot : Option (List Entry) := none
 
@@ -246,6 +257,7 @@ def shutdown (ns : NodeState) : NodeState :=
       signingIdentity := .classical
       servingIdentity := .classical
       rolloutTimer := .idle
+      reports := []
   }
 
 /-- Hook on observing `.distributing key` globally committed: arm the rollout timer. -/
@@ -255,41 +267,55 @@ def startRolloutTimer (rolloutTxs : List TxPayload) (ns : NodeState) : Result :=
   guard (ns.rolloutTimer = .idle)
   pure ({ ns with rolloutTimer := .armed }, {})
 
-/-- Gossip request: only while the timer is armed for the committed `.distributing key` and
-`key` is not yet held. -/
+/-- Gossip request: once the timer has been armed for the committed `.distributing key`,
+for as long as `key` is not held. Timer expiry does not stop it. -/
 def requestKey (rolloutTxs : List TxPayload) (ns : NodeState) : Result := do
   guard (ns.lifecycle = .running)
   let .distributing key := (ns.committedView rolloutTxs).phase | none
-  guard (ns.rolloutTimer = .armed ∧ key ∉ ns.heldKeys)
+  guard (ns.rolloutTimer ≠ .idle ∧ key ∉ ns.heldKeys)
   pure (ns, {})
 
-/-- Rollout timer expiry for the committed `.distributing key`: a node without `key` shuts
-down; a node with `key` marks the timer expired (and may then write the activation tx while
-primary). -/
+/-- Rollout timer expiry for the committed `.distributing key`: mark the timer expired.
+The node keeps running whether or not it holds `key`. -/
 def rolloutTimeout (rolloutTxs : List TxPayload) (ns : NodeState) : Result := do
   guard (ns.lifecycle = .running)
-  let .distributing key := (ns.committedView rolloutTxs).phase | none
+  let .distributing _ := (ns.committedView rolloutTxs).phase | none
   guard (ns.rolloutTimer = .armed)
-  if key ∉ ns.heldKeys then
-    return (shutdown ns, {})
   pure ({ ns with rolloutTimer := .expired }, {})
 
+/-- Off-ledger report: a node holding the committed `.distributing key` tells a peer. -/
+def sendReport (rolloutTxs : List TxPayload) (ns : NodeState) : Result := do
+  guard (ns.lifecycle = .running)
+  let .distributing key := (ns.committedView rolloutTxs).phase | none
+  guard (key ∈ ns.heldKeys)
+  pure (ns, { report := some key })
+
+/-- Record that `reporter` holds `key`. Nothing is written to the ledger. -/
+def receiveReport (ns : NodeState) (reporter : NodeID) (key : KeyId) : Result := do
+  guard (ns.lifecycle = .running ∧ (reporter, key) ∉ ns.reports)
+  pure ({ ns with reports := (reporter, key) :: ns.reports }, {})
+
 /-- Primary holding `key` with an expired timer for the committed `.distributing key`
-appends `.activation key`, unless its log already contains the activation. -/
+appends `.activation key` once every other node it trusts in its current (speculative) view
+has reported holding `key`, unless its log already contains the activation. Until then
+nothing happens, so the rollout waits. -/
 def writeActivation (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState)
     (reqId : ReqID)
     : Result := do
   let .distributing key := (ns.committedView rolloutTxs).phase | none
+  let spec := ns.speculativeView rolloutTxs
   guard
     (ns.rolloutTimer = .expired
       ∧ key ∈ ns.heldKeys
       ∧ ns.consensus.role = .primary
-      ∧ (ns.speculativeView rolloutTxs).phase = .distributing key
-      ∧ self ∈ (ns.speculativeView rolloutTxs).trusted)
+      ∧ spec.phase = .distributing key
+      ∧ self ∈ spec.trusted
+      ∧ ∀ node ∈ spec.trusted.sort, node = self ∨ (node, key) ∈ ns.reports)
   appendRolloutTx self ns reqId (.activation key)
 
 /-- On global commit of `.activation key`: switch the serving identity to joint if `key` is
-held, else shut down. As with `startRolloutTimer`, CCF must also check this on snapshot
+held, else shut down. This is a safety net: every node the activating primary trusted had
+reported holding `key`. As with `startRolloutTimer`, CCF must also check this on snapshot
 start. -/
 def applyCommittedActivation (rolloutTxs : List TxPayload) (ns : NodeState) : Result := do
   guard (ns.lifecycle = .running)
@@ -302,7 +328,8 @@ def applyCommittedActivation (rolloutTxs : List TxPayload) (ns : NodeState) : Re
 /-- Join RPC handler for an already-trusted joiner (the pending/governance phase is
 omitted): the joiner must be trusted and attested in this node's current (speculative) view.
 Sends the committed prefix `log.take snapshotIndex` and, as with CCF's `network.identity`,
-the committed rollout key over `.hybrid` if this node holds it. CCF's trusted-join branch
+the committed rollout key over `.hybrid`. Once a rollout is committed, a node that does not
+hold the key does not serve joins, so a joiner always starts with it. CCF's trusted-join branch
 checks only the node certificate and TRUSTED status, so the attestation and `.hybrid` group
 checks are new handler logic. -/
 def serveJoin (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState)
@@ -314,10 +341,8 @@ def serveJoin (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState)
   let snapshot := some (ns.consensus.log.take snapshotIndex)
   match rolloutKey (ns.committedView rolloutTxs).phase with
   | some key =>
-      if key ∈ ns.heldKeys then
-        guard (group = .hybrid)
-        return (ns, { snapshot, keyMessage := some ⟨self, joiner, key, group⟩ })
-      pure (ns, { snapshot })
+      guard (key ∈ ns.heldKeys ∧ group = .hybrid)
+      pure (ns, { snapshot, keyMessage := some ⟨self, joiner, key, group⟩ })
   | none => pure (ns, { snapshot })
 
 /-- Transition `.unstarted -> .running`, initialize consensus from `entries`, and install
@@ -346,6 +371,8 @@ def step (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState) : Input 
   | .servePull requester group => servePull rolloutTxs self ns requester group
   | .receiveKey message => receiveKey rolloutTxs self ns message
   | .rolloutTimeout => rolloutTimeout rolloutTxs ns
+  | .sendReport => sendReport rolloutTxs ns
+  | .receiveReport reporter key => receiveReport ns reporter key
   | .writeActivation reqId => writeActivation rolloutTxs self ns reqId
   | .updateSigningIdentity => updateSigningIdentity rolloutTxs ns
   | .applyCommittedActivation => applyCommittedActivation rolloutTxs ns

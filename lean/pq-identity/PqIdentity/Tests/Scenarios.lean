@@ -11,11 +11,11 @@ public section
 
 Fixed scripted schedules executed via `#eval run` during module elaboration; any failed
 assertion fails the build. These check concrete behaviours (not universal theorems):
-- happy path: commitment, gossip, timeouts, activation, joint signing and serving;
+- happy path: commitment, gossip, timeouts, reports, activation, joint signing and serving;
 - the original primary crashes after the followers' timers expired, and a new primary
-  holding the key writes the activation;
-- failure path: the key never spreads, keyless followers shut down on timeout, and the
-  activation cannot commit, so the service needs disaster recovery.
+  holding the key writes the activation once the crashed node is retired;
+- slow distribution: the timers expire before the key spreads, every node keeps running
+  and the service keeps committing, and the activation waits for the last report.
 -/
 
 namespace PqIdentity.Tests.Scenarios
@@ -181,6 +181,9 @@ private def happyPath : IO Unit := do
   let state <- runSteps "happy/timeouts" state (nodes.map (.act <| .rolloutTimeout ·))
   check (nodes.all (nodeLifecycle state · == some .running))
     "key holders must keep running on timeout"
+  assertDisabled state (.writeActivation 1)
+    "the primary must wait for every node's report"
+  let state <- runSteps "happy/reports" state [.act (.report 2 1), .act (.report 3 1)]
   assertDisabled state (.writeActivation 2) "a follower must not write the activation"
   let state <- runSteps "happy/activate" state (activate 1 nodes)
   check (allJoint state nodes (1, 0))
@@ -205,33 +208,42 @@ private def primaryCrash : IO Unit := do
                   ++ [.act (.rolloutTimeout 2), .act (.rolloutTimeout 3), .act (.crash 1)]
                   ++ campaign 2 [3])
   check (role state 2 == some .primary) "2 must become primary"
+  let state <- runSteps "crash/report" state [.act (.report 3 2)]
+  assertDisabled state (.writeActivation 2)
+    "the activation must wait while crashed node 1, which never reported to 2, is trusted"
+  let state <- runSteps "crash/retire" state
+                (commitActions 2 [appendExternal 2 2 { configuration := some {2, 3} }]
+                  [3])
   let state <- runSteps "crash/activate" state (activate 2 [2, 3])
   check (allJoint state [2, 3] (1, 0))
-    "new primary 2 must activate with its expired timer; 2 and 3 use the joint identity"
+    "new primary 2 must activate once node 1 is retired; 2 and 3 use the joint identity"
 
-private def failureNeedsDR : IO Unit := do
-  let state <- runSteps "dr/setup" (initialState threeNodeConfig)
-                (committedRollout [1, 2, 3]
-                  ++ [
-                    .act (.rolloutTimeout 2),
-                    .act (.rolloutTimeout 3),
-                    .act (.rolloutTimeout 1),
-                    .act (.writeActivation 1),
-                    .act (.updateSigningIdentity 1),
-                    .act (.sign 1)
-                  ])
+private def slowDistribution : IO Unit := do
+  let nodes := [1, 2, 3]
+  let state <- runSteps "slow/setup" (initialState threeNodeConfig)
+                (committedRollout nodes ++ nodes.map (.act <| .rolloutTimeout ·))
+  check (nodes.all (nodeLifecycle state · == some .running))
+    "nodes without the key must keep running on timeout"
+  assertDisabled state (.writeActivation 1)
+    "the primary must not activate before every node reports"
+  let state <- runSteps "slow/app-tx" state (commitActions 1 [appendExternal 1 2] [2, 3])
   check
-    (nodeLifecycle state 2 == some .shutdown && nodeLifecycle state 3 == some .shutdown)
-    "followers without the key must shut down on timeout"
-  check
-    ((speculativeView state 1).phase == .active (1, 0)
-      && (committedView state 1).phase == .distributing (1, 0))
-    "the activation cannot commit without a quorum: the service needs DR"
+    ((committedView state 2).phase == .distributing (1, 0)
+      && (nodeState state 2).map (·.consensus.commitIndex)
+          == (nodeState state 1).map (·.consensus.commitIndex))
+    "the service must keep committing under the classical identity while the rollout waits"
+  -- Gossip continues after the timers expired.
+  let state <- runSteps "slow/gossip" state
+                (distribute 1 [2, 3] (1, 0) ++ [.act (.report 2 1)])
+  assertDisabled state (.writeActivation 1) "one missing report must block the activation"
+  let state <- runSteps "slow/activate" state (.act (.report 3 1) :: activate 1 nodes)
+  check (allJoint state nodes (1, 0))
+    "the rollout must complete once every node has reported"
 
 def run : IO Unit := do
   happyPath
   primaryCrash
-  failureNeedsDR
+  slowDistribution
   IO.println "All rollout scenarios passed."
 
 #eval run
