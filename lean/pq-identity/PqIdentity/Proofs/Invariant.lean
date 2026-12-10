@@ -287,9 +287,6 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
             fun active member inside started live =>
               List.mem_cons_of_mem _ (inv.activeHold active member inside started live)
       }
-  | timeout node =>
-      obtain ⟨_, _, _, _, rfl⟩ := timeout_some enabled
-      exact { inv with }
   | report node =>
       obtain ⟨distributing, held, rfl⟩ := report_some enabled
       exact {
@@ -305,7 +302,7 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
             cases idle
       }
   | activate =>
-      obtain ⟨_, _, _, _, _, unanimous, rfl⟩ := activate_some enabled
+      obtain ⟨_, _, _, _, unanimous, rfl⟩ := activate_some enabled
       exact {
         wireHybrid := inv.wireHybrid
         wireTrusted :=

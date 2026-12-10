@@ -156,18 +156,6 @@ def deliver (state : State) (transfer : Transfer) : Option State :=
   else
     none
 
-/-- The rollout timer of a running node of the configuration fires while the key is being
-distributed. Nothing else happens: the node keeps running whether or not it holds the
-private key. -/
-def timeout (state : State) (node : NodeId) : Option State :=
-  if state.phase = .distributing
-      ∧ node ∈ state.trusted
-      ∧ node ∉ state.crashed
-      ∧ node ∉ state.expired then
-    some { state with expired := node :: state.expired }
-  else
-    none
-
 /-- While the key is being distributed, a node that holds the private key tells the
 primary. Nothing is written to the ledger. -/
 def report (state : State) (node : NodeId) : Option State :=
@@ -176,14 +164,13 @@ def report (state : State) (node : NodeId) : Option State :=
   else
     none
 
-/-- The primary activates the identity once its timer has fired and every started node of
-the configuration, itself included, has told it that it holds the private key. Until
-then nothing happens, so the rollout can wait. The configuration is not changed. -/
+/-- The primary activates the identity once every started node of the configuration,
+itself included, has told it that it holds the private key. Until then nothing happens,
+so the rollout can wait. The configuration is not changed. -/
 def activate (state : State) : Option State :=
   withCommitter state
-    fun primary =>
+    fun _ =>
       if state.phase = .distributing
-          ∧ primary ∈ state.expired
           ∧ (∀ node ∈ state.trusted, node ∉ state.unstarted -> node ∈ state.reported) then
         some
           {
@@ -217,7 +204,6 @@ def step (state : State) (action : Action) : Option State :=
   | .propose => propose state
   | .send source target group => send state source target group
   | .deliver transfer => deliver state transfer
-  | .timeout node => timeout state node
   | .report node => report state node
   | .activate => activate state
   | .sign => sign state

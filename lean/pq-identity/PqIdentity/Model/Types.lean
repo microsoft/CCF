@@ -71,9 +71,6 @@ structure State where
   phase : Phase := .idle
   /-- Nodes holding the private key in memory. -/
   holders : List NodeId := []
-  /-- Nodes whose rollout timer has fired. A node starts its timer when it sees the
-  commitment of the public key. -/
-  expired : List NodeId := []
   /-- The latest elected primary. -/
   primary : Option NodeId := none
   /-- Nodes that told the latest elected primary that they hold the private key. The
@@ -112,12 +109,10 @@ inductive Action where
   | send (source target : NodeId) (group : Group)
   /-- The target of a recorded message receives it. -/
   | deliver (transfer : Transfer)
-  /-- The rollout timer of `node` fires. -/
-  | timeout (node : NodeId)
   /-- `node` tells the primary that it holds the private key. -/
   | report (node : NodeId)
-  /-- The primary, whose timer has fired and which every node of the configuration has
-  told that it holds the private key, makes the key the ML-DSA service identity. -/
+  /-- The primary, which every node of the configuration has told that it holds the
+  private key, makes the key the ML-DSA service identity. -/
   | activate
   /-- The primary emits a signature transaction. -/
   | sign

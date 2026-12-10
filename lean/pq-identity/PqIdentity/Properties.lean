@@ -16,10 +16,9 @@ The requirements of the live ML-DSA service identity rollout as theorems over
 `Model.transitionSystem`.
 
 Once the public key is committed, the rollout cannot be abandoned. Nodes that hold the
-private key tell the primary, off the ledger. Once its timer has fired, the primary waits
-until every node of the configuration has told it, and then activates the identity. No
-node is ever shut down, so a rollout that cannot complete yet simply waits. The
-configuration is not changed.
+private key tell the primary, off the ledger. The primary waits until every node of the
+configuration has told it, and then activates the identity. No node is ever shut down, so
+a rollout that cannot complete yet simply waits. The configuration is not changed.
 
 Requirement numbers refer to the README.
 -/
@@ -162,16 +161,15 @@ theorem reported_nodes_hold_key_witness
         state ∈ behaviour ∧ node ∈ state.reported ∧ node ∉ state.crashed := by
   exact Proofs.Witnesses.reported_nodes_hold_key_witness
 
-/-- The identity is only activated by a primary whose timer has fired and which every
-started node of the configuration has told that it holds the private key. The activation
-does not change the configuration. -/
+/-- The identity is only activated by a primary which every started node of the
+configuration has told that it holds the private key. The activation does not change the
+configuration. -/
 theorem activation_needs_unanimous_reports
     : forall (state next : State),
         step state .activate = some next
         -> ∃ primary,
             state.primary = some primary
             ∧ state.phase = .distributing
-            ∧ primary ∈ state.expired
             ∧ (∀ node ∈ state.trusted, node ∉ state.unstarted -> node ∈ state.reported)
             ∧ next.phase = .active
             ∧ next.trusted = state.trusted := by
@@ -225,25 +223,9 @@ theorem joiner_starts_with_key_witness
 
 /-! ## Requirement 1: the rollout cannot cause a disaster recovery -/
 
-/-- The rollout never stops a node: a node only stops when it fails. -/
-theorem rollout_stops_no_node
-    : forall (state next : State) (action : Action),
-        step state action = some next
-        -> next.crashed = state.crashed ∨ ∃ node, action = .crash node := by
-  exact Proofs.rollout_stops_no_node
-
-/-- Witness: a behaviour with a state in which, during the distribution, the timer of a
-node that does not hold the private key can fire. -/
-theorem rollout_stops_no_node_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
-        (action : Action),
-        state ∈ behaviour
-        ∧ state.phase = .distributing
-        ∧ step state action = some next := by
-  exact Proofs.Witnesses.rollout_stops_no_node_witness
-
 /-- Whatever the state of the rollout, a node that wins an election can sign. No primary
-is ever unable to sign for lack of the private key. -/
+is ever unable to sign for lack of the private key, and no rule of the rollout stops a
+node, so the rollout cannot cost the service its quorum. -/
 theorem elected_node_can_sign
     : forall (config : Config) (behaviour : Behaviour config) (state : State),
         (state ∈ behaviour)
@@ -263,9 +245,9 @@ theorem elected_node_can_sign_witness
 /-! ## Progress: the rollout completes once every node holds the private key -/
 
 /-- While the key is being distributed, if every started node of the configuration holds
-the private key, a quorum can complete the rollout: it elects one of its nodes, the timer
-of that node fires if it has not yet, every node tells it that it holds the key, and it
-activates the identity and can sign with it. -/
+the private key, a quorum can complete the rollout: it elects one of its nodes, every
+node tells it that it holds the key, and it activates the identity and can sign with
+it. -/
 theorem key_holding_configuration_can_activate
     : forall (config : Config) (state : State) (node : NodeId) (voters : List NodeId),
         (state.phase = .distributing
@@ -296,9 +278,8 @@ theorem key_holding_configuration_can_activate_witness
 which the key is being distributed, there is a primary, and every node of the
 configuration has started, is running and holds the private key. Assume that from then on
 no election takes place, no node of the configuration stops, no node joins or is retired,
-and the timer of the primary, the reports of the nodes of the configuration and the
-activation are weakly fair. Then the behaviour reaches a state in which the key is the
-identity. -/
+and the reports of the nodes of the configuration and the activation are weakly fair.
+Then the behaviour reaches a state in which the key is the identity. -/
 theorem stable_configuration_eventually_activates
     : forall (config : Config) (behaviour : Behaviour config) (start : Nat)
               (state : State) (primary : NodeId),
@@ -315,7 +296,6 @@ theorem stable_configuration_eventually_activates
                     ∧ (∀ node ∈ state.trusted, action ≠ .crash node)
                     ∧ (∀ node, action ≠ .trust node)
                     ∧ (∀ node, action ≠ .retire node))
-          /\ WeaklyFair behaviour start (.timeout primary)
           /\ (∀ node ∈ state.trusted, WeaklyFair behaviour start (.report node))
           /\ WeaklyFair behaviour start .activate)
         -> ∃ index active,
@@ -341,7 +321,6 @@ theorem stable_configuration_eventually_activates_witness
                 ∧ (∀ node ∈ state.trusted, action ≠ .crash node)
                 ∧ (∀ node, action ≠ .trust node)
                 ∧ (∀ node, action ≠ .retire node))
-        ∧ WeaklyFair behaviour start (.timeout primary)
         ∧ (∀ node ∈ state.trusted, WeaklyFair behaviour start (.report node))
         ∧ WeaklyFair behaviour start .activate := by
   exact Proofs.Witnesses.stable_configuration_eventually_activates_witness

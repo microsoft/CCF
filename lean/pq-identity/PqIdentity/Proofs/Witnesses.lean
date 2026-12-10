@@ -68,9 +68,9 @@ def received : List Action :=
     .deliver ⟨5, .hybrid⟩
   ]
 
-/-- The timer of node 1 fires, and every node tells node 1 that it holds the key. -/
+/-- Every node tells node 1 that it holds the key. -/
 def collected : List Action :=
-  received ++ [.timeout 1, .report 1, .report 2, .report 3, .report 4, .report 5]
+  received ++ [.report 1, .report 2, .report 3, .report 4, .report 5]
 
 /-- Node 1 activates the identity. -/
 def rollout : List Action :=
@@ -222,19 +222,6 @@ theorem elected_node_can_sign_witness
       (by decide : (step (run fiveNodes rollout) (.elect 5 [3, 4, 5])).isSome = true)
   exact ⟨fiveNodes, behaviour, _, next, 5, [3, 4, 5], member, by decide, enabled⟩
 
-theorem rollout_stops_no_node_witness
-    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (state next : State) (action : Action),
-        state ∈ behaviour
-        ∧ state.phase = .distributing
-        ∧ step state action = some next := by
-  obtain ⟨behaviour, member⟩ :=
-    run_member (config := fiveNodes) (by decide) distribution (by decide)
-  obtain ⟨next, enabled⟩ :=
-    Option.isSome_iff_exists.mp
-      (by decide : (step (run fiveNodes distribution) (.timeout 4)).isSome = true)
-  exact ⟨fiveNodes, behaviour, _, next, .timeout 4, member, by decide, enabled⟩
-
 theorem key_holding_configuration_can_activate_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state : State) (node : NodeId) (voters : List NodeId),
@@ -300,18 +287,18 @@ theorem rolloutBehaviour_actionAt (index : Nat)
 
 theorem rolloutBehaviour_ends {index : Nat} {current : State}
     (present : rolloutBehaviour.stateAt index = some current)
-    : index ≤ 17 := by
+    : index ≤ 16 := by
   rw [rolloutBehaviour_stateAt] at present
   obtain ⟨bound, _⟩ := List.getElem?_eq_some_iff.mp present
   have length
       : (initialState fiveNodes
             :: (record (initialState fiveNodes) rollout).map Prod.snd).length
-        = 18 := by
+        = 17 := by
     decide
   omega
 
 theorem rolloutBehaviour_last
-    : rolloutBehaviour.stateAt 17 = some (run fiveNodes rollout) := by
+    : rolloutBehaviour.stateAt 16 = some (run fiveNodes rollout) := by
   rw [rolloutBehaviour_stateAt]
   decide
 
@@ -322,7 +309,7 @@ theorem rolloutBehaviour_fair (action : Action)
     : Properties.WeaklyFair rolloutBehaviour 10 action := by
   intro index current _ present
   exact ⟨
-    17,
+    16,
     rolloutBehaviour_ends present,
     Or.inr ⟨run fiveNodes rollout, rolloutBehaviour_last, disabled⟩
   ⟩
@@ -369,7 +356,6 @@ theorem stable_configuration_eventually_activates_witness
                 ∧ (∀ node ∈ state.trusted, action ≠ .crash node)
                 ∧ (∀ node, action ≠ .trust node)
                 ∧ (∀ node, action ≠ .retire node))
-        ∧ Properties.WeaklyFair behaviour start (.timeout primary)
         ∧ (∀ node ∈ state.trusted, Properties.WeaklyFair behaviour start (.report node))
         ∧ Properties.WeaklyFair behaviour start .activate := by
   refine ⟨
@@ -385,7 +371,6 @@ theorem stable_configuration_eventually_activates_witness
     by decide,
     by decide,
     ?_,
-    rolloutBehaviour_fair _ (by decide),
     fun node _ => rolloutBehaviour_fair _ (report_disabled_after_rollout node),
     rolloutBehaviour_fair _ (by decide)
   ⟩

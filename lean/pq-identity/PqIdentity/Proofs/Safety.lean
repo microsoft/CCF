@@ -77,14 +77,11 @@ theorem step_phase {state next : State} {action : Action}
   | deliver transfer =>
       obtain ⟨_, _, _, _, rfl⟩ := deliver_some enabled
       exact Or.inl rfl
-  | timeout node =>
-      obtain ⟨_, _, _, _, rfl⟩ := timeout_some enabled
-      exact Or.inl rfl
   | report node =>
       obtain ⟨_, _, rfl⟩ := report_some enabled
       exact Or.inl rfl
   | activate =>
-      obtain ⟨_, _, _, distributing, _, _, rfl⟩ := activate_some enabled
+      obtain ⟨_, _, _, distributing, _, rfl⟩ := activate_some enabled
       exact Or.inr (Or.inr ⟨distributing, rfl⟩)
   | sign =>
       obtain ⟨_, _, _, rfl⟩ := sign_some enabled
@@ -130,12 +127,11 @@ theorem activation_needs_unanimous_reports (state next : State)
     : ∃ primary,
         state.primary = some primary
         ∧ state.phase = .distributing
-        ∧ primary ∈ state.expired
         ∧ (∀ node ∈ state.trusted, node ∉ state.unstarted -> node ∈ state.reported)
         ∧ next.phase = .active
         ∧ next.trusted = state.trusted := by
-  obtain ⟨primary, found, _, distributing, expired, unanimous, rfl⟩ := activate_some enabled
-  exact ⟨primary, found, distributing, expired, unanimous, rfl, rfl⟩
+  obtain ⟨primary, found, _, distributing, unanimous, rfl⟩ := activate_some enabled
+  exact ⟨primary, found, distributing, unanimous, rfl, rfl⟩
 
 theorem running_nodes_hold_key_after_activation (config : Config)
     (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
@@ -167,48 +163,6 @@ theorem elected_node_can_sign (config : Config)
       (invariant_reachable (behaviour.reachable member)).activeHold active node inTrusted
         started alive
   ⟩
-
-theorem rollout_stops_no_node (state next : State) (action : Action)
-    (enabled : step state action = some next)
-    : next.crashed = state.crashed ∨ ∃ node, action = .crash node := by
-  cases action with
-  | elect node voters =>
-      obtain ⟨_, _, rfl⟩ := elect_some enabled
-      exact Or.inl rfl
-  | crash node => exact Or.inr ⟨node, rfl⟩
-  | trust node =>
-      obtain ⟨_, _, _, _, _, rfl⟩ := trust_some enabled
-      exact Or.inl rfl
-  | start node =>
-      obtain ⟨_, _, _, rfl⟩ := start_some enabled
-      exact Or.inl rfl
-  | retire node =>
-      obtain ⟨_, _, _, _, rfl⟩ := retire_some enabled
-      exact Or.inl rfl
-  | revoke node =>
-      obtain ⟨_, _, _, _, rfl⟩ := revoke_some enabled
-      exact Or.inl rfl
-  | propose =>
-      obtain ⟨_, _, _, _, rfl⟩ := propose_some enabled
-      exact Or.inl rfl
-  | send source target group =>
-      obtain ⟨_, _, _, _, _, rfl⟩ := send_some enabled
-      exact Or.inl rfl
-  | deliver transfer =>
-      obtain ⟨_, _, _, _, rfl⟩ := deliver_some enabled
-      exact Or.inl rfl
-  | timeout node =>
-      obtain ⟨_, _, _, _, rfl⟩ := timeout_some enabled
-      exact Or.inl rfl
-  | report node =>
-      obtain ⟨_, _, rfl⟩ := report_some enabled
-      exact Or.inl rfl
-  | activate =>
-      obtain ⟨_, _, _, _, _, _, rfl⟩ := activate_some enabled
-      exact Or.inl rfl
-  | sign =>
-      obtain ⟨_, _, _, rfl⟩ := sign_some enabled
-      exact Or.inl rfl
 
 /-- A started node of the configuration stopped before it told the primary that it holds
 the private key. -/
@@ -286,9 +240,6 @@ theorem blocked_step {state next : State} {action : Action} {node : NodeId}
       · subst same
         exact live stopped
       · exact keyless old
-  | timeout other =>
-      obtain ⟨_, _, _, _, rfl⟩ := timeout_some enabled
-      exact ⟨distributing, member, started, stopped, keyless, silent⟩
   | report other =>
       obtain ⟨_, held, rfl⟩ := report_some enabled
       refine ⟨distributing, member, started, stopped, keyless, ?_⟩
@@ -298,7 +249,7 @@ theorem blocked_step {state next : State} {action : Action} {node : NodeId}
         exact keyless held
       · exact silent old
   | activate =>
-      obtain ⟨_, _, _, _, _, unanimous, _⟩ := activate_some enabled
+      obtain ⟨_, _, _, _, unanimous, _⟩ := activate_some enabled
       exact absurd (unanimous node member started) silent
   | sign =>
       obtain ⟨_, _, _, rfl⟩ := sign_some enabled

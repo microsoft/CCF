@@ -154,16 +154,6 @@ theorem deliver_some {state next : State} {transfer : Transfer}
   obtain ⟨⟨sent, hybrid, live, absent⟩, rfl⟩ := ite_some enabled
   exact ⟨sent, hybrid, live, absent, rfl⟩
 
-theorem timeout_some {state next : State} {node : NodeId}
-    (enabled : timeout state node = some next)
-    : state.phase = .distributing
-      ∧ node ∈ state.trusted
-      ∧ node ∉ state.crashed
-      ∧ node ∉ state.expired
-      ∧ next = { state with expired := node :: state.expired } := by
-  obtain ⟨⟨distributing, member, live, fresh⟩, rfl⟩ := ite_some enabled
-  exact ⟨distributing, member, live, fresh, rfl⟩
-
 theorem report_some {state next : State} {node : NodeId}
     (enabled : report state node = some next)
     : state.phase = .distributing
@@ -177,7 +167,6 @@ theorem activate_some {state next : State} (enabled : activate state = some next
         state.primary = some primary
         ∧ CanSign state primary
         ∧ state.phase = .distributing
-        ∧ primary ∈ state.expired
         ∧ (∀ node ∈ state.trusted, node ∉ state.unstarted -> node ∈ state.reported)
         ∧ next
           = {
@@ -186,8 +175,8 @@ theorem activate_some {state next : State} (enabled : activate state = some next
               ledger := state.ledger ++ [.activation]
           } := by
   obtain ⟨primary, found, can, body⟩ := withCommitter_some enabled
-  obtain ⟨⟨distributing, expired, unanimous⟩, rfl⟩ := ite_some body
-  exact ⟨primary, found, can, distributing, expired, unanimous, rfl⟩
+  obtain ⟨⟨distributing, unanimous⟩, rfl⟩ := ite_some body
+  exact ⟨primary, found, can, distributing, unanimous, rfl⟩
 
 theorem sign_some {state next : State} (enabled : sign state = some next)
     : ∃ primary,

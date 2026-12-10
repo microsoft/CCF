@@ -7,7 +7,7 @@ public import CCF.Proofs.Execution
 /-!
 Progress of the rollout: once every node of the configuration holds the private key, the
 identity can be activated, and eventually is if the configuration stays up under a stable
-primary and the timer, the reports and the activation are weakly fair.
+primary and the reports and the activation are weakly fair.
 -/
 
 @[expose] public section
@@ -15,15 +15,6 @@ primary and the timer, the reports and the activation are weakly fair.
 namespace PqIdentity.Proofs
 
 open Model
-
-theorem timeout_enabled {state : State} {node : NodeId}
-    (distributing : state.phase = .distributing) (member : node ∈ state.trusted)
-    (live : node ∉ state.crashed) (fresh : node ∉ state.expired)
-    : step state (.timeout node)
-      = some { state with expired := node :: state.expired } := by
-  simp only [step]
-  unfold timeout
-  exact ite_eq_left ⟨distributing, member, live, fresh⟩
 
 theorem report_enabled {state : State} {node : NodeId}
     (distributing : state.phase = .distributing) (holds : node ∈ state.holders)
@@ -36,7 +27,7 @@ theorem report_enabled {state : State} {node : NodeId}
 theorem activate_enabled {state : State} {primary : NodeId}
     (distributing : state.phase = .distributing)
     (elected : state.primary = some primary) (member : primary ∈ state.trusted)
-    (live : primary ∉ state.crashed) (expired : primary ∈ state.expired)
+    (live : primary ∉ state.crashed)
     (unanimous : ∀ node ∈ state.trusted, node ∉ state.unstarted -> node ∈ state.reported)
     : step state .activate
       = some
@@ -51,7 +42,7 @@ theorem activate_enabled {state : State} {primary : NodeId}
   unfold activate withCommitter
   rw [elected]
   simp only [can, ↓reduceIte]
-  exact ite_eq_left ⟨distributing, expired, unanimous⟩
+  exact ite_eq_left ⟨distributing, unanimous⟩
 
 theorem run_append {config : Config} {first middle last : State}
     {before after : List Action}
@@ -91,11 +82,11 @@ theorem reports_run (config : Config) (nodes : List NodeId)
 def started (state : State) : List NodeId :=
   state.trusted.filter fun node => decide (node ∉ state.unstarted)
 
-/-- A primary whose timer has fired collects the reports and activates the identity. -/
+/-- A primary collects the reports and activates the identity. -/
 theorem ready_can_activate (config : Config) (state : State) (node : NodeId)
     (distributing : state.phase = .distributing) (elected : state.primary = some node)
     (member : node ∈ state.trusted) (live : node ∉ state.crashed)
-    (running : node ∉ state.unstarted) (expired : node ∈ state.expired)
+    (running : node ∉ state.unstarted)
     (hold : ∀ other ∈ state.trusted, other ∉ state.unstarted -> other ∈ state.holders)
     : ∃ actions later,
         CCF.Execution.Run (transitionSystem config) state actions later
@@ -110,7 +101,7 @@ theorem ready_can_activate (config : Config) (state : State) (node : NodeId)
   have activated :=
     activate_enabled
       (state := { state with reported := (started state).reverse ++ state.reported })
-      distributing elected member live expired
+      distributing elected member live
       (by
         intro other trusted unstarted
         exact
@@ -160,55 +151,27 @@ theorem key_holding_configuration_can_activate (config : Config) (state : State)
     simp only [step]
     unfold elect
     exact ite_eq_left ⟨inVoters, quorum⟩
-  by_cases fired : node ∈ state.expired
-  · obtain ⟨actions, later, run, active, primary, can⟩ :=
-      ready_can_activate config
-        {
-          state with
-            primary := some node
-            reported := []
-        }
-        node distributing rfl member live running fired hold
-    exact ⟨
-      .elect node voters :: actions,
-      later,
-      CCF.Execution.Run.cons (system := transitionSystem config) elected run,
-      active,
-      primary,
-      can
-    ⟩
-  · have timed :=
-      timeout_enabled
-        (state :=
-          {
-            state with
-              primary := some node
-              reported := []
-          })
-        distributing member live fired
-    obtain ⟨actions, later, run, active, primary, can⟩ :=
-      ready_can_activate config
-        {
-          state with
-            primary := some node
-            reported := []
-            expired := node :: state.expired
-        }
-        node distributing rfl member live running List.mem_cons_self hold
-    exact ⟨
-      .elect node voters :: .timeout node :: actions,
-      later,
-      CCF.Execution.Run.cons (system := transitionSystem config) elected
-        (CCF.Execution.Run.cons (system := transitionSystem config) timed run),
-      active,
-      primary,
-      can
-    ⟩
+  obtain ⟨actions, later, run, active, primary, can⟩ :=
+    ready_can_activate config
+      {
+        state with
+          primary := some node
+          reported := []
+      }
+      node distributing rfl member live running hold
+  exact ⟨
+    .elect node voters :: actions,
+    later,
+    CCF.Execution.Run.cons (system := transitionSystem config) elected run,
+    active,
+    primary,
+    can
+  ⟩
 
 /-- The key is being distributed, every node of the configuration has started, is running
 and holds the private key, and the primary has collected `reports`. -/
 structure Waiting (state : State) (primary : NodeId) (configuration : List NodeId)
-    (fired : Bool) (reports : List NodeId)
+    (reports : List NodeId)
     : Prop where
   distributing : state.phase = .distributing
   elected : state.primary = some primary
@@ -216,30 +179,13 @@ structure Waiting (state : State) (primary : NodeId) (configuration : List NodeI
   unchanged : state.trusted = configuration
   started : state.unstarted = []
   healthy : ∀ node ∈ configuration, node ∉ state.crashed ∧ node ∈ state.holders
-  timer : fired = true -> primary ∈ state.expired
   reported : ∀ node ∈ reports, node ∈ state.reported
 
-theorem Waiting.fire {state : State} {primary : NodeId} {configuration : List NodeId}
-    {fired : Bool} {reports : List NodeId}
-    (waiting : Waiting state primary configuration fired reports)
-    (expired : primary ∈ state.expired)
-    : Waiting state primary configuration true reports :=
-  ⟨
-    waiting.distributing,
-    waiting.elected,
-    waiting.member,
-    waiting.unchanged,
-    waiting.started,
-    waiting.healthy,
-    fun _ => expired,
-    waiting.reported
-  ⟩
-
 theorem Waiting.report {state : State} {primary node : NodeId}
-    {configuration : List NodeId} {fired : Bool} {reports : List NodeId}
-    (waiting : Waiting state primary configuration fired reports)
+    {configuration : List NodeId} {reports : List NodeId}
+    (waiting : Waiting state primary configuration reports)
     (inside : node ∈ state.reported)
-    : Waiting state primary configuration fired (node :: reports) :=
+    : Waiting state primary configuration (node :: reports) :=
   ⟨
     waiting.distributing,
     waiting.elected,
@@ -247,7 +193,6 @@ theorem Waiting.report {state : State} {primary node : NodeId}
     waiting.unchanged,
     waiting.started,
     waiting.healthy,
-    waiting.timer,
     fun other member =>
       (List.mem_cons.mp member).elim (fun same => same ▸ inside) (waiting.reported other)
   ⟩
@@ -261,14 +206,13 @@ def Undisturbed (configuration : List NodeId) (action : Action) : Prop :=
   ∧ (∀ node, action ≠ .retire node)
 
 theorem waiting_step {state next : State} {action : Action} {primary : NodeId}
-    {configuration : List NodeId} {fired : Bool} {reports : List NodeId}
-    (waiting : Waiting state primary configuration fired reports)
+    {configuration : List NodeId} {reports : List NodeId}
+    (waiting : Waiting state primary configuration reports)
     (undisturbed : Undisturbed configuration action)
     (enabled : step state action = some next)
-    : Waiting next primary configuration fired reports ∨ next.phase = .active := by
+    : Waiting next primary configuration reports ∨ next.phase = .active := by
   obtain ⟨noElection, noCrash, noTrust, noRetire⟩ := undisturbed
-  obtain ⟨distributing, elected, member, unchanged, started, healthy, timer, reported⟩ :=
-    waiting
+  obtain ⟨distributing, elected, member, unchanged, started, healthy, reported⟩ := waiting
   cases action with
   | elect node voters => exact absurd rfl (noElection node voters)
   | crash node =>
@@ -276,7 +220,7 @@ theorem waiting_step {state next : State} {action : Action} {primary : NodeId}
       have outside : ∀ other ∈ configuration, other ≠ node :=
         fun other inside same => noCrash other inside (by rw [same])
       refine Or.inl
-        ⟨distributing, elected, member, unchanged, started, ?_, timer, reported⟩
+        ⟨distributing, elected, member, unchanged, started, ?_, reported⟩
       intro other inside
       obtain ⟨alive, holds⟩ := healthy other inside
       refine ⟨?_, List.mem_filter.mpr ⟨holds, by simpa using outside other inside⟩⟩
@@ -292,14 +236,14 @@ theorem waiting_step {state next : State} {action : Action} {primary : NodeId}
   | retire node => exact absurd rfl (noRetire node)
   | revoke node =>
       obtain ⟨_, _, _, _, rfl⟩ := revoke_some enabled
-      exact Or.inl ⟨distributing, elected, member, unchanged, started, healthy, timer, reported⟩
+      exact Or.inl ⟨distributing, elected, member, unchanged, started, healthy, reported⟩
   | propose =>
       obtain ⟨_, _, _, idle, _⟩ := propose_some enabled
       rw [distributing] at idle
       cases idle
   | send source target group =>
       obtain ⟨_, _, _, _, _, rfl⟩ := send_some enabled
-      exact Or.inl ⟨distributing, elected, member, unchanged, started, healthy, timer, reported⟩
+      exact Or.inl ⟨distributing, elected, member, unchanged, started, healthy, reported⟩
   | deliver transfer =>
       obtain ⟨_, _, _, _, rfl⟩ := deliver_some enabled
       exact
@@ -312,21 +256,6 @@ theorem waiting_step {state next : State} {action : Action} {primary : NodeId}
             started,
             fun other inside =>
               ⟨(healthy other inside).1, List.mem_cons_of_mem _ (healthy other inside).2⟩,
-            timer,
-            reported
-          ⟩
-  | timeout node =>
-      obtain ⟨_, _, _, _, rfl⟩ := timeout_some enabled
-      exact
-        Or.inl
-          ⟨
-            distributing,
-            elected,
-            member,
-            unchanged,
-            started,
-            healthy,
-            fun fire => List.mem_cons_of_mem _ (timer fire),
             reported
           ⟩
   | report node =>
@@ -340,15 +269,14 @@ theorem waiting_step {state next : State} {action : Action} {primary : NodeId}
             unchanged,
             started,
             healthy,
-            timer,
             fun other inside => List.mem_cons_of_mem _ (reported other inside)
           ⟩
   | activate =>
-      obtain ⟨_, _, _, _, _, _, rfl⟩ := activate_some enabled
+      obtain ⟨_, _, _, _, _, rfl⟩ := activate_some enabled
       exact Or.inr rfl
   | sign =>
       obtain ⟨_, _, _, rfl⟩ := sign_some enabled
-      exact Or.inl ⟨distributing, elected, member, unchanged, started, healthy, timer, reported⟩
+      exact Or.inl ⟨distributing, elected, member, unchanged, started, healthy, reported⟩
 
 theorem behaviour_taken {config : Config}
     (behaviour : CCF.Execution.Behaviour (transitionSystem config)) {index : Nat}
@@ -453,7 +381,6 @@ theorem stable_configuration_eventually_activates (config : Config)
                 ∧ (∀ node ∈ state.trusted, action ≠ .crash node)
                 ∧ (∀ node, action ≠ .trust node)
                 ∧ (∀ node, action ≠ .retire node))
-        ∧ Properties.WeaklyFair behaviour start (.timeout primary)
         ∧ (∀ node ∈ state.trusted, Properties.WeaklyFair behaviour start (.report node))
         ∧ Properties.WeaklyFair behaviour start .activate)
     : ∃ index active,
@@ -461,8 +388,8 @@ theorem stable_configuration_eventually_activates (config : Config)
         ∧ behaviour.stateAt index = some active
         ∧ active.phase = .active := by
   obtain
-    ⟨found, distributing, elected, member, started, healthy, undisturbed, timerFair,
-      reportFair, activationFair⟩ :=
+    ⟨found, distributing, elected, member, started, healthy, undisturbed, reportFair,
+      activationFair⟩ :=
     premises
   refine Classical.byContradiction fun stuck => ?_
   have never
@@ -472,52 +399,31 @@ theorem stable_configuration_eventually_activates (config : Config)
           -> reached.phase ≠ .active :=
     fun index reached after present active => stuck ⟨index, reached, after, present, active⟩
   have keep
-      : ∀ {fired : Bool} {reports : List NodeId} {origin : Nat} {reached : State},
+      : ∀ {reports : List NodeId} {origin : Nat} {reached : State},
           start ≤ origin
           -> behaviour.stateAt origin = some reached
-          -> Waiting reached primary state.trusted fired reports
+          -> Waiting reached primary state.trusted reports
           -> ∀ index later,
               origin ≤ index
               -> behaviour.stateAt index = some later
-              -> Waiting later primary state.trusted fired reports :=
-    fun {fired reports _ _} after present waiting =>
+              -> Waiting later primary state.trusted reports :=
+    fun {reports _ _} after present waiting =>
       propagate behaviour
-        (fun current => Waiting current primary state.trusted fired reports)
+        (fun current => Waiting current primary state.trusted reports)
         (fun _ _ _ kept quiet stepped => waiting_step kept quiet stepped) undisturbed never
         after present waiting
-  have initial : Waiting state primary state.trusted false [] :=
-    ⟨distributing, elected, member, rfl, started, healthy, by simp, by simp⟩
-  have fired
-      : ∃ origin reached,
-          start ≤ origin
-          ∧ behaviour.stateAt origin = some reached
-          ∧ Waiting reached primary state.trusted true [] := by
-    obtain ⟨later, after, taken | ⟨reached, present, disabled⟩⟩ :=
-      timerFair start state (Nat.le_refl start) found
-    · obtain ⟨before, next, _, following, stepped⟩ := behaviour_taken behaviour taken
-      have waiting :=
-        keep (Nat.le_refl start) found initial (later + 1) next (by omega) following
-      obtain ⟨_, _, _, _, rfl⟩ := timeout_some stepped
-      exact ⟨later + 1, _, by omega, following, waiting.fire List.mem_cons_self⟩
-    · have waiting := keep (Nat.le_refl start) found initial later reached after present
-      refine ⟨later, reached, after, present, waiting.fire ?_⟩
-      refine Classical.byContradiction fun fresh => ?_
-      rw [
-        timeout_enabled waiting.distributing
-          (by rw [waiting.unchanged]; exact waiting.member)
-          (waiting.healthy primary waiting.member).1 fresh
-      ] at disabled
-      cases disabled
+  have initial : Waiting state primary state.trusted [] :=
+    ⟨distributing, elected, member, rfl, started, healthy, by simp⟩
   have collected
       : ∀ reports : List NodeId,
           (∀ node ∈ reports, node ∈ state.trusted)
           -> ∃ origin reached,
               start ≤ origin
               ∧ behaviour.stateAt origin = some reached
-              ∧ Waiting reached primary state.trusted true reports := by
+              ∧ Waiting reached primary state.trusted reports := by
     intro reports
     induction reports with
-    | nil => exact fun _ => fired
+    | nil => exact fun _ => ⟨start, state, Nat.le_refl start, found, initial⟩
     | cons node rest ih =>
         intro inside
         obtain ⟨origin, reached, after, present, waiting⟩ :=
@@ -547,13 +453,13 @@ theorem stable_configuration_eventually_activates (config : Config)
   obtain ⟨later, ordered, taken | ⟨current, currentPresent, disabled⟩⟩ :=
     activationFair origin reached after present
   · obtain ⟨before, next, _, following, stepped⟩ := behaviour_taken behaviour taken
-    obtain ⟨_, _, _, _, _, _, rfl⟩ := activate_some stepped
+    obtain ⟨_, _, _, _, _, rfl⟩ := activate_some stepped
     exact never (later + 1) _ (by omega) following rfl
   · have ready := keep after present waiting later current ordered currentPresent
     rw [
       activate_enabled ready.distributing ready.elected
         (by rw [ready.unchanged]; exact ready.member)
-        (ready.healthy primary ready.member).1 (ready.timer rfl)
+        (ready.healthy primary ready.member).1
         (fun node inside _ => ready.reported node (by rw [← ready.unchanged]; exact inside))
     ] at disabled
     cases disabled

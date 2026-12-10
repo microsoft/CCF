@@ -21,12 +21,12 @@ Shared transition systems and executions come from [`ccf_common`](../common/READ
 The protocol has four rules.
 
 1. The primary generates the key and commits its public key.
-   From then on the rollout cannot be abandoned, and every node starts a timer.
+   From then on the rollout cannot be abandoned.
 2. Nodes that hold the private key send it to the other nodes of the configuration whose attestation satisfies the policy, over sessions that use a hybrid key-exchange group.
    A node that joins from then on only starts once it has been sent the key.
 3. A node that holds the private key tells the primary.
    Nothing is written to the ledger, and a new primary starts from nothing.
-4. Once its timer has fired, the primary waits until every node of the configuration has told it that it holds the key.
+4. The primary waits until every node of the configuration has told it that it holds the key.
    It then activates the identity and signs with it.
 
 No node is ever shut down, so a rollout that cannot complete yet waits and the service keeps running.
@@ -35,7 +35,7 @@ A node that stopped before it reported blocks the activation until governance re
 The design keeps one more rule as a safety net: a node that sees a transaction signed with the identity without holding the private key shuts down instead of acknowledging it.
 The model proves that no such node exists, so the rule is not part of the model.
 
-`Model.transitionSystem` has no clock: a timer may fire at any point after the commitment.
+`Model.transitionSystem` has no clock, so a delay before the activation is not modelled: the primary may activate as soon as every node has reported.
 Every node acts on the committed state, so replication lag, uncommitted transactions and acknowledgements from a quorum are not modelled.
 Nodes can fail at any time, losing the key they held.
 
