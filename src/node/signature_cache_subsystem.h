@@ -12,7 +12,7 @@ namespace ccf
   class SignatureCacheSubsystem : public SignatureCacheInterface
   {
   private:
-    static constexpr size_t DEFAULT_MAX_CACHE_SIZE = 5;
+    static constexpr size_t MAX_CACHE_SIZE = 5;
 
     struct PendingEntry
     {
@@ -23,13 +23,12 @@ namespace ccf
 
     mutable ccf::ds::Mutex cache_mutex;
     std::map<ccf::SeqNo, PendingEntry> cache CCF_GUARDED_BY(cache_mutex);
-    size_t max_cache_size CCF_GUARDED_BY(cache_mutex) = DEFAULT_MAX_CACHE_SIZE;
 
     void evict_oldest() CCF_REQUIRES(cache_mutex)
     {
-      if (cache.size() > max_cache_size)
+      if (cache.size() > MAX_CACHE_SIZE)
       {
-        auto excess = cache.size() - max_cache_size;
+        auto excess = cache.size() - MAX_CACHE_SIZE;
         auto end = std::next(cache.begin(), static_cast<ptrdiff_t>(excess));
         cache.erase(cache.begin(), end);
       }
@@ -55,13 +54,6 @@ namespace ccf
 
   public:
     SignatureCacheSubsystem() = default;
-
-    void set_max_cache_size(size_t n) override
-    {
-      ccf::ds::MutexGuard guard(cache_mutex);
-      max_cache_size = std::max<size_t>(1, n);
-      evict_oldest();
-    }
 
     [[nodiscard]] std::optional<CachedSignature> get_signature_for(
       ccf::SeqNo seqno) const override

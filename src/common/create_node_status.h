@@ -12,9 +12,6 @@ enum class CreateNodeStatus : std::uint8_t
   /** The node could not be created because of an internal error */
   InternalError = 1,
 
-  /** The node has already been created */
-  NodeAlreadyCreated = 2,
-
   /** Enclave initialisation failed */
   EnclaveInitFailed = 6,
 

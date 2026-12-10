@@ -4,7 +4,6 @@
 
 #include "ds/internal_logger.h"
 
-#define GOV_TRACE_FMT CCF_LOG_FMT(TRACE, "gov")
 #define GOV_DEBUG_FMT CCF_LOG_FMT(DEBUG, "gov")
 
 #define GOV_INFO_FMT CCF_LOG_FMT(INFO, "gov")
