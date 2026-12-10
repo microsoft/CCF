@@ -40,7 +40,10 @@ namespace ccf
 {
   namespace
   {
-    using EndorsedIdentity = std::pair<ccf::crypto::Pem, std::vector<uint8_t>>;
+    using DerEncodedSubjectName = std::vector<uint8_t>;
+
+    // Public key and subject name of a previous service identity
+    using EndorsedIdentity = std::pair<ccf::crypto::Pem, DerEncodedSubjectName>;
 
     // Shared by all historical queries. These describe the predecessors of
     // one service, so they are dropped when the current service certificate
