@@ -769,7 +769,7 @@ namespace ccf
   const recovery_decision_protocol::RequestNodeInfo&
   RecoveryDecisionProtocolSubsystem::get_node_info(kv::ReadOnlyTx& tx)
   {
-    std::lock_guard<ds::Mutex> guard(recovery_decision_protocol_lock);
+    std::scoped_lock guard(recovery_decision_protocol_lock);
 
     if (node_info_cache.has_value())
     {
@@ -784,7 +784,7 @@ namespace ccf
         "Node {} not found in nodes table", node_state->get_node_id()));
     }
     {
-      std::lock_guard<ds::Mutex> ns_guard(node_state->lock);
+      std::scoped_lock ns_guard(node_state->lock);
       node_info_cache = recovery_decision_protocol::RequestNodeInfo{
         .quote_info = node_info_opt->quote_info,
         .location = get_location(),
@@ -846,7 +846,7 @@ namespace ccf
   RecoveryDecisionProtocolSubsystem::get_iamopen_request(kv::ReadOnlyTx& tx)
   {
     {
-      std::lock_guard<ds::Mutex> guard(recovery_decision_protocol_lock);
+      std::scoped_lock guard(recovery_decision_protocol_lock);
       if (iamopen_request_cache.has_value())
       {
         return iamopen_request_cache.value();
@@ -869,7 +869,7 @@ namespace ccf
         previous_service_cert.value());
     request.txid = get_last_recovered_signed_txid();
 
-    std::lock_guard<ds::Mutex> guard(recovery_decision_protocol_lock);
+    std::scoped_lock guard(recovery_decision_protocol_lock);
     if (!iamopen_request_cache.has_value())
     {
       iamopen_request_cache.emplace(std::move(request));

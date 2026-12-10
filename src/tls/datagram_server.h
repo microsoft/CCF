@@ -183,7 +183,7 @@ namespace ccf::tls
     // closes: the handles own themselves.
     void tear_down_on_loop()
     {
-      std::lock_guard<std::mutex> guard(lifecycle_mutex);
+      std::scoped_lock guard(lifecycle_mutex);
       if (torn_down)
       {
         return;
@@ -285,7 +285,7 @@ namespace ccf::tls
 
     void start()
     {
-      std::lock_guard<std::mutex> guard(lifecycle_mutex);
+      std::scoped_lock guard(lifecycle_mutex);
       if (started)
       {
         return;
@@ -368,7 +368,7 @@ namespace ccf::tls
       const uint8_t* data,
       size_t len)
     {
-      std::lock_guard<std::mutex> guard(lifecycle_mutex);
+      std::scoped_lock guard(lifecycle_mutex);
       if (sock < 0)
       {
         return false;

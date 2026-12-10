@@ -1138,7 +1138,7 @@ namespace ccf
 
     void open() override
     {
-      std::lock_guard<ccf::ds::Mutex> mguard(open_lock);
+      std::scoped_lock mguard(open_lock);
       if (!is_open_.load(std::memory_order_relaxed))
       {
         LOG_INFO_FMT("Opening frontend");
