@@ -1,68 +1,68 @@
 # ML-DSA service identity rollout model
 
-An executable Lean model of a live rollout of an ML-DSA service identity, the subject of [#8972](https://github.com/microsoft/CCF/issues/8972).
-It models a design that is not implemented, so there is no trace validation and no mapping to C++ sources.
+An executable Lean model of the live ML-DSA service identity rollout proposed in [#8972](https://github.com/microsoft/CCF/issues/8972), using **off-ledger attested gossip** and **timer-driven activation or shutdown**:
+
+1. **Commitment:** a governance transaction (`.commitKey`) generates a fresh ML-DSA key in RAM on the primary and writes its commitment to the ledger.
+2. **Off-ledger gossip and timer:** once a node sees the commitment globally committed, it arms a local rollout timer (`.startRolloutTimer`) and, while the timer is armed, pulls the private key from peers over attested hybrid TLS (`.pull` / `.deliver`).
+   No acknowledgements are tracked on the ledger.
+3. **Timer expiry (`.rolloutTimeout`):** a node missing the key shuts down; a node holding the key marks its timer expired.
+   A primary holding the key with an expired timer writes the activation transaction (`.writeActivation`), so a follower that later becomes primary can still activate.
+4. **Activation:** each node signs under the joint identity once the activation transaction is in its local log (`.updateSigningIdentity`), and serves under it once the activation is globally committed (`.applyCommittedActivation`); a node missing the key shuts down instead.
+   The two protocol outcomes are that PQ activates or that quorum is lost and the service needs disaster recovery.
+
+[`Properties.lean`](PqIdentity/Properties.lean) states the model's formal claims, including that every settled end state of a rollout runs under the new identity.
+This is an end-state characterisation, not temporal liveness, and all claims are properties of the abstract model, not cryptographic security or implementation correspondence.
 
 ## Source map
 
-| Area                                        | Lean source                                                   |
-| ------------------------------------------- | ------------------------------------------------------------- |
-| State, ledger entries, messages and actions | [`Model/Types.lean`](PqIdentity/Model/Types.lean)             |
-| Guarded actions                             | [`Model/Transitions.lean`](PqIdentity/Model/Transitions.lean) |
-| Initialization and transition system        | [`Model.lean`](PqIdentity/Model.lean)                         |
-| Property statements and proof links         | [`Properties.lean`](PqIdentity/Properties.lean)               |
-| Weak fairness, used to state progress       | [`Properties/`](PqIdentity/Properties)                        |
-| Supporting proofs                           | [`Proofs/`](PqIdentity/Proofs)                                |
+| Area                                                     | Lean source                                                       |
+| -------------------------------------------------------- | ----------------------------------------------------------------- |
+| Even/odd `ReqID` partition, phase machine, service views | [`Model/ServiceTables.lean`](PqIdentity/Model/ServiceTables.lean) |
+| Local `NodeState` and single-node transitions            | [`Model/Node.lean`](PqIdentity/Model/Node.lean)                   |
+| Global network state, dispatcher, transition system      | [`Model.lean`](PqIdentity/Model.lean)                             |
+| Formal model properties and witnesses                    | [`Properties.lean`](PqIdentity/Properties.lean)                   |
+| Supporting proofs                                        | [`Proofs/`](PqIdentity/Proofs)                                    |
+| Scripted scenario assertions (run on module elaboration) | [`Tests/Scenarios.lean`](PqIdentity/Tests/Scenarios.lean)         |
 
-Shared transition systems and executions come from [`ccf_common`](../common/README.md).
+Shared transition systems come from [`ccf_common`](../common/README.md), replication from the unmodified [consensus model](../consensus/README.md), and package layout rules from [`lean/AGENT.md`](../AGENT.md).
 
-## Model
+## Model interactions
 
-The protocol has four rules.
+Local state (`NodeState` in `Model/Node.lean`) is separated from global network state (`State` in `Model.lean`).
+Transaction request IDs are partitioned by parity: even `ReqID`s carry generic/consensus transactions (genesis `0`, reconfigurations, retirement confirmations, app writes) directly through `.consensus`, while odd `ReqID`s carry rollout and attestation-policy payloads stored in `State.rolloutTxs`.
+Each node derives two views by folding its consensus log over odd `ReqID`s: a **speculative view** (full log) and a **committed view** (committed prefix).
+ML-DSA private keys (`NodeState.heldKeys`) live in RAM across rollback and are cleared on shutdown or crash.
 
-1. The primary generates the key and commits its public key.
-   From then on the rollout cannot be abandoned.
-2. Nodes that hold the private key send it to the other nodes of the configuration whose attestation satisfies the policy, over sessions that use a hybrid key-exchange group.
-   A node that joins from then on only starts once it has been sent the key.
-3. A node that holds the private key tells the primary.
-   Nothing is written to the ledger, and a new primary starts from nothing.
-4. The primary waits until every node of the configuration has told it that it holds the key.
-   It then activates the identity and signs with it.
+| State / view        | Written by                                                                                         | Read by                                                                    |
+| ------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `consensus`         | `runLocalConsensus` (generic consensus, `sign`, rollout txs, `initAsJoiner`)                       | speculative and committed views, `sign`, `serveJoin`                       |
+| `rolloutTxs`        | `appendRolloutTx` (`commitKey`, `setAttestationPolicy`, `writeActivation`)                         | `tablesOfLog`                                                              |
+| `phase`, `attested` | `RolloutTables.apply` (`commitment`, `activation`, `attestationPolicy`)                            | timer hooks, gossip, `writeActivation`, `applyCommittedActivation`, `join` |
+| `heldKeys` (RAM)    | `commitKey`, `receiveKey`, `initAsJoiner` (cleared on shutdown or crash)                           | gossip, timer hooks, `writeActivation`, identity hooks, `serveJoin`        |
+| `rolloutTimer`      | `startRolloutTimer` (`armed`), `rolloutTimeout` (`expired`), shutdown/crash (`idle`)               | `requestKey`, `rolloutTimeout`, `writeActivation`                          |
+| `signingIdentity`   | `updateSigningIdentity` (follows the local log's ledger identity)                                  | `sign` (must equal the ledger identity)                                    |
+| `servingIdentity`   | `applyCommittedActivation` (reset on shutdown or crash)                                            | `applyCommittedActivation`                                                 |
+| `messages`          | `servePull`, `serveJoin` (`.hybrid`, target trusted and attested in the sender's speculative view) | `receiveKey`                                                               |
+| `lifecycle`         | `initialState`, `initAsJoiner`, `rolloutTimeout`/`applyCommittedActivation`, `crash`               | every local hook                                                           |
 
-No node is ever shut down, so a rollout that cannot complete yet waits and the service keeps running.
-A node that stopped before it reported blocks the activation until governance retires it.
+**Abstractions and limits:** cryptography and attestation freshness are symbolic, and rollout timer expiry is nondeterministic, so `.rolloutTimeout` may fire at any point after the timer is armed.
 
-The design keeps one more rule as a safety net: a node that sees a transaction signed with the identity without holding the private key shuts down instead of acknowledging it.
-The model proves that no such node exists, so the rule is not part of the model.
+## Scenarios and validation
 
-`Model.transitionSystem` has no clock, so a delay before the activation is not modelled: the primary may activate as soon as every node has reported.
-Every node acts on the committed state, so replication lag, uncommitted transactions and acknowledgements from a quorum are not modelled.
-Nodes can fail at any time, losing the key they held.
+[`Tests/Scenarios.lean`](PqIdentity/Tests/Scenarios.lean) runs fixed scripted schedules via `#eval run` during module elaboration (imported by `PqIdentity.lean`) and fails elaboration if an assertion breaks.
+The scripts cover the happy path (including a post-activation join), a happy path where the original primary crashes and a follower holding the key activates, and a failure path where too few nodes hold the key and the service needs disaster recovery.
+To add a scenario, define an `IO Unit` helper and call it from `run` in `Tests/Scenarios.lean`.
 
-## Requirements
-
-[`Properties.lean`](PqIdentity/Properties.lean) groups its theorems by these requirements, each with an adjacent non-vacuity witness.
-
-1. The rollout cannot cause a disaster recovery.
-2. The private key is never persisted to the ledger.
-3. The private key only crosses the network over a hybrid group.
-4. The private key is only released to members of the configuration whose attestation satisfies the policy.
-5. The identity is only activated once every node of the configuration holds the private key.
-6. There is one identity, and no signature transaction after its activation lacks the ML-DSA signature.
-
-Its progress section states when the rollout completes, and its last section states what the rollout can cost.
-
-## Validation
-
-Install Lean through [elan](https://lean-lang.org/install/), then run from this package directory:
+Install Lean through [elan](https://lean-lang.org/install/), then run from `lean/pq-identity/`:
 
 ```sh
-lake check --inadvisably-no-sandbox
-lake exe check-imports
-lake lint
-../../scripts/lean-format-checks.sh pq-identity
+lake build PqIdentity.Tests.Scenarios            # build the model and elaborate scenarios
+lake env lean PqIdentity/Tests/Scenarios.lean    # re-run scenarios even when cached
+lake check --inadvisably-no-sandbox              # build PqIdentity (incl. scenarios) and kernel-check proofs
+lake exe check-imports                           # verify layer imports (run after building PqIdentity)
+lake lint                                        # run Lean built-in linters
+../../scripts/lean-format-checks.sh pq-identity  # check formatting via leanfmt
 ```
 
-`lake check` checks proofs against the kernel and standard axiom allowlist, without allowing unfinished proofs.
-`lake exe check-imports` checks module coverage and dependency direction.
-The unsandboxed check executes build-time code, which must be trusted.
+`lake check --inadvisably-no-sandbox` executes build-time code (which must be trusted) and verifies all proofs against Lean's standard axiom allowlist with no `sorry`.
+See [`lean/AGENT.md`](../AGENT.md) for the import-layer and proof conventions.

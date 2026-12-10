@@ -1,374 +1,242 @@
 module
 
 public import PqIdentity.Model
-public import PqIdentity.Properties.Fairness
 public import CCF.Execution
+public import PqIdentity.Properties.Rollout
 
-import PqIdentity.Proofs.Deadlock
+import PqIdentity.Proofs.Invariants
 import PqIdentity.Proofs.Liveness
-import PqIdentity.Proofs.Safety
+import PqIdentity.Proofs.Projection
+import PqIdentity.Proofs.Steps
 import PqIdentity.Proofs.Witnesses
 
 @[expose] public section
 
 /-!
-The requirements of the live ML-DSA service identity rollout as theorems over
-`Model.transitionSystem`.
+Model properties over `Model.transitionSystem`: PQ keys only travel over attested hybrid
+channels, key provenance, signing and serving identity guards, timer and activation checks,
+end-state characterisation, consensus projection, and structural deadlock freedom.
 
-Once the public key is committed, the rollout cannot be abandoned. Nodes that hold the
-private key tell the primary, off the ledger. The primary waits until every node of the
-configuration has told it, and then activates the identity. No node is ever shut down, so
-a rollout that cannot complete yet simply waits. The configuration is not changed.
-
-Requirement numbers refer to the README.
+These are properties of the abstract model, not cryptographic security or implementation
+correspondence.
 -/
 
 namespace PqIdentity.Properties
 
 open Model
+open Model.Node (Lifecycle Message NodeState RolloutTimer)
 
 abbrev Behaviour (config : Config) := CCF.Execution.Behaviour (transitionSystem config)
 
-/-! ## Requirement 3: the private key only crosses the network over hybrid groups -/
+/-! ## Key custody -/
 
-/-- Every private-key message an eavesdropper recorded used a hybrid group. -/
-theorem private_key_only_sent_over_hybrid_groups
-    : forall (config : Config) (behaviour : Behaviour config) (state : State),
-        (state ∈ behaviour) -> ∀ transfer ∈ state.wire, transfer.group = .hybrid := by
-  exact Proofs.private_key_only_sent_over_hybrid_groups
+/-- PQ private keys are only sent over attested hybrid channels: every step only appends
+messages, each over `.hybrid` to a target that the sender's current (speculative) view
+trusts and attests, as checked by an RPC handler. -/
+theorem pq_key_only_sent_over_attested_hybrid
+    : ∀ (state next : State) (action : Action),
+        step state action = some next
+        -> ∃ new,
+            next.messages = state.messages ++ new
+            ∧ ∀ message ∈ new,
+                message.group = .hybrid
+                ∧ message.target ∈ (speculativeView state message.source).trusted
+                ∧ (speculativeView state message.source).validAttestation message.target
+                  = true := by
+  exact Proofs.pq_key_only_sent_over_attested_hybrid
 
-/-- Witness: a behaviour in which a private-key message was sent. -/
-theorem private_key_only_sent_over_hybrid_groups_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state : State)
-        (transfer : Transfer),
-        state ∈ behaviour ∧ transfer ∈ state.wire := by
-  exact Proofs.Witnesses.private_key_only_sent_over_hybrid_groups_witness
-
-/-! ## Requirement 4: the private key is only released to attested members -/
-
-/-- Every recipient of a private-key message was recorded on the ledger as a member of
-the configuration. -/
-theorem private_key_only_sent_to_configuration_members
-    : forall (config : Config) (behaviour : Behaviour config) (state : State),
-        (state ∈ behaviour)
-        -> ∀ transfer ∈ state.wire, Entry.trust transfer.target ∈ state.ledger := by
-  exact Proofs.private_key_only_sent_to_configuration_members
-
-/-- Witness: a behaviour in which a private-key message was sent. -/
-theorem private_key_only_sent_to_configuration_members_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state : State)
-        (transfer : Transfer),
-        state ∈ behaviour ∧ transfer ∈ state.wire := by
-  exact Proofs.Witnesses.private_key_only_sent_over_hybrid_groups_witness
-
-/-- A node sends the private key only if it holds it and is in the configuration, the
-recipient is in the configuration with an attestation that satisfies the policy, and the
-session uses a hybrid group. -/
-theorem private_key_release_checks
-    : forall (state next : State) (source target : NodeId) (group : Group),
-        step state (.send source target group) = some next
-        -> source ∈ state.holders
-            ∧ source ∈ state.trusted
-            ∧ target ∈ state.trusted
-            ∧ target ∉ state.revoked
-            ∧ group = .hybrid := by
-  exact Proofs.private_key_release_checks
-
-/-- Witness: a behaviour with a state in which a node may send the private key. -/
-theorem private_key_release_checks_witness
+/-- Witness: a reachable step sends a key. -/
+theorem pq_key_only_sent_over_attested_hybrid_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
-        (source target : NodeId) (group : Group),
-        state ∈ behaviour ∧ step state (.send source target group) = some next := by
-  exact Proofs.Witnesses.private_key_release_checks_witness
-
-/-! ## Requirement 2: the private key is never obtained from the ledger -/
-
-/-- A node holding the private key generated it, or received it in a message sent over a
-hybrid group. -/
-theorem key_holders_generated_or_received_key
-    : forall (config : Config) (behaviour : Behaviour config) (state : State),
-        (state ∈ behaviour)
-        -> ∀ node ∈ state.holders,
-            Entry.commitment node ∈ state.ledger
-            ∨ ∃ transfer ∈ state.wire,
-                transfer.target = node ∧ transfer.group = .hybrid := by
-  exact Proofs.key_holders_generated_or_received_key
-
-/-- Witness: a behaviour in which a node holds a private key it received. -/
-theorem key_holders_generated_or_received_key_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (node : NodeId)
-        (transfer : Transfer),
+        (action : Action) (message : Message),
         state ∈ behaviour
-        ∧ node ∈ state.holders
-        ∧ transfer ∈ state.wire
-        ∧ transfer.target = node := by
-  exact Proofs.Witnesses.key_holders_generated_or_received_key_witness
+        ∧ step state action = some next
+        ∧ next.messages = state.messages ++ [message] := by
+  exact Proofs.Witnesses.pq_key_only_sent_over_attested_hybrid_witness
 
-/-! ## Requirement 6: one identity, and no classical-only signature after it -/
-
-/-- The rollout only moves forward: once the public key is committed the rollout is never
-abandoned, and once the key is the identity it stays the identity. -/
-theorem rollout_only_moves_forward
-    : forall (config : Config) (state later : State) (actions : List Action),
-        CCF.Execution.Run (transitionSystem config) state actions later
-        -> (state.phase ≠ .idle -> later.phase ≠ .idle)
-            ∧ (state.phase = .active -> later.phase = .active) := by
-  exact Proofs.rollout_only_moves_forward
-
-/-- Witness: a behaviour that continues after activating the identity. -/
-theorem rollout_only_moves_forward_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state later : State)
-        (action : Action),
+/-- Every key held in RAM was generated by that node's commitment tx or received in a
+recorded `.hybrid` message (symbolic provenance, not cryptographic secrecy). -/
+theorem held_key_provenance
+    : ∀ (config : Config) (behaviour : Behaviour config) (state : State),
         state ∈ behaviour
-        ∧ state.phase = .active
-        ∧ CCF.Execution.Run (transitionSystem config) state [action] later := by
-  exact Proofs.Witnesses.rollout_only_moves_forward_witness
+        -> ∀ node key,
+            key ∈ nodeHeldKeys state node
+            -> TxPayload.commitment key node ∈ state.rolloutTxs
+                ∨ ∃ message ∈ state.messages,
+                    message.target = node
+                    ∧ message.key = key
+                    ∧ message.group = .hybrid := by
+  exact Proofs.held_key_provenance
 
-/-- Every signature transaction after the activation also carries an ML-DSA signature. -/
-theorem signatures_after_activation_are_dual
-    : forall (config : Config) (behaviour : Behaviour config) (state : State),
-        (state ∈ behaviour)
-        -> ∀ (first second : Nat) (dual : Bool),
-            first < second
-            -> state.ledger[first]? = some .activation
-            -> state.ledger[second]? = some (.signature dual)
-            -> dual = true := by
-  exact Proofs.signatures_after_activation_are_dual
+/-- Witness: a reachable state where a node holds a key it received in a message. -/
+theorem held_key_provenance_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (node : NodeID)
+        (key : KeyId) (message : Message),
+        state ∈ behaviour
+        ∧ key ∈ nodeHeldKeys state node
+        ∧ message ∈ state.messages
+        ∧ message.target = node
+        ∧ message.key = key := by
+  exact Proofs.Witnesses.held_key_provenance_witness
 
-/-- Witness: a behaviour whose ledger has a signature after the activation. -/
-theorem signatures_after_activation_are_dual_witness
+/-! ## Identities -/
+
+/-- A node only signs when its log's ledger identity is one it holds the key for. -/
+theorem sign_requires_ledger_key
+    : ∀ (config : Config) (behaviour : Behaviour config) (state next : State)
+        (node : NodeID) (key : KeyId),
+        state ∈ behaviour
+        -> step state (.sign node) = some next
+        -> (nodeState state node).map
+              (fun ns => ledgerIdentity state.rolloutTxs ns.consensus.log)
+            = some (.joint key)
+        -> key ∈ nodeHeldKeys state node := by
+  exact Proofs.sign_requires_ledger_key
+
+/-- Witness: a reachable `.sign` under a joint ledger identity. -/
+theorem sign_requires_ledger_key_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
+        (node : NodeID) (key : KeyId),
+        state ∈ behaviour
+        ∧ step state (.sign node) = some next
+        ∧ (nodeState state node).map
+            (fun ns => ledgerIdentity state.rolloutTxs ns.consensus.log)
+          = some (.joint key) := by
+  exact Proofs.Witnesses.sign_requires_ledger_key_witness
+
+/-- A node only starts serving under `.joint key` once `.active key` is globally committed
+in its view and it holds `key`. -/
+theorem serving_requires_committed_activation
+    : ∀ (state next : State) (action : Action) (node : NodeID) (key : KeyId),
+        step state action = some next
+        -> nodeServingIdentity state node ≠ some (.joint key)
+        -> nodeServingIdentity next node = some (.joint key)
+        -> (committedView state node).phase = .active key
+            ∧ key ∈ nodeHeldKeys state node := by
+  exact Proofs.serving_requires_committed_activation
+
+/-- Witness: a reachable step switches a node's serving identity to joint. -/
+theorem serving_requires_committed_activation_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
+        (action : Action) (node : NodeID) (key : KeyId),
+        state ∈ behaviour
+        ∧ step state action = some next
+        ∧ nodeServingIdentity state node ≠ some (.joint key)
+        ∧ nodeServingIdentity next node = some (.joint key) := by
+  exact Proofs.Witnesses.serving_requires_committed_activation_witness
+
+/-! ## Timer and activation -/
+
+/-- On rollout timer expiry, a node without the distributing key shuts down and drops its
+keys. -/
+theorem timeout_without_key_shuts_down
+    : ∀ (state next : State) (node : NodeID) (key : KeyId),
+        (committedView state node).phase = .distributing key
+        -> key ∉ nodeHeldKeys state node
+        -> step state (.rolloutTimeout node) = some next
+        -> nodeLifecycle next node = some .shutdown ∧ nodeHeldKeys next node = [] := by
+  exact Proofs.timeout_without_key_shuts_down
+
+/-- Witness: a reachable `.rolloutTimeout` on a node without the key. -/
+theorem timeout_without_key_shuts_down_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
+        (node : NodeID) (key : KeyId),
+        state ∈ behaviour
+        ∧ (committedView state node).phase = .distributing key
+        ∧ key ∉ nodeHeldKeys state node
+        ∧ step state (.rolloutTimeout node) = some next := by
+  exact Proofs.Witnesses.timeout_without_key_shuts_down_witness
+
+/-- Only a primary holding the committed distributing key, whose rollout timer has expired,
+writes `.activation key`. -/
+theorem activation_requires_expired_timer_and_key
+    : ∀ (state next : State) (node : NodeID),
+        step state (.writeActivation node) = some next
+        -> ∃ key,
+            (committedView state node).phase = .distributing key
+            ∧ (nodeState state node).map (·.rolloutTimer) = some .expired
+            ∧ (nodeState state node).map (·.consensus.role) = some .primary
+            ∧ key ∈ nodeHeldKeys state node
+            ∧ next.rolloutTxs = state.rolloutTxs ++ [.activation key] := by
+  exact Proofs.activation_requires_expired_timer_and_key
+
+/-- Witness: a reachable `.writeActivation`. -/
+theorem activation_requires_expired_timer_and_key_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
+        (node : NodeID),
+        state ∈ behaviour ∧ step state (.writeActivation node) = some next := by
+  exact Proofs.Witnesses.activation_requires_expired_timer_and_key_witness
+
+/-! ## End states -/
+
+/-- Once a rollout has been committed, every reachable end state (consensus settled and no
+rollout hook enabled) is under the new identity: the ledger is `.active key`
+and every running node, including the primary, holds `key` and signs and serves under
+`.joint key`. This is a safety characterisation of end states, not temporal liveness: it
+does not show an end state is reached, and `Settled` has no quorum clause, so a lone
+surviving primary also qualifies. If no node with the key survives, no settled end state
+exists and the service needs DR. -/
+theorem rollout_end_state_is_pq_service
+    : ∀ (config : Config) (behaviour : Behaviour config) (state : State)
+        (primary : NodeID),
+        state ∈ behaviour
+        -> Settled state primary
+        -> Quiescent state
+        -> (committedView state primary).phase ≠ .idle
+        -> ∃ key,
+            (committedView state primary).phase = .active key
+            ∧ ∀ node ns,
+                nodeState state node = some ns
+                -> ns.lifecycle = .running
+                -> key ∈ ns.heldKeys
+                    ∧ ns.signingIdentity = .joint key
+                    ∧ ns.servingIdentity = .joint key := by
+  exact Proofs.rollout_end_state_is_pq_service
+
+/-- Witness: a reachable settled, quiescent end state after a rollout. -/
+theorem rollout_end_state_is_pq_service_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state : State)
-        (first second : Nat) (dual : Bool),
+        (primary : NodeID),
         state ∈ behaviour
-        ∧ first < second
-        ∧ state.ledger[first]? = some .activation
-        ∧ state.ledger[second]? = some (.signature dual) := by
-  exact Proofs.Witnesses.signatures_after_activation_are_dual_witness
+        ∧ Settled state primary
+        ∧ Quiescent state
+        ∧ (committedView state primary).phase ≠ .idle := by
+  exact Proofs.Witnesses.rollout_end_state_is_pq_service_witness
 
-/-! ## Requirement 5: the identity is only activated once every node holds the private key -/
+/-! ## Consensus refinement -/
 
-/-- A node only tells the primary that it holds the private key if it does, and it then
-holds the key for as long as it runs. -/
-theorem reported_nodes_hold_key
-    : forall (config : Config) (behaviour : Behaviour config) (state : State),
-        (state ∈ behaviour)
-        -> ∀ node ∈ state.reported, node ∉ state.crashed -> node ∈ state.holders := by
-  exact Proofs.reported_nodes_hold_key
+/-- Every rollout behaviour maps via a nondecreasing index into one consensus behaviour, so
+invariants and nondecreasing-order properties of observed `state.toConsensusState` states
+transfer. -/
+theorem consensus_projection
+    : ∀ (config : Config) (behaviour : Behaviour config),
+        ∃ (consensusBehaviour
+            : CCF.Execution.Behaviour
+                (Consensus.Model.transitionSystem config.initialConfiguration
+                  config.nodes))
+          (index : Nat -> Nat),
+          (∀ m n, m ≤ n -> index m ≤ index n)
+          ∧ ∀ n state,
+              behaviour.stateAt n = some state
+              -> consensusBehaviour.stateAt (index n) = some state.toConsensusState := by
+  exact Proofs.consensus_projection
 
-/-- Witness: a behaviour in which a running node told the primary that it holds the key. -/
-theorem reported_nodes_hold_key_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (node : NodeId),
-        state ∈ behaviour ∧ node ∈ state.reported ∧ node ∉ state.crashed := by
-  exact Proofs.Witnesses.reported_nodes_hold_key_witness
-
-/-- The identity is only activated by a primary which every started node of the
-configuration has told that it holds the private key. The activation does not change the
-configuration. -/
-theorem activation_needs_unanimous_reports
-    : forall (state next : State),
-        step state .activate = some next
-        -> ∃ primary,
-            state.primary = some primary
-            ∧ state.phase = .distributing
-            ∧ (∀ node ∈ state.trusted, node ∉ state.unstarted -> node ∈ state.reported)
-            ∧ next.phase = .active
-            ∧ next.trusted = state.trusted := by
-  exact Proofs.activation_needs_unanimous_reports
-
-/-- Witness: a behaviour with a state in which the primary can activate the identity. -/
-theorem activation_needs_unanimous_reports_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State),
-        state ∈ behaviour ∧ step state .activate = some next := by
-  exact Proofs.Witnesses.activation_needs_unanimous_reports_witness
-
-/-- Once the identity is active, every started, running node of the configuration holds
-the private key. No node ever sees a transaction signed with the identity without holding
-the private key. -/
-theorem running_nodes_hold_key_after_activation
-    : forall (config : Config) (behaviour : Behaviour config) (state : State),
-        (state ∈ behaviour)
-        -> state.phase = .active
-        -> ∀ node ∈ state.trusted,
-            node ∉ state.unstarted -> node ∉ state.crashed -> node ∈ state.holders := by
-  exact Proofs.running_nodes_hold_key_after_activation
-
-/-- Witness: a behaviour in which, after the activation, a started node of the
-configuration is running. -/
-theorem running_nodes_hold_key_after_activation_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (node : NodeId),
+/-- Witness: a reachable state where node 2 has `commitIndex = 2`. -/
+theorem consensus_projection_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state : State),
         state ∈ behaviour
-        ∧ state.phase = .active
-        ∧ node ∈ state.trusted
-        ∧ node ∉ state.unstarted
-        ∧ node ∉ state.crashed := by
-  exact Proofs.Witnesses.running_nodes_hold_key_after_activation_witness
+        ∧ (nodeState state 2).map (·.consensus.commitIndex) = some 2 := by
+  exact Proofs.Witnesses.consensus_projection_witness
 
-/-- Once the public key is committed, a node that joined the configuration only starts
-after it has received the private key. -/
-theorem joiner_starts_with_key
-    : forall (state next : State) (node : NodeId),
-        (state.phase ≠ .idle /\ step state (.start node) = some next)
-        -> node ∈ state.holders := by
-  exact Proofs.joiner_starts_with_key
-
-/-- Witness: a behaviour in which, during the distribution, a node that joined can
-start. -/
-theorem joiner_starts_with_key_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
-        (node : NodeId),
-        state ∈ behaviour
-        ∧ state.phase ≠ .idle
-        ∧ step state (.start node) = some next := by
-  exact Proofs.Witnesses.joiner_starts_with_key_witness
-
-/-! ## Requirement 1: the rollout cannot cause a disaster recovery -/
-
-/-- Whatever the state of the rollout, a node that wins an election can sign. No primary
-is ever unable to sign for lack of the private key, and no rule of the rollout stops a
-node, so the rollout cannot cost the service its quorum. -/
-theorem elected_node_can_sign
-    : forall (config : Config) (behaviour : Behaviour config) (state : State),
-        (state ∈ behaviour)
-        -> ∀ node voters next,
-            step state (.elect node voters) = some next -> CanSign next node := by
-  exact Proofs.elected_node_can_sign
-
-/-- Witness: a behaviour in which, after the activation, a node can win an election. -/
-theorem elected_node_can_sign_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
-        (node : NodeId) (voters : List NodeId),
-        state ∈ behaviour
-        ∧ state.phase = .active
-        ∧ step state (.elect node voters) = some next := by
-  exact Proofs.Witnesses.elected_node_can_sign_witness
-
-/-! ## Progress: the rollout completes once every node holds the private key -/
-
-/-- While the key is being distributed, if every started node of the configuration holds
-the private key, a quorum can complete the rollout: it elects one of its nodes, every
-node tells it that it holds the key, and it activates the identity and can sign with
-it. -/
-theorem key_holding_configuration_can_activate
-    : forall (config : Config) (state : State) (node : NodeId) (voters : List NodeId),
-        (state.phase = .distributing
-          /\ node ∈ voters
-          /\ Quorum state voters
-          /\ (∀ other ∈ state.trusted, other ∉ state.unstarted -> other ∈ state.holders))
-        -> ∃ actions later,
-            CCF.Execution.Run (transitionSystem config) state actions later
-            ∧ later.phase = .active
-            ∧ later.primary = some node
-            ∧ CanSign later node := by
-  exact Proofs.key_holding_configuration_can_activate
-
-/-- Witness: a behaviour in which a node stopped before it received the key and was
-retired, and every node of the remaining configuration holds the key. -/
-theorem key_holding_configuration_can_activate_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (node : NodeId)
-        (voters : List NodeId),
-        state ∈ behaviour
-        ∧ state.phase = .distributing
-        ∧ node ∈ voters
-        ∧ Quorum state voters
-        ∧ (∀ other ∈ state.trusted, other ∉ state.unstarted -> other ∈ state.holders)
-        ∧ Entry.retire 5 ∈ state.ledger := by
-  exact Proofs.Witnesses.key_holding_configuration_can_activate_witness
-
-/-- Eventual activation. Take a behaviour, finite or infinite, that reaches a state in
-which the key is being distributed, there is a primary, and every node of the
-configuration has started, is running and holds the private key. Assume that from then on
-no election takes place, no node of the configuration stops, no node joins or is retired,
-and the reports of the nodes of the configuration and the activation are weakly fair.
-Then the behaviour reaches a state in which the key is the identity. -/
-theorem stable_configuration_eventually_activates
-    : forall (config : Config) (behaviour : Behaviour config) (start : Nat)
-              (state : State) (primary : NodeId),
-        (behaviour.stateAt start = some state
-          /\ state.phase = .distributing
-          /\ state.primary = some primary
-          /\ primary ∈ state.trusted
-          /\ state.unstarted = []
-          /\ (∀ node ∈ state.trusted, node ∉ state.crashed ∧ node ∈ state.holders)
-          /\ (∀ index action,
-                start ≤ index
-                -> behaviour.actionAt index = some action
-                -> (∀ node voters, action ≠ .elect node voters)
-                    ∧ (∀ node ∈ state.trusted, action ≠ .crash node)
-                    ∧ (∀ node, action ≠ .trust node)
-                    ∧ (∀ node, action ≠ .retire node))
-          /\ (∀ node ∈ state.trusted, WeaklyFair behaviour start (.report node))
-          /\ WeaklyFair behaviour start .activate)
-        -> ∃ index active,
-            start ≤ index
-            ∧ behaviour.stateAt index = some active
-            ∧ active.phase = .active := by
-  exact Proofs.stable_configuration_eventually_activates
-
-/-- Witness: a behaviour that satisfies every assumption of the eventual activation. -/
-theorem stable_configuration_eventually_activates_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (start : Nat) (state : State)
-        (primary : NodeId),
-        behaviour.stateAt start = some state
-        ∧ state.phase = .distributing
-        ∧ state.primary = some primary
-        ∧ primary ∈ state.trusted
-        ∧ state.unstarted = []
-        ∧ (∀ node ∈ state.trusted, node ∉ state.crashed ∧ node ∈ state.holders)
-        ∧ (∀ index action,
-            start ≤ index
-            -> behaviour.actionAt index = some action
-            -> (∀ node voters, action ≠ .elect node voters)
-                ∧ (∀ node ∈ state.trusted, action ≠ .crash node)
-                ∧ (∀ node, action ≠ .trust node)
-                ∧ (∀ node, action ≠ .retire node))
-        ∧ (∀ node ∈ state.trusted, WeaklyFair behaviour start (.report node))
-        ∧ WeaklyFair behaviour start .activate := by
-  exact Proofs.Witnesses.stable_configuration_eventually_activates_witness
-
-/-! ## What the rollout can cost -/
-
-/-- A started node of the configuration that stopped before it told the primary that it
-holds the private key blocks the activation until governance retires it. -/
-theorem stopped_node_blocks_activation_until_retired
-    : forall (config : Config) (state later : State) (node : NodeId)
-              (actions : List Action),
-        (state.phase = .distributing
-          /\ node ∈ state.trusted
-          /\ node ∉ state.unstarted
-          /\ node ∈ state.crashed
-          /\ node ∉ state.holders
-          /\ node ∉ state.reported
-          /\ Action.retire node ∉ actions
-          /\ CCF.Execution.Run (transitionSystem config) state actions later)
-        -> later.phase = .distributing := by
-  exact Proofs.stopped_node_blocks_activation_until_retired
-
-/-- Witness: a behaviour in which a node stopped before it received the key, and the
-service continues. -/
-theorem stopped_node_blocks_activation_until_retired_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state later : State)
-        (node : NodeId) (actions : List Action),
-        state ∈ behaviour
-        ∧ state.phase = .distributing
-        ∧ node ∈ state.trusted
-        ∧ node ∉ state.unstarted
-        ∧ node ∈ state.crashed
-        ∧ node ∉ state.holders
-        ∧ node ∉ state.reported
-        ∧ Action.retire node ∉ actions
-        ∧ CCF.Execution.Run (transitionSystem config) state actions later := by
-  exact Proofs.Witnesses.stopped_node_blocks_activation_until_retired_witness
-
-/-! ## Deadlock freedom -/
-
-/-- Every reachable state has an enabled action. -/
-theorem deadlock_free
-    : forall (config : Config), (transitionSystem config).DeadlockFree := by
+/-- Structural totality (not rollout progress): `.crash` on a configured node is always
+enabled. -/
+theorem deadlock_free : ∀ config : Config, (transitionSystem config).DeadlockFree := by
   exact Proofs.deadlock_free
 
-/-- Witness: a configuration with a reachable state. -/
+/-- Witness: a reachable state exists. -/
 theorem deadlock_free_witness
-    : ∃ (config : Config) (state : State), (transitionSystem config).Reachable state := by
-  exact Proofs.deadlock_free_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state : State),
+        state ∈ behaviour := by
+  exact Proofs.Witnesses.deadlock_free_witness
 
 end PqIdentity.Properties

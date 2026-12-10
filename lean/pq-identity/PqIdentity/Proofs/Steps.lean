@@ -1,193 +1,191 @@
 module
 
-public import PqIdentity.Model
-
-/-!
-What each enabled action required and produced. Every invariant proof starts from these.
--/
+public import PqIdentity.Proofs.Local
 
 @[expose] public section
 
 namespace PqIdentity.Proofs
 
 open Model
+open Model.Node (Effects Input Message NodeState)
 
-theorem ite_some {α : Type} {condition : Prop} [Decidable condition] {value result : α}
-    (enabled : (if condition then some value else none) = some result)
-    : condition ∧ result = value := by
-  split at enabled
-  · rename_i holds
-    exact ⟨holds, (Option.some.inj enabled).symm⟩
-  · cases enabled
+theorem stepNode_enabled {state : State} {node : NodeID} {input : Input}
+    {before after : NodeState} {effects : Effects}
+    (found : nodeState state node = some before)
+    (ran : Node.step state.rolloutTxs node before input = some (after, effects))
+    : (stepNode state node input).map Prod.fst
+      = some (state.applyNodeStep node after effects) := by
+  simp [stepNode, found, ran]
 
-theorem withCommitter_some {state next : State} {body : NodeId -> Option State}
-    (enabled : withCommitter state body = some next)
-    : ∃ primary,
-        state.primary = some primary
-        ∧ CanSign state primary
-        ∧ body primary = some next := by
-  unfold withCommitter at enabled
-  split at enabled
-  · rename_i node found
-    split at enabled
-    · rename_i can
-      exact ⟨node, found, can, enabled⟩
-    · cases enabled
-  · cases enabled
+theorem unchanged_lookup {state : State} {node : NodeID} {before : NodeState}
+    {effects : Effects} (found : nodeState state node = some before) (other : NodeID)
+    : nodeState (state.applyNodeStep node before effects) other
+      = nodeState state other := by
+  by_cases eq : other = node
+  · subst other
+    rw [nodeState_applyNodeStep_eq (effects := effects) found, found]
+  · exact nodeState_applyNodeStep_ne (state := state) (after := before) (effects := effects) eq
 
-theorem elect_some {state next : State} {node : NodeId} {voters : List NodeId}
-    (enabled : elect state node voters = some next)
-    : node ∈ voters
-      ∧ Quorum state voters
-      ∧ next
-        = {
-          state with
-            primary := some node
-            reported := []
-        } := by
-  obtain ⟨⟨member, quorum⟩, rfl⟩ := ite_some enabled
-  exact ⟨member, quorum, rfl⟩
+theorem unchanged_rolloutTxs {state : State} {node : NodeID} {after : NodeState}
+    {effects : Effects} (noTx : effects.rolloutTx = none)
+    : (state.applyNodeStep node after effects).rolloutTxs = state.rolloutTxs := by
+  simp [State.applyNodeStep, State.updateNode, noTx]
 
-theorem crash_some {state next : State} {node : NodeId}
-    (enabled : crash state node = some next)
-    : next
-      = {
-        state with
-          crashed := node :: state.crashed
-          holders := state.holders.filter (· != node)
-      } :=
-  (Option.some.inj enabled).symm
+theorem unchanged_committedView {state : State} {node other : NodeID} {before : NodeState}
+    {effects : Effects} (found : nodeState state node = some before)
+    (noTx : effects.rolloutTx = none)
+    : committedView (state.applyNodeStep node before effects) other
+      = committedView state other := by
+  simp only [committedView, unchanged_lookup found, unchanged_rolloutTxs noTx]
 
-theorem trust_some {state next : State} {node : NodeId}
-    (enabled : trust state node = some next)
-    : ∃ primary,
-        state.primary = some primary
-        ∧ CanSign state primary
-        ∧ node ∉ state.trusted
-        ∧ Entry.trust node ∉ state.ledger
-        ∧ next
-          = {
-            state with
-              trusted := node :: state.trusted
-              unstarted := node :: state.unstarted
-              ledger := state.ledger ++ [.trust node]
-          } := by
-  obtain ⟨primary, found, can, body⟩ := withCommitter_some enabled
-  obtain ⟨⟨absent, fresh⟩, rfl⟩ := ite_some body
-  exact ⟨primary, found, can, absent, fresh, rfl⟩
+private theorem messages_apply {state : State} {node : NodeID} {before after : NodeState}
+    {input : Input} {effects : Effects} (found : nodeState state node = some before)
+    (ran : Node.step state.rolloutTxs node before input = some (after, effects))
+    : ∀ msg ∈ effects.keyMessage.toList,
+        msg.group = .hybrid
+        ∧ msg.target ∈ (speculativeView state msg.source).trusted
+        ∧ (speculativeView state msg.source).validAttestation msg.target = true := by
+  intro msg member
+  obtain ⟨rfl, group, trusted, attested⟩ :=
+    LocalFrame.keyMessage (localFrame ran) msg (Option.mem_toList.mp member)
+  rw [speculativeView_found found]
+  exact ⟨group, trusted, attested⟩
 
-theorem start_some {state next : State} {node : NodeId}
-    (enabled : start state node = some next)
-    : node ∈ state.unstarted
-      ∧ node ∉ state.crashed
-      ∧ (state.phase = .idle ∨ node ∈ state.holders)
-      ∧ next = { state with unstarted := state.unstarted.filter (· != node) } := by
-  obtain ⟨⟨unstarted, live, holds⟩, rfl⟩ := ite_some enabled
-  exact ⟨unstarted, live, holds, rfl⟩
+theorem pq_key_only_sent_over_attested_hybrid
+    : ∀ (state next : State) (action : Action),
+        step state action = some next
+        -> ∃ new,
+            next.messages = state.messages ++ new
+            ∧ ∀ msg ∈ new,
+                msg.group = .hybrid
+                ∧ msg.target ∈ (speculativeView state msg.source).trusted
+                ∧ (speculativeView state msg.source).validAttestation msg.target
+                  = true := by
+  intro state next action ran
+  cases stepTrace ran with
+  | atomic h =>
+      obtain ⟨_, _, found, localRan, rfl⟩ := stepNode_eq_some h
+      exact ⟨_, rfl, messages_apply found localRan⟩
+  | consensusDelivery queued h =>
+      obtain ⟨_, _, found, localRan, rfl⟩ := stepNode_eq_some h
+      exact ⟨_, rfl, messages_apply found localRan⟩
+  | pull asked sent =>
+      obtain ⟨_, _, found, localAsk, rfl⟩ := stepNode_eq_some asked
+      obtain ⟨rfl, rfl⟩ := requestKey_unchanged localAsk
+      obtain ⟨_, _, responder, localSend, rfl⟩ := stepNode_eq_some sent
+      refine ⟨_, by simp [State.applyNodeStep, State.updateNode]; rfl, ?_⟩
+      intro msg member
+      have h := messages_apply responder localSend msg member
+      simpa only [speculativeView, unchanged_lookup found,
+        unchanged_rolloutTxs (effects := {})
+          rfl]
+        using h
+  | join sent snapshot joined =>
+      obtain ⟨_, _, found, localSend, rfl⟩ := stepNode_eq_some sent
+      obtain ⟨_, _, _, localJoin, rfl⟩ := stepNode_eq_some joined
+      refine ⟨_, ?_, messages_apply found localSend⟩
+      simp [State.applyNodeStep, State.updateNode, initAsJoiner_noMessage localJoin]
 
-theorem retire_some {state next : State} {node : NodeId}
-    (enabled : retire state node = some next)
-    : ∃ primary,
-        state.primary = some primary
-        ∧ CanSign state primary
-        ∧ node ∈ state.trusted
-        ∧ next
-          = {
-            state with
-              trusted := state.trusted.filter (· != node)
-              ledger := state.ledger ++ [.retire node]
-          } := by
-  obtain ⟨primary, found, can, body⟩ := withCommitter_some enabled
-  obtain ⟨member, rfl⟩ := ite_some body
-  exact ⟨primary, found, can, member, rfl⟩
+private theorem serving_apply {state : State} {self node : NodeID} {key : KeyId}
+    {before after : NodeState} {input : Input} {effects : Effects}
+    (found : nodeState state self = some before)
+    (ran : Node.step state.rolloutTxs self before input = some (after, effects))
+    (old : nodeServingIdentity state node ≠ some (.joint key))
+    (new
+      : nodeServingIdentity (state.applyNodeStep self after effects) node
+        = some (.joint key))
+    : (committedView state node).phase = .active key ∧ key ∈ nodeHeldKeys state node := by
+  by_cases eq : node = self
+  · subst node
+    simp only [nodeServingIdentity, found, Option.map_some] at old
+    have old' : before.servingIdentity ≠ .joint key := fun eq => old (congrArg some eq)
+    simp only [nodeServingIdentity, nodeState_applyNodeStep_eq (effects := effects) found,
+      Option.map_some, Option.some.injEq] at new
+    rw [committedView_found found]
+    simpa [nodeHeldKeys, found] using LocalFrame.newServing (localFrame ran) key old' new
+  · exact (old (by simpa only [nodeServingIdentity,
+      nodeState_applyNodeStep_ne (state := state) (after := after) (effects := effects) eq]
+      using new)).elim
 
-theorem revoke_some {state next : State} {node : NodeId}
-    (enabled : revoke state node = some next)
-    : ∃ primary,
-        state.primary = some primary
-        ∧ CanSign state primary
-        ∧ node ∉ state.revoked
-        ∧ next
-          = {
-            state with
-              revoked := node :: state.revoked
-              ledger := state.ledger ++ [.revoke node]
-          } := by
-  obtain ⟨primary, found, can, body⟩ := withCommitter_some enabled
-  obtain ⟨absent, rfl⟩ := ite_some body
-  exact ⟨primary, found, can, absent, rfl⟩
+theorem serving_requires_committed_activation
+    : ∀ (state next : State) (action : Action) (node : NodeID) (key : KeyId),
+        step state action = some next
+        -> nodeServingIdentity state node ≠ some (.joint key)
+        -> nodeServingIdentity next node = some (.joint key)
+        -> (committedView state node).phase = .active key
+            ∧ key ∈ nodeHeldKeys state node := by
+  intro state next action node key ran old new
+  cases stepTrace ran with
+  | atomic h =>
+      obtain ⟨_, _, found, localRan, rfl⟩ := stepNode_eq_some h
+      exact serving_apply found localRan old new
+  | consensusDelivery queued h =>
+      obtain ⟨_, _, found, localRan, rfl⟩ := stepNode_eq_some h
+      exact serving_apply found localRan old new
+  | pull asked sent =>
+      obtain ⟨_, _, found, localAsk, rfl⟩ := stepNode_eq_some asked
+      obtain ⟨rfl, rfl⟩ := requestKey_unchanged localAsk
+      obtain ⟨_, _, responder, localSend, rfl⟩ := stepNode_eq_some sent
+      obtain ⟨rfl, _, _⟩ := servePull_unchanged localSend
+      exact (old
+              (by simpa only [nodeServingIdentity, unchanged_lookup responder,
+                unchanged_lookup found] using new)).elim
+  | join sent snapshot joined =>
+      obtain ⟨_, _, found, localSend, rfl⟩ := stepNode_eq_some sent
+      obtain ⟨rfl, _, tx, _, _⟩ := serveJoin_snapshot localSend
+      obtain ⟨_, _, joiner, localJoin, rfl⟩ := stepNode_eq_some joined
+      simp only [nodeServingIdentity] at old
+      have h := serving_apply joiner localJoin
+        (fun eq => old (by simpa only [nodeServingIdentity, unchanged_lookup found] using eq)) new
+      simpa only [committedView, nodeHeldKeys, unchanged_lookup found,
+        unchanged_rolloutTxs tx]
+        using h
 
-theorem propose_some {state next : State} (enabled : propose state = some next)
-    : ∃ primary,
-        state.primary = some primary
-        ∧ CanSign state primary
-        ∧ state.phase = .idle
-        ∧ next
-          = {
-            state with
-              phase := .distributing
-              holders := [primary]
-              ledger := state.ledger ++ [.commitment primary]
-          } := by
-  obtain ⟨primary, found, can, body⟩ := withCommitter_some enabled
-  obtain ⟨idle, rfl⟩ := ite_some body
-  exact ⟨primary, found, can, idle, rfl⟩
+theorem timeout_without_key_shuts_down
+    : ∀ (state next : State) (node : NodeID) (key : KeyId),
+        (committedView state node).phase = .distributing key
+        -> key ∉ nodeHeldKeys state node
+        -> step state (.rolloutTimeout node) = some next
+        -> nodeLifecycle next node = some .shutdown ∧ nodeHeldKeys next node = [] := by
+  intro state next node key phase missing ran
+  obtain ⟨before, after, effects, found, localRan, rfl⟩ := stepNode_map_eq_some ran
+  rw [committedView_found found] at phase
+  simp only [nodeHeldKeys, found, Option.map_some, Option.getD_some] at missing
+  by_cases running : before.lifecycle = .running <;>
+    by_cases armed : before.rolloutTimer = .armed <;>
+    simp [Node.step, Node.rolloutTimeout, phase, missing, guard, Bind.bind, failure, pure,
+      running, armed] at localRan
+  obtain ⟨rfl, rfl⟩ := localRan
+  simp [nodeLifecycle, nodeHeldKeys, nodeState_applyNodeStep_eq (effects := {}) found,
+    Node.shutdown]
 
-theorem send_some {state next : State} {source target : NodeId} {group : Group}
-    (enabled : send state source target group = some next)
-    : source ∈ state.holders
-      ∧ source ∈ state.trusted
-      ∧ target ∈ state.trusted
-      ∧ target ∉ state.revoked
-      ∧ group = .hybrid
-      ∧ next = { state with wire := state.wire ++ [⟨target, group⟩] } := by
-  obtain ⟨⟨holder, member, trusted, attested, hybrid⟩, rfl⟩ := ite_some enabled
-  exact ⟨holder, member, trusted, attested, hybrid, rfl⟩
-
-theorem deliver_some {state next : State} {transfer : Transfer}
-    (enabled : deliver state transfer = some next)
-    : transfer ∈ state.wire
-      ∧ transfer.group = .hybrid
-      ∧ transfer.target ∉ state.crashed
-      ∧ transfer.target ∉ state.holders
-      ∧ next = { state with holders := transfer.target :: state.holders } := by
-  obtain ⟨⟨sent, hybrid, live, absent⟩, rfl⟩ := ite_some enabled
-  exact ⟨sent, hybrid, live, absent, rfl⟩
-
-theorem report_some {state next : State} {node : NodeId}
-    (enabled : report state node = some next)
-    : state.phase = .distributing
-      ∧ node ∈ state.holders
-      ∧ next = { state with reported := node :: state.reported } := by
-  obtain ⟨⟨distributing, holds⟩, rfl⟩ := ite_some enabled
-  exact ⟨distributing, holds, rfl⟩
-
-theorem activate_some {state next : State} (enabled : activate state = some next)
-    : ∃ primary,
-        state.primary = some primary
-        ∧ CanSign state primary
-        ∧ state.phase = .distributing
-        ∧ (∀ node ∈ state.trusted, node ∉ state.unstarted -> node ∈ state.reported)
-        ∧ next
-          = {
-            state with
-              phase := .active
-              ledger := state.ledger ++ [.activation]
-          } := by
-  obtain ⟨primary, found, can, body⟩ := withCommitter_some enabled
-  obtain ⟨⟨distributing, unanimous⟩, rfl⟩ := ite_some body
-  exact ⟨primary, found, can, distributing, unanimous, rfl⟩
-
-theorem sign_some {state next : State} (enabled : sign state = some next)
-    : ∃ primary,
-        state.primary = some primary
-        ∧ CanSign state primary
-        ∧ next
-          = {
-            state with
-              ledger := state.ledger ++ [.signature (decide (state.phase = .active))]
-          } := by
-  obtain ⟨primary, found, can, body⟩ := withCommitter_some enabled
-  exact ⟨primary, found, can, (Option.some.inj body).symm⟩
+theorem activation_requires_expired_timer_and_key
+    : ∀ (state next : State) (node : NodeID),
+        step state (.writeActivation node) = some next
+        -> ∃ key,
+            (committedView state node).phase = .distributing key
+            ∧ (nodeState state node).map (·.rolloutTimer) = some .expired
+            ∧ (nodeState state node).map (·.consensus.role) = some .primary
+            ∧ key ∈ nodeHeldKeys state node
+            ∧ next.rolloutTxs = state.rolloutTxs ++ [.activation key] := by
+  intro state next node ran
+  obtain ⟨before, after, effects, found, localRan, rfl⟩ := stepNode_map_eq_some ran
+  rw [committedView_found found]
+  cases phase : (before.committedView state.rolloutTxs).phase <;>
+    simp only [Node.step, Node.writeActivation, phase, guard, Bind.bind, failure, pure,
+      Option.bind_eq_some_iff, reduceCtorEq] at localRan
+  rename_i key
+  split at localRan
+  · rename_i checks
+    obtain ⟨timer, held, role, _, _⟩ := checks
+    obtain ⟨_, _, appended⟩ := localRan
+    simp only [Node.appendRolloutTx, guard, Bind.bind, failure, pure, Option.bind_eq_some_iff,
+      Option.some.injEq, Prod.mk.injEq, Prod.exists] at appended
+    split at appended
+    · obtain ⟨_, _, _, _, _, _, rfl⟩ := appended
+      exact ⟨key, rfl, by simp [found, timer], by simp [found, role],
+        by simpa [nodeHeldKeys, found] using held, rfl⟩
+    · simp at appended
+  · simp at localRan
 
 end PqIdentity.Proofs

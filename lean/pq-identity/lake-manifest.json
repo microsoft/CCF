@@ -17,6 +17,16 @@
     {
       "type": "path",
       "scope": "",
+      "name": "consensus",
+      "manifestFile": "lake-manifest.json",
+      "inherited": false,
+      "dir": "../consensus",
+      "copy": false,
+      "configFile": "lakefile.toml"
+    },
+    {
+      "type": "path",
+      "scope": "",
       "name": "ccf_common",
       "manifestFile": "lake-manifest.json",
       "inherited": false,
