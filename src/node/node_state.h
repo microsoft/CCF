@@ -4322,11 +4322,6 @@ namespace ccf
       return startup_inputs.node_data;
     }
 
-    ccf::crypto::Pem get_network_cert() override
-    {
-      return network.identity->cert;
-    }
-
     std::shared_ptr<ccf::kv::Store> get_store() override
     {
       return network.tables;

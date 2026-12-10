@@ -1338,7 +1338,7 @@ namespace ccf::tls
     // and shutdown cannot be held up by a peer which has stopped reading.
     //
     // Nothing here waits for the uv close callbacks. Each handle owns itself
-    // (see new_handle()), so once torn_down is set nothing refers to them any
+    // (see close_handle()), so once torn_down is set nothing refers to them any
     // more and the engine is safe to destroy, whether or not the loop ever
     // runs again.
     void tear_down_on_loop() CCF_EXCLUDES(lifecycle_mutex)
