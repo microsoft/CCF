@@ -125,11 +125,12 @@ namespace ccf::endpoints
     Command
   };
 
-  enum QueryParamPresence : uint8_t
+  enum class QueryParamPresence : uint8_t
   {
     RequiredParameter,
     OptionalParameter,
   };
+  using enum QueryParamPresence;
 
   DECLARE_JSON_ENUM(
     ForwardingRequired,

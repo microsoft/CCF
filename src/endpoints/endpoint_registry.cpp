@@ -11,6 +11,7 @@
 #include "endpoints/rpc_context_impl.h"
 #include "http/http_parser.h"
 
+#include <algorithm>
 #include <format>
 #include <tuple>
 
@@ -184,7 +185,7 @@ namespace ccf::endpoints
     }
 
     auto& names = spec.template_component_names;
-    if (std::unique(names.begin(), names.end()) != names.end())
+    if (!std::ranges::unique(names).empty())
     {
       throw std::logic_error(std::format(
         "Invalid templated path - duplicated component names ({}): {}",

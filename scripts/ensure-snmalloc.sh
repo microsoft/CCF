@@ -4,7 +4,7 @@
 # 
 # Make sure that the resulting binary contains snmalloc-overwritten allocators.
 # 
-# A typical snmalloc assembly looks on Azure Linux 3.0 x86_64 as:
+# A typical snmalloc assembly looks on x86_64 as:
 # 0000000000565b70 <malloc>:
 #   565bb3:	e9 b8 10 00 00       	jmp    566c70 <_ZN8snmalloc9Allocator ...
 #   565c97:	e9 f4 6e 00 00       	jmp    56cb90 <_ZN8snmalloc6Ticker ...

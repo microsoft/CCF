@@ -10,6 +10,7 @@
 #include <format>
 #include <picobench/picobench.hpp>
 #include <string>
+#include <utility>
 
 using KeyType = ccf::kv::serialisers::SerialisedEntry;
 using ValueType = ccf::kv::serialisers::SerialisedEntry;
@@ -80,7 +81,8 @@ static void serialise(picobench::state& s)
   s.start_timer();
   auto rc = tx.commit();
   if (rc != ccf::kv::CommitResult::SUCCESS)
-    throw std::logic_error("Transaction commit failed: " + std::to_string(rc));
+    throw std::logic_error(
+      "Transaction commit failed: " + std::to_string(std::to_underlying(rc)));
   s.stop_timer();
 }
 
@@ -153,7 +155,8 @@ static void deserialise(picobench::state& s)
     kv_store2.deserialize(consensus->get_latest_data().value())->apply();
   if (rc != ccf::kv::ApplyResult::PASS)
     throw std::logic_error(
-      "Transaction deserialisation failed: " + std::to_string(rc));
+      "Transaction deserialisation failed: " +
+      std::to_string(std::to_underlying(rc)));
   s.stop_timer();
 }
 
@@ -188,7 +191,8 @@ static void tx_diff(picobench::state& s)
     kv_store2.deserialize(consensus->get_latest_data().value())->apply(true);
   if (rc != ccf::kv::ApplyResult::PASS)
     throw std::logic_error(
-      "Transaction deserialisation failed: " + std::to_string(rc));
+      "Transaction deserialisation failed: " +
+      std::to_string(std::to_underlying(rc)));
 
   s.start_timer();
   auto diff_tx = kv_store2.create_tx_diff();
@@ -234,7 +238,7 @@ static void commit_latency(picobench::state& s)
     if (rc != ccf::kv::CommitResult::SUCCESS)
     {
       throw std::logic_error(
-        "Transaction commit failed: " + std::to_string(rc));
+        "Transaction commit failed: " + std::to_string(std::to_underlying(rc)));
     }
   }
   s.start_timer();
@@ -267,7 +271,8 @@ static void ser_snap(picobench::state& s)
 
   auto rc = tx.commit();
   if (rc != ccf::kv::CommitResult::SUCCESS)
-    throw std::logic_error("Transaction commit failed: " + std::to_string(rc));
+    throw std::logic_error(
+      "Transaction commit failed: " + std::to_string(std::to_underlying(rc)));
 
   s.start_timer();
 
@@ -307,7 +312,8 @@ static void des_snap(picobench::state& s)
 
   auto rc = tx.commit();
   if (rc != ccf::kv::CommitResult::SUCCESS)
-    throw std::logic_error("Transaction commit failed: " + std::to_string(rc));
+    throw std::logic_error(
+      "Transaction commit failed: " + std::to_string(std::to_underlying(rc)));
 
   std::unique_ptr<ccf::kv::AbstractStore::AbstractSnapshot> snap = nullptr;
   {

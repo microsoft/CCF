@@ -9,11 +9,6 @@ cd build_against_install
 CC=$(which clang || true)
 CXX=$(which clang++ || true)
 
-if [ "$CC" = "" ] || [ "$CXX" = "" ]; then
-    CC=$(command -v clang-18 || true)
-    CXX=$(command -v clang++-18 || true)
-fi
-
 CC=$CC CXX=$CXX cmake -GNinja "$@" ../samples/apps/logging/
 
 ninja

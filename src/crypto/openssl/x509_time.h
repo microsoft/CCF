@@ -6,6 +6,7 @@
 #include "ccf/ds/x509_time_fmt.h"
 
 #include <openssl/asn1.h>
+#include <utility>
 
 namespace ccf::crypto::OpenSSL
 {
@@ -23,7 +24,7 @@ namespace ccf::crypto::OpenSSL
 
     return (diff_days > 0 || diff_secs > 0) &&
       (!allowed_diff_days.has_value() ||
-       (unsigned int)diff_days <= allowed_diff_days.value());
+       std::cmp_less_equal(diff_days, allowed_diff_days.value()));
   }
 
   static inline std::string to_x509_time_string(const ASN1_TIME* time)

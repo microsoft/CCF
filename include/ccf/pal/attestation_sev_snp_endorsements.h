@@ -59,12 +59,13 @@ namespace ccf::pal::snp
     std::list<Server> servers;
   };
 
-  enum EndorsementsEndpointType : uint8_t
+  enum class EndorsementsEndpointType : uint8_t
   {
     Azure = 0,
     AMD = 1,
     THIM = 2,
   };
+  using enum EndorsementsEndpointType;
 
   DECLARE_JSON_ENUM(
     EndorsementsEndpointType,

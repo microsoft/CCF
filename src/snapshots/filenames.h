@@ -217,9 +217,8 @@ namespace ccf::snapshots
       }
     }
 
-    std::sort(
-      committed_snapshots_with_idx.begin(),
-      committed_snapshots_with_idx.end(),
+    std::ranges::sort(
+      committed_snapshots_with_idx,
       [](
         const std::pair<size_t, fs::path>& lhs,
         const std::pair<size_t, fs::path>& rhs) {

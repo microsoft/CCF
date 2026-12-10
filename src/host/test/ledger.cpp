@@ -31,6 +31,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 using namespace asynchost;
 using namespace ccf::ledger;
@@ -310,6 +311,11 @@ std::vector<uint8_t> make_ledger_entry(size_t idx, uint8_t header_flags = 0)
   return framed_entry;
 }
 
+std::vector<uint8_t> make_ledger_entry(size_t idx, ccf::kv::EntryFlags flag)
+{
+  return make_ledger_entry(idx, std::to_underlying(flag));
+}
+
 void write_test_ledger_file(
   const fs::path& dir, size_t from, size_t to, bool committed = false)
 {
@@ -317,7 +323,10 @@ void write_test_ledger_file(
   for (size_t idx = from; idx <= to; ++idx)
   {
     const auto entry = make_ledger_entry(
-      idx, committed && idx == to ? ccf::kv::FORCE_LEDGER_CHUNK_AFTER : 0);
+      idx,
+      committed && idx == to ?
+        std::to_underlying(ccf::kv::FORCE_LEDGER_CHUNK_AFTER) :
+        0);
     REQUIRE(file.write_entry(entry.data(), entry.size(), true).first == idx);
   }
   if (committed)
@@ -349,6 +358,11 @@ public:
     return last_idx;
   }
 
+  void write(bool is_committable, ccf::kv::EntryFlags flag)
+  {
+    write(is_committable, std::to_underlying(flag));
+  }
+
   void write(bool is_committable, uint8_t header_flags = 0)
   {
     const auto idx = ++last_idx;
@@ -357,10 +371,12 @@ public:
 
     if (chunker.is_chunk_end_requested(idx) && is_committable)
     {
-      header_flags |= ccf::kv::FORCE_LEDGER_CHUNK_AFTER;
+      header_flags |= std::to_underlying(ccf::kv::FORCE_LEDGER_CHUNK_AFTER);
     }
 
-    if ((header_flags & ccf::kv::FORCE_LEDGER_CHUNK_AFTER) && is_committable)
+    if (
+      (header_flags & std::to_underlying(ccf::kv::FORCE_LEDGER_CHUNK_AFTER)) &&
+      is_committable)
     {
       chunker.produced_chunk_at(idx);
     }

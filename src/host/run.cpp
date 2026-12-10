@@ -55,6 +55,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -101,6 +102,54 @@ namespace ccf
         "ledger range read",
         max_read_size,
         max_transaction_size));
+    }
+  }
+
+  void validate_interface_addresses(
+    std::string_view interface_path,
+    const cli::ParsedAddress& bind_address,
+    const cli::ParsedAddress& published_address)
+  {
+    const auto validate_field =
+      [&](std::string_view field_name, const cli::ParsedAddress& addr) {
+        try
+        {
+          cli::validate_address(addr);
+        }
+        catch (const std::exception& e)
+        {
+          throw std::logic_error(std::format(
+            "Invalid {}.{}: {}", interface_path, field_name, e.what()));
+        }
+      };
+
+    validate_field("bind_address", bind_address);
+    if (!published_address.empty())
+    {
+      validate_field("published_address", published_address);
+    }
+  }
+
+  void validate_network_addresses(const ccf::CCFConfig& config)
+  {
+    validate_interface_addresses(
+      "network.node_to_node_interface",
+      config.network.node_to_node_interface.bind_address,
+      config.network.node_to_node_interface.published_address);
+    if (config.network.node_to_node_tls_interface)
+    {
+      const auto& interface = *config.network.node_to_node_tls_interface;
+      validate_interface_addresses(
+        "network.node_to_node_tls_interface",
+        interface.bind_address,
+        interface.published_address);
+    }
+    for (const auto& [name, interface] : config.network.rpc_interfaces)
+    {
+      validate_interface_addresses(
+        std::format("network.rpc_interfaces.{}", name),
+        interface.bind_address,
+        interface.published_address);
     }
   }
 
@@ -530,7 +579,8 @@ namespace ccf
         "2TX reconfiguration is experimental, disabled in release mode");
       ccf::logger::write_fatal_diagnostic(
         "2TX reconfiguration is disabled in release mode");
-      return CreateNodeStatus::ReconfigurationMethodNotSupported;
+      return std::to_underlying(
+        CreateNodeStatus::ReconfigurationMethodNotSupported);
     }
 
     // The stop callback's owner must outlive RuntimeControl, but the runtime
@@ -589,7 +639,7 @@ namespace ccf
       LOG_FAIL_FMT("Error starting node: {}", e.what());
       ccf::logger::write_fatal_diagnostic(
         "Node startup failed; see stdout logs for details");
-      return failure_status;
+      return std::to_underlying(failure_status);
     }
 
     run_enclave_threads(config, *enclave);
@@ -600,7 +650,7 @@ namespace ccf
     catch (const std::exception& e)
     {
       LOG_FAIL_FMT("Exception in ccf::run: {}", e.what());
-      return CreateNodeStatus::InternalError;
+      return std::to_underlying(CreateNodeStatus::InternalError);
     }
 
     return std::nullopt;
@@ -612,7 +662,7 @@ namespace ccf
     // See https://gcc.gnu.org/bugzilla/show_bug.cgi?id=77704
     // This workaround is from the mailing list - avoid unprotected lazy
     // initialisation by eagerly initialising every value now.
-#if defined(__GLIBCXX__)
+#ifdef __GLIBCXX__
     {
       const auto& ct(std::use_facet<std::ctype<char>>(std::locale()));
 
@@ -792,6 +842,7 @@ namespace ccf
           .record_budget = config.node_to_node_message_limit}
           .validate();
       }
+      validate_network_addresses(config);
       // Throws if an accepted_endpoints pattern isn't a valid regular
       // expression.
       ccf::NodeConfigurationSubsystem::build_interface_regexes(
@@ -915,7 +966,7 @@ namespace ccf
       ccf::logger::write_fatal_diagnostic(
         "Unhandled exception while running the node; see stdout logs for "
         "details");
-      inner_ret = CreateNodeStatus::InternalError;
+      inner_ret = std::to_underlying(CreateNodeStatus::InternalError);
     }
 
     constexpr size_t max_close_iterations = 1000;
@@ -967,13 +1018,13 @@ namespace ccf
       LOG_FAIL_FMT("Unhandled exception in ccf::run: {}", e.what());
       ccf::logger::write_fatal_diagnostic(
         std::format("Unhandled exception in CCF node: {}", e.what()));
-      return CreateNodeStatus::InternalError;
+      return std::to_underlying(CreateNodeStatus::InternalError);
     }
     catch (...)
     {
       LOG_FAIL_FMT("Unhandled exception in ccf::run");
       ccf::logger::write_fatal_diagnostic("Unhandled exception in CCF node");
-      return CreateNodeStatus::InternalError;
+      return std::to_underlying(CreateNodeStatus::InternalError);
     }
   }
 }

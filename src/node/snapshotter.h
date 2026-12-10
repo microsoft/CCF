@@ -17,6 +17,7 @@
 #include "tasks/ordered_tasks.h"
 #include "tasks/task_system.h"
 
+#include <algorithm>
 #include <chrono>
 #include <deque>
 #include <format>
@@ -381,10 +382,8 @@ namespace ccf
              (std::next(next_snapshot_indices.begin())->idx <= idx))
       {
         const auto coalesced_idx = next_snapshot_indices.front().idx;
-        const auto has_pending_snapshot = std::any_of(
-          pending_snapshots.begin(),
-          pending_snapshots.end(),
-          [coalesced_idx](const auto& entry) {
+        const auto has_pending_snapshot = std::ranges::any_of(
+          pending_snapshots, [coalesced_idx](const auto& entry) {
             return entry.second.version == coalesced_idx;
           });
 

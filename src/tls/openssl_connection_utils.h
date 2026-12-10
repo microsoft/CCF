@@ -15,6 +15,7 @@
 #include <string>
 #include <sys/socket.h>
 #include <system_error>
+#include <utility>
 #include <uv.h>
 
 namespace ccf::tls::details
@@ -153,8 +154,8 @@ namespace ccf::tls::details
     if (
       timeout &&
       (timeout->count() <= 0 ||
-       static_cast<uint64_t>(timeout->count()) >
-         std::numeric_limits<unsigned int>::max()))
+       std::cmp_greater(
+         timeout->count(), std::numeric_limits<unsigned int>::max())))
     {
       throw std::invalid_argument(
         "TCP user timeout must fit a positive uint32");

@@ -669,7 +669,7 @@ namespace ccf::js::core
 
   bool Context::remove_extension(const js::extensions::ExtensionPtr& extension)
   {
-    auto it = std::find(extensions.begin(), extensions.end(), extension);
+    auto it = std::ranges::find(extensions, extension);
     if (it != extensions.end())
     {
       extensions.erase(it);

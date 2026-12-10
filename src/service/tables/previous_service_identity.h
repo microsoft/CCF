@@ -34,6 +34,8 @@ namespace ccf
     /// Pointer to the previous CoseEndorsement entry. Only present for previous
     /// service endorsements, self-endorsed services must not have this set.
     std::optional<ccf::kv::Version> previous_version;
+
+    bool operator==(const CoseEndorsement&) const = default;
   };
 
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(CoseEndorsement);

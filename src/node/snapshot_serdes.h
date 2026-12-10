@@ -14,6 +14,7 @@
 #include "node/cose_common.h"
 #include "node/history.h"
 #include "node/rpc/network_identity_chain_helpers.h"
+#include "node/snapshot_verification_info.h"
 
 #include <format>
 #include <istream>
@@ -149,36 +150,23 @@ namespace ccf
     }
   }
 
-  // Validates the collected COSE endorsement chain against the configured
-  // previous service identity (target_key) and returns the snapshot signer
-  // key: the identity, active at snapshot_seqno, that signed the snapshot
-  // receipt. The oldest endorsement covers snapshot_seqno and endorses that
-  // key, so it is captured as the endorsed key of the first (oldest) link.
-  static std::vector<uint8_t> validate_recovery_snapshot_endorsement_chain(
+  static std::vector<uint8_t> validate_snapshot_endorsement_chain(
     const std::vector<CollectedCoseEndorsement>& collected,
     std::span<const uint8_t> target_key,
     ccf::kv::Version snapshot_seqno)
   {
     if (collected.empty())
     {
-      throw std::logic_error(
-        "No previous service identity endorsements were found after the "
-        "snapshot");
+      return {target_key.begin(), target_key.end()};
     }
 
-    std::vector<uint8_t> snapshot_signer_key;
+    std::vector<uint8_t> snapshot_signer_key(
+      target_key.begin(), target_key.end());
     std::vector<uint8_t> previous_endorsing_key;
     for (size_t i = 0; i < collected.size(); ++i)
     {
       const auto& [write_version, endorsement] = collected[i];
-      if (write_version <= snapshot_seqno)
-      {
-        throw std::logic_error(std::format(
-          "Collected endorsement write at {} is not after snapshot seqno {}",
-          write_version,
-          snapshot_seqno));
-      }
-      if (is_self_endorsement(endorsement))
+      if (!endorsement.endorsement_epoch_end.has_value())
       {
         throw std::logic_error(std::format(
           "Unexpected self-endorsement after snapshot at {}",
@@ -192,43 +180,28 @@ namespace ccf
           format_epoch(endorsement.endorsement_epoch_end)));
       }
 
-      validate_fetched_endorsement(endorsement);
-
-      if (i == 0)
+      const auto [from, to] =
+        ccf::crypto::extract_cose_endorsement_validity(endorsement.endorsement);
+      if (
+        from != endorsement.endorsement_epoch_begin.to_str() ||
+        to != endorsement.endorsement_epoch_end->to_str())
       {
-        if (
-          !endorsement.previous_version.has_value() ||
-          endorsement.previous_version.value() > snapshot_seqno)
-        {
-          throw std::logic_error(std::format(
-            "Oldest collected endorsement at {} does not point to an "
-            "endorsement at or before snapshot seqno {}",
-            write_version,
-            snapshot_seqno));
-        }
+        throw std::logic_error("Snapshot endorsement epoch does not match");
       }
-      else
+
+      if (i != 0)
       {
         const auto& previous = collected[i - 1];
-        if (
-          !endorsement.previous_version.has_value() ||
-          endorsement.previous_version.value() != previous.write_version)
-        {
-          throw std::logic_error(std::format(
-            "Collected endorsement at {} does not point to the previous "
-            "collected endorsement at {}",
-            write_version,
-            previous.write_version));
-        }
         verify_endorsements_connected(endorsement, previous.endorsement);
       }
 
       const auto endorsed_key = verify_cose_endorsement_signature(
         endorsement.endorsement, endorsement.endorsing_key);
-      if (i == 0)
+      if (
+        endorsement.endorsement_epoch_end.has_value() &&
+        endorsement.endorsement_epoch_begin.seqno <= snapshot_seqno &&
+        snapshot_seqno <= endorsement.endorsement_epoch_end->seqno)
       {
-        // The oldest endorsement covers snapshot_seqno; the key it endorses is
-        // the identity that signed the snapshot receipt.
         snapshot_signer_key = endorsed_key;
       }
       if (
@@ -256,10 +229,7 @@ namespace ccf
     }
 
     const auto& oldest = collected.front().endorsement;
-    if (
-      !oldest.endorsement_epoch_end.has_value() ||
-      oldest.endorsement_epoch_begin.seqno > snapshot_seqno ||
-      oldest.endorsement_epoch_end->seqno < snapshot_seqno)
+    if (oldest.endorsement_epoch_begin.seqno > snapshot_seqno)
     {
       throw std::logic_error(std::format(
         "Oldest collected endorsement range {} - {} does not cover snapshot "
@@ -270,6 +240,56 @@ namespace ccf
     }
 
     return snapshot_signer_key;
+  }
+
+  static std::vector<uint8_t> validate_recovery_snapshot_endorsement_chain(
+    const std::vector<CollectedCoseEndorsement>& collected,
+    std::span<const uint8_t> target_key,
+    ccf::kv::Version snapshot_seqno)
+  {
+    if (collected.empty())
+    {
+      throw std::logic_error(
+        "No previous service identity endorsements were found after the "
+        "snapshot");
+    }
+    for (size_t i = 0; i < collected.size(); ++i)
+    {
+      const auto& [write_version, endorsement] = collected[i];
+      if (write_version <= snapshot_seqno)
+      {
+        throw std::logic_error(std::format(
+          "Collected endorsement write at {} is not after snapshot seqno {}",
+          write_version,
+          snapshot_seqno));
+      }
+      if (
+        i != 0 &&
+        endorsement.previous_version != collected[i - 1].write_version)
+      {
+        throw std::logic_error(
+          "Collected endorsement does not point to the previous collected "
+          "endorsement");
+      }
+    }
+    const auto& oldest = collected.front().endorsement;
+    if (
+      !oldest.previous_version.has_value() ||
+      *oldest.previous_version > snapshot_seqno)
+    {
+      throw std::logic_error(
+        "Oldest collected endorsement does not point to an endorsement at "
+        "or before the snapshot");
+    }
+    if (
+      !oldest.endorsement_epoch_end.has_value() ||
+      oldest.endorsement_epoch_end->seqno < snapshot_seqno)
+    {
+      throw std::logic_error(
+        "Oldest collected endorsement does not cover the snapshot");
+    }
+    return validate_snapshot_endorsement_chain(
+      collected, target_key, snapshot_seqno);
   }
 
   static auto decode_and_verify_cose_snapshot_receipt(
@@ -345,6 +365,27 @@ namespace ccf
           "signed the snapshot");
       }
       LOG_DEBUG_FMT("Previous service identity matches snapshot signer");
+    }
+  }
+
+  static void verify_snapshot(
+    const SnapshotSegments& segments,
+    const SnapshotVerificationInfo& verification_info,
+    ccf::kv::Version snapshot_seqno)
+  {
+    const auto receipt = decode_and_verify_cose_snapshot_receipt(segments);
+    const auto key = ccf::crypto::public_key_der_from_cert(
+      ccf::crypto::cert_pem_to_der(verification_info.trust_anchor));
+    const auto snapshot_signer_key = validate_snapshot_endorsement_chain(
+      verification_info.endorsements, key, snapshot_seqno);
+
+    const auto verifier =
+      ccf::crypto::make_cose_verifier_from_key(snapshot_signer_key);
+    if (!verifier->verify_detached(segments.receipt, receipt.merkle_root))
+    {
+      throw std::logic_error(
+        "Snapshot receipt signature verification failed under the "
+        "join response's trusted snapshot service identity");
     }
   }
 

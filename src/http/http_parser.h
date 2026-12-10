@@ -108,11 +108,12 @@ namespace http
     }
   };
 
-  enum State : uint8_t
+  enum class State : uint8_t
   {
     DONE,
     IN_MESSAGE
   };
+  using enum State;
 
   static int on_msg_begin(llhttp_t* parser);
   static int on_url(llhttp_t* parser, const char* at, size_t length);

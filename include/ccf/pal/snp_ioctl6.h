@@ -244,8 +244,7 @@ namespace ccf::pal::snp::ioctl6
       AttestationReq req = {};
       if (report_data.data.size() <= snp_attestation_report_data_size)
       {
-        std::copy(
-          report_data.data.begin(), report_data.data.end(), req.report_data);
+        std::ranges::copy(report_data.data, req.report_data);
       }
       else
       {

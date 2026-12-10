@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-enum CreateNodeStatus : std::uint8_t
+enum class CreateNodeStatus : std::uint8_t
 {
   /** Call was successful and the node was successfully created */
   OK = 0,
@@ -22,3 +22,4 @@ enum CreateNodeStatus : std::uint8_t
   ReconfigurationMethodNotSupported = 8,
 
 };
+using enum CreateNodeStatus;

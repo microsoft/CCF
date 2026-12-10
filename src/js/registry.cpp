@@ -1290,7 +1290,7 @@ namespace ccf::js
         replay_keys.push_back(replay_key);
         return true;
       });
-      std::sort(replay_keys.begin(), replay_keys.end());
+      std::ranges::sort(replay_keys);
 
       // Actions must be more recent than the median of recent actions
       if (!replay_keys.empty())

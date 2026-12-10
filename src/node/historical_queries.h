@@ -17,6 +17,7 @@
 #include "service/tables/node_signature.h"
 #include "tasks/periodic_task_owner.h"
 
+#include <algorithm>
 #include <format>
 #include <list>
 #include <map>
@@ -611,16 +612,12 @@ namespace ccf::historical
           for (auto seqno : new_seqnos)
           {
             auto more_to_add = populate_receipts(seqno);
-            std::sort(added.begin(), added.end());
-            std::sort(more_to_add.begin(), more_to_add.end());
+            std::ranges::sort(added);
+            std::ranges::sort(more_to_add);
 
             std::vector<SeqNo> together;
-            std::merge(
-              added.begin(),
-              added.end(),
-              more_to_add.begin(),
-              more_to_add.end(),
-              std::back_inserter(together));
+            std::ranges::merge(
+              added, more_to_add, std::back_inserter(together));
 
             if (more_to_add.size() + added.size() != together.size())
             {

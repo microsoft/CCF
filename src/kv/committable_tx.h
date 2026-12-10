@@ -11,7 +11,9 @@
 #include "kv_serialiser.h"
 #include "kv_types.h"
 
+#include <algorithm>
 #include <list>
+#include <utility>
 
 namespace ccf::kv
 {
@@ -84,10 +86,9 @@ namespace ccf::kv
 
     [[nodiscard]] bool has_writes() const
     {
-      return std::any_of(
-        all_changes.begin(), all_changes.end(), [](const auto& it) {
-          return it.second.changeset->has_writes();
-        });
+      return std::ranges::any_of(all_changes, [](const auto& it) {
+        return it.second.changeset->has_writes();
+      });
     }
 
     size_t projected_serialised_size(const ccf::ClaimsDigest& claims_digest_)
@@ -158,7 +159,8 @@ namespace ccf::kv
 
       if (tx_flag_enabled(TxFlag::LEDGER_CHUNK_BEFORE_THIS_TX))
       {
-        entry_flags |= EntryFlags::FORCE_LEDGER_CHUNK_BEFORE;
+        entry_flags |=
+          std::to_underlying(EntryFlags::FORCE_LEDGER_CHUNK_BEFORE);
       }
 
       RawKvStoreSerialiser serialiser(
@@ -669,7 +671,7 @@ namespace ccf::kv
 
       if (should_create_chunk.value())
       {
-        entry_flags |= EntryFlags::FORCE_LEDGER_CHUNK_AFTER;
+        entry_flags |= std::to_underlying(EntryFlags::FORCE_LEDGER_CHUNK_AFTER);
         LOG_DEBUG_FMT(
           "Ending ledger chunk with signature at {}.{}",
           pimpl->commit_view,

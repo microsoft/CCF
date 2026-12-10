@@ -14,6 +14,7 @@
 #include "node/gov/extensions/node.h"
 #include "node/gov/handlers/helpers.h"
 
+#include <algorithm>
 #include <format>
 
 namespace ccf::gov::endpoints
@@ -110,7 +111,7 @@ namespace ccf::gov::endpoints
           return true;
         });
 
-      std::sort(replay_keys.begin(), replay_keys.end());
+      std::ranges::sort(replay_keys);
 
       // New proposal must be more recent than median proposal kept
       if (!replay_keys.empty())
@@ -467,7 +468,8 @@ namespace ccf::gov::endpoints
       {
         submitter_ids.push_back(member_id);
       }
-      std::sort(submitter_ids.begin(), submitter_ids.end());
+      // MemberId only provides operator<
+      std::ranges::sort(submitter_ids, std::less<>{});
 
       return {
         .proposal_id = proposal_id,

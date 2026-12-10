@@ -28,6 +28,7 @@
 #include "ccf/node/node_configuration_interface.h"
 #include "ccf/version.h"
 
+#include <algorithm>
 #include <charconv>
 #include <format>
 #include <utility>
@@ -1821,7 +1822,7 @@ namespace loggingapp
 
       // End of range must be committed
 
-      std::sort(seqnos.begin(), seqnos.end());
+      std::ranges::sort(seqnos);
 
       const auto final_seqno = seqnos.back();
       const auto tx_status = get_tx_status(final_seqno);

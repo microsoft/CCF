@@ -13,7 +13,6 @@ Checks: >
   -bugprone-reserved-identifier,
   -bugprone-macro-parentheses,
   -bugprone-branch-clone,
-  -bugprone-nondeterministic-pointer-iteration-order,
   cert-*,
   -cert-con36-c,
   -cert-dcl37-c,
@@ -22,7 +21,6 @@ Checks: >
   -cert-dcl50-cpp,
   -cert-dcl51-cpp,
   -cert-dcl21-cpp,
-  -cert-int09-c,
   concurrency-*,
   cppcoreguidelines-*,
   -cppcoreguidelines-avoid-do-while,
@@ -42,7 +40,6 @@ Checks: >
   -cppcoreguidelines-non-private-member-variables-in-classes,
   -cppcoreguidelines-special-member-functions,
   -cppcoreguidelines-avoid-magic-numbers,
-  -cppcoreguidelines-use-enum-class,
   misc-*,
   -misc-const-correctness,
   -misc-include-cleaner,
@@ -52,8 +49,6 @@ Checks: >
   modernize-*,
   -modernize-use-trailing-return-type,
   -modernize-avoid-c-arrays,
-  -modernize-use-integer-sign-comparison,
-  -modernize-use-ranges,
   -modernize-use-scoped-lock,
   performance-*,
   -performance-avoid-endl,
@@ -67,10 +62,6 @@ Checks: >
   -readability-convert-member-functions-to-static,
   -readability-uppercase-literal-suffix,
   -readability-magic-numbers,
-  -readability-enum-initial-value,
-  -readability-math-missing-parentheses,
-  -readability-use-concise-preprocessor-directives,
-  -readability-use-std-min-max,
 
 CheckOptions:
   - key: readability-function-cognitive-complexity.IgnoreMacros

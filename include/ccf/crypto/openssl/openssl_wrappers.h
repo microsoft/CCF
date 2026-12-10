@@ -23,6 +23,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ccf::crypto::OpenSSL
@@ -291,7 +292,8 @@ namespace ccf::crypto::OpenSSL
     auto read = BIO_read(mem, buf.data(), pem_prefix_len);
     BIO_reset(mem);
     if (
-      read != pem_prefix_len || std::memcmp(buf.data(), pem_prefix, read) != 0)
+      std::cmp_not_equal(read, pem_prefix_len) ||
+      std::memcmp(buf.data(), pem_prefix, read) != 0)
     {
       return nullptr;
     }

@@ -179,7 +179,7 @@ namespace ccf::pal::snp
     {
       auto data = this->data();
       // reverse to match endianness
-      std::reverse(data.begin(), data.end());
+      std::ranges::reverse(data);
       return ccf::ds::to_hex(data);
     }
 
@@ -192,7 +192,7 @@ namespace ccf::pal::snp
           std::format("Invalid TCB version data size: {}", data.size()));
       }
       // reverse to match endianness
-      std::reverse(data.begin(), data.end());
+      std::ranges::reverse(data);
       TcbVersionRaw tcb_version{};
       std::memcpy(
         static_cast<void*>(tcb_version.underlying_data),

@@ -266,7 +266,7 @@
         "type": "object"
       },
       "MemberId": {
-        "maxLength": 104,
+        "maxLength": 3552,
         "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
         "type": "string"
       },
@@ -369,7 +369,7 @@
         "type": "object"
       },
       "NodeId": {
-        "maxLength": 104,
+        "maxLength": 3552,
         "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
         "type": "string"
       },
@@ -677,7 +677,7 @@
         "type": "object"
       },
       "UserId": {
-        "maxLength": 104,
+        "maxLength": 3552,
         "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
         "type": "string"
       },
@@ -1056,7 +1056,7 @@
           "name": "memberId",
           "required": true,
           "schema": {
-            "maxLength": 104,
+            "maxLength": 3552,
             "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
             "type": "string"
           }
@@ -1089,7 +1089,7 @@
           "name": "memberId",
           "required": true,
           "schema": {
-            "maxLength": 104,
+            "maxLength": 3552,
             "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
             "type": "string"
           }
@@ -1274,7 +1274,7 @@
           "name": "memberId",
           "required": true,
           "schema": {
-            "maxLength": 104,
+            "maxLength": 3552,
             "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
             "type": "string"
           }
@@ -1298,7 +1298,7 @@
           "name": "memberId",
           "required": true,
           "schema": {
-            "maxLength": 104,
+            "maxLength": 3552,
             "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
             "type": "string"
           }
@@ -1348,7 +1348,7 @@
           "name": "memberId",
           "required": true,
           "schema": {
-            "maxLength": 104,
+            "maxLength": 3552,
             "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
             "type": "string"
           }
@@ -1549,7 +1549,7 @@
           "name": "memberId",
           "required": true,
           "schema": {
-            "maxLength": 104,
+            "maxLength": 3552,
             "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
             "type": "string"
           }
@@ -1573,7 +1573,7 @@
           "name": "memberId",
           "required": true,
           "schema": {
-            "maxLength": 104,
+            "maxLength": 3552,
             "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
             "type": "string"
           }
@@ -1958,7 +1958,7 @@
           "name": "memberId",
           "required": true,
           "schema": {
-            "maxLength": 104,
+            "maxLength": 3552,
             "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
             "type": "string"
           }
@@ -2040,7 +2040,7 @@
           "name": "nodeId",
           "required": true,
           "schema": {
-            "maxLength": 104,
+            "maxLength": 3552,
             "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
             "type": "string"
           }
@@ -2203,7 +2203,7 @@
           "name": "userId",
           "required": true,
           "schema": {
-            "maxLength": 104,
+            "maxLength": 3552,
             "pattern": "^([a-f0-9]{64}|did:key:z[1-9A-HJ-NP-Za-km-z]+)$",
             "type": "string"
           }
