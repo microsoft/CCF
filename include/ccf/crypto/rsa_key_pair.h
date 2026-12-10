@@ -41,7 +41,7 @@ namespace ccf::crypto
 
   using RSAKeyPairPtr = std::shared_ptr<RSAKeyPair>;
 
-  static constexpr size_t default_rsa_public_key_size = 2048;
+  static constexpr size_t default_rsa_public_key_size = 3072;
   static constexpr size_t default_rsa_public_exponent = 65537;
 
   /**
