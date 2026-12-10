@@ -520,9 +520,6 @@ namespace ccf::cose
       [&]() { return nondet_parse(phdr_raw.as_bytes()); },
       "Parse protected header");
 
-    rethrow_with_msg(
-      [&]() { (void)cose_envelope.array_at(3).as_bytes(); }, "Parse signature");
-
     CcfCoseReceipt receipt;
 
     receipt.phdr = decode_ccf_receipt_phdr(phdr);

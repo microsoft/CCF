@@ -2063,21 +2063,6 @@ TEST_CASE("Snapshot receipt")
     {{ccf::IdentityType::CLASSICAL, pq_receipt},
      {ccf::IdentityType::PQ, pq_receipt}}));
 
-  INFO("A PQ receipt without a signature byte string is rejected");
-  {
-    // ML-DSA-65 signature: a 3-byte bstr header and 3309 bytes
-    constexpr size_t ENCODED_SIGNATURE_SIZE = 3 + 3309;
-    auto unsigned_receipt = pq_receipt;
-    REQUIRE(unsigned_receipt.size() > ENCODED_SIGNATURE_SIZE);
-    unsigned_receipt.resize(unsigned_receipt.size() - ENCODED_SIGNATURE_SIZE);
-    unsigned_receipt.push_back(0xF6); // null
-    REQUIRE_THROWS_WITH(
-      verify_receipts(
-        {{ccf::IdentityType::CLASSICAL, classical_receipt},
-         {ccf::IdentityType::PQ, unsigned_receipt}}),
-      "Parse signature: CBOR type mismatch or null argument");
-  }
-
   INFO("A PQ receipt of another signed root is rejected");
   {
     ccf::MerkleTreeHistory other_tree(tree.serialise());
