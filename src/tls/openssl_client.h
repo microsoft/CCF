@@ -7,6 +7,7 @@
 #include <cstring>
 #include <netdb.h>
 #include <openssl/x509_vfy.h>
+#include <utility>
 
 namespace ccf::tls
 {
@@ -211,7 +212,7 @@ namespace ccf::tls
         for (const auto& source : dial.sources)
         {
           if (
-            source.value.ss_family == family &&
+            std::cmp_equal(source.value.ss_family, family) &&
             ::bind(
               dial.fd,
               reinterpret_cast<const sockaddr*>(&source.value),

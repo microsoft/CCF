@@ -44,7 +44,7 @@ jobs:
           test -f "lean/$PACKAGE/lakefile.toml"
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
-      - name: Install Lean and check prerequisites
+      - name: Install Lean
         run: |
           set -euo pipefail
           elan run --install "$(cat lean/lean-toolchain)" lean --version
@@ -152,7 +152,7 @@ jobs:
           lean/disaster-recovery/replayer/check-schema.py \
             lean/disaster-recovery/replayer/fixtures/*/*.out
 
-      - name: Check disaster recovery replay
+      - name: Check disaster recovery replay fixtures
         if: inputs.package == 'disaster-recovery'
         working-directory: lean/disaster-recovery
         run: |

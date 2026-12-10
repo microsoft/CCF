@@ -71,6 +71,8 @@ namespace ccf
       // ledger_secrets contains two keys for version 0 and 10 then the key
       // associated with version 0 is used for version [0..9] and version 10 for
       // versions 10+)
+      // The comparator is heterogeneous, which std::ranges does not accept
+      // NOLINTNEXTLINE(modernize-use-ranges)
       auto search = std::upper_bound(
         ledger_secrets.begin(),
         ledger_secrets.end(),

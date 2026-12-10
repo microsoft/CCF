@@ -43,13 +43,14 @@
 
 namespace ccf
 {
-  enum HashOp : uint8_t
+  enum class HashOp : uint8_t
   {
     APPEND,
     VERIFY,
     ROLLBACK,
     COMPACT
   };
+  using enum HashOp;
 
 #ifdef OVERRIDE_MAX_HISTORY_LEN
   constexpr int MAX_HISTORY_LEN = OVERRIDE_MAX_HISTORY_LEN;

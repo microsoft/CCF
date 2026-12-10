@@ -6,6 +6,7 @@
 #include "ccf/kv/read_only_store.h"
 #include "ccf/tx_id.h"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 
@@ -94,10 +95,7 @@ namespace ccf::indexing
     void extend_index_to(ccf::TxID to_txid)
     {
       std::scoped_lock guard(lock);
-      if (to_txid.seqno > max_requested_seqno)
-      {
-        max_requested_seqno = to_txid.seqno;
-      }
+      max_requested_seqno = std::max(to_txid.seqno, max_requested_seqno);
     }
   };
 }

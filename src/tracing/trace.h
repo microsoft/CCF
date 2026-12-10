@@ -55,7 +55,7 @@ namespace ccf::tracing
     const auto refs = std::tie(args...);
     [&]<size_t... I>(std::index_sequence<I...>) {
       ((msgpack::write_str(buffer, std::get<2 * I>(refs)),
-        write_msgpack(buffer, std::get<2 * I + 1>(refs))),
+        write_msgpack(buffer, std::get<(2 * I) + 1>(refs))),
        ...);
     }(std::make_index_sequence<sizeof...(Args) / 2>{});
   }

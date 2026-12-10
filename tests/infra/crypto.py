@@ -15,7 +15,14 @@ import jwt
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes, keywrap
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa, x25519
+from cryptography.hazmat.primitives.asymmetric import (
+    ec,
+    ed25519,
+    mldsa,
+    padding,
+    rsa,
+    x25519,
+)
 from cryptography.hazmat.primitives.asymmetric.utils import (
     decode_dss_signature,
     encode_dss_signature,
@@ -187,7 +194,19 @@ def generate_cert(
             critical=False,
         )
 
-    cert = builder.sign(issuer_priv, hashes.SHA256(), default_backend())
+    signature_algorithm = (
+        None
+        if isinstance(
+            issuer_priv,
+            (
+                mldsa.MLDSA44PrivateKey,
+                mldsa.MLDSA65PrivateKey,
+                mldsa.MLDSA87PrivateKey,
+            ),
+        )
+        else hashes.SHA256()
+    )
+    cert = builder.sign(issuer_priv, signature_algorithm, default_backend())
 
     return cert.public_bytes(Encoding.PEM).decode("ascii")
 

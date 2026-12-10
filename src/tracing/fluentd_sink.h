@@ -266,9 +266,8 @@ namespace ccf::tracing
 
       [[nodiscard]] bool accepts(std::string_view tag) const
       {
-        return std::any_of(
-          config.tag_prefix_allow_list.begin(),
-          config.tag_prefix_allow_list.end(),
+        return std::ranges::any_of(
+          config.tag_prefix_allow_list,
           [tag](const auto& prefix) { return tag.starts_with(prefix); });
       }
 
@@ -292,9 +291,8 @@ namespace ccf::tracing
 
       [[nodiscard]] bool has_queued_records() const
       {
-        return std::any_of(queues.begin(), queues.end(), [](const auto& queue) {
-          return queue->size() != 0;
-        });
+        return std::ranges::any_of(
+          queues, [](const auto& queue) { return queue->size() != 0; });
       }
 
       // Producer-only, for the producer that owns this slot.

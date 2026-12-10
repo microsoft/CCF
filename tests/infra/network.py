@@ -38,7 +38,6 @@ import infra.proc
 import infra.remote
 from infra.clients import CCFConnectionException, CCFIOException, flush_info
 from infra.consortium import slurp_file
-from infra.node import CCFVersion
 from infra.tx_status import TxStatus
 
 # JOIN_TIMEOUT should be greater than the worst case quote verification time (~ 25 secs)
@@ -357,6 +356,7 @@ class Network:
             (str(node_id) in self.dbg_nodes) if self.dbg_nodes is not None else False
         )
 
+        default_host = isinstance(host, str) or host is None
         if isinstance(host, str):
             interface = infra.interfaces.RPCInterface()
             interface.parse_from_str(host)
@@ -364,6 +364,16 @@ class Network:
             host.rpc_interfaces[infra.interfaces.PRIMARY_RPC_INTERFACE] = interface
         elif host is None:
             host = infra.interfaces.HostSpec()
+
+        if (
+            default_host
+            and self.args is not None
+            and getattr(self.args, "node_to_node_tls", False)
+            and kwargs.get("version") is None
+        ):
+            host.node_to_node_tls_interface = infra.interfaces.NodeToNodeInterface(
+                host=host.get_primary_interface().host
+            )
 
         node = infra.node.Node(
             node_id,
@@ -489,13 +499,6 @@ class Network:
         if not committed_ledger_dirs and copy_ledger:
             LOG.info(f"Copying ledger from target node {target_node.local_node_id}")
             current_ledger_dir, committed_ledger_dirs = target_node.get_ledger()
-
-        # Note: temporary fix until second snapshot directory is ported to 2.x branch
-        if (
-            not CCFVersion(node.version) > CCFVersion("ccf-2.0.3")
-            and read_only_snapshots_dir is not None
-        ):
-            snapshots_dir = read_only_snapshots_dir
 
         node.prepare_join(
             lib_name=lib_name,
@@ -1089,13 +1092,8 @@ class Network:
         """
         random_node = self.find_random_node()
         self.consortium.activate(random_node)
-        expected_status = (
-            ServiceStatus.RECOVERING
-            if CCFVersion(random_node.version) > CCFVersion("ccf-2.0.0-rc3")
-            else ServiceStatus.OPENING
-        )
         self.consortium.check_for_service(
-            self.find_random_node(), status=expected_status
+            self.find_random_node(), status=ServiceStatus.RECOVERING
         )
         self.wait_for_all_nodes_to_be_trusted(self.find_random_node())
 
@@ -1673,7 +1671,7 @@ class Network:
         )
         if remote_node == node_to_retire:
             remote_node, _ = self.wait_for_new_primary(remote_node)
-        if CCFVersion(remote_node.version) > CCFVersion("ccf-2.0.4") and not pending:
+        if not pending:
             end_time = time.time() + timeout
             r = None
             while time.time() < end_time:
@@ -1869,14 +1867,28 @@ class Network:
             statistics["old_node_removal_committed"] = datetime.now(UTC).isoformat()
         self.nodes.remove(node_to_retire)
 
-    def create_user(self, local_user_id, curve, record=True, id_format="sha256"):
+    def create_user(
+        self,
+        local_user_id,
+        curve=None,
+        record=True,
+        id_format="sha256",
+        mldsa_parameter_set=None,
+    ):
+        assert (curve is None) != (
+            mldsa_parameter_set is None
+        ), "Specify exactly one of curve or mldsa_parameter_set"
+        key_args = (
+            ["--ml-dsa", mldsa_parameter_set]
+            if mldsa_parameter_set is not None
+            else ["--curve", f"{curve.name}"]
+        )
         identity_args = ["--public-key-only"] if id_format == "did:key" else []
         infra.proc.ccall(
             self.key_generator,
             "--name",
             local_user_id,
-            "--curve",
-            f"{curve.name}",
+            *key_args,
             *identity_args,
             path=self.common_dir,
             log_output=False,
@@ -2593,11 +2605,6 @@ class Network:
 
     def verify_service_certificate_validity_period(self, expected_validity_days):
         primary, _ = self.find_primary()
-        if primary.major_version and primary.major_version <= 1:
-            # Service certificate validity period is hardcoded in 1.x
-            LOG.warning("Skipping service certificate validity check for 1.x service")
-            return
-
         with primary.client() as c:
             network_info = c.get("/node/network").body.json()
         valid_from, valid_to = infra.crypto.get_validity_period_from_pem_cert(

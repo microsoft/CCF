@@ -5,6 +5,8 @@
 
 #include "ccf/ds/locking.h"
 
+#include <utility>
+
 namespace ccf::indexing::strategies
 {
   void SeqnosByKey_InMemory_Untyped::visit_entry(
@@ -32,7 +34,7 @@ namespace ccf::indexing::strategies
 
       if (
         max_seqnos.has_value() &&
-        static_cast<size_t>(std::distance(from_it, seqnos.end())) > *max_seqnos)
+        std::cmp_greater(std::distance(from_it, seqnos.end()), *max_seqnos))
       {
         std::advance(to_it, *max_seqnos);
       }

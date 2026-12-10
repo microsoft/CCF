@@ -24,7 +24,13 @@ namespace ccf
   {
     ccf::kv::Version write_version = ccf::kv::NoVersion;
     ccf::CoseEndorsement endorsement;
+
+    bool operator==(const CollectedCoseEndorsement&) const = default;
   };
+
+  DECLARE_JSON_TYPE(CollectedCoseEndorsement);
+  DECLARE_JSON_REQUIRED_FIELDS(
+    CollectedCoseEndorsement, write_version, endorsement);
 
   inline std::string format_epoch(const std::optional<ccf::TxID>& epoch_end)
   {
@@ -149,11 +155,7 @@ namespace ccf
         expected_from.to_str()));
     }
 
-    if (!std::equal(
-          endorsement.endorsing_key.begin(),
-          endorsement.endorsing_key.end(),
-          expected_key.begin(),
-          expected_key.end()))
+    if (!std::ranges::equal(endorsement.endorsing_key, expected_key))
     {
       throw std::logic_error(std::format(
         "Self-endorsement at {} is signed by public key {}, which is not the "

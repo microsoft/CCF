@@ -124,7 +124,7 @@ endif()
 
 # Must happen before tools.cmake is included
 if(CLANG_TIDY)
-  find_program(CLANG_TIDY_EXE NAMES "clang-tidy-18" "clang-tidy" REQUIRED)
+  find_program(CLANG_TIDY_EXE NAMES "clang-tidy" REQUIRED)
   message(STATUS "Using clang-tidy from: ${CLANG_TIDY_EXE}")
 endif()
 
@@ -1376,6 +1376,12 @@ if(BUILD_TESTS)
     )
     add_test_target(github_version_lts_test)
     add_test_label(github_version_lts_test bucket_c)
+    set_property(
+      TEST github_version_lts_test
+      APPEND
+      PROPERTY
+        ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/tests:$ENV{PYTHONPATH}"
+    )
 
     add_test(
       NAME lts_compatibility_report_test
@@ -1474,7 +1480,10 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/identity_recovery_snapshot.py
     BUCKET bucket_b
     BUILD_DEPENDS logging
-    ADDITIONAL_ARGS --regex ^recovery_intermediate_snapshot_join$
+    ADDITIONAL_ARGS
+      --regex
+      ^recovery_intermediate_snapshot_join$
+      --node-to-node-tls
   )
 
   add_e2e_test(
@@ -1682,7 +1691,7 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/forwarding.py
     BUCKET bucket_c
     BUILD_DEPENDS logging
-    ADDITIONAL_ARGS --package samples/apps/logging/logging
+    ADDITIONAL_ARGS --package samples/apps/logging/logging --node-to-node-tls
   )
 
   add_e2e_test(
@@ -1862,7 +1871,10 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/nodes.py
     BUCKET bucket_b
     BUILD_DEPENDS logging
-    ADDITIONAL_ARGS ${RECONFIG_TEST_ARGS} ${ROTATION_TEST_ARGS}
+    ADDITIONAL_ARGS
+      ${RECONFIG_TEST_ARGS}
+      ${ROTATION_TEST_ARGS}
+      --node-to-node-tls
   )
 
   # Certificate-authenticated blocking logging workload, driven by locust so

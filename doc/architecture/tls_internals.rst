@@ -135,7 +135,6 @@ Note that in TLS 1.3 the *client* effectively chooses the group: OpenSSL picks t
 
 This RPC policy is defined in one place, ``build_server_ctx()``.
 It is asserted from the wire by the ``openssl_server_test`` unit tests and, for a running service, by the :ccf_repo:`tls_groups </tests/tls_groups.py>` end-to-end test.
-Both only check the hybrid groups when built with ``-DTEST_HYBRID_TLS_GROUPS=ON``, since those groups require OpenSSL 3.5 or later.
 
 The context also sets ``SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER`` and ``SSL_MODE_ENABLE_PARTIAL_WRITE``, both of which are required by the write path described below.
 

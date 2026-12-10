@@ -850,7 +850,7 @@ namespace ccf::kv
         {
           // The no-op is only traced faithfully if no version was allocated
           // since the check above.
-          std::lock_guard<ccf::ds::Mutex> trace_vguard(version_lock);
+          std::scoped_lock trace_vguard(version_lock);
           if (v <= version)
           {
             trace::unsupported(
