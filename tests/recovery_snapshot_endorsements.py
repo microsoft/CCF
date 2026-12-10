@@ -248,6 +248,32 @@ def run_recovery_snapshot_endorsements(args):
         ) as snapshot_file:
             snapshot_file.write(invalid_pq_signature)
 
+        # The receipts are a CBOR map which is not signed as a whole, so the PQ
+        # entry can be removed: a map of two entries, whose first key is 0
+        # (CLASSICAL), followed by its byte string.
+        receipts_offset = source_snapshot_bytes.rindex(
+            b"\xa2\x00", 0, classical_receipt_offset
+        )
+        assert classical_receipt_offset - receipts_offset <= 7
+        without_pq_receipt = (
+            source_snapshot_bytes[:receipts_offset]
+            + b"\xa1"
+            + source_snapshot_bytes[
+                receipts_offset + 1 : classical_receipt_offset + len(classical_receipt)
+            ]
+        )
+        without_pq_receipt_dir = os.path.join(
+            initial_network.common_dir, "snapshot_without_pq_receipt"
+        )
+        os.makedirs(without_pq_receipt_dir, exist_ok=True)
+        without_pq_receipt_path = os.path.join(without_pq_receipt_dir, snapshot_name)
+        with open(without_pq_receipt_path, "wb") as snapshot_file:
+            snapshot_file.write(without_pq_receipt)
+        with ccf.ledger.Snapshot(without_pq_receipt_path) as snapshot:
+            assert set(snapshot.get_receipts()) == {
+                ccf.signatures.IdentityType.CLASSICAL
+            }
+
         first_recovery, first_args = _recover_and_open(
             initial_network, args, f"{args.label}_identity_1"
         )
@@ -397,32 +423,46 @@ def run_recovery_snapshot_endorsements(args):
             assert "Failed to verify startup snapshot" in logs
             assert "Node has now joined the network" not in logs
 
-            corrupt_pq_snapshots_dir = os.path.join(
-                valid_attempt.common_dir, "join_snapshot_invalid_pq_signature"
-            )
-            os.makedirs(corrupt_pq_snapshots_dir)
-            with open(os.path.join(corrupt_pq_snapshots_dir, snapshot_name), "wb") as f:
-                f.write(invalid_pq_signature)
-            invalid_pq_joiner = valid_attempt.create_node()
-            valid_attempt.setup_join_node(
-                invalid_pq_joiner,
-                args.package,
-                args,
-                recovery=True,
-                copy_ledger=False,
-                from_snapshot=True,
-                snapshots_dir=corrupt_pq_snapshots_dir,
-            )
-            invalid_pq_joiner.complete_join()
-            assert invalid_pq_joiner.remote.check_done(
-                timeout=args.ledger_recovery_timeout
-            )
-            logs = _logs(invalid_pq_joiner)
-            assert (
-                "Failed to verify startup snapshot: PQ snapshot receipt signature "
-                "verification failed"
-            ) in logs
-            assert "Node has now joined the network" not in logs
+            # The join response tells the joiner that its snapshot was written
+            # by a service with a PQ identity
+            snapshot_seqno = infra.node.get_snapshot_seqnos(snapshot_name)[0]
+            for name, contents, error in (
+                (
+                    "invalid_pq_signature",
+                    invalid_pq_signature,
+                    "PQ snapshot receipt signature verification failed",
+                ),
+                (
+                    "without_pq_receipt",
+                    without_pq_receipt,
+                    f"Snapshot at {snapshot_seqno} has no PQ receipt",
+                ),
+            ):
+                rejected_snapshots_dir = os.path.join(
+                    valid_attempt.common_dir, f"join_snapshot_{name}"
+                )
+                os.makedirs(rejected_snapshots_dir)
+                with open(
+                    os.path.join(rejected_snapshots_dir, snapshot_name), "wb"
+                ) as f:
+                    f.write(contents)
+                rejected_joiner = valid_attempt.create_node()
+                valid_attempt.setup_join_node(
+                    rejected_joiner,
+                    args.package,
+                    args,
+                    recovery=True,
+                    copy_ledger=False,
+                    from_snapshot=True,
+                    snapshots_dir=rejected_snapshots_dir,
+                )
+                rejected_joiner.complete_join()
+                assert rejected_joiner.remote.check_done(
+                    timeout=args.ledger_recovery_timeout
+                ), name
+                logs = _logs(rejected_joiner)
+                assert f"Failed to verify startup snapshot: {error}" in logs, name
+                assert "Node has now joined the network" not in logs, name
         finally:
             _stop_incomplete_recovery(valid_attempt)
 

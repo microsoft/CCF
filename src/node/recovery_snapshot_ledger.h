@@ -44,6 +44,8 @@ namespace ccf
     // Endorsements of the PQ service identity written since the service which
     // introduced it, whose self-endorsement is not part of the chain
     std::vector<CollectedCoseEndorsement> pq_endorsements;
+    // That self-endorsement, if it was written after the snapshot
+    std::optional<ccf::CoseEndorsement> pq_self_endorsement = std::nullopt;
   };
 
   static RecoverySnapshotLedgerEntry parse_recovery_snapshot_ledger_entry(
@@ -462,6 +464,7 @@ namespace ccf
       // A service which introduces the PQ identity starts a new chain, which
       // does not reach back to earlier snapshots
       scan.pq_endorsements.clear();
+      scan.pq_self_endorsement = std::move(parsed.pq_endorsement);
       return;
     }
     append_recovery_snapshot_endorsement(

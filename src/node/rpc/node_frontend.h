@@ -458,7 +458,8 @@ namespace ccf
       if (info.public_only)
       {
         info.snapshot_verification_info =
-          node_operation.get_recovery_snapshot_verification_info();
+          node_operation.get_recovery_snapshot_verification_info(
+            in.startup_seqno);
         return;
       }
 

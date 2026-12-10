@@ -811,6 +811,7 @@ TEST_CASE(
     REQUIRE(scan.endorsements.size() == 1);
     REQUIRE(scan.pq_endorsements.size() == 1);
     REQUIRE(scan.pq_endorsements.front().write_version == 3);
+    REQUIRE(scan.pq_self_endorsement.has_value());
   }
 
   SUBCASE("Duplicate writes in an entry are rejected for either identity")
@@ -1959,9 +1960,13 @@ TEST_CASE("Snapshot receipt")
     REQUIRE_NOTHROW(
       ccf::verify_snapshot(forged_pq_segments, info(std::nullopt), 5));
 
-    // A snapshot without a PQ receipt is accepted
-    REQUIRE_NOTHROW(ccf::verify_snapshot(
-      segments, info(ccf::SnapshotIdentityChain{pq_cert, {}}), 5));
+    // A PQ identity is only served for a snapshot which has a PQ receipt
+    REQUIRE_NOTHROW(ccf::verify_snapshot(segments, info(std::nullopt), 5));
+    REQUIRE_THROWS_WITH(
+      ccf::verify_snapshot(
+        segments, info(ccf::SnapshotIdentityChain{pq_cert, {}}), 5),
+      "Snapshot at 5 has no PQ receipt, but was written by a service with a "
+      "PQ identity");
 
     // A later PQ identity endorses the one which signed the snapshot
     const auto pq_endorsement = ccf::cose::sign_endorsement(
@@ -1983,6 +1988,59 @@ TEST_CASE("Snapshot receipt")
     const auto j = nlohmann::json(info(historical_pq));
     REQUIRE(j.get<ccf::SnapshotVerificationInfo>() == info(historical_pq));
     REQUIRE_FALSE(nlohmann::json(info(std::nullopt)).contains("pq"));
+
+    // A recovering node serves the PQ identity from the first snapshot known
+    // to have a PQ receipt
+    const auto served = [&](
+                          std::optional<ccf::kv::Version> pq_from,
+                          std::optional<ccf::kv::Version> startup_seqno) {
+      return ccf::snapshot_verification_info_at(
+               info(historical_pq), pq_from, startup_seqno)
+        ->pq.has_value();
+    };
+    REQUIRE(served(5, 5));
+    REQUIRE(served(5, 6));
+    REQUIRE_FALSE(served(5, 4));
+    REQUIRE_FALSE(served(std::nullopt, 5));
+    REQUIRE_FALSE(served(5, std::nullopt));
+    REQUIRE_FALSE(
+      ccf::snapshot_verification_info_at(std::nullopt, 5, 5).has_value());
+
+    // Which is the start of the oldest service that the endorsements reach
+    // back to from that identity
+    const auto other_pq_key = other_pq_kp->public_key_der();
+    const auto pq_key = pq_service_kp->public_key_der();
+    REQUIRE(
+      ccf::pq_snapshot_receipts_start(
+        historical_pq.endorsements, std::nullopt, other_pq_key) == 1);
+    REQUIRE_FALSE(ccf::pq_snapshot_receipts_start(
+                    historical_pq.endorsements, std::nullopt, pq_key)
+                    .has_value());
+    REQUIRE_FALSE(ccf::pq_snapshot_receipts_start(
+                    corrupted_pq.endorsements, std::nullopt, other_pq_key)
+                    .has_value());
+
+    // Or of the service which introduced that identity
+    const ccf::CoseEndorsement self_endorsement{
+      ccf::cose::sign_endorsement(
+        *other_pq_kp, 0, "2.11", "", {}, other_pq_key),
+      other_pq_key,
+      {2, 11},
+      std::nullopt,
+      std::nullopt};
+    REQUIRE(
+      ccf::pq_snapshot_receipts_start({}, self_endorsement, other_pq_key) ==
+      11);
+    REQUIRE_FALSE(ccf::pq_snapshot_receipts_start({}, self_endorsement, pq_key)
+                    .has_value());
+    auto forged_self_endorsement = self_endorsement;
+    forged_self_endorsement.endorsement_epoch_begin = {2, 20};
+    REQUIRE_FALSE(
+      ccf::pq_snapshot_receipts_start({}, forged_self_endorsement, other_pq_key)
+        .has_value());
+    REQUIRE_FALSE(
+      ccf::pq_snapshot_receipts_start({}, std::nullopt, other_pq_key)
+        .has_value());
   }
 
   const auto verify_receipts = [&](const ccf::SnapshotReceipts& r) {

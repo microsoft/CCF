@@ -29,8 +29,10 @@ namespace ccf
     // Oldest endorsement first, as collected by recovery. The anchor is the
     // previous service identity, authenticated to joiners by the join response.
     std::vector<CollectedCoseEndorsement> endorsements;
-    // As above for the PQ service identity. Unset if there is no trusted PQ
-    // identity, or if its endorsements do not reach back to the snapshot.
+    // As above for the PQ service identity. Set only if the snapshot which
+    // the joining node starts from was written by a service with a PQ identity
+    // which these endorsements reach back to: the snapshot then has a PQ
+    // receipt, which the joining node requires.
     std::optional<SnapshotIdentityChain> pq = std::nullopt;
 
     bool operator==(const SnapshotVerificationInfo&) const = default;
@@ -40,4 +42,21 @@ namespace ccf
   DECLARE_JSON_REQUIRED_FIELDS(
     SnapshotVerificationInfo, trust_anchor, endorsements);
   DECLARE_JSON_OPTIONAL_FIELDS(SnapshotVerificationInfo, pq);
+
+  // Drops the PQ chain unless the snapshot at startup_seqno is known to have a
+  // PQ receipt, which snapshots do from pq_from
+  inline std::optional<SnapshotVerificationInfo> snapshot_verification_info_at(
+    std::optional<SnapshotVerificationInfo> info,
+    std::optional<ccf::kv::Version> pq_from,
+    std::optional<ccf::kv::Version> startup_seqno)
+  {
+    if (
+      info.has_value() &&
+      (!pq_from.has_value() || !startup_seqno.has_value() ||
+       startup_seqno.value() < pq_from.value()))
+    {
+      info->pq.reset();
+    }
+    return info;
+  }
 }

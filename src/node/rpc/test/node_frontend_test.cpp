@@ -824,7 +824,8 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
     }
 
     std::optional<SnapshotVerificationInfo>
-    get_recovery_snapshot_verification_info() override
+    get_recovery_snapshot_verification_info(
+      std::optional<ccf::kv::Version> /*startup_seqno*/) override
     {
       return std::nullopt;
     }

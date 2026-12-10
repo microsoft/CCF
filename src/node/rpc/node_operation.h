@@ -82,9 +82,10 @@ namespace ccf
     }
 
     std::optional<SnapshotVerificationInfo>
-    get_recovery_snapshot_verification_info() override
+    get_recovery_snapshot_verification_info(
+      std::optional<ccf::kv::Version> startup_seqno) override
     {
-      return impl.get_recovery_snapshot_verification_info();
+      return impl.get_recovery_snapshot_verification_info(startup_seqno);
     }
 
     SessionMetrics get_session_metrics() override

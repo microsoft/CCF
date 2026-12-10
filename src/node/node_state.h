@@ -574,6 +574,12 @@ namespace ccf
     std::optional<std::filesystem::path> fetched_snapshot_path = std::nullopt;
     std::vector<CollectedCoseEndorsement> recovery_snapshot_endorsements;
     std::vector<CollectedCoseEndorsement> recovery_snapshot_pq_endorsements;
+    std::optional<ccf::CoseEndorsement> recovery_snapshot_pq_self_endorsement =
+      std::nullopt;
+    // Snapshots from this seqno have a PQ receipt, which joining nodes can
+    // verify with snapshot_verification_info. Unset if there are none, or if
+    // it is not known which have one.
+    std::optional<ccf::kv::Version> recovery_snapshot_pq_from = std::nullopt;
     bool recovery_snapshot_endorsements_from_scan = false;
     std::optional<SnapshotVerificationInfo> snapshot_verification_info =
       std::nullopt;
@@ -640,11 +646,13 @@ namespace ccf
     // Verifies the receipts of a recovery snapshot under the configured
     // previous service identities, either directly or through the
     // endorsements in the public ledger suffix, which are returned for the
-    // identities which needed them.
+    // identities which needed them. pq_from is set to the seqno from which
+    // snapshots are known to have a PQ receipt, if any.
     ccf::crypto::Sha256Hash verify_recovery_snapshot_receipt_unsafe(
       std::span<const uint8_t> receipt_bytes,
       ccf::kv::Version snapshot_seqno,
-      RecoverySnapshotLedgerScan& endorsements)
+      RecoverySnapshotLedgerScan& endorsements,
+      std::optional<ccf::kv::Version>& pq_from)
     {
       if (!startup_inputs.previous_service_identity.has_value())
       {
@@ -724,27 +732,41 @@ namespace ccf
         ccf::crypto::Pem(*startup_inputs.previous_service_identity),
         receipts.classical_receipt);
 
-      if (receipts.pq_receipt.has_value())
+      pq_from.reset();
+      if (!startup_inputs.previous_pq_service_identity.has_value())
       {
-        if (startup_inputs.previous_pq_service_identity.has_value())
-        {
-          endorsements.pq_endorsements = verify(
-            IdentityType::PQ,
-            ccf::crypto::Pem(*startup_inputs.previous_pq_service_identity),
-            receipts.pq_receipt.value());
-        }
-        else
+        if (receipts.pq_receipt.has_value())
         {
           LOG_INFO_FMT(
             "No previous PQ service identity is configured: the PQ receipt "
             "signature of the recovery snapshot at {} is not verified",
             snapshot_seqno);
         }
+        return receipts.claims_digest;
       }
 
-      if (scan.has_value() && endorsements.pq_endorsements.empty())
+      const ccf::crypto::Pem pq_identity(
+        *startup_inputs.previous_pq_service_identity);
+      if (receipts.pq_receipt.has_value())
       {
-        // Not needed by this snapshot, but joining nodes may hold older ones
+        endorsements.pq_endorsements =
+          verify(IdentityType::PQ, pq_identity, receipts.pq_receipt.value());
+        // Signed by the previous service itself, or by the oldest service
+        // which the endorsements reach back to
+        pq_from = endorsements.pq_endorsements.empty() ?
+          snapshot_seqno :
+          endorsements.pq_endorsements.front()
+            .endorsement.endorsement_epoch_begin.seqno;
+      }
+      else if (scan.has_value())
+      {
+        // Not needed by this snapshot, which a service without a PQ identity
+        // wrote, but joining nodes may hold later ones
+        pq_from = pq_snapshot_receipts_start(
+          scan->pq_endorsements,
+          scan->pq_self_endorsement,
+          ccf::crypto::public_key_der_from_cert(
+            ccf::crypto::cert_pem_to_der(pq_identity)));
         endorsements.pq_endorsements = std::move(scan->pq_endorsements);
       }
       return receipts.claims_digest;
@@ -776,8 +798,9 @@ namespace ccf
             std::ifstream input(snapshot_path, std::ios::binary);
             const auto receipt_bytes = read_snapshot_receipt(input);
             RecoverySnapshotLedgerScan endorsements;
+            std::optional<ccf::kv::Version> pq_from = std::nullopt;
             const auto claims_digest = verify_recovery_snapshot_receipt_unsafe(
-              receipt_bytes, snapshot_seqno, endorsements);
+              receipt_bytes, snapshot_seqno, endorsements, pq_from);
             auto snapshot_data = files::slurp(snapshot_path, true);
             const auto segments = separate_segments(snapshot_data);
             if (!std::ranges::equal(segments.receipt, receipt_bytes))
@@ -792,6 +815,7 @@ namespace ccf
               std::move(endorsements.endorsements);
             recovery_snapshot_pq_endorsements =
               std::move(endorsements.pq_endorsements);
+            recovery_snapshot_pq_from = pq_from;
             recovery_snapshot_endorsements_from_scan =
               !recovery_snapshot_endorsements.empty();
             startup_snapshot_info = std::make_unique<StartupSnapshotInfo>(
@@ -1330,6 +1354,11 @@ namespace ccf
       {
         snapshot_verification_info =
           std::move(resp.network_info->snapshot_verification_info);
+        // The PQ chain was served for the snapshot this node started from
+        recovery_snapshot_pq_from = snapshot_verification_info.has_value() &&
+            snapshot_verification_info->pq.has_value() ?
+          std::make_optional(startup_seqno) :
+          std::nullopt;
         sm.advance(NodeStartupState::partOfPublicNetwork);
       }
       else
@@ -2412,6 +2441,7 @@ namespace ccf
                   // A service which introduces the PQ identity starts a new
                   // chain, which does not reach back to earlier snapshots
                   recovery_snapshot_pq_endorsements.clear();
+                  recovery_snapshot_pq_self_endorsement = pq_endorsement;
                 }
                 else
                 {
@@ -2650,9 +2680,24 @@ namespace ccf
         std::move(recovery_snapshot_endorsements)};
       if (startup_inputs.previous_pq_service_identity.has_value())
       {
+        const ccf::crypto::Pem pq_identity(
+          *startup_inputs.previous_pq_service_identity);
+        // Endorsements replayed from the ledger reach further back than the
+        // startup snapshot
+        const auto replayed_pq_from = pq_snapshot_receipts_start(
+          recovery_snapshot_pq_endorsements,
+          recovery_snapshot_pq_self_endorsement,
+          ccf::crypto::public_key_der_from_cert(
+            ccf::crypto::cert_pem_to_der(pq_identity)));
+        if (
+          replayed_pq_from.has_value() &&
+          (!recovery_snapshot_pq_from.has_value() ||
+           replayed_pq_from.value() < recovery_snapshot_pq_from.value()))
+        {
+          recovery_snapshot_pq_from = replayed_pq_from;
+        }
         snapshot_verification_info->pq = SnapshotIdentityChain{
-          ccf::crypto::Pem(*startup_inputs.previous_pq_service_identity),
-          std::move(recovery_snapshot_pq_endorsements)};
+          pq_identity, std::move(recovery_snapshot_pq_endorsements)};
       }
 
       setup_consensus(true);
@@ -3409,10 +3454,14 @@ namespace ccf
     }
 
     std::optional<SnapshotVerificationInfo>
-    get_recovery_snapshot_verification_info() override
+    get_recovery_snapshot_verification_info(
+      std::optional<ccf::kv::Version> joiner_startup_seqno) override
     {
       std::lock_guard<ds::Mutex> guard(lock);
-      return snapshot_verification_info;
+      return snapshot_verification_info_at(
+        snapshot_verification_info,
+        recovery_snapshot_pq_from,
+        joiner_startup_seqno);
     }
 
     SessionMetrics get_session_metrics() override

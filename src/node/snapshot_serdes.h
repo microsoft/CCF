@@ -248,6 +248,46 @@ namespace ccf
     return snapshot_signer_key;
   }
 
+  // Seqno from which every snapshot has a PQ receipt which verifies under
+  // pq_identity_key through pq_endorsements: the start of the oldest service
+  // they endorse or, without any, of the service which self-endorsed that key.
+  // Unset if neither is authentic.
+  static std::optional<ccf::kv::Version> pq_snapshot_receipts_start(
+    const std::vector<CollectedCoseEndorsement>& pq_endorsements,
+    const std::optional<ccf::CoseEndorsement>& pq_self_endorsement,
+    std::span<const uint8_t> pq_identity_key)
+  {
+    try
+    {
+      if (!pq_endorsements.empty())
+      {
+        const auto from =
+          pq_endorsements.front().endorsement.endorsement_epoch_begin.seqno;
+        std::ignore = validate_snapshot_endorsement_chain(
+          pq_endorsements, pq_identity_key, from);
+        return from;
+      }
+      if (pq_self_endorsement.has_value())
+      {
+        validate_self_endorsement(
+          pq_self_endorsement.value(),
+          pq_self_endorsement->endorsement_epoch_begin,
+          pq_identity_key,
+          [](std::span<const uint8_t> key) {
+            return ccf::crypto::Sha256Hash(key.data(), key.size()).hex_str();
+          });
+        return pq_self_endorsement->endorsement_epoch_begin.seqno;
+      }
+    }
+    catch (const std::exception& e)
+    {
+      LOG_FAIL_FMT(
+        "PQ service identity endorsements are not served to joining nodes: {}",
+        e.what());
+    }
+    return std::nullopt;
+  }
+
   static std::vector<uint8_t> validate_recovery_snapshot_endorsement_chain(
     const std::vector<CollectedCoseEndorsement>& collected,
     std::span<const uint8_t> target_key,
@@ -576,6 +616,14 @@ namespace ccf
 
     if (!receipts.pq_receipt.has_value())
     {
+      if (verification_info.pq.has_value())
+      {
+        // The receipts are not signed as a whole, so the PQ one can be removed
+        throw std::logic_error(std::format(
+          "Snapshot at {} has no PQ receipt, but was written by a service "
+          "with a PQ identity",
+          snapshot_seqno));
+      }
       return;
     }
     if (!verification_info.pq.has_value())
