@@ -6,45 +6,46 @@ public import PqIdentity.Model.Types
 
 namespace PqIdentity.Model
 
-/-- A node can sign a transaction when it is live, is in the configuration or retired
-without its retirement being committed and, once the identity is active, holds its
-private key. -/
+/-- A node can sign a transaction when it is running, is in the configuration and, once
+the identity is active, holds its private key. -/
 def CanSign (state : State) (node : NodeId) : Prop :=
-  (node ∈ state.trusted ∨ node ∈ state.retiring)
+  node ∈ state.trusted
   ∧ node ∉ state.crashed
-  ∧ (state.phase.isActive = true -> node ∈ state.holders)
+  ∧ (state.phase = .active -> node ∈ state.holders)
 
 instance (state : State) (node : NodeId) : Decidable (CanSign state node) :=
   inferInstanceAs
     (Decidable
-      ((node ∈ state.trusted ∨ node ∈ state.retiring)
+      (node ∈ state.trusted
         ∧ node ∉ state.crashed
-        ∧ (state.phase.isActive = true -> node ∈ state.holders)))
+        ∧ (state.phase = .active -> node ∈ state.holders)))
+
+/-- `nodes` are a running, started majority of the configuration. -/
+def Quorum (state : State) (nodes : List NodeId) : Prop :=
+  nodes.Nodup
+  ∧ (∀ node ∈ nodes, node ∈ state.trusted ∧ node ∉ state.crashed ∧ node ∉ state.unstarted)
+  ∧ state.trusted.length < 2 * nodes.length
+
+instance (state : State) (nodes : List NodeId) : Decidable (Quorum state nodes) :=
+  inferInstanceAs
+    (Decidable
+      (nodes.Nodup
+        ∧ (∀ node ∈ nodes,
+            node ∈ state.trusted ∧ node ∉ state.crashed ∧ node ∉ state.unstarted)
+        ∧ state.trusted.length < 2 * nodes.length))
 
 /-- Run a transition that commits a transaction. Committing needs a signature from the
-latest elected primary, so the transition is disabled unless that primary can sign. -/
+latest elected primary, so the transition is disabled unless that primary can sign. Only
+the activation also needs acknowledgements. -/
 def withCommitter (state : State) (body : NodeId -> Option State) : Option State :=
   match state.primary with
-  | some (node, _) => if CanSign state node then body node else none
+  | some node => if CanSign state node then body node else none
   | none => none
 
-/-- The number of `voters` that are in the configuration. -/
-def configurationVotes (trusted voters : List NodeId) : Nat :=
-  voters.countP fun voter => decide (voter ∈ trusted)
-
-/-- A node wins an election. Its voters are live, started, and in the configuration or
-retired without their retirement being committed. They include a majority of the
-configuration. The implementation also needs a majority of each earlier configuration
-that is still active, which the model does not require: it permits more elections. -/
+/-- A node wins an election with the votes of a quorum that includes it. -/
 def elect (state : State) (node : NodeId) (voters : List NodeId) : Option State :=
-  if node ∈ voters
-      ∧ voters.Nodup
-      ∧ (∀ voter ∈ voters,
-          (voter ∈ state.trusted ∨ voter ∈ state.retiring)
-          ∧ voter ∉ state.crashed
-          ∧ voter ∉ state.unstarted)
-      ∧ state.trusted.length < 2 * configurationVotes state.trusted voters then
-    some { state with primary := some (node, voters) }
+  if node ∈ voters ∧ Quorum state voters then
+    some { state with primary := some node }
   else
     none
 
@@ -57,12 +58,12 @@ def crash (state : State) (node : NodeId) : Option State :=
         holders := state.holders.filter (· != node)
     }
 
-/-- A node that was never part of the service joins the configuration. It has not
-started and does not hold the private key yet. -/
+/-- A node joins the configuration. It has not started and does not hold the private key
+yet. -/
 def trust (state : State) (node : NodeId) : Option State :=
   withCommitter state
     fun _ =>
-      if node ∉ state.trusted ∧ Entry.trust node ∉ state.ledger then
+      if node ∉ state.trusted then
         some
           {
             state with
@@ -73,9 +74,8 @@ def trust (state : State) (node : NodeId) : Option State :=
       else
         none
 
-/-- A node that joined the configuration starts. From the commitment of a key, whether
-it is still being distributed or is the identity, the node only starts after it has
-received the private key. -/
+/-- A node that joined the configuration starts. Once the public key is committed, the
+node only starts after it has received the private key. -/
 def start (state : State) (node : NodeId) : Option State :=
   if node ∈ state.unstarted
       ∧ node ∉ state.crashed
@@ -84,38 +84,7 @@ def start (state : State) (node : NodeId) : Option State :=
   else
     none
 
-/-- Governance retires a node from the configuration. The node keeps voting and can
-still be elected until its retirement is committed. -/
-def retire (state : State) (node : NodeId) : Option State :=
-  withCommitter state
-    fun _ =>
-      if node ∈ state.trusted then
-        some
-          {
-            state with
-              trusted := state.trusted.filter (· != node)
-              retiring := node :: state.retiring
-              ledger := state.ledger ++ [.retire node]
-          }
-      else
-        none
-
-/-- The retirement of a node is committed: it no longer votes and cannot be elected. -/
-def completeRetirement (state : State) (node : NodeId) : Option State :=
-  withCommitter state
-    fun _ =>
-      if node ∈ state.retiring then
-        some
-          {
-            state with
-              retiring := state.retiring.filter (· != node)
-              ledger := state.ledger ++ [.retirementCommitted node]
-          }
-      else
-        none
-
-/-- The attestation policy changes and no longer accepts a node. The node keeps its
-status until it is retired. -/
+/-- The attestation policy stops accepting a node. -/
 def revoke (state : State) (node : NodeId) : Option State :=
   withCommitter state
     fun _ =>
@@ -129,18 +98,18 @@ def revoke (state : State) (node : NodeId) : Option State :=
       else
         none
 
-/-- The primary generates a key, keeps the private key and commits the public key. This
+/-- The primary generates the key, keeps the private key and commits the public key. This
 starts the only rollout of the service: there is no transition back to `idle`. -/
-def propose (state : State) (key : KeyId) : Option State :=
+def propose (state : State) : Option State :=
   withCommitter state
     fun primary =>
       if state.phase = .idle then
         some
           {
             state with
-              phase := .distributing key
+              phase := .distributing
               holders := [primary]
-              ledger := state.ledger ++ [.commitment key primary]
+              ledger := state.ledger ++ [.commitment primary]
           }
       else
         none
@@ -148,25 +117,19 @@ def propose (state : State) (key : KeyId) : Option State :=
 /-- A key holder in the configuration sends the private key to a configuration member
 whose attestation satisfies the policy, and only over a session using a hybrid group. -/
 def send (state : State) (source target : NodeId) (group : Group) : Option State :=
-  match state.phase.key? with
-  | some key =>
-      if source ∈ state.holders
-          ∧ source ∈ state.trusted
-          ∧ target ∈ state.trusted
-          ∧ target ∉ state.revoked
-          ∧ group = .hybrid then
-        some { state with wire := state.wire ++ [⟨source, target, key, group⟩] }
-      else
-        none
-  | none => none
+  if source ∈ state.holders
+      ∧ source ∈ state.trusted
+      ∧ target ∈ state.trusted
+      ∧ target ∉ state.revoked
+      ∧ group = .hybrid then
+    some { state with wire := state.wire ++ [⟨target, group⟩] }
+  else
+    none
 
-/-- A live node accepts a recorded message when it carries the committed key over a
-hybrid session and its sender is in the configuration. -/
+/-- A running node accepts a recorded message sent to it over a hybrid session. -/
 def deliver (state : State) (transfer : Transfer) : Option State :=
   if transfer ∈ state.wire
-      ∧ state.phase.key? = some transfer.key
       ∧ transfer.group = .hybrid
-      ∧ transfer.source ∈ state.trusted
       ∧ transfer.target ∉ state.crashed
       ∧ transfer.target ∉ state.holders then
     some { state with holders := transfer.target :: state.holders }
@@ -176,58 +139,56 @@ def deliver (state : State) (transfer : Transfer) : Option State :=
 /-- The rollout timer of a started node fires while the key is being distributed. The
 node shuts down unless it holds the private key. -/
 def timeout (state : State) (node : NodeId) : Option State :=
-  match state.phase with
-  | .distributing _ =>
-      if (node ∈ state.trusted ∨ node ∈ state.retiring)
-          ∧ node ∉ state.unstarted
-          ∧ node ∉ state.crashed
-          ∧ node ∉ state.expired then
-        some
-          (if node ∈ state.holders then
-              { state with expired := node :: state.expired }
-            else
-              { state with crashed := node :: state.crashed })
-      else
-        none
-  | _ => none
+  if state.phase = .distributing
+      ∧ node ∈ state.trusted
+      ∧ node ∉ state.unstarted
+      ∧ node ∉ state.crashed
+      ∧ node ∉ state.expired then
+    some
+      (if node ∈ state.holders then
+          { state with expired := node :: state.expired }
+        else
+          { state with crashed := node :: state.crashed })
+  else
+    none
 
 /-- The primary, whose timer has fired and which holds the private key, activates the
-identity. Whichever node is primary once its timer has fired does this; the configuration
-is not changed. -/
-def activate (state : State) : Option State :=
+identity. The transaction is the first one signed with the identity, so only nodes that
+hold the private key acknowledge it: it commits when a quorum of them, including the
+primary, has. The configuration is not changed. -/
+def activate (state : State) (ackers : List NodeId) : Option State :=
   withCommitter state
     fun primary =>
-      match state.phase with
-      | .distributing key =>
-          if primary ∈ state.expired ∧ primary ∈ state.holders then
-            some
-              {
-                state with
-                  phase := .active key
-                  ledger := state.ledger ++ [.activation key]
-              }
-          else
-            none
-      | _ => none
+      if state.phase = .distributing
+          ∧ primary ∈ state.expired
+          ∧ primary ∈ ackers
+          ∧ Quorum state ackers
+          ∧ (∀ acker ∈ ackers, acker ∈ state.holders) then
+        some
+          {
+            state with
+              phase := .active
+              ledger := state.ledger ++ [.activation]
+          }
+      else
+        none
 
-/-- The primary emits a signature transaction, signed with the ML-DSA key exactly when
-the identity is active. -/
+/-- The primary emits a signature transaction, also signed with the ML-DSA key exactly
+when the identity is active. -/
 def sign (state : State) : Option State :=
   withCommitter state
     fun _ =>
       some
         {
           state with
-            ledger :=
-              state.ledger
-              ++ [.signature (if state.phase.isActive then state.phase.key? else none)]
+            ledger := state.ledger ++ [.signature (decide (state.phase = .active))]
         }
 
 /-- A started node that sees the identity active, and so transactions signed with it,
 without holding its private key shuts down. -/
 def shutDown (state : State) (node : NodeId) : Option State :=
-  if state.phase.isActive = true
-      ∧ (node ∈ state.trusted ∨ node ∈ state.retiring)
+  if state.phase = .active
+      ∧ node ∈ state.trusted
       ∧ node ∉ state.unstarted
       ∧ node ∉ state.crashed
       ∧ node ∉ state.holders then
@@ -242,14 +203,12 @@ def step (state : State) (action : Action) : Option State :=
   | .crash node => crash state node
   | .trust node => trust state node
   | .start node => start state node
-  | .retire node => retire state node
-  | .completeRetirement node => completeRetirement state node
   | .revoke node => revoke state node
-  | .propose key => propose state key
+  | .propose => propose state
   | .send source target group => send state source target group
   | .deliver transfer => deliver state transfer
   | .timeout node => timeout state node
-  | .activate => activate state
+  | .activate ackers => activate state ackers
   | .sign => sign state
   | .shutDown node => shutDown state node
 

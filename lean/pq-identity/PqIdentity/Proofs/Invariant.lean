@@ -12,47 +12,22 @@ namespace PqIdentity.Proofs
 
 open Model
 
-/-- A live, started node of the configuration that joined after the commitment of the
-current key holds its private key. -/
-def JoinersHold (ledger : List Entry) (current : Option KeyId)
-    (trusted unstarted crashed holders : List NodeId)
-    : Prop :=
-  ∀ (first second : Nat) (key : KeyId) (generator node : NodeId),
-    first < second
-    -> ledger[first]? = some (.commitment key generator)
-    -> ledger[second]? = some (.trust node)
-    -> current = some key
-    -> node ∈ trusted
-    -> node ∉ unstarted
-    -> node ∉ crashed
-    -> node ∈ holders
-
 /-- Facts that hold in every reachable state. -/
 structure Invariant (state : State) : Prop where
   wireHybrid : ∀ transfer ∈ state.wire, transfer.group = .hybrid
   wireTrusted : ∀ transfer ∈ state.wire, Entry.trust transfer.target ∈ state.ledger
   trustedLogged : ∀ node ∈ state.trusted, Entry.trust node ∈ state.ledger
-  retiringLogged : ∀ node ∈ state.retiring, Entry.trust node ∈ state.ledger
   provenance
     : ∀ node ∈ state.holders,
-        ∀ key,
-          state.phase.key? = some key
-          -> Entry.commitment key node ∈ state.ledger
-              ∨ ∃ transfer ∈ state.wire, transfer.target = node ∧ transfer.key = key
-  committedCurrent
-    : ∀ key generator,
-        Entry.commitment key generator ∈ state.ledger -> state.phase.key? = some key
-  activationLogged
-    : ∀ key, Entry.activation key ∈ state.ledger -> state.phase = .active key
+        Entry.commitment node ∈ state.ledger
+        ∨ ∃ transfer ∈ state.wire, transfer.target = node
+  activationLogged : Entry.activation ∈ state.ledger -> state.phase = .active
   dualSigned
-    : ∀ (first second : Nat) (key : KeyId) (pq : Option KeyId),
+    : ∀ (first second : Nat) (dual : Bool),
         first < second
-        -> state.ledger[first]? = some (.activation key)
-        -> state.ledger[second]? = some (.signature pq)
-        -> pq = some key
-  joinersHold
-    : JoinersHold state.ledger state.phase.key? state.trusted state.unstarted
-        state.crashed state.holders
+        -> state.ledger[first]? = some .activation
+        -> state.ledger[second]? = some (.signature dual)
+        -> dual = true
   expiredHold : ∀ node ∈ state.expired, node ∉ state.crashed -> node ∈ state.holders
   idleUnexpired : state.phase = .idle -> state.expired = []
 
@@ -100,54 +75,22 @@ theorem ordered_pair_append {ledger : List Entry} {added earlier later : Entry}
 
 theorem dualSigned_append {ledger : List Entry} {entry : Entry}
     (old
-      : ∀ (first second : Nat) (key : KeyId) (pq : Option KeyId),
+      : ∀ (first second : Nat) (dual : Bool),
           first < second
-          -> ledger[first]? = some (.activation key)
-          -> ledger[second]? = some (.signature pq)
-          -> pq = some key)
-    (new
-      : ∀ pq,
-          entry = .signature pq -> ∀ key, Entry.activation key ∈ ledger -> pq = some key)
-    : ∀ (first second : Nat) (key : KeyId) (pq : Option KeyId),
+          -> ledger[first]? = some .activation
+          -> ledger[second]? = some (.signature dual)
+          -> dual = true)
+    (new : ∀ dual, entry = .signature dual -> Entry.activation ∈ ledger -> dual = true)
+    : ∀ (first second : Nat) (dual : Bool),
         first < second
-        -> (ledger ++ [entry])[first]? = some (.activation key)
-        -> (ledger ++ [entry])[second]? = some (.signature pq)
-        -> pq = some key := by
-  intro first second key pq ordered firstPresent secondPresent
+        -> (ledger ++ [entry])[first]? = some .activation
+        -> (ledger ++ [entry])[second]? = some (.signature dual)
+        -> dual = true := by
+  intro first second dual ordered firstPresent secondPresent
   obtain ⟨activated, signed⟩ := ordered_pair_append ordered firstPresent secondPresent
   rcases signed with signed | same
-  · exact old first second key pq ordered activated signed
-  · exact new pq same.symm key (List.mem_of_getElem? activated)
-
-theorem joinersHold_append {ledger : List Entry} {entry : Entry} {current : Option KeyId}
-    {trusted unstarted crashed holders : List NodeId}
-    (old : JoinersHold ledger current trusted unstarted crashed holders)
-    (notTrust : ∀ node, Entry.trust node ≠ entry)
-    : JoinersHold (ledger ++ [entry]) current trusted unstarted crashed holders := by
-  intro first second key generator node ordered firstPresent secondPresent
-  obtain ⟨committed, joined⟩ := ordered_pair_append ordered firstPresent secondPresent
-  rcases joined with joined | same
-  · exact old first second key generator node ordered committed joined
-  · exact absurd same (notTrust node)
-
-theorem joinersHold_subset {ledger : List Entry} {current : Option KeyId}
-    {trusted smaller unstarted crashed holders : List NodeId}
-    (old : JoinersHold ledger current trusted unstarted crashed holders)
-    (subset : ∀ node ∈ smaller, node ∈ trusted)
-    : JoinersHold ledger current smaller unstarted crashed holders :=
-  fun first second key generator node ordered committed joined current inside =>
-    old first second key generator node ordered committed joined current
-      (subset node inside)
-
-/-- Stopping a node that does not hold the key keeps `JoinersHold`. -/
-theorem joinersHold_stop {ledger : List Entry} {current : Option KeyId}
-    {trusted unstarted crashed holders : List NodeId} (stopped : NodeId)
-    (old : JoinersHold ledger current trusted unstarted crashed holders)
-    : JoinersHold ledger current trusted unstarted (stopped :: crashed) holders :=
-  fun first second key generator node ordered committed joined current inside started
-      live =>
-    old first second key generator node ordered committed joined current inside started
-      (fun dead => live (List.mem_cons_of_mem _ dead))
+  · exact old first second dual ordered activated signed
+  · exact new dual same.symm (List.mem_of_getElem? activated)
 
 theorem invariant_init {config : Config} : Invariant (initialState config) where
   wireHybrid := by simp [initialState]
@@ -155,17 +98,11 @@ theorem invariant_init {config : Config} : Invariant (initialState config) where
   trustedLogged := by
     intro node member
     exact List.mem_map.mpr ⟨node, member, rfl⟩
-  retiringLogged := by simp [initialState]
   provenance := by simp [initialState]
-  committedCurrent := by simp [initialState]
   activationLogged := by simp [initialState]
   dualSigned := by
-    intro first second key pq _ activated _
+    intro first second dual _ activated _
     have member := List.mem_of_getElem? activated
-    simp [initialState] at member
-  joinersHold := by
-    intro first second key generator node _ committed
-    have member := List.mem_of_getElem? committed
     simp [initialState] at member
   expiredHold := by simp [initialState]
   idleUnexpired := by simp [initialState]
@@ -175,26 +112,14 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
     : Invariant next := by
   cases action with
   | elect node voters =>
-      obtain ⟨_, _, _, _, rfl⟩ := elect_some enabled
+      obtain ⟨_, _, rfl⟩ := elect_some enabled
       exact { inv with }
   | crash node =>
       obtain rfl := crash_some enabled
       exact {
         inv with
-          provenance := by
-            intro holder held
-            exact inv.provenance holder (List.mem_filter.mp held).1
-          joinersHold := by
-            intro first second key generator member ordered committed joined current inTrusted
-              started live
-            have ⟨distinct, alive⟩ : member ≠ node ∧ member ∉ state.crashed := by
-              simpa using live
-            exact List.mem_filter.mpr
-              ⟨
-                inv.joinersHold first second key generator member ordered committed joined
-                  current inTrusted started alive,
-                by simpa using distinct
-              ⟩
+          provenance :=
+            fun holder held => inv.provenance holder (List.mem_filter.mp held).1
           expiredHold := by
             intro member inside live
             have ⟨distinct, alive⟩ : member ≠ node ∧ member ∉ state.crashed := by
@@ -203,7 +128,7 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
               ⟨inv.expiredHold member inside alive, by simpa using distinct⟩
       }
   | trust node =>
-      obtain ⟨_, _, _, _, _, _, rfl⟩ := trust_some enabled
+      obtain ⟨_, _, _, _, rfl⟩ := trust_some enabled
       exact {
         inv with
           wireTrusted :=
@@ -213,167 +138,49 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
             rcases List.mem_cons.mp inside with rfl | old
             · simp
             · exact List.mem_append_left _ (inv.trustedLogged member old)
-          retiringLogged :=
-            fun member inside => List.mem_append_left _ (inv.retiringLogged member inside)
           provenance :=
-            fun holder held key current =>
-              (inv.provenance holder held key current).imp (List.mem_append_left _) id
-          committedCurrent :=
-            fun key generator logged =>
-              inv.committedCurrent key generator (mem_append_singleton logged (by simp))
+            fun holder held =>
+              (inv.provenance holder held).imp (List.mem_append_left _) id
           activationLogged :=
-            fun key logged =>
-              inv.activationLogged key (mem_append_singleton logged (by simp))
+            fun logged => inv.activationLogged (mem_append_singleton logged (by simp))
           dualSigned := dualSigned_append inv.dualSigned (by simp)
-          joinersHold := by
-            intro first second key generator member ordered firstPresent secondPresent current
-              inTrusted started live
-            obtain ⟨committed, joined⟩ := ordered_pair_append ordered firstPresent secondPresent
-            rcases joined with joined | same
-            · rcases List.mem_cons.mp inTrusted with rfl | old
-              · exact absurd List.mem_cons_self started
-              · exact
-                  inv.joinersHold first second key generator member ordered committed joined
-                    current old (fun inside => started (List.mem_cons_of_mem _ inside)) live
-            · obtain rfl : member = node := by simpa using same
-              exact absurd List.mem_cons_self started
       }
   | start node =>
-      obtain ⟨_, _, holds, rfl⟩ := start_some enabled
-      exact {
-        inv with
-          joinersHold := by
-            intro first second key generator member ordered committed joined current inTrusted
-              started live
-            by_cases same : member = node
-            · subst same
-              rcases holds with idle | held
-              · rw [idle] at current
-                simp [Phase.key?] at current
-              · exact held
-            · exact
-                inv.joinersHold first second key generator member ordered committed joined
-                  current inTrusted
-                  (fun inside => started (List.mem_filter.mpr ⟨inside, by simpa using same⟩))
-                  live
-      }
-  | retire node =>
-      obtain ⟨_, _, _, _, wasTrusted, rfl⟩ := retire_some enabled
-      exact {
-        inv with
-          wireTrusted :=
-            fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
-          trustedLogged :=
-            fun other inside =>
-              List.mem_append_left _
-                (inv.trustedLogged other (List.mem_filter.mp inside).1)
-          retiringLogged := by
-            intro other inside
-            rcases List.mem_cons.mp inside with rfl | old
-            · exact List.mem_append_left _ (inv.trustedLogged other wasTrusted)
-            · exact List.mem_append_left _ (inv.retiringLogged other old)
-          provenance :=
-            fun holder held key current =>
-              (inv.provenance holder held key current).imp (List.mem_append_left _) id
-          committedCurrent :=
-            fun key generator logged =>
-              inv.committedCurrent key generator (mem_append_singleton logged (by simp))
-          activationLogged :=
-            fun key logged =>
-              inv.activationLogged key (mem_append_singleton logged (by simp))
-          dualSigned := dualSigned_append inv.dualSigned (by simp)
-          joinersHold :=
-            joinersHold_append
-              (joinersHold_subset inv.joinersHold
-                fun _ inside => (List.mem_filter.mp inside).1)
-              (by simp)
-      }
-  | completeRetirement node =>
-      obtain ⟨_, _, _, _, _, rfl⟩ := completeRetirement_some enabled
-      exact {
-        inv with
-          wireTrusted :=
-            fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
-          trustedLogged :=
-            fun other inside => List.mem_append_left _ (inv.trustedLogged other inside)
-          retiringLogged :=
-            fun other inside =>
-              List.mem_append_left _
-                (inv.retiringLogged other (List.mem_filter.mp inside).1)
-          provenance :=
-            fun holder held key current =>
-              (inv.provenance holder held key current).imp (List.mem_append_left _) id
-          committedCurrent :=
-            fun key generator logged =>
-              inv.committedCurrent key generator (mem_append_singleton logged (by simp))
-          activationLogged :=
-            fun key logged =>
-              inv.activationLogged key (mem_append_singleton logged (by simp))
-          dualSigned := dualSigned_append inv.dualSigned (by simp)
-          joinersHold := joinersHold_append inv.joinersHold (by simp)
-      }
+      obtain ⟨_, _, _, rfl⟩ := start_some enabled
+      exact { inv with }
   | revoke node =>
-      obtain ⟨_, _, _, _, _, rfl⟩ := revoke_some enabled
+      obtain ⟨_, _, _, _, rfl⟩ := revoke_some enabled
       exact {
         inv with
           wireTrusted :=
             fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
           trustedLogged :=
             fun member inside => List.mem_append_left _ (inv.trustedLogged member inside)
-          retiringLogged :=
-            fun member inside => List.mem_append_left _ (inv.retiringLogged member inside)
           provenance :=
-            fun holder held key current =>
-              (inv.provenance holder held key current).imp (List.mem_append_left _) id
-          committedCurrent :=
-            fun key generator logged =>
-              inv.committedCurrent key generator (mem_append_singleton logged (by simp))
+            fun holder held =>
+              (inv.provenance holder held).imp (List.mem_append_left _) id
           activationLogged :=
-            fun key logged =>
-              inv.activationLogged key (mem_append_singleton logged (by simp))
+            fun logged => inv.activationLogged (mem_append_singleton logged (by simp))
           dualSigned := dualSigned_append inv.dualSigned (by simp)
-          joinersHold := joinersHold_append inv.joinersHold (by simp)
       }
-  | propose proposed =>
-      obtain ⟨primary, _, _, _, idle, rfl⟩ := propose_some enabled
-      have uncommitted
-          : ∀ key generator, Entry.commitment key generator ∉ state.ledger := by
-        intro key generator logged
-        have current := inv.committedCurrent key generator logged
-        rw [idle] at current
-        cases current
+  | propose =>
+      obtain ⟨primary, _, _, idle, rfl⟩ := propose_some enabled
       exact {
         wireHybrid := inv.wireHybrid
         wireTrusted :=
           fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
         trustedLogged :=
           fun member inside => List.mem_append_left _ (inv.trustedLogged member inside)
-        retiringLogged :=
-          fun member inside => List.mem_append_left _ (inv.retiringLogged member inside)
         provenance := by
-          intro holder held key current
+          intro holder held
           obtain rfl := List.mem_singleton.mp held
-          obtain rfl : proposed = key := by simpa [Phase.key?] using current
           exact Or.inl (by simp)
-        committedCurrent := by
-          intro key generator logged
-          rcases List.mem_append.mp logged with old | new
-          · exact absurd old (uncommitted key generator)
-          · obtain ⟨rfl, _⟩ : key = proposed ∧ generator = primary := by simpa using new
-            rfl
         activationLogged := by
-          intro key logged
-          have active := inv.activationLogged key (mem_append_singleton logged (by simp))
+          intro logged
+          have active := inv.activationLogged (mem_append_singleton logged (by simp))
           rw [idle] at active
           cases active
         dualSigned := dualSigned_append inv.dualSigned (by simp)
-        joinersHold := by
-          intro first second key generator member ordered firstPresent secondPresent current
-          rcases getElem?_append_singleton firstPresent with old | ⟨last, _⟩
-          · exact absurd (List.mem_of_getElem? old) (uncommitted key generator)
-          · obtain ⟨bound, _⟩ := List.getElem?_eq_some_iff.mp secondPresent
-            simp only [List.length_append, List.length_cons, List.length_nil] at bound
-            omega
         expiredHold := by
           intro node inside
           rw [inv.idleUnexpired idle] at inside
@@ -383,7 +190,7 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
           cases stillIdle
       }
   | send source target group =>
-      obtain ⟨key, current, _, _, trusted, _, hybrid, rfl⟩ := send_some enabled
+      obtain ⟨_, _, trusted, _, hybrid, rfl⟩ := send_some enabled
       exact {
         inv with
           wireHybrid := by
@@ -398,36 +205,27 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
             · exact inv.wireTrusted transfer old
             · obtain rfl := List.mem_singleton.mp new
               exact inv.trustedLogged target trusted
-          provenance := by
-            intro holder held current currentKey
-            rcases inv.provenance holder held current currentKey with committed | received
-            · exact Or.inl committed
-            · obtain ⟨transfer, sent, facts⟩ := received
-              exact Or.inr ⟨transfer, List.mem_append_left _ sent, facts⟩
+          provenance :=
+            fun holder held =>
+              (inv.provenance holder held).imp id
+                (fun ⟨transfer, sent, same⟩ =>
+                  ⟨transfer, List.mem_append_left _ sent, same⟩)
       }
   | deliver transfer =>
-      obtain ⟨sent, current, _, _, _, _, rfl⟩ := deliver_some enabled
+      obtain ⟨sent, _, _, _, rfl⟩ := deliver_some enabled
       exact {
         inv with
           provenance := by
-            intro holder held key currentKey
+            intro holder held
             rcases List.mem_cons.mp held with rfl | old
-            · rw [current] at currentKey
-              cases currentKey
-              exact Or.inr ⟨transfer, sent, rfl, rfl⟩
-            · exact inv.provenance holder old key currentKey
-          joinersHold :=
-            fun first second key generator member ordered committed joined current
-                inTrusted started live =>
-              List.mem_cons_of_mem _
-                (inv.joinersHold first second key generator member ordered committed
-                  joined current inTrusted started live)
+            · exact Or.inr ⟨transfer, sent, rfl⟩
+            · exact inv.provenance holder old
           expiredHold :=
             fun member inside live =>
               List.mem_cons_of_mem _ (inv.expiredHold member inside live)
       }
   | timeout node =>
-      obtain ⟨_, distributing, _, _, _, _, outcome⟩ := timeout_some enabled
+      obtain ⟨distributing, _, _, _, _, outcome⟩ := timeout_some enabled
       rcases outcome with ⟨held, rfl⟩ | ⟨_, rfl⟩
       · exact {
           inv with
@@ -443,82 +241,50 @@ theorem invariant_step {state next : State} {action : Action} (inv : Invariant s
         }
       · exact {
           inv with
-            joinersHold := joinersHold_stop node inv.joinersHold
             expiredHold :=
               fun member inside live =>
                 inv.expiredHold member inside (fun dead => live (List.mem_cons_of_mem _ dead))
         }
-  | activate =>
-      obtain ⟨_, _, key, _, _, distributing, _, _, rfl⟩ := activate_some enabled
-      have sameKey : state.phase.key? = some key := by rw [distributing]; rfl
+  | activate ackers =>
+      obtain ⟨_, _, _, distributing, _, _, _, _, rfl⟩ := activate_some enabled
       exact {
         wireHybrid := inv.wireHybrid
         wireTrusted :=
           fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
         trustedLogged :=
           fun member inside => List.mem_append_left _ (inv.trustedLogged member inside)
-        retiringLogged :=
-          fun member inside => List.mem_append_left _ (inv.retiringLogged member inside)
-        provenance := by
-          intro member held current currentKey
-          obtain rfl : key = current := by simpa [Phase.key?] using currentKey
-          exact (inv.provenance member held key sameKey).imp (List.mem_append_left _) id
-        committedCurrent := by
-          intro current generator logged
-          have old :=
-            inv.committedCurrent current generator (mem_append_singleton logged (by simp))
-          rw [distributing] at old
-          exact old
-        activationLogged := by
-          intro activated logged
-          rcases List.mem_append.mp logged with old | new
-          · have active := inv.activationLogged activated old
-            rw [distributing] at active
-            cases active
-          · obtain rfl : activated = key := by simpa using new
-            rfl
+        provenance :=
+          fun holder held => (inv.provenance holder held).imp (List.mem_append_left _) id
+        activationLogged := fun _ => rfl
         dualSigned := dualSigned_append inv.dualSigned (by simp)
-        joinersHold := by
-          have old := inv.joinersHold
-          rw [sameKey] at old
-          exact joinersHold_append old (by simp)
         expiredHold := inv.expiredHold
         idleUnexpired := by
-          intro stillIdle
-          cases stillIdle
+          intro idle
+          cases idle
       }
   | sign =>
-      obtain ⟨_, _, _, _, rfl⟩ := sign_some enabled
+      obtain ⟨_, _, _, rfl⟩ := sign_some enabled
       exact {
         inv with
           wireTrusted :=
             fun transfer sent => List.mem_append_left _ (inv.wireTrusted transfer sent)
           trustedLogged :=
             fun member inside => List.mem_append_left _ (inv.trustedLogged member inside)
-          retiringLogged :=
-            fun member inside => List.mem_append_left _ (inv.retiringLogged member inside)
           provenance :=
-            fun holder held key current =>
-              (inv.provenance holder held key current).imp (List.mem_append_left _) id
-          committedCurrent :=
-            fun key generator logged =>
-              inv.committedCurrent key generator (mem_append_singleton logged (by simp))
+            fun holder held =>
+              (inv.provenance holder held).imp (List.mem_append_left _) id
           activationLogged :=
-            fun key logged =>
-              inv.activationLogged key (mem_append_singleton logged (by simp))
+            fun logged => inv.activationLogged (mem_append_singleton logged (by simp))
           dualSigned := by
             apply dualSigned_append inv.dualSigned
-            intro pq same key logged
-            have active := inv.activationLogged key logged
-            rw [active] at same
-            simpa [Phase.isActive, Phase.key?] using same.symm
-          joinersHold := joinersHold_append inv.joinersHold (by simp)
+            intro dual same logged
+            cases same
+            exact decide_eq_true (inv.activationLogged logged)
       }
   | shutDown node =>
       obtain ⟨_, _, _, _, _, rfl⟩ := shutDown_some enabled
       exact {
         inv with
-          joinersHold := joinersHold_stop node inv.joinersHold
           expiredHold :=
             fun member inside live =>
               inv.expiredHold member inside (fun dead => live (List.mem_cons_of_mem _ dead))
