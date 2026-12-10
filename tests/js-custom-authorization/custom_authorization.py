@@ -958,6 +958,20 @@ def test_accept_header(network, args):
         assert r.status_code == http.HTTPStatus.OK.value
         assert r.headers["content-type"] == "application/json"
 
+        # Quality-values must be decimals between 0 and 1
+        for q in ("nan", "-1", "1.5", "0.5x"):
+            r = c.get("/node/commit", headers={"accept": f"application/json;q={q}"})
+            assert r.status_code == http.HTTPStatus.BAD_REQUEST.value, q
+
+        # Many entries mixing wildcard and specific types are sorted safely
+        r = c.get(
+            "/node/commit",
+            headers={
+                "accept": "b/c,*/*,b/a,*/c,*/a,b/c,*/*,b/a,*/c,a/a,*/a,a/c,b/c,*/*,b/a,*/*,c/*,*/b,b/c,a/c,b/b"
+            },
+        )
+        assert r.status_code == http.HTTPStatus.OK.value
+
     return network
 
 

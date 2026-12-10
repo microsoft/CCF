@@ -1261,6 +1261,82 @@ DOCTEST_TEST_CASE("Parse Accept header")
       ccf::http::parse_accept_header("valid/mime;q=notnum"));
     DOCTEST_REQUIRE_THROWS(ccf::http::parse_accept_header(","));
   }
+
+  {
+    // Quality-values must be plain decimals in [0, 1]
+    for (const auto* q :
+         {"nan", "inf", "-0.5", "1.5", "1e10", "1e-1", "0x1p-1", "0.5x", "+1"})
+    {
+      const auto header = std::format("foo/bar;q={}", q);
+      DOCTEST_CAPTURE(header);
+      DOCTEST_REQUIRE_THROWS(ccf::http::parse_accept_header(header));
+    }
+
+    for (const auto* q : {"0", "0.001", "1", "1.000"})
+    {
+      const auto header = std::format("foo/bar;q={}", q);
+      DOCTEST_CAPTURE(header);
+      DOCTEST_REQUIRE_NOTHROW(ccf::http::parse_accept_header(header));
+    }
+  }
+
+  {
+    // Mix of wildcard and specific types, which previously led to an
+    // out-of-bounds access while sorting
+    const auto fields = ccf::http::parse_accept_header(
+      "b/c,*/*,b/a,*/c,*/a,b/c,*/*,b/a,*/c,a/a,*/a,a/c,b/c,*/*,b/a,*/*,c/*,"
+      "*/b,b/c,a/c,b/b");
+    DOCTEST_REQUIRE(fields.size() == 21);
+    DOCTEST_REQUIRE(std::ranges::is_sorted(
+      fields, [](const auto& a, const auto& b) { return b < a; }));
+    DOCTEST_REQUIRE(
+      fields.front() == ccf::http::AcceptHeaderField{"b", "c", 1.0f});
+    DOCTEST_REQUIRE(
+      fields.back() == ccf::http::AcceptHeaderField{"*", "*", 1.0f});
+  }
+}
+
+DOCTEST_TEST_CASE("Accept header ordering")
+{
+  // operator< is used as a sort comparator, so must be a strict weak ordering
+  std::vector<ccf::http::AcceptHeaderField> fields;
+  for (const auto q : {0.5f, 0.50000006f, 0.50000012f, 1.0f})
+  {
+    for (const auto* type : {"*", "application", "text"})
+    {
+      for (const auto* subtype : {"*", "html", "json"})
+      {
+        fields.push_back({type, subtype, q});
+      }
+    }
+  }
+
+  const auto equivalent = [](const auto& a, const auto& b) {
+    return !(a < b) && !(b < a);
+  };
+
+  for (const auto& a : fields)
+  {
+    DOCTEST_REQUIRE_FALSE(a < a);
+
+    for (const auto& b : fields)
+    {
+      DOCTEST_REQUIRE_FALSE((a < b && b < a));
+
+      for (const auto& c : fields)
+      {
+        if (a < b && b < c)
+        {
+          DOCTEST_REQUIRE(a < c);
+        }
+
+        if (equivalent(a, b) && equivalent(b, c))
+        {
+          DOCTEST_REQUIRE(equivalent(a, c));
+        }
+      }
+    }
+  }
 }
 
 DOCTEST_TEST_CASE("Accept header MIME matching")
