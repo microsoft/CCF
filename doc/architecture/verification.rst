@@ -2,7 +2,8 @@ Formal Verification and Trace Validation
 ========================================
 
 CCF's formal models are written in `Lean <https://lean-lang.org/>`__ and live under :ccf_repo:`lean/ <lean>`.
-Apart from the shared ``common`` package, each package contains an executable model of part of CCF, safety properties stated as theorems about that model, machine-checked proofs of those properties, and a replayer that checks traces recorded from the C++ implementation against the model.
+Apart from the shared ``common`` package, each package contains an executable model of part of CCF, safety properties stated as theorems about that model, and machine-checked proofs of those properties.
+Each package that models implemented behaviour also contains a replayer that checks traces recorded from the C++ implementation against the model.
 
 The models and the implementation are connected in two different ways, which provide different guarantees:
 
@@ -52,6 +53,10 @@ Lean packages
        Proved properties include serializability of normal observations and preservation of the committed prefix across rollback.
        See :doc:`/build_apps/kv/semantics` for the full contract and its proof and trust boundaries.
      - ``kv-replay`` replays traces recorded by the instrumented C++ KV unit tests, including a seeded concurrent fuzzer.
+   * - :ccf_repo:`pq-identity <lean/pq-identity/README.md>`
+     - A proposed live rollout of an ML-DSA service identity, which is a design and is not implemented.
+       Proved properties include that the private key is only sent over hybrid key-exchange groups to attested nodes of the configuration, that activation only proceeds on nodes holding the key, and that nodes missing the key shut down on rollout timeout or committed activation.
+     - None, because there is no implementation to record traces from.
 
 The README of each package lists the precise theorem statements, the scope of the model, and what a successful replay does and does not show.
 
@@ -80,7 +85,7 @@ Continuous integration
 
 The :ccf_repo:`Lean workflow <.github/workflows/lean.yml>` runs on pull requests that change the Lean packages, the consensus or KV implementation, or the trace tests.
 
-* A package job for each of ``common``, ``consensus``, ``consistency``, ``disaster-recovery`` and ``kv`` runs the kernel and axiom check (``lake check``), import coverage and architecture checks, formatting and linting, and, where applicable, the package's replay fixtures.
+* A package job for each of ``common``, ``consensus``, ``consistency``, ``disaster-recovery``, ``kv`` and ``pq-identity`` runs the kernel and axiom check (``lake check``), import coverage and architecture checks, formatting and linting, and, where applicable, the package's replay fixtures.
 * Separate capture jobs build CCF and record consensus, KV and consistency traces from the tests described above.
   The consensus capture job also runs ``cft_model_test``, in which the assertions of each scenario must hold of the model.
 * Replay jobs build the consensus and KV replayers and validate every captured trace; the consistency capture job replays its own trace.
