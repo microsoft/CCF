@@ -314,11 +314,16 @@ namespace ccf::crypto
 
     // 1 only if the signature verifies. A mismatch is 0 and queues an error,
     // which is removed so that a later, unrelated, failure on this thread
-    // does not report it.
+    // does not report it. Errors queued before this call are kept.
+    ERR_set_mark();
     const auto valid = X509_verify(cert, key) == 1;
-    if (!valid)
+    if (valid)
     {
-      ERR_clear_error();
+      ERR_clear_last_mark();
+    }
+    else
+    {
+      ERR_pop_to_mark();
     }
     return valid;
   }

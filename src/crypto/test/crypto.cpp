@@ -489,6 +489,18 @@ TEST_CASE("Verifier reports certificate properties")
   CHECK_FALSE(
     endorsed_verifier->is_signed_by(endorsed_verifier->public_key_pem()));
 
+  // A mismatch removes its own error only, and success leaves no mark behind
+  ERR_clear_error();
+  ERR_raise(ERR_LIB_EVP, EVP_R_BAD_DECRYPT);
+  const auto earlier_error = ERR_peek_last_error();
+  CHECK(endorsed_verifier->is_signed_by(issuer->public_key_pem()));
+  CHECK_FALSE(
+    endorsed_verifier->is_signed_by(make_ec_key_pair()->public_key_pem()));
+  CHECK(ERR_peek_last_error() == earlier_error);
+  CHECK(ERR_get_error() == earlier_error);
+  CHECK(ERR_peek_error() == 0);
+  CHECK(ERR_pop_to_mark() == 0);
+
   // RDNs are separated by ", "
   CHECK(issuer_verifier->subject() == "CN=issuer");
   CHECK(get_subject_name(issuer_cert) == "CN=issuer");
