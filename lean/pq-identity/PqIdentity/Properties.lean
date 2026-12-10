@@ -11,13 +11,14 @@ import PqIdentity.Proofs.Witnesses
 
 /-!
 The requirements of the live ML-DSA service identity rollout as theorems over
-`Model.transitionSystem`. The identity is activated on a majority of acknowledgements,
-and the activation transaction retires every node of the configuration that did not
-acknowledge.
+`Model.transitionSystem`. Once the public key is committed, every node starts a timer.
+A node that does not hold the private key when its timer fires shuts down, and the
+primary, once its own timer has fired, activates the identity. The configuration is not
+changed.
 
-Requirement numbers refer to the README. The last section covers the time during which
-the retirement of those nodes is not committed yet: one of them can be elected without
-the private key, cannot commit anything, and steps down.
+Requirement numbers refer to the README. The last section states what the rollout can
+cost: a node that does not hold the key can still be elected before it shuts down, and
+the timeouts can leave the service without a quorum.
 -/
 
 namespace PqIdentity.Properties
@@ -131,15 +132,13 @@ theorem active_identity_never_changes_witness
 theorem activated_identity_is_current
     : forall (config : Config) (behaviour : Behaviour config) (state : State),
         (state ∈ behaviour)
-        -> ∀ key retired,
-            Entry.activation key retired ∈ state.ledger -> state.phase = .active key := by
+        -> ∀ key, Entry.activation key ∈ state.ledger -> state.phase = .active key := by
   exact Proofs.activated_identity_is_current
 
 /-- Witness: a behaviour whose ledger records an activation. -/
 theorem activated_identity_is_current_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (key : KeyId)
-        (retired : List NodeId),
-        state ∈ behaviour ∧ Entry.activation key retired ∈ state.ledger := by
+    : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (key : KeyId),
+        state ∈ behaviour ∧ Entry.activation key ∈ state.ledger := by
   exact Proofs.Witnesses.activated_identity_is_current_witness
 
 /-- The key of an abandoned rollout is never distributed or activated again. -/
@@ -163,10 +162,9 @@ key. -/
 theorem signatures_after_activation_are_dual
     : forall (config : Config) (behaviour : Behaviour config) (state : State),
         (state ∈ behaviour)
-        -> ∀ (first second : Nat) (key : KeyId) (retired : List NodeId)
-              (pq : Option KeyId),
+        -> ∀ (first second : Nat) (key : KeyId) (pq : Option KeyId),
             first < second
-            -> state.ledger[first]? = some (.activation key retired)
+            -> state.ledger[first]? = some (.activation key)
             -> state.ledger[second]? = some (.signature pq)
             -> pq = some key := by
   exact Proofs.signatures_after_activation_are_dual
@@ -174,55 +172,108 @@ theorem signatures_after_activation_are_dual
 /-- Witness: a behaviour whose ledger has a signature after an activation. -/
 theorem signatures_after_activation_are_dual_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state : State)
-        (first second : Nat) (key : KeyId) (retired : List NodeId) (pq : Option KeyId),
+        (first second : Nat) (key : KeyId) (pq : Option KeyId),
         state ∈ behaviour
         ∧ first < second
-        ∧ state.ledger[first]? = some (.activation key retired)
+        ∧ state.ledger[first]? = some (.activation key)
         ∧ state.ledger[second]? = some (.signature pq) := by
   exact Proofs.Witnesses.signatures_after_activation_are_dual_witness
 
-/-! ## Requirement 5: after activation, a primary can produce the ML-DSA signature -/
+/-! ## Requirement 5: nodes without the private key shut down, and the others sign -/
 
-/-- The activation leaves in the configuration only nodes that acknowledged, and retires
-every other node of the configuration. -/
-theorem activation_retires_unacknowledged_nodes
+/-- When the timer of a node fires, the node shuts down exactly if it does not hold the
+private key. -/
+theorem timeout_shuts_down_exactly_keyless_nodes
+    : forall (state next : State) (node : NodeId),
+        step state (.timeout node) = some next
+        -> (node ∈ state.holders -> node ∈ next.expired ∧ next.crashed = state.crashed)
+            ∧ (node ∉ state.holders -> node ∈ next.crashed) := by
+  exact Proofs.timeout_shuts_down_exactly_keyless_nodes
+
+/-- Witness: a behaviour with a state in which the timer of a node that holds the key
+and the timer of a node that does not can fire. -/
+theorem timeout_shuts_down_exactly_keyless_nodes_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state kept stopped : State)
+        (holder keyless : NodeId),
+        state ∈ behaviour
+        ∧ holder ∈ state.holders
+        ∧ keyless ∉ state.holders
+        ∧ step state (.timeout holder) = some kept
+        ∧ step state (.timeout keyless) = some stopped := by
+  exact Proofs.Witnesses.timeout_shuts_down_exactly_keyless_nodes_witness
+
+/-- Every node that is still running after its timer fired holds the private key. -/
+theorem timeout_survivors_hold_key
+    : forall (config : Config) (behaviour : Behaviour config) (state : State),
+        (state ∈ behaviour)
+        -> ∀ node ∈ state.expired, node ∉ state.crashed -> node ∈ state.holders := by
+  exact Proofs.timeout_survivors_hold_key
+
+/-- Witness: a behaviour in which a node is still running after its timer fired. -/
+theorem timeout_survivors_hold_key_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (node : NodeId),
+        state ∈ behaviour ∧ node ∈ state.expired ∧ node ∉ state.crashed := by
+  exact Proofs.Witnesses.timeout_survivors_hold_key_witness
+
+/-- The identity is only activated by a primary whose timer has fired and which holds the
+private key, and the activation does not change the configuration. -/
+theorem activation_only_after_timeout_by_key_holder
     : forall (state next : State),
         step state .activate = some next
-        -> (∀ node ∈ next.trusted, node ∈ state.trusted ∧ node ∈ state.acks)
-            ∧ (∀ node ∈ state.trusted,
-                node ∉ state.acks -> node ∈ next.retiring ∧ node ∉ next.trusted) := by
-  exact Proofs.activation_retires_unacknowledged_nodes
+        -> ∃ primary voters key,
+            state.primary = some (primary, voters)
+            ∧ state.phase = .distributing key
+            ∧ primary ∈ state.expired
+            ∧ primary ∈ state.holders
+            ∧ next.phase = .active key
+            ∧ next.trusted = state.trusted
+            ∧ next.retiring = state.retiring := by
+  exact Proofs.activation_only_after_timeout_by_key_holder
 
-/-- Witness: a behaviour in which an activation is enabled while a node of the
-configuration has not acknowledged. -/
-theorem activation_retires_unacknowledged_nodes_witness
+/-- Witness: a behaviour with a state in which the primary can activate the identity. -/
+theorem activation_only_after_timeout_by_key_holder_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State),
+        state ∈ behaviour ∧ step state .activate = some next := by
+  exact Proofs.Witnesses.activation_only_after_timeout_by_key_holder_witness
+
+/-- After the activation, a node only shuts down for lack of the private key if it does
+not hold it. -/
+theorem shutdown_only_without_key
+    : forall (state next : State) (node : NodeId),
+        step state (.shutDown node) = some next
+        -> state.phase.isActive = true ∧ node ∉ state.holders ∧ node ∈ next.crashed := by
+  exact Proofs.shutdown_only_without_key
+
+/-- Witness: a behaviour with a state in which a node shuts down after the activation. -/
+theorem shutdown_only_without_key_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
         (node : NodeId),
-        state ∈ behaviour
-        ∧ step state .activate = some next
-        ∧ node ∈ state.trusted
-        ∧ node ∉ state.acks := by
-  exact Proofs.Witnesses.activation_retires_unacknowledged_nodes_witness
+        state ∈ behaviour ∧ step state (.shutDown node) = some next := by
+  exact Proofs.Witnesses.shutdown_only_without_key_witness
 
-/-- Once the identity is active, every live node of the configuration that has started
-holds the private key. -/
-theorem configuration_members_hold_key
-    : forall (config : Config) (behaviour : Behaviour config) (state : State),
-        (state ∈ behaviour /\ state.phase.isActive = true)
-        -> ∀ node ∈ state.trusted,
-            node ∉ state.unstarted -> node ∉ state.crashed -> node ∈ state.holders := by
-  exact Proofs.configuration_members_hold_key
+/-- Once the identity is active, a started, running node that does not hold the private
+key can shut down, whether or not its timer has fired. -/
+theorem keyless_node_can_shut_down
+    : forall (state : State) (node : NodeId),
+        (state.phase.isActive = true
+          /\ (node ∈ state.trusted ∨ node ∈ state.retiring)
+          /\ node ∉ state.unstarted
+          /\ node ∉ state.crashed
+          /\ node ∉ state.holders)
+        -> ∃ next, step state (.shutDown node) = some next ∧ node ∈ next.crashed := by
+  exact Proofs.keyless_node_can_shut_down
 
-/-- Witness: a behaviour in which, after activation, a live node of the configuration
-has started. -/
-theorem configuration_members_hold_key_witness
+/-- Witness: a behaviour in which, after the activation, a started node is running
+without the private key. -/
+theorem keyless_node_can_shut_down_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (node : NodeId),
         state ∈ behaviour
         ∧ state.phase.isActive = true
-        ∧ node ∈ state.trusted
+        ∧ (node ∈ state.trusted ∨ node ∈ state.retiring)
         ∧ node ∉ state.unstarted
-        ∧ node ∉ state.crashed := by
-  exact Proofs.Witnesses.configuration_members_hold_key_witness
+        ∧ node ∉ state.crashed
+        ∧ node ∉ state.holders := by
+  exact Proofs.Witnesses.keyless_node_can_shut_down_witness
 
 /-- From the commitment of a key, whether it is still being distributed or is the
 identity, a node that joined the configuration only starts after it has received the
@@ -273,47 +324,24 @@ theorem nodes_joined_during_rollout_hold_key_witness
         ∧ node ∉ state.crashed := by
   exact Proofs.Witnesses.nodes_joined_during_rollout_hold_key_witness
 
-/-- Once the identity is active, a node of the configuration that wins an election can
-sign. -/
-theorem elected_configuration_member_can_sign
-    : forall (config : Config) (behaviour : Behaviour config) (state next : State)
-              (node : NodeId) (voters : List NodeId),
-        (state ∈ behaviour
-          /\ state.phase.isActive = true
-          /\ node ∈ state.trusted
-          /\ step state (.elect node voters) = some next)
-        -> CanSign next node := by
-  exact Proofs.elected_configuration_member_can_sign
-
-/-- Witness: a behaviour in which, after activation, a node of the configuration can win
-an election. -/
-theorem elected_configuration_member_can_sign_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
-        (node : NodeId) (voters : List NodeId),
-        state ∈ behaviour
-        ∧ state.phase.isActive = true
-        ∧ node ∈ state.trusted
-        ∧ step state (.elect node voters) = some next := by
-  exact Proofs.Witnesses.elected_configuration_member_can_sign_witness
-
-/-- Once the identity is active, any live and started majority of the configuration can
+/-- A running, started majority of the configuration that holds the private key can
 elect one of its nodes, and that node can sign. -/
-theorem configuration_majority_elects_signer
-    : forall (config : Config) (behaviour : Behaviour config) (state : State)
-              (node : NodeId) (voters : List NodeId),
-        (state ∈ behaviour
-          /\ state.phase.isActive = true
-          /\ node ∈ voters
+theorem key_holding_majority_elects_signer
+    : forall (state : State) (node : NodeId) (voters : List NodeId),
+        (node ∈ voters
           /\ voters.Nodup
           /\ (∀ voter ∈ voters,
-                voter ∈ state.trusted ∧ voter ∉ state.crashed ∧ voter ∉ state.unstarted)
+                voter ∈ state.trusted
+                ∧ voter ∉ state.crashed
+                ∧ voter ∉ state.unstarted
+                ∧ voter ∈ state.holders)
           /\ state.trusted.length < 2 * configurationVotes state.trusted voters)
         -> ∃ next, step state (.elect node voters) = some next ∧ CanSign next node := by
-  exact Proofs.configuration_majority_elects_signer
+  exact Proofs.key_holding_majority_elects_signer
 
-/-- Witness: a behaviour in which such a majority exists while the current primary
-cannot sign. -/
-theorem configuration_majority_elects_signer_witness
+/-- Witness: a behaviour in which, after the activation, such a majority exists while the
+current primary cannot sign. -/
+theorem key_holding_majority_elects_signer_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (node : NodeId)
         (voters : List NodeId),
         state ∈ behaviour
@@ -321,31 +349,30 @@ theorem configuration_majority_elects_signer_witness
         ∧ node ∈ voters
         ∧ voters.Nodup
         ∧ (∀ voter ∈ voters,
-            voter ∈ state.trusted ∧ voter ∉ state.crashed ∧ voter ∉ state.unstarted)
+            voter ∈ state.trusted
+            ∧ voter ∉ state.crashed
+            ∧ voter ∉ state.unstarted
+            ∧ voter ∈ state.holders)
         ∧ state.trusted.length < 2 * configurationVotes state.trusted voters
         ∧ step state .sign = none := by
-  exact Proofs.Witnesses.configuration_majority_elects_signer_witness
+  exact Proofs.Witnesses.key_holding_majority_elects_signer_witness
 
-/-! ## Until the retirements are committed -/
+/-! ## What the rollout can cost -/
 
-/-- A node retired by the activation can be elected, before its retirement is committed,
-by majorities of both the configuration and the configuration that preceded the
-activation. It does not hold the private key, and no node may send it the key. -/
-theorem retiring_node_elected_without_key
+/-- A node of the configuration whose timer has not fired can be elected after the
+activation without holding the private key, by a majority of the configuration. -/
+theorem keyless_node_elected_after_activation
     : ∃ (config : Config) (behaviour : Behaviour config) (state : State)
         (primary : NodeId) (voters : List NodeId),
         state ∈ behaviour
         ∧ state.phase.isActive = true
         ∧ state.primary = some (primary, voters)
-        ∧ primary ∈ state.retiring
+        ∧ primary ∈ state.trusted
         ∧ primary ∉ state.crashed
-        ∧ (∀ voter ∈ voters, voter ∉ state.crashed)
-        ∧ state.trusted.length < 2 * configurationVotes state.trusted voters
-        ∧ (state.trusted ++ state.retiring).length < 2 * voters.length
-        ∧ (∃ voter ∈ voters, voter ∈ state.holders)
         ∧ primary ∉ state.holders
-        ∧ (∀ source group, step state (.send source primary group) = none) := by
-  exact Proofs.Witnesses.retiring_node_elected_without_key
+        ∧ (∀ voter ∈ voters, voter ∉ state.crashed)
+        ∧ state.trusted.length < 2 * configurationVotes state.trusted voters := by
+  exact Proofs.Witnesses.keyless_node_elected_after_activation
 
 /-- Once the identity is active, a primary that does not hold the private key cannot
 commit any transaction. -/
@@ -362,8 +389,7 @@ theorem keyless_primary_cannot_commit
                 step state (.trust node) = none
                 ∧ step state (.retire node) = none
                 ∧ step state (.completeRetirement node) = none
-                ∧ step state (.revoke node) = none
-                ∧ step state (.ack node) = none := by
+                ∧ step state (.revoke node) = none := by
   exact Proofs.keyless_primary_cannot_commit
 
 /-- Witness: a behaviour in which such a primary was elected. -/
@@ -376,36 +402,14 @@ theorem keyless_primary_cannot_commit_witness
         ∧ primary ∉ state.holders := by
   exact Proofs.Witnesses.keyless_primary_cannot_commit_witness
 
-/-- Once the identity is active, a live primary that does not hold the private key can
-step down, and if its voters are live they can then elect one of themselves that can
-sign. -/
-theorem keyless_primary_steps_down_for_signer
-    : forall (config : Config) (behaviour : Behaviour config) (state : State)
-              (primary : NodeId) (voters : List NodeId),
-        (state ∈ behaviour
-          /\ state.phase.isActive = true
-          /\ state.primary = some (primary, voters)
-          /\ primary ∉ state.crashed
-          /\ primary ∉ state.holders
-          /\ (∀ voter ∈ voters, voter ∉ state.crashed))
-        -> ∃ stepped,
-            step state .stepDown = some stepped
-            ∧ ∃ node ∈ voters,
-                ∃ next,
-                  step stepped (.elect node voters) = some next ∧ CanSign next node := by
-  exact Proofs.keyless_primary_steps_down_for_signer
-
-/-- Witness: a behaviour in which such a primary was elected by live voters. -/
-theorem keyless_primary_steps_down_for_signer_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state : State)
-        (primary : NodeId) (voters : List NodeId),
+/-- The timers of a majority of the configuration can fire before those nodes receive
+the private key. They shut down, and no election is possible any more. -/
+theorem timeouts_can_leave_no_quorum
+    : ∃ (config : Config) (behaviour : Behaviour config) (state : State) (key : KeyId),
         state ∈ behaviour
-        ∧ state.phase.isActive = true
-        ∧ state.primary = some (primary, voters)
-        ∧ primary ∉ state.crashed
-        ∧ primary ∉ state.holders
-        ∧ (∀ voter ∈ voters, voter ∉ state.crashed) := by
-  exact Proofs.Witnesses.keyless_primary_steps_down_for_signer_witness
+        ∧ state.phase = .distributing key
+        ∧ (∀ node voters, step state (.elect node voters) = none) := by
+  exact Proofs.Witnesses.timeouts_can_leave_no_quorum
 
 /-! ## Deadlock freedom -/
 

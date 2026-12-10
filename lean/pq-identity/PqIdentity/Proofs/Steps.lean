@@ -149,7 +149,7 @@ theorem propose_some {state next : State} (enabled : propose state = some next)
               phase := .distributing state.nextKey
               nextKey := state.nextKey + 1
               holders := [primary]
-              acks := []
+              expired := []
               ledger := state.ledger ++ [.commitment state.nextKey primary]
           } := by
   obtain ⟨primary, voters, found, can, body⟩ := withCommitter_some enabled
@@ -185,48 +185,45 @@ theorem deliver_some {state next : State} {transfer : Transfer}
   obtain ⟨⟨sent, current, hybrid, member, live, absent⟩, rfl⟩ := ite_some enabled
   exact ⟨sent, current, hybrid, member, live, absent, rfl⟩
 
-theorem ack_some {state next : State} {node : NodeId}
-    (enabled : ack state node = some next)
-    : ∃ primary voters key,
-        state.primary = some (primary, voters)
-        ∧ CanSign state primary
-        ∧ state.phase.key? = some key
-        ∧ node ∈ state.holders
-        ∧ node ∈ state.trusted
-        ∧ node ∉ state.acks
-        ∧ next
-          = {
-            state with
-              acks := node :: state.acks
-              ledger := state.ledger ++ [.ack key node]
-          } := by
-  obtain ⟨primary, voters, found, can, body⟩ := withCommitter_some enabled
-  split at body
+theorem timeout_some {state next : State} {node : NodeId}
+    (enabled : timeout state node = some next)
+    : ∃ key,
+        state.phase = .distributing key
+        ∧ (node ∈ state.trusted ∨ node ∈ state.retiring)
+        ∧ node ∉ state.unstarted
+        ∧ node ∉ state.crashed
+        ∧ node ∉ state.expired
+        ∧ ((node ∈ state.holders ∧ next = { state with expired := node :: state.expired })
+            ∨ (node ∉ state.holders
+                ∧ next = { state with crashed := node :: state.crashed })) := by
+  unfold timeout at enabled
+  split at enabled
   · rename_i key current
-    obtain ⟨⟨holder, member, absent⟩, rfl⟩ := ite_some body
-    exact ⟨primary, voters, key, found, can, current, holder, member, absent, rfl⟩
-  · cases body
+    obtain ⟨⟨member, started, live, fresh⟩, outcome⟩ := ite_some enabled
+    refine ⟨key, current, member, started, live, fresh, ?_⟩
+    by_cases held : node ∈ state.holders
+    · exact Or.inl ⟨held, by rw [outcome]; simp [held]⟩
+    · exact Or.inr ⟨held, by rw [outcome]; simp [held]⟩
+  · cases enabled
 
 theorem activate_some {state next : State} (enabled : activate state = some next)
     : ∃ primary voters key,
         state.primary = some (primary, voters)
         ∧ CanSign state primary
         ∧ state.phase = .distributing key
+        ∧ primary ∈ state.expired
         ∧ primary ∈ state.holders
-        ∧ state.trusted.length < 2 * ackedCount state.acks state.trusted
         ∧ next
           = {
             state with
               phase := .active key
-              trusted := acknowledged state
-              retiring := state.retiring ++ unacknowledged state
-              ledger := state.ledger ++ [.activation key (unacknowledged state)]
+              ledger := state.ledger ++ [.activation key]
           } := by
   obtain ⟨primary, voters, found, can, body⟩ := withCommitter_some enabled
   split at body
   · rename_i key current
-    obtain ⟨⟨holder, majority⟩, rfl⟩ := ite_some body
-    exact ⟨primary, voters, key, found, can, current, holder, majority, rfl⟩
+    obtain ⟨⟨expired, holder⟩, rfl⟩ := ite_some body
+    exact ⟨primary, voters, key, found, can, current, expired, holder, rfl⟩
   · cases body
 
 theorem abandon_some {state next : State} (enabled : abandon state = some next)
@@ -239,7 +236,7 @@ theorem abandon_some {state next : State} (enabled : abandon state = some next)
             state with
               phase := .idle
               holders := []
-              acks := []
+              expired := []
               ledger := state.ledger ++ [.abandon key]
           } := by
   obtain ⟨primary, voters, found, can, body⟩ := withCommitter_some enabled
@@ -262,18 +259,15 @@ theorem sign_some {state next : State} (enabled : sign state = some next)
   obtain ⟨primary, voters, found, can, body⟩ := withCommitter_some enabled
   exact ⟨primary, voters, found, can, (Option.some.inj body).symm⟩
 
-theorem stepDown_some {state next : State} (enabled : stepDown state = some next)
-    : ∃ primary voters,
-        state.primary = some (primary, voters)
-        ∧ primary ∉ state.crashed
-        ∧ state.phase.isActive = true
-        ∧ primary ∉ state.holders
-        ∧ next = { state with primary := none } := by
-  unfold stepDown at enabled
-  split at enabled
-  · rename_i node voters found
-    obtain ⟨⟨live, active, keyless⟩, rfl⟩ := ite_some enabled
-    exact ⟨node, voters, found, live, active, keyless, rfl⟩
-  · cases enabled
+theorem shutDown_some {state next : State} {node : NodeId}
+    (enabled : shutDown state node = some next)
+    : state.phase.isActive = true
+      ∧ (node ∈ state.trusted ∨ node ∈ state.retiring)
+      ∧ node ∉ state.unstarted
+      ∧ node ∉ state.crashed
+      ∧ node ∉ state.holders
+      ∧ next = { state with crashed := node :: state.crashed } := by
+  obtain ⟨⟨active, member, started, live, keyless⟩, rfl⟩ := ite_some enabled
+  exact ⟨active, member, started, live, keyless, rfl⟩
 
 end PqIdentity.Proofs

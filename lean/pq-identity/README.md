@@ -1,7 +1,9 @@
 # ML-DSA service identity rollout model
 
-An executable Lean model of the live rollout of an ML-DSA service identity proposed in [#8972](https://github.com/microsoft/CCF/issues/8972).
-It models the variant that activates the identity once a majority of the configuration has acknowledged holding the private key, and retires every other node of the configuration in the activation transaction.
+An executable Lean model of a live rollout of an ML-DSA service identity, the subject of [#8972](https://github.com/microsoft/CCF/issues/8972).
+Once the public key is committed, every node starts a timer.
+A node that does not hold the private key when its timer fires shuts down, and the primary then activates the identity.
+The configuration is not changed.
 It models a design that is not implemented, so there is no trace validation and no mapping to C++ sources.
 
 ## Source map
@@ -19,44 +21,44 @@ Shared transition systems and executions come from [`ccf_common`](../common/READ
 ## Model
 
 `Model.transitionSystem` takes a `Config`: the initial configuration.
-The state holds the committed service state, the set of nodes holding the private key in memory, and everything an observer can record: the ledger and every private-key message ever sent.
+The state holds the committed service state, the set of nodes holding the private key in memory, the nodes whose timer has fired, and everything an observer can record: the ledger and every private-key message ever sent.
 
 - The primary generates a key, commits its public key, and holders send the private key to other members of the configuration.
 - The environment chooses the key-exchange group of each session, and a node only sends or accepts the private key over a hybrid group.
-- A node that holds the key records an acknowledgement on the ledger.
-- The primary activates the identity once a majority of the configuration has acknowledged, and the activation transaction retires every node of the configuration that has not.
-- Committing any transaction needs a signature from the latest elected primary, which after activation must hold the private key.
-- A retired node keeps voting and can still be elected until its retirement is committed, as in the [CCF consensus protocol](../../doc/architecture/consensus/index.rst).
-- A primary that finds the identity active without holding the private key steps down.
+- Each started node has a timer, which fires at some point while the key is being distributed.
+  A node that does not hold the private key when its timer fires shuts down.
+- The primary, once its own timer has fired and if it holds the private key, activates the identity.
+  The activation does not change the configuration.
+- Committing any transaction needs a signature from the latest elected primary, which after the activation must hold the private key.
+- After the activation, a started node that does not hold the private key shuts down, whether or not its timer has fired.
 - A node that joins the configuration cannot vote or be elected until it starts.
   From the commitment of a key, whether it is still being distributed or is the identity, it only starts once it has been sent the private key.
-- Nodes can stop at any time, losing the key they held.
-- Governance can retire nodes, and the attestation policy can stop accepting a node.
+- Governance can abandon the rollout before the activation, retire nodes, and the attestation policy can stop accepting a node.
+- Nodes can also fail at any time, losing the key they held.
 
 The model is deliberately abstract.
+It has no clock: a timer may fire at any point after the commitment, so the length of the timeout is not modelled.
 Every node acts on the committed state, so replication lag and uncommitted transactions, including the rollback of an uncommitted activation, are not modelled.
-An election needs the votes of a majority of the current configuration, but not of the earlier configurations that are still active, so the model permits more elections than the implementation would.
-The model covers safety and deadlock freedom, and that the actions a primary needs are enabled, but not eventual progress.
+Committing does not need acknowledgements from a quorum, and an election needs the votes of a majority of the current configuration only, so the model permits more commits and elections than the implementation would.
+The model covers safety and deadlock freedom, and that the actions a node needs are enabled, but not eventual progress.
 
 ## Requirements
 
 [`Properties.lean`](PqIdentity/Properties.lean) groups its theorems by these requirements, each with an adjacent non-vacuity witness.
 
-1. No disaster recovery.
+1. No disaster recovery is needed to create the identity.
    The model has no recovery action, so this is not a theorem.
 2. The private key is never persisted to the ledger.
    No ledger entry can carry a private key; the theorems show where a holder obtained it instead.
 3. The private key only crosses the network over a hybrid group.
 4. The private key is only released to members of the configuration whose attestation satisfies the policy.
-5. After activation, a primary can produce the ML-DSA signature.
+5. A node that does not hold the private key shuts down, at its timeout or when it sees the identity active, and a primary that holds it signs with it.
 6. There is one identity, and no signature transaction after its activation lacks the ML-DSA signature.
 
 Requirements 2, 3, 4 and 6 hold unconditionally.
-Requirement 5 holds for every node of the configuration, without any rule on later configuration changes.
-It relies on joining nodes only starting once they hold the key.
-A node retired by the activation can still be elected before its retirement is committed, without the private key.
-The last section of `Properties.lean` states that this is reachable, that such a primary cannot commit any transaction, and that it can step down so that its voters elect a node that can sign.
-The model shows that the step-down and the election are enabled, not that they happen.
+For requirement 5, the theorems state exactly which nodes shut down, that every node still running after its timeout holds the key, and that a running majority of the configuration that holds the key can elect a node that can sign.
+The rollout does not guarantee that such a majority exists.
+The last section of `Properties.lean` states the cost as reachable states: a node without the key can be elected before it shuts down and cannot commit anything, and the timeouts can leave the service without a quorum, which needs a disaster recovery.
 
 ## Validation
 

@@ -11,9 +11,8 @@ has happened. -/
 def initialState (config : Config) : State :=
   { trusted := config.nodes, ledger := config.nodes.map .trust }
 
-/-- The live rollout of an ML-DSA service identity that activates on a majority of
-acknowledgements and retires, in the same transaction, the nodes that did not
-acknowledge. -/
+/-- The live rollout of an ML-DSA service identity. Nodes that do not hold the private
+key when their timer fires shut down, and the primary then activates the identity. -/
 abbrev transitionSystem (config : Config) : CCF.TransitionSystem where
   State := State
   Action := Action

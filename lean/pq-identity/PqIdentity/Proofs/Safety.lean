@@ -88,9 +88,10 @@ theorem step_preserves_active {state next : State} {action : Action} {key : KeyI
   | deliver transfer =>
       obtain ⟨_, _, _, _, _, _, rfl⟩ := deliver_some enabled
       exact active
-  | ack node =>
-      obtain ⟨_, _, _, _, _, _, _, _, _, rfl⟩ := ack_some enabled
-      exact active
+  | timeout node =>
+      obtain ⟨_, distributing, _⟩ := timeout_some enabled
+      rw [active] at distributing
+      cases distributing
   | activate =>
       obtain ⟨_, _, _, _, _, distributing, _, _, rfl⟩ := activate_some enabled
       rw [active] at distributing
@@ -102,8 +103,8 @@ theorem step_preserves_active {state next : State} {action : Action} {key : KeyI
   | sign =>
       obtain ⟨_, _, _, _, rfl⟩ := sign_some enabled
       exact active
-  | stepDown =>
-      obtain ⟨_, _, _, _, _, _, rfl⟩ := stepDown_some enabled
+  | shutDown node =>
+      obtain ⟨_, _, _, _, _, rfl⟩ := shutDown_some enabled
       exact active
 
 theorem active_identity_never_changes (config : Config) (state later : State)
@@ -120,8 +121,7 @@ theorem active_identity_never_changes (config : Config) (state later : State)
 theorem activated_identity_is_current (config : Config)
     (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
     (member : state ∈ behaviour)
-    : ∀ key retired,
-        Entry.activation key retired ∈ state.ledger -> state.phase = .active key :=
+    : ∀ key, Entry.activation key ∈ state.ledger -> state.phase = .active key :=
   (invariant_reachable (behaviour.reachable member)).activationLogged
 
 theorem abandoned_key_never_returns (config : Config)
@@ -134,35 +134,60 @@ theorem abandoned_key_never_returns (config : Config)
 theorem signatures_after_activation_are_dual (config : Config)
     (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
     (member : state ∈ behaviour)
-    : ∀ (first second : Nat) (key : KeyId) (retired : List NodeId) (pq : Option KeyId),
+    : ∀ (first second : Nat) (key : KeyId) (pq : Option KeyId),
         first < second
-        -> state.ledger[first]? = some (.activation key retired)
+        -> state.ledger[first]? = some (.activation key)
         -> state.ledger[second]? = some (.signature pq)
         -> pq = some key :=
   (invariant_reachable (behaviour.reachable member)).dualSigned
 
-theorem activation_retires_unacknowledged_nodes (state next : State)
-    (enabled : step state .activate = some next)
-    : (∀ node ∈ next.trusted, node ∈ state.trusted ∧ node ∈ state.acks)
-      ∧ (∀ node ∈ state.trusted,
-          node ∉ state.acks -> node ∈ next.retiring ∧ node ∉ next.trusted) := by
-  obtain ⟨_, _, _, _, _, _, _, _, rfl⟩ := activate_some enabled
-  refine ⟨?_, ?_⟩
-  · intro node inside
-    exact ⟨(List.mem_filter.mp inside).1, by simpa using (List.mem_filter.mp inside).2⟩
-  · intro node inTrusted unacked
-    refine ⟨?_, ?_⟩
-    · exact
-        List.mem_append_right _ (List.mem_filter.mpr ⟨inTrusted, by simpa using unacked⟩)
-    · intro inside
-      exact unacked (by simpa using (List.mem_filter.mp inside).2)
+theorem timeout_shuts_down_exactly_keyless_nodes (state next : State) (node : NodeId)
+    (enabled : step state (.timeout node) = some next)
+    : (node ∈ state.holders -> node ∈ next.expired ∧ next.crashed = state.crashed)
+      ∧ (node ∉ state.holders -> node ∈ next.crashed) := by
+  obtain ⟨_, _, _, _, _, _, outcome⟩ := timeout_some enabled
+  rcases outcome with ⟨held, rfl⟩ | ⟨keyless, rfl⟩
+  · exact ⟨fun _ => ⟨List.mem_cons_self, rfl⟩, fun keyless => absurd held keyless⟩
+  · exact ⟨fun held => absurd held keyless, fun _ => List.mem_cons_self⟩
 
-theorem configuration_members_hold_key (config : Config)
+theorem timeout_survivors_hold_key (config : Config)
     (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
-    (premises : state ∈ behaviour ∧ state.phase.isActive = true)
-    : ∀ node ∈ state.trusted,
-        node ∉ state.unstarted -> node ∉ state.crashed -> node ∈ state.holders :=
-  (invariant_reachable (behaviour.reachable premises.1)).membersHold premises.2
+    (member : state ∈ behaviour)
+    : ∀ node ∈ state.expired, node ∉ state.crashed -> node ∈ state.holders :=
+  (invariant_reachable (behaviour.reachable member)).expiredHold
+
+theorem activation_only_after_timeout_by_key_holder (state next : State)
+    (enabled : step state .activate = some next)
+    : ∃ primary voters key,
+        state.primary = some (primary, voters)
+        ∧ state.phase = .distributing key
+        ∧ primary ∈ state.expired
+        ∧ primary ∈ state.holders
+        ∧ next.phase = .active key
+        ∧ next.trusted = state.trusted
+        ∧ next.retiring = state.retiring := by
+  obtain ⟨primary, voters, key, found, _, distributing, expired, holder, rfl⟩ :=
+    activate_some enabled
+  exact ⟨primary, voters, key, found, distributing, expired, holder, rfl, rfl, rfl⟩
+
+theorem shutdown_only_without_key (state next : State) (node : NodeId)
+    (enabled : step state (.shutDown node) = some next)
+    : state.phase.isActive = true ∧ node ∉ state.holders ∧ node ∈ next.crashed := by
+  obtain ⟨active, _, _, _, keyless, rfl⟩ := shutDown_some enabled
+  exact ⟨active, keyless, List.mem_cons_self⟩
+
+theorem keyless_node_can_shut_down (state : State) (node : NodeId)
+    (premises
+      : state.phase.isActive = true
+        ∧ (node ∈ state.trusted ∨ node ∈ state.retiring)
+        ∧ node ∉ state.unstarted
+        ∧ node ∉ state.crashed
+        ∧ node ∉ state.holders)
+    : ∃ next, step state (.shutDown node) = some next ∧ node ∈ next.crashed := by
+  refine ⟨{ state with crashed := node :: state.crashed }, ?_, List.mem_cons_self⟩
+  simp only [step]
+  unfold shutDown
+  exact ite_eq_left premises
 
 theorem joiner_starts_with_key (state next : State) (node : NodeId)
     (premises : state.phase ≠ .idle ∧ step state (.start node) = some next)
@@ -185,56 +210,32 @@ theorem nodes_joined_during_rollout_hold_key (config : Config)
         -> node ∈ state.holders :=
   (invariant_reachable (behaviour.reachable member)).joinersHold
 
-theorem elected_configuration_member_can_sign (config : Config)
-    (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state next : State)
-    (node : NodeId) (voters : List NodeId)
+theorem key_holding_majority_elects_signer (state : State) (node : NodeId)
+    (voters : List NodeId)
     (premises
-      : state ∈ behaviour
-        ∧ state.phase.isActive = true
-        ∧ node ∈ state.trusted
-        ∧ step state (.elect node voters) = some next)
-    : CanSign next node := by
-  obtain ⟨member, active, inTrusted, enabled⟩ := premises
-  have inv := invariant_reachable (behaviour.reachable member)
-  obtain ⟨inVoters, _, live, _, rfl⟩ := elect_some enabled
-  obtain ⟨_, alive, started⟩ := live node inVoters
-  exact ⟨
-    Or.inl inTrusted,
-    alive,
-    fun _ => inv.membersHold active node inTrusted started alive
-  ⟩
-
-theorem configuration_majority_elects_signer (config : Config)
-    (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
-    (node : NodeId) (voters : List NodeId)
-    (premises
-      : state ∈ behaviour
-        ∧ state.phase.isActive = true
-        ∧ node ∈ voters
+      : node ∈ voters
         ∧ voters.Nodup
         ∧ (∀ voter ∈ voters,
-            voter ∈ state.trusted ∧ voter ∉ state.crashed ∧ voter ∉ state.unstarted)
+            voter ∈ state.trusted
+            ∧ voter ∉ state.crashed
+            ∧ voter ∉ state.unstarted
+            ∧ voter ∈ state.holders)
         ∧ state.trusted.length < 2 * configurationVotes state.trusted voters)
     : ∃ next, step state (.elect node voters) = some next ∧ CanSign next node := by
-  obtain ⟨member, active, inVoters, nodup, live, majority⟩ := premises
-  have inv := invariant_reachable (behaviour.reachable member)
-  obtain ⟨inTrusted, alive, started⟩ := live node inVoters
+  obtain ⟨inVoters, nodup, live, majority⟩ := premises
+  obtain ⟨inTrusted, alive, _, holds⟩ := live node inVoters
   have eligible
       : ∀ voter ∈ voters,
           (voter ∈ state.trusted ∨ voter ∈ state.retiring)
           ∧ voter ∉ state.crashed
           ∧ voter ∉ state.unstarted :=
     fun voter inside =>
-      ⟨Or.inl (live voter inside).1, (live voter inside).2.1, (live voter inside).2.2⟩
+      ⟨Or.inl (live voter inside).1, (live voter inside).2.1, (live voter inside).2.2.1⟩
   refine ⟨{ state with primary := some (node, voters) }, ?_, ?_⟩
   · simp only [step]
     unfold elect
     exact ite_eq_left ⟨inVoters, nodup, eligible, majority⟩
-  · exact ⟨
-      Or.inl inTrusted,
-      alive,
-      fun _ => inv.membersHold active node inTrusted started alive
-    ⟩
+  · exact ⟨Or.inl inTrusted, alive, fun _ => holds⟩
 
 theorem keyless_primary_cannot_commit (state : State) (primary : NodeId)
     (voters : List NodeId)
@@ -250,8 +251,7 @@ theorem keyless_primary_cannot_commit (state : State) (primary : NodeId)
           step state (.trust node) = none
           ∧ step state (.retire node) = none
           ∧ step state (.completeRetirement node) = none
-          ∧ step state (.revoke node) = none
-          ∧ step state (.ack node) = none := by
+          ∧ step state (.revoke node) = none := by
   obtain ⟨active, found, keyless⟩ := premises
   have blocked : ∀ body, withCommitter state body = none := by
     intro body
@@ -263,50 +263,7 @@ theorem keyless_primary_cannot_commit (state : State) (primary : NodeId)
     blocked _,
     blocked _,
     blocked _,
-    fun _ => ⟨blocked _, blocked _, blocked _, blocked _, blocked _⟩
+    fun _ => ⟨blocked _, blocked _, blocked _, blocked _⟩
   ⟩
-
-theorem keyless_primary_steps_down_for_signer (config : Config)
-    (behaviour : CCF.Execution.Behaviour (transitionSystem config)) (state : State)
-    (primary : NodeId) (voters : List NodeId)
-    (premises
-      : state ∈ behaviour
-        ∧ state.phase.isActive = true
-        ∧ state.primary = some (primary, voters)
-        ∧ primary ∉ state.crashed
-        ∧ primary ∉ state.holders
-        ∧ (∀ voter ∈ voters, voter ∉ state.crashed))
-    : ∃ stepped,
-        step state .stepDown = some stepped
-        ∧ ∃ node ∈ voters,
-            ∃ next,
-              step stepped (.elect node voters) = some next ∧ CanSign next node := by
-  obtain ⟨member, active, found, live, keyless, votersLive⟩ := premises
-  have inv := invariant_reachable (behaviour.reachable member)
-  obtain ⟨_, nodup, eligible, majority⟩ :=
-    inv.primaryQuorum active primary voters found live keyless
-  have positive : 0 < configurationVotes state.trusted voters := by omega
-  obtain ⟨node, inside, isTrusted⟩ := List.countP_pos_iff.mp positive
-  have inTrusted : node ∈ state.trusted := by simpa using isTrusted
-  have holds :=
-    inv.membersHold active node inTrusted (eligible node inside).2 (votersLive node inside)
-  refine ⟨{ state with primary := none }, ?_, node, inside, ?_⟩
-  · simp only [step]
-    unfold stepDown
-    rw [found]
-    exact ite_eq_left ⟨live, active, keyless⟩
-  · refine ⟨{ state with primary := some (node, voters) }, ?_, ?_⟩
-    · simp only [step]
-      unfold elect
-      exact
-        ite_eq_left
-          ⟨
-            inside,
-            nodup,
-            fun voter member =>
-              ⟨(eligible voter member).1, votersLive voter member, (eligible voter member).2⟩,
-            majority
-          ⟩
-    · exact ⟨Or.inl inTrusted, votersLive node inside, fun _ => holds⟩
 
 end PqIdentity.Proofs

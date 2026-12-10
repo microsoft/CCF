@@ -28,18 +28,6 @@ def withCommitter (state : State) (body : NodeId -> Option State) : Option State
   | some (node, _) => if CanSign state node then body node else none
   | none => none
 
-/-- The number of nodes of `trusted` that acknowledged holding the key. -/
-def ackedCount (acks trusted : List NodeId) : Nat :=
-  trusted.countP fun node => decide (node ∈ acks)
-
-/-- The nodes of the configuration that acknowledged holding the key. -/
-def acknowledged (state : State) : List NodeId :=
-  state.trusted.filter fun node => decide (node ∈ state.acks)
-
-/-- The nodes of the configuration that did not acknowledge holding the key. -/
-def unacknowledged (state : State) : List NodeId :=
-  state.trusted.filter fun node => !decide (node ∈ state.acks)
-
 /-- The number of `voters` that are in the configuration. -/
 def configurationVotes (trusted voters : List NodeId) : Nat :=
   voters.countP fun voter => decide (voter ∈ trusted)
@@ -152,7 +140,7 @@ def propose (state : State) : Option State :=
               phase := .distributing state.nextKey
               nextKey := state.nextKey + 1
               holders := [primary]
-              acks := []
+              expired := []
               ledger := state.ledger ++ [.commitment state.nextKey primary]
           }
       else
@@ -186,46 +174,45 @@ def deliver (state : State) (transfer : Transfer) : Option State :=
   else
     none
 
-/-- A configuration member holding the private key records that on the ledger. -/
-def ack (state : State) (node : NodeId) : Option State :=
-  withCommitter state
-    fun _ =>
-      match state.phase.key? with
-      | some key =>
-          if node ∈ state.holders ∧ node ∈ state.trusted ∧ node ∉ state.acks then
-            some
-              {
-                state with
-                  acks := node :: state.acks
-                  ledger := state.ledger ++ [.ack key node]
-              }
-          else
-            none
-      | none => none
+/-- The rollout timer of a started node fires while the key is being distributed. The
+node shuts down unless it holds the private key. -/
+def timeout (state : State) (node : NodeId) : Option State :=
+  match state.phase with
+  | .distributing _ =>
+      if (node ∈ state.trusted ∨ node ∈ state.retiring)
+          ∧ node ∉ state.unstarted
+          ∧ node ∉ state.crashed
+          ∧ node ∉ state.expired then
+        some
+          (if node ∈ state.holders then
+              { state with expired := node :: state.expired }
+            else
+              { state with crashed := node :: state.crashed })
+      else
+        none
+  | _ => none
 
-/-- The primary, holding the private key, activates the identity once a majority of the
-configuration has acknowledged. The same transaction retires every node of the
-configuration that did not acknowledge. -/
+/-- The primary, whose timer has fired and which holds the private key, activates the
+identity. Whichever node is primary once its timer has fired does this; the configuration
+is not changed. -/
 def activate (state : State) : Option State :=
   withCommitter state
     fun primary =>
       match state.phase with
       | .distributing key =>
-          if primary ∈ state.holders
-              ∧ state.trusted.length < 2 * ackedCount state.acks state.trusted then
+          if primary ∈ state.expired ∧ primary ∈ state.holders then
             some
               {
                 state with
                   phase := .active key
-                  trusted := acknowledged state
-                  retiring := state.retiring ++ unacknowledged state
-                  ledger := state.ledger ++ [.activation key (unacknowledged state)]
+                  ledger := state.ledger ++ [.activation key]
               }
           else
             none
       | _ => none
 
-/-- The rollout in progress is abandoned and its key is never used. -/
+/-- Governance abandons the rollout in progress before the activation. Its key is never
+used, and the timers of the nodes still running are cancelled. -/
 def abandon (state : State) : Option State :=
   withCommitter state
     fun _ =>
@@ -236,7 +223,7 @@ def abandon (state : State) : Option State :=
               state with
                 phase := .idle
                 holders := []
-                acks := []
+                expired := []
                 ledger := state.ledger ++ [.abandon key]
             }
       | _ => none
@@ -254,16 +241,17 @@ def sign (state : State) : Option State :=
               ++ [.signature (if state.phase.isActive then state.phase.key? else none)]
         }
 
-/-- A live primary that finds the identity active without holding its private key steps
-down, leaving the service without a primary until the next election. -/
-def stepDown (state : State) : Option State :=
-  match state.primary with
-  | some (node, _) =>
-      if node ∉ state.crashed ∧ state.phase.isActive = true ∧ node ∉ state.holders then
-        some { state with primary := none }
-      else
-        none
-  | none => none
+/-- A started node that sees the identity active, and so transactions signed with it,
+without holding its private key shuts down. -/
+def shutDown (state : State) (node : NodeId) : Option State :=
+  if state.phase.isActive = true
+      ∧ (node ∈ state.trusted ∨ node ∈ state.retiring)
+      ∧ node ∉ state.unstarted
+      ∧ node ∉ state.crashed
+      ∧ node ∉ state.holders then
+    some { state with crashed := node :: state.crashed }
+  else
+    none
 
 /-- Dispatch an action to its guarded transition; `none` means the action is disabled. -/
 def step (state : State) (action : Action) : Option State :=
@@ -278,10 +266,10 @@ def step (state : State) (action : Action) : Option State :=
   | .propose => propose state
   | .send source target group => send state source target group
   | .deliver transfer => deliver state transfer
-  | .ack node => ack state node
+  | .timeout node => timeout state node
   | .activate => activate state
   | .abandon => abandon state
   | .sign => sign state
-  | .stepDown => stepDown state
+  | .shutDown node => shutDown state node
 
 end PqIdentity.Model

@@ -55,7 +55,7 @@ Lean packages
      - ``kv-replay`` replays traces recorded by the instrumented C++ KV unit tests, including a seeded concurrent fuzzer.
    * - :ccf_repo:`pq-identity <lean/pq-identity/README.md>`
      - A proposed live rollout of an ML-DSA service identity, which is a design and is not implemented.
-       Proved properties include that the private key is only sent over hybrid key-exchange groups to attested nodes, and that once the identity is active every started node of the configuration holds it.
+       Proved properties include that the private key is only sent over hybrid key-exchange groups to attested nodes, and that every node still running after its rollout timeout holds it.
      - None, because there is no implementation to record traces from.
 
 The README of each package lists the precise theorem statements, the scope of the model, and what a successful replay does and does not show.
