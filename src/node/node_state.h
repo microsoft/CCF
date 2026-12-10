@@ -475,7 +475,6 @@ namespace ccf
 
     std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> node_sign_kp;
     NodeId self;
-    // Size of the RSA key each node generates to receive wrapped ledger secrets
     static constexpr size_t NODE_ENCRYPTION_KEY_SIZE = 3072;
     std::shared_ptr<ccf::crypto::RSAKeyPair> node_encrypt_kp;
     ds::Mutex node_certificates_lock;
