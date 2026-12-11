@@ -2481,10 +2481,6 @@ def run_configuration_file_checks(args):
         interface_name = next(iter(config_json["network"]["rpc_interfaces"]))
 
         network_address_cases = (
-            ("node_to_node_interface", "bind_address", "[::1", False),
-            ("node_to_node_interface", "bind_address", "127.0.0.1:8081", True),
-            ("node_to_node_interface", "published_address", ":8081", False),
-            ("node_to_node_interface", "published_address", "", True),
             ("rpc", "bind_address", "127.0.0.1:99999", False),
             ("rpc", "bind_address", "127.0.0.1:8080", True),
             ("rpc", "published_address", "peer.example:8082abc", False),
@@ -2503,11 +2499,6 @@ def run_configuration_file_checks(args):
             address_config = copy.deepcopy(config_json)
             if interface == "rpc":
                 target = address_config["network"]["rpc_interfaces"][interface_name]
-            elif interface == "node_to_node_tls_interface":
-                target = address_config["network"].setdefault(
-                    "node_to_node_tls_interface",
-                    {"bind_address": "127.0.0.1:8082"},
-                )
             else:
                 target = address_config["network"][interface]
             target[field] = address
@@ -2575,6 +2566,80 @@ def run_configuration_file_checks(args):
                         ), result
 
 
+def run_n2n_config_checks(args):
+    with open(
+        os.path.join(args.config_samples_dir, "minimal_config.json"), encoding="utf-8"
+    ) as config_file:
+        base = json.load(config_file)
+
+    legacy_values = (
+        None,
+        False,
+        123,
+        "not an interface",
+        [],
+        {"bind_address": ["invalid"], "published_address": {"invalid": True}},
+        {"bind_address": "127.0.0.1:65536"},
+    )
+    for legacy in legacy_values:
+        config = copy.deepcopy(base)
+        config["network"]["node_to_node_interface"] = legacy
+        with tempfile.NamedTemporaryFile(mode="w+", dir=".") as config_file:
+            json.dump(config, config_file)
+            config_file.flush()
+            result = infra.proc.ccall(
+                args.package, f"--config={config_file.name}", "--check"
+            )
+            assert result.returncode == 0, result
+
+    with (
+        infra.consistency_trace.recording(args),
+        infra.network.network(
+            args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
+        ) as network,
+    ):
+        network.start_and_open(args)
+        primary, _ = network.find_primary()
+        for legacy in legacy_values:
+            node = network.create_node()
+            network.setup_join_node(node, args.package, args, from_snapshot=False)
+            config_path = pathlib.Path(node.remote.remote.root) / (
+                f"{node.local_node_id}.config.json"
+            )
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config["network"]["node_to_node_interface"] = legacy
+            config_path.unlink()
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            network.run_join_node(node)
+            network.trust_node(node, args)
+            network.wait_for_all_nodes_to_commit(primary=primary)
+            with node.client() as client:
+                response = client.get("/node/commit")
+                assert response.status_code == http.HTTPStatus.OK, response
+            network.retire_node(primary, node)
+            node.stop()
+
+    for tls_present in (False, True):
+        config = copy.deepcopy(base)
+        config["network"]["node_to_node_interface"] = {"bind_address": "127.0.0.1:0"}
+        if tls_present:
+            config["network"]["node_to_node_tls_interface"] = None
+        else:
+            del config["network"]["node_to_node_tls_interface"]
+        with tempfile.NamedTemporaryFile(mode="w+", dir=".") as config_file:
+            json.dump(config, config_file)
+            config_file.flush()
+            for flags in (["--check"], []):
+                result = infra.proc.ccall(
+                    args.package, f"--config={config_file.name}", *flags
+                )
+                assert result.returncode != 0, result
+                if not tls_present:
+                    assert (
+                        b"node_to_node_tls_interface" in result.stdout + result.stderr
+                    ), result
+
+
 def run_limit_config_checks(args):
     with open(
         os.path.join(args.config_samples_dir, "minimal_config.json"), encoding="utf-8"
@@ -2612,7 +2677,7 @@ def run_limit_config_checks(args):
     for settings, valid in cases:
         config = copy.deepcopy(base)
         config.update(settings)
-        with tempfile.NamedTemporaryFile(mode="w+") as temp_config:
+        with tempfile.NamedTemporaryFile(mode="w+", dir=".") as temp_config:
             json.dump(config, temp_config)
             temp_config.flush()
             for flags in (["--check"],) if valid else (["--check"], []):
@@ -2646,64 +2711,60 @@ def run_limit_config_checks(args):
                         in output
                     )
 
-    for tls_enabled in (False, True):
-        for limit in (None, 0, 1, 2, 23726566, 23726567):
-            config = copy.deepcopy(base)
-            if tls_enabled:
-                config["network"]["node_to_node_tls_interface"] = {
-                    "bind_address": "127.0.0.1:0"
-                }
-            if limit is not None:
-                config["node_to_node_message_limit"] = limit
-            valid = not tls_enabled or limit in (None, 2, 23726566)
-            with tempfile.NamedTemporaryFile(mode="w+") as temp_config:
-                json.dump(config, temp_config)
-                temp_config.flush()
-                for flags in (["--check"],) if valid else (["--check"], []):
-                    result = infra.proc.ccall(
-                        args.package, f"--config={temp_config.name}", *flags
-                    )
-                    if valid:
-                        assert result.returncode == 0, result
-                    else:
-                        assert result.returncode != 0, result
-                        assert (
-                            b"TLS sending-key record budget must be between 2 and 23726566"
-                            in result.stdout + result.stderr
-                        ), result
-
-        for timeout, valid in (
-            (None, True),
-            ("0ms", False),
-            ("999us", False),
-            ("1ms", True),
-            ("4294967295ms", True),
-            ("4294967296ms", not tls_enabled),
-        ):
-            config = copy.deepcopy(base)
-            if tls_enabled:
-                config["network"]["node_to_node_tls_interface"] = {
-                    "bind_address": "127.0.0.1:0"
-                }
-            if timeout is not None:
-                config["client_connection_timeout"] = timeout
-            with tempfile.NamedTemporaryFile(mode="w+") as temp_config:
-                json.dump(config, temp_config)
-                temp_config.flush()
-                for flags in (["--check"],) if valid else (["--check"], []):
-                    result = infra.proc.ccall(
-                        args.package, f"--config={temp_config.name}", *flags
-                    )
-                    if valid:
-                        assert result.returncode == 0, result
-                    else:
-                        assert result.returncode != 0, result
-                        expected_error = (
-                            b"TCP user timeout must fit a positive uint32"
-                            if timeout == "4294967296ms"
-                            else b"client_connection_timeout must be at least 1ms"
+    for limit in (None, 0, 1, 2, 23726566, 23726567):
+        config = copy.deepcopy(base)
+        if limit is not None:
+            config["node_to_node_message_limit"] = limit
+        valid = limit in (None, 2, 23726566)
+        with tempfile.NamedTemporaryFile(mode="w+", dir=".") as temp_config:
+            json.dump(config, temp_config)
+            temp_config.flush()
+            for flags in (["--check"],) if valid else (["--check"], []):
+                result = infra.proc.ccall(
+                    args.package, f"--config={temp_config.name}", *flags
+                )
+                if valid:
+                    assert result.returncode == 0, result
+                else:
+                    assert result.returncode != 0, result
+                    output = result.stdout + result.stderr
+                    assert (
+                        b"TLS sending-key record budget must be between 2 and 23726566"
+                        in output
+                        or (
+                            b"Error validating JSON schema" in output
+                            and b'["node_to_node_message_limit"]' in output
                         )
-                        assert expected_error in result.stdout + result.stderr, result
+                    ), result
+
+    for timeout, valid in (
+        (None, True),
+        ("0ms", False),
+        ("999us", False),
+        ("1ms", True),
+        ("4294967295ms", True),
+        ("4294967296ms", False),
+    ):
+        config = copy.deepcopy(base)
+        if timeout is not None:
+            config["client_connection_timeout"] = timeout
+        with tempfile.NamedTemporaryFile(mode="w+", dir=".") as temp_config:
+            json.dump(config, temp_config)
+            temp_config.flush()
+            for flags in (["--check"],) if valid else (["--check"], []):
+                result = infra.proc.ccall(
+                    args.package, f"--config={temp_config.name}", *flags
+                )
+                if valid:
+                    assert result.returncode == 0, result
+                else:
+                    assert result.returncode != 0, result
+                    expected_error = (
+                        b"TCP user timeout must fit a positive uint32"
+                        if timeout == "4294967296ms"
+                        else b"client_connection_timeout must be at least 1ms"
+                    )
+                    assert expected_error in result.stdout + result.stderr, result
 
 
 def run_preopen_readiness_check(args):
@@ -5945,6 +6006,7 @@ def run_node_config_checks(args):
     run_config_timeout_check(args)
     run_pending_node_expiration(args)
     run_configuration_file_checks(args)
+    run_n2n_config_checks(args)
     run_limit_config_checks(args)
     run_pid_file_check(args)
     run_preopen_readiness_check(args)

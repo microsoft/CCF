@@ -1,0 +1,2 @@
+Legacy non-TLS node-to-node channels have been removed: `network.node_to_node_tls_interface` is required, and `network.node_to_node_interface` is ignored without parsing its value.
+See the [upgrade preparation guide](doc/releases/migration_7_x_to_8_x.rst#node-to-node-tls) and [node-to-node configuration](doc/operations/configuration.rst#node-to-node-tls) for migration and resolved address file changes.

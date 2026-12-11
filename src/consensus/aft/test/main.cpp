@@ -351,24 +351,21 @@ DOCTEST_TEST_CASE(
 
   aft::Configuration::Nodes config;
   config[node_id0] = {};
-  config[node_id1] = {"127.0.0.2", "8001"};
+  config[node_id1] = {"127.0.0.2", "8001", "127.0.0.2:8001"};
   cft.add_configuration(0, config);
 
   DOCTEST_REQUIRE(channels->node_addresses.size() == 1);
   DOCTEST_REQUIRE(channels->node_addresses.contains(node_id1));
-  DOCTEST_CHECK(channels->node_addresses.at(node_id1).first == "127.0.0.2");
-  DOCTEST_CHECK(channels->node_addresses.at(node_id1).second == "8001");
+  DOCTEST_CHECK(channels->node_addresses.at(node_id1) == "127.0.0.2:8001");
   DOCTEST_CHECK_FALSE(channels->node_addresses.contains(node_id0));
 
-  config[node_id2] = {"127.0.0.3", "8002"};
+  config[node_id2] = {"127.0.0.3", "8002", "127.0.0.3:8002"};
   cft.add_configuration(1, config);
 
   DOCTEST_REQUIRE(channels->node_addresses.size() == 2);
   DOCTEST_REQUIRE(channels->node_addresses.contains(node_id2));
-  DOCTEST_CHECK(channels->node_addresses.at(node_id2).first == "127.0.0.3");
-  DOCTEST_CHECK(channels->node_addresses.at(node_id2).second == "8002");
-  DOCTEST_CHECK(channels->node_addresses.at(node_id1).first == "127.0.0.2");
-  DOCTEST_CHECK(channels->node_addresses.at(node_id1).second == "8001");
+  DOCTEST_CHECK(channels->node_addresses.at(node_id2) == "127.0.0.3:8002");
+  DOCTEST_CHECK(channels->node_addresses.at(node_id1) == "127.0.0.2:8001");
 }
 
 DOCTEST_TEST_CASE(

@@ -9,7 +9,6 @@ import signal
 import ssl
 import subprocess
 import sys
-import threading
 import time
 
 import httpx
@@ -20,10 +19,8 @@ import infra.network
 from loguru import logger as LOG
 
 FORWARDING_RPC_INTERFACE = "forwarding_rpc_interface"
-N2N_MESSAGE_LIMIT = 40
 FORWARDING_TIMEOUT_MS = 10000
 MAX_DAISY_ATTEMPTS = 5
-CHANNEL_BURST_COUNT = 64
 MIN_ELECTION_TIMEOUT_MS = 3000
 
 
@@ -73,7 +70,6 @@ def wait_for_unknown_primary(client, base_url, timeout_s):
 
 
 def run(args):
-    args.node_to_node_message_limit = N2N_MESSAGE_LIMIT
     args.election_timeout_ms = max(
         int(args.election_timeout_ms), MIN_ELECTION_TIMEOUT_MS
     )
@@ -311,14 +307,8 @@ def run(args):
                     tvc.terminate()
                     tvc.wait(timeout=5)
 
-            # Isolate one backup from the rest of the cluster. Pre-establish
-            # CHANNEL_BURST_COUNT (> N2N_MESSAGE_LIMIT + 10) TLS connections
-            # before suspending the other nodes, then release the entire burst
-            # simultaneously in a single wave so it exceeds the channel message
-            # limit and 10-slot unestablished forwarding queue long before the
-            # election timer expires (503 "Unable to establish channel to
-            # forward to primary."). Then wait for its election timer to clear
-            # primary_id and exercise the unknown-primary forwarding path.
+            # Isolate one backup and wait for its election timer to clear
+            # primary_id before exercising the unknown-primary forwarding path.
             cur_primary, cur_backups = network.find_nodes()
             isolated = cur_backups[0]
             to_suspend = [cur_primary, *cur_backups[1:]]
@@ -327,87 +317,27 @@ def run(args):
                 f"https://{isolated.get_public_rpc_address(FORWARDING_RPC_INTERFACE)}"
             )
 
-            with contextlib.ExitStack() as burst_stack:
-                burst_clients = [
-                    burst_stack.enter_context(
-                        httpx.Client(
-                            verify=tls_ctx,
-                            http2=False,
-                            timeout=15.0,
-                            limits=httpx.Limits(keepalive_expiry=None),
-                        )
-                    )
-                    for _ in range(CHANNEL_BURST_COUNT)
-                ]
-                ready_barrier = threading.Barrier(CHANNEL_BURST_COUNT + 1)
-                release_event = threading.Event()
-
-                def send_one(client):
-                    try:
-                        warm = client.get(f"{isolated_fwd_url}/node/state")
-                        assert warm.status_code == http.HTTPStatus.OK, warm.text
-                        ready_barrier.wait()
-                    except BaseException:
-                        ready_barrier.abort()
-                        raise
-                    release_event.wait()
-                    try:
-                        return client.put(
-                            f"{isolated_fwd_url}/records/chan",
-                            content=b"value",
-                            timeout=1.5,
-                        )
-                    except httpx.TimeoutException:
-                        return None
-
-                with concurrent.futures.ThreadPoolExecutor(
-                    max_workers=CHANNEL_BURST_COUNT
-                ) as pool:
-                    futures = [pool.submit(send_one, c) for c in burst_clients]
-                    try:
-                        # Wait until all burst connections are established and
-                        # parked at the barrier before suspending peers.
-                        ready_barrier.wait(timeout=30)
-                        for node in to_suspend:
-                            node.suspend()
-                        release_event.set()
-                        responses = [
-                            resp for f in futures if (resp := f.result()) is not None
-                        ]
-                        channel_errors = [
-                            resp
-                            for resp in responses
-                            if resp.status_code == http.HTTPStatus.SERVICE_UNAVAILABLE
-                            and resp.json()["error"]["code"] == "InternalError"
-                            and "Unable to establish channel to forward to primary."
-                            in resp.json()["error"]["message"]
-                        ]
-                        assert channel_errors, [
-                            (resp.status_code, resp.text) for resp in responses
-                        ]
-
-                        isolated_client = stack.enter_context(
-                            httpx.Client(verify=tls_ctx, http2=False)
-                        )
-                        wait_for_unknown_primary(
-                            isolated_client,
-                            isolated_url,
-                            timeout_s=network.election_duration * 4,
-                        )
-                        r = isolated_client.put(
-                            f"{isolated_fwd_url}/records/no_primary", content=b"value"
-                        )
-                        assert (
-                            r.status_code == http.HTTPStatus.SERVICE_UNAVAILABLE
-                        ), r.text
-                        assert r.json()["error"]["code"] == "InternalError", r.text
-                        assert "unknown primary" in r.json()["error"]["message"], r.text
-                    finally:
-                        ready_barrier.abort()
-                        release_event.set()
-                        for node in to_suspend:
-                            if node.suspended:
-                                node.resume()
+            try:
+                for node in to_suspend:
+                    node.suspend()
+                isolated_client = stack.enter_context(
+                    httpx.Client(verify=tls_ctx, http2=False)
+                )
+                wait_for_unknown_primary(
+                    isolated_client,
+                    isolated_url,
+                    timeout_s=network.election_duration * 4,
+                )
+                r = isolated_client.put(
+                    f"{isolated_fwd_url}/records/no_primary", content=b"value"
+                )
+                assert r.status_code == http.HTTPStatus.SERVICE_UNAVAILABLE, r.text
+                assert r.json()["error"]["code"] == "InternalError", r.text
+                assert "unknown primary" in r.json()["error"]["message"], r.text
+            finally:
+                for node in to_suspend:
+                    if node.suspended:
+                        node.resume()
 
 
 if __name__ == "__main__":

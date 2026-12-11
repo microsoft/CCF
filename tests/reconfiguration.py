@@ -166,6 +166,14 @@ def test_node_to_node_tls_metadata(network, args):
             assert info["node_to_node_tls_interface"] == (
                 infra.interfaces.NodeToNodeInterface.to_json(expected)
             ), info
+            assert (
+                info["node_to_node_interface"]["bind_address"]
+                == info["node_to_node_tls_interface"]["bind_address"]
+            ), info
+            assert (
+                info["node_to_node_interface"]["published_address"]
+                == info["node_to_node_tls_interface"]["published_address"]
+            ), info
     return network
 
 

@@ -116,7 +116,7 @@ TEST_CASE("host configuration unsigned integer bounds")
   const auto schema = Json::parse(host::host_config_schema);
   const auto base_config = Json::parse(R"({
     "network": {
-      "node_to_node_interface": {"bind_address": "127.0.0.1:8081"},
+      "node_to_node_tls_interface": {"bind_address": "127.0.0.1:8081"},
       "rpc_interfaces": {
         "primary": {"bind_address": "127.0.0.1:8080"}
       }
@@ -185,7 +185,6 @@ TEST_CASE("host configuration node-to-node TLS metadata")
   const auto schema = Json::parse(host::host_config_schema);
   auto config = Json::parse(R"({
     "network": {
-      "node_to_node_interface": {"bind_address": "127.0.0.1:8081"},
       "rpc_interfaces": {}
     },
     "command": {
@@ -193,14 +192,50 @@ TEST_CASE("host configuration node-to-node TLS metadata")
       "start": {"constitution_files": [], "members": []}
     }
   })");
+  CHECK(json::validate_json(config, schema).has_value());
+  CHECK_THROWS_AS(config.get<ccf::CCFConfig>(), ccf::JsonParseError);
+  config["network"]["node_to_node_interface"] = {
+    {"bind_address", "127.0.0.1:8081"}};
+  CHECK(json::validate_json(config, schema).has_value());
+  CHECK_THROWS_AS(config.get<ccf::CCFConfig>(), ccf::JsonParseError);
   auto& endpoint = config["network"]["node_to_node_tls_interface"];
   endpoint = {{"bind_address", "localhost:8082"}};
   REQUIRE_FALSE(json::validate_json(config, schema).has_value());
   endpoint["published_address"] = "peer.example:8082";
   REQUIRE_FALSE(json::validate_json(config, schema).has_value());
 
+  for (const auto& legacy : std::vector<Json>{
+         nullptr,
+         false,
+         42,
+         "not an interface",
+         Json::array({1, 2}),
+         {{"bind_address", Json::array()}, {"unknown", true}}})
+  {
+    INFO(legacy);
+    config["network"]["node_to_node_interface"] = legacy;
+    REQUIRE_FALSE(json::validate_json(config, schema).has_value());
+    const auto parsed = config.get<ccf::CCFConfig>();
+    CHECK(
+      parsed.network.node_to_node_tls_interface.published_address ==
+      "peer.example:8082");
+    const Json round_trip = parsed;
+    CHECK_FALSE(round_trip.at("network").contains("node_to_node_interface"));
+    const auto info = parsed.network.node_info();
+    REQUIRE(info.node_to_node_tls_interface.has_value());
+    CHECK(
+      info.node_to_node_interface.published_address ==
+      info.node_to_node_tls_interface->published_address);
+  }
+  config["network"].erase("node_to_node_interface");
+  REQUIRE_FALSE(json::validate_json(config, schema).has_value());
+  REQUIRE_NOTHROW(config.get<ccf::CCFConfig>());
   endpoint.erase("bind_address");
   CHECK(json::validate_json(config, schema).has_value());
+  CHECK_THROWS_AS(config.get<ccf::CCFConfig>(), ccf::JsonParseError);
+  endpoint = nullptr;
+  CHECK(json::validate_json(config, schema).has_value());
+  CHECK_THROWS_AS(config.get<ccf::CCFConfig>(), ccf::JsonParseError);
 }
 
 TEST_CASE("host configuration integer validation")
@@ -228,7 +263,7 @@ TEST_CASE("host configuration references and error paths")
   const auto schema = nlohmann::json::parse(host::host_config_schema);
   auto config = nlohmann::json::parse(R"({
     "network": {
-      "node_to_node_interface": {"bind_address": "127.0.0.1:8081"},
+      "node_to_node_tls_interface": {"bind_address": "127.0.0.1:8081"},
       "rpc_interfaces": {
         "primary": {
           "bind_address": "127.0.0.1:8080",

@@ -45,8 +45,8 @@
 #include "node/ledger_secret.h"
 #include "node/ledger_secrets.h"
 #include "node/local_sealing.h"
-#include "node/node_channel_bridge.h"
 #include "node/node_inbound_message.h"
+#include "node/node_to_node.h"
 #include "node/open_service.h"
 #include "node/pending_node_cleanup.h"
 #include "node/recovered_service_opening_task.h"
@@ -1370,12 +1370,7 @@ namespace ccf
       sig_tx_interval = sig_tx_interval_;
       sig_ms_interval = sig_ms_interval_;
 
-      // Register through the concrete type before storing the channel
-      // interface.
-      auto channel_manager =
-        std::make_shared<NodeChannelBridge>(node_transport);
-      channel_manager->register_periodic_tasks(job_board_, tick_interval_);
-      n2n_channels = std::move(channel_manager);
+      n2n_channels = std::make_shared<NodeToNode>(node_transport);
 
       cmd_forwarder = std::make_shared<Forwarder<NodeToNode>>(
         rpc_sessions_, n2n_channels, rpc_map);
@@ -1921,7 +1916,7 @@ namespace ccf
       // Assemble the join request body.
       JoinNetworkNodeToNode::In join_params;
       join_params.id_format = config.node_certificate.id_format;
-      join_params.node_info_network = config.network;
+      join_params.node_info_network = config.network.node_info();
       join_params.public_encryption_key = node_encrypt_kp->public_key_pem();
       join_params.quote_info = quote_info;
       join_params.startup_seqno = startup_seqno;
@@ -3144,38 +3139,7 @@ namespace ccf
       }
 
       recv_node_inbound_message(
-        msg_type,
-        from,
-        data,
-        size,
-        cmd_forwarder.get(),
-        n2n_channels.get(),
-        consensus.get());
-    }
-
-    void recv_node_tls_inbound(
-      NodeMsgType type, const NodeId& from, const uint8_t* data, size_t size)
-    {
-      if (!can_process_node_inbound_message(sm))
-      {
-        LOG_DEBUG_FMT("Ignoring TLS node message before joining network");
-        return;
-      }
-      // Forwarding is deliberately dispatched independently of consensus.
-      if (type == forwarded_msg)
-      {
-        cmd_forwarder->recv_message(from, data, size, true);
-        return;
-      }
-      if (type != consensus_msg)
-      {
-        throw std::logic_error("Unexpected TLS node message purpose");
-      }
-      const auto header_size = NodeToNode::consensus_header_size(data, size);
-      const auto* header = data;
-      serialized::skip(data, size, header_size);
-      consensus->recv_message(
-        from, std::span(header, header_size), std::span(data, size));
+        msg_type, from, data, size, cmd_forwarder.get(), consensus.get());
     }
 
     //
@@ -3484,7 +3448,7 @@ namespace ccf
       create_params.snp_security_policy =
         config.attestation.environment.security_policy;
 
-      create_params.node_info_network = config.network;
+      create_params.node_info_network = config.network.node_info();
       create_params.node_data = startup_inputs.node_data;
       create_params.service_data = startup_inputs.service_data;
       create_params.create_txid = {
@@ -4310,16 +4274,6 @@ namespace ccf
     }
 
   public:
-    void set_n2n_message_limit(size_t message_limit)
-    {
-      n2n_channels->set_message_limit(message_limit);
-    }
-
-    void set_n2n_idle_timeout(std::chrono::milliseconds idle_timeout)
-    {
-      n2n_channels->set_idle_timeout(idle_timeout);
-    }
-
     [[nodiscard]] const ccf::CCFConfig& get_node_config() const override
     {
       return config;

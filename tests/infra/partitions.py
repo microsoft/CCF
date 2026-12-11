@@ -277,7 +277,7 @@ class Partitioner:
     ):
         """
         Isolates a single :py:class:`infra.node.Node` from the network, or from a specific other node if specified.
-        Covers both legacy and TLS listeners, including mixed-transport networks.
+        Includes optional TLS listeners on older releases during compatibility tests.
 
         :param infra.node.Node node: The :py:class:`infra.node.Node` to isolate.
         :param Optional[infra.node.Node] other: The other node to isolate node from (optional).
@@ -290,16 +290,13 @@ class Partitioner:
         base_rule = {"protocol": "tcp", "target": "DROP"}
         name = f"Isolate node {node.local_node_id}"
 
-        interfaces = [node.n2n_interface]
-        if node.host.node_to_node_tls_interface is not None:
-            interfaces.append(node.host.node_to_node_tls_interface)
         server_rules = [
             {
                 **base_rule,
                 "dst": interface.host,
                 "tcp": {"dport": str(interface.port)},
             }
-            for interface in interfaces
+            for interface in node.n2n_interfaces
         ]
 
         # Isolates all node client sockets
@@ -315,12 +312,9 @@ class Partitioner:
         if other:
             for rule in server_rules:
                 rule["src"] = other.node_client_host
-            other_interfaces = [other.n2n_interface]
-            if other.host.node_to_node_tls_interface is not None:
-                other_interfaces.append(other.host.node_to_node_tls_interface)
             client_rules = [
                 {**client_rule, "dst": host}
-                for host in dict.fromkeys(i.host for i in other_interfaces)
+                for host in dict.fromkeys(i.host for i in other.n2n_interfaces)
             ]
             name += f" from node {other.local_node_id}"
 
