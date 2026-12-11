@@ -646,8 +646,8 @@ def pq_service_identity_activation(args):
         assert network.get_pq_service_certificate() is None
         check_gov_pq_service_certificate(network, args)
         classical_txid = committed_txid(network, primary)
-        assert get_pq_receipt_status(network, primary, classical_txid) != (
-            http.HTTPStatus.OK
+        assert get_pq_receipt_status(network, primary, classical_txid) == (
+            http.HTTPStatus.NOT_FOUND
         )
 
         validity_days = args.maximum_service_certificate_validity_days // 2
@@ -687,8 +687,8 @@ def pq_service_identity_activation(args):
         # Signatures after the activation are also signed with ML-DSA
         pq_txid = committed_txid(network, primary)
         assert get_pq_receipt_status(network, primary, pq_txid) == (http.HTTPStatus.OK)
-        assert get_pq_receipt_status(network, primary, classical_txid) != (
-            http.HTTPStatus.OK
+        assert get_pq_receipt_status(network, primary, classical_txid) == (
+            http.HTTPStatus.NOT_FOUND
         )
 
         LOG.info("Activation is additive only")
