@@ -195,112 +195,141 @@ namespace ccf
     return cose::encode_merkle_proof(proof);
   }
 
-  // Decides whether a signature transaction carries an ML-DSA signature. It
-  // must do so iff the ledger before it publishes a PQ signing identity, which
-  // a signature transaction cannot read from the KV. So this tracks the
-  // versions at which the PQ identity was published or removed, fed by a map
-  // hook and truncated on rollback, so that a PQ identity activated in a
-  // live service switches signing over at the right point in the ledger, and
-  // switches back if that write is rolled back.
+  // The service signing identities published before each signature
+  // transaction, which the primary must hold the private key of to sign it, as
+  // backups require a signature by each of them. A signature transaction cannot
+  // read the KV, so this records each write to the SigningIdentities table, fed
+  // by a map hook and truncated on rollback. Then an identity published in a
+  // live service, or the rollback of that write, changes the keys signatures
+  // need at the right point in the ledger.
   //
   // Writers are serialised without a lock here: the map hook runs under the
   // SigningIdentities map lock, and the store does not commit transactions
-  // while it rolls back. Readers see an immutable snapshot of the list.
-  class PQSigningState
+  // while it rolls back. Readers see an immutable snapshot.
+  class SigningIdState
   {
   public:
-    struct Publication
-    {
-      ccf::kv::Version version;
-      // false if the PQ identity was removed at this version
-      bool published;
-      // std::nullopt if not published, or malformed
-      std::optional<Identity> identity;
-    };
-
-    using Publications = std::vector<Publication>;
+    // std::nullopt for an identity which does not deserialise
+    using Published = std::map<IdentityType, std::optional<Identity>>;
+    // The public key of each private key this node holds, by type
+    using HeldKeys = std::map<IdentityType, std::vector<uint8_t>>;
 
   private:
-    std::atomic<std::shared_ptr<const Publications>> publications =
-      std::make_shared<const Publications>();
-    // The ML-DSA key this node holds, which need not be published yet
-    std::atomic<ccf::crypto::MLDSAKeyPairPtr> held_key = nullptr;
+    using Writes = std::vector<std::pair<ccf::kv::Version, Published>>;
+    std::atomic<std::shared_ptr<const Writes>> writes =
+      std::make_shared<const Writes>();
 
   public:
-    void set_held_key(ccf::crypto::MLDSAKeyPairPtr key)
+    void write(ccf::kv::Version version, const ccf::kv::untyped::Write& write)
     {
-      held_key.store(std::move(key), std::memory_order_release);
-    }
-
-    void publish(
-      ccf::kv::Version version,
-      bool published,
-      std::optional<Identity> identity)
-    {
-      auto next = std::make_shared<Publications>(
-        *publications.load(std::memory_order_acquire));
-      next->push_back({version, published, std::move(identity)});
-      publications.store(std::move(next), std::memory_order_release);
+      // Untyped, as governance may write keys and values which do not
+      // deserialise, and a throwing hook would fail the commit
+      auto next =
+        std::make_shared<Writes>(*writes.load(std::memory_order_acquire));
+      auto published = next->empty() ? Published{} : next->back().second;
+      for (const auto& [key, value] : write)
+      {
+        try
+        {
+          const auto identity_type =
+            SigningIdentities::KeySerialiser::from_serialised(key);
+          if (!value.has_value())
+          {
+            published.erase(identity_type);
+            continue;
+          }
+          try
+          {
+            published[identity_type] =
+              SigningIdentities::ValueSerialiser::from_serialised(
+                value.value());
+          }
+          catch (const std::exception& e)
+          {
+            LOG_FAIL_FMT(
+              "Malformed {} signing identity at {}: {}",
+              identity_type,
+              version,
+              e.what());
+            published[identity_type] = std::nullopt;
+          }
+        }
+        catch (const std::exception& e)
+        {
+          LOG_FAIL_FMT("Unknown signing identity at {}: {}", version, e.what());
+        }
+      }
+      next->emplace_back(version, std::move(published));
+      writes.store(std::move(next), std::memory_order_release);
     }
 
     void rollback(ccf::kv::Version version)
     {
-      const auto current = publications.load(std::memory_order_acquire);
-      const auto it = std::find_if(
-        current->begin(), current->end(), [version](const auto& publication) {
-          return publication.version > version;
-        });
+      const auto current = writes.load(std::memory_order_acquire);
+      const auto it = std::ranges::find_if(
+        *current, [version](const auto& w) { return w.first > version; });
       if (it != current->end())
       {
-        publications.store(
-          std::make_shared<const Publications>(current->begin(), it),
+        writes.store(
+          std::make_shared<const Writes>(current->begin(), it),
           std::memory_order_release);
       }
     }
 
-    struct PQSigningKey
+    // The identities published before a signature transaction at version
+    [[nodiscard]] Published published_before(ccf::kv::Version version) const
     {
-      // Whether a PQ identity is published, so signatures must be signed with
-      // its key
-      bool required = false;
-      // nullptr if not required, or if this node does not hold the key of the
-      // published PQ identity, and so cannot sign
-      ccf::crypto::MLDSAKeyPairPtr key = nullptr;
-    };
-
-    // The ML-DSA key of a signature transaction at version
-    [[nodiscard]] PQSigningKey key_for(ccf::kv::Version version) const
-    {
-      const auto current = publications.load(std::memory_order_acquire);
-      const auto latest = std::find_if(
-        current->rbegin(), current->rend(), [version](const auto& publication) {
-          return publication.version < version;
+      const auto current = writes.load(std::memory_order_acquire);
+      const auto latest = std::ranges::find_if(
+        current->rbegin(), current->rend(), [version](const auto& w) {
+          return w.first < version;
         });
-      if (latest == current->rend() || !latest->published)
+      return latest == current->rend() ? Published{} : latest->second;
+    }
+
+    // The published identities which no held key matches, so this node
+    // cannot sign for. Matched by public key, as recovery replays the previous
+    // service's identities before the create transaction publishes the new
+    // ones.
+    [[nodiscard]] static std::vector<IdentityType> unheld(
+      const Published& published, const HeldKeys& held)
+    {
+      std::vector<IdentityType> missing;
+      for (const auto& [identity_type, identity] : published)
       {
-        return {};
-      }
-      auto key = held_key.load(std::memory_order_acquire);
-      if (key == nullptr || !latest->identity.has_value())
-      {
-        return {.required = true};
-      }
-      // Matched by public key, as recovery replays the previous service's PQ
-      // identity before the create transaction publishes the new one.
-      try
-      {
-        if (is_same_key(latest->identity.value(), key->public_key_der()))
+        const auto key = held.find(identity_type);
+        bool matches = false;
+        try
         {
-          return {.required = true, .key = key};
+          matches = identity.has_value() && key != held.end() &&
+            is_same_key(identity.value(), key->second);
+        }
+        catch (const std::exception& e)
+        {
+          LOG_FAIL_FMT(
+            "Unusable {} signing identity: {}", identity_type, e.what());
+        }
+        if (!matches)
+        {
+          missing.push_back(identity_type);
         }
       }
-      catch (const std::exception& e)
-      {
-        LOG_FAIL_FMT("Unusable PQ signing identity: {}", e.what());
-      }
-      return {.required = true};
+      return missing;
     }
   };
+
+  inline SigningIdState::HeldKeys held_keys(
+    ccf::crypto::ECKeyPair_OpenSSL& service_kp,
+    const ccf::crypto::MLDSAKeyPairPtr& pq_service_kp)
+  {
+    SigningIdState::HeldKeys held{
+      {IdentityType::CLASSICAL, service_kp.public_key_der()}};
+    if (pq_service_kp != nullptr)
+    {
+      held.emplace(IdentityType::PQ, pq_service_kp->public_key_der());
+    }
+    return held;
+  }
 
   template <class T>
   class MerkleTreeHistoryPendingTx : public ccf::kv::PendingTx
@@ -311,7 +340,8 @@ namespace ccf
     NodeId id;
     ccf::crypto::ECKeyPair& node_kp;
     ccf::crypto::ECKeyPair_OpenSSL& service_kp;
-    std::shared_ptr<const PQSigningState> pq_signing_state;
+    ccf::crypto::MLDSAKeyPairPtr pq_service_kp;
+    std::shared_ptr<const SigningIdState> signing_id_state;
     std::shared_ptr<const ccf::crypto::Pem> endorsed_cert;
     const ccf::COSESignaturesConfig& cose_signatures_config;
     const ccf::LedgerSignMode ledger_sign_mode;
@@ -324,7 +354,8 @@ namespace ccf
       NodeId id_,
       ccf::crypto::ECKeyPair& node_kp_,
       ccf::crypto::ECKeyPair_OpenSSL& service_kp_,
-      std::shared_ptr<const PQSigningState> pq_signing_state_,
+      ccf::crypto::MLDSAKeyPairPtr pq_service_kp_,
+      std::shared_ptr<const SigningIdState> signing_id_state_,
       std::shared_ptr<const ccf::crypto::Pem> endorsed_cert_,
       const ccf::COSESignaturesConfig& cose_signatures_config_,
       ccf::LedgerSignMode ledger_sign_mode_) :
@@ -334,7 +365,8 @@ namespace ccf
       id(std::move(id_)),
       node_kp(node_kp_),
       service_kp(service_kp_),
-      pq_signing_state(std::move(pq_signing_state_)),
+      pq_service_kp(std::move(pq_service_kp_)),
+      signing_id_state(std::move(signing_id_state_)),
       endorsed_cert(std::move(endorsed_cert_)),
       cose_signatures_config(cose_signatures_config_),
       ledger_sign_mode(ledger_sign_mode_)
@@ -343,17 +375,20 @@ namespace ccf
     ccf::kv::PendingTxInfo call() override
     {
       // Every transaction before this one has run its map hooks by now, so
-      // this sees exactly the PQ identity published before it.
-      const auto pq_service_kp = pq_signing_state->key_for(txid.seqno);
-      if (pq_service_kp.required && pq_service_kp.key == nullptr)
+      // this sees exactly the identities published before it.
+      const auto published = signing_id_state->published_before(txid.seqno);
+      const auto unheld =
+        SigningIdState::unheld(published, held_keys(service_kp, pq_service_kp));
+      if (!unheld.empty())
       {
         // emit_signature() refuses to sign in this case, so only a write
         // between its check and here gets here. Backups reject this signature
-        // for its missing PQ signature, as they would one by the wrong key.
+        // for its missing signature, as they would one by the wrong key.
         LOG_FAIL_FMT(
-          "Signing at {} without ML-DSA: the published PQ service identity "
-          "does not match the ML-DSA key held by this node",
-          txid.to_str());
+          "Signing at {} without a key for the published {} service "
+          "identity",
+          txid.to_str(),
+          unheld.front());
       }
 
       auto sig = store.create_reserved_tx(txid);
@@ -402,10 +437,14 @@ namespace ccf
           root_hash);
       };
 
+      // CLASSICAL is signed even when unpublished, as backups fall back to
+      // the service certificate
       cose_signatures->put(ccf::IdentityType::CLASSICAL, sign(service_kp));
-      if (pq_service_kp.key != nullptr)
+      if (
+        published.contains(ccf::IdentityType::PQ) &&
+        !std::ranges::contains(unheld, ccf::IdentityType::PQ))
       {
-        cose_signatures->put(ccf::IdentityType::PQ, sign(*pq_service_kp.key));
+        cose_signatures->put(ccf::IdentityType::PQ, sign(*pq_service_kp));
       }
 
       auto* serialised_tree = sig.template wo<ccf::SerialisedMerkleTree>(
@@ -580,6 +619,8 @@ namespace ccf
     struct ServiceSigningIdentity
     {
       const std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> service_kp;
+      // nullptr for a service without an ML-DSA identity
+      const ccf::crypto::MLDSAKeyPairPtr pq_service_kp;
       const ccf::COSESignaturesConfig cose_signatures_config;
       const ccf::LedgerSignMode ledger_sign_mode = ccf::LedgerSignMode::Dual;
     };
@@ -587,8 +628,8 @@ namespace ccf
     std::optional<ServiceSigningIdentity> signing_identity = std::nullopt;
 
     // Shared with the map hook and pending signatures, which may outlive this
-    const std::shared_ptr<PQSigningState> pq_signing_state =
-      std::make_shared<PQSigningState>();
+    const std::shared_ptr<SigningIdState> signing_id_state =
+      std::make_shared<SigningIdState>();
 
   public:
     HashedTxHistory(
@@ -606,39 +647,10 @@ namespace ccf
     {
       store.set_map_hook(
         ccf::Tables::SIGNING_IDENTITIES,
-        [pq_signing_state = pq_signing_state](
+        [signing_id_state = signing_id_state](
           ccf::kv::Version version,
           const ccf::kv::untyped::Write& write) -> ccf::kv::ConsensusHookPtr {
-          // Untyped, as governance may write keys and values which do not
-          // deserialise, and a throwing hook would fail the commit
-          using SigningIdentitiesMap = ccf::SigningIdentities;
-          static const auto pq_key =
-            SigningIdentitiesMap::KeySerialiser::to_serialised(
-              ccf::IdentityType::PQ);
-          const auto it = write.find(pq_key);
-          if (it == write.end())
-          {
-            return nullptr;
-          }
-          if (!it->second.has_value())
-          {
-            pq_signing_state->publish(version, false, std::nullopt);
-            return nullptr;
-          }
-          try
-          {
-            pq_signing_state->publish(
-              version,
-              true,
-              SigningIdentitiesMap::ValueSerialiser::from_serialised(
-                it->second.value()));
-          }
-          catch (const std::exception& e)
-          {
-            LOG_FAIL_FMT(
-              "Malformed PQ signing identity at {}: {}", version, e.what());
-            pq_signing_state->publish(version, true, std::nullopt);
-          }
+          signing_id_state->write(version, write);
           return nullptr;
         });
 
@@ -669,11 +681,10 @@ namespace ccf
       }
 
       signing_identity.emplace(ServiceSigningIdentity{
-        service_kp_, cose_signatures_config_, ledger_sign_mode_});
-      if (pq_service_kp_ != nullptr)
-      {
-        pq_signing_state->set_held_key(std::move(pq_service_kp_));
-      }
+        service_kp_,
+        pq_service_kp_,
+        cose_signatures_config_,
+        ledger_sign_mode_});
 
       LOG_INFO_FMT(
         "Setting service signing identity to iss: {} sub: {}. Ledger "
@@ -916,7 +927,7 @@ namespace ccf
       term_of_last_version = tx_id.view;
       term_of_next_version = term_of_next_version_;
       replicated_state_tree.retract(tx_id.seqno);
-      pq_signing_state->rollback(tx_id.seqno);
+      signing_id_state->rollback(tx_id.seqno);
       log_hash(replicated_state_tree.get_root(), ROLLBACK);
     }
 
@@ -970,17 +981,26 @@ namespace ccf
           std::format("No endorsed certificate set to emit signature"));
       }
 
-      // A node without the key of the published PQ identity cannot sign. This
+      if (!signing_identity.has_value())
+      {
+        throw std::logic_error(
+          std::format("No service key has been set yet to sign"));
+      }
+
+      // A node without the key of each published identity cannot sign. This
       // is checked before reserving a version, which must then be committed.
       // It sees every map hook run before this node became primary, so call()
       // can only find otherwise because of this node's own writes.
-      const auto pq_service_kp =
-        pq_signing_state->key_for(store.current_version() + 1);
-      if (pq_service_kp.required && pq_service_kp.key == nullptr)
+      const auto unheld = SigningIdState::unheld(
+        signing_id_state->published_before(store.current_version() + 1),
+        held_keys(
+          *signing_identity->service_kp, signing_identity->pq_service_kp));
+      if (!unheld.empty())
       {
         LOG_FAIL_FMT(
-          "Not signing: this node does not hold the ML-DSA key of the "
-          "published PQ service identity");
+          "Not signing: this node does not hold the key of the published {} "
+          "service identity",
+          unheld.front());
         return;
       }
 
@@ -996,12 +1016,6 @@ namespace ccf
 
       LOG_DEBUG_FMT("Signed at {} in view: {}", txid.seqno, txid.view);
 
-      if (!signing_identity.has_value())
-      {
-        throw std::logic_error(
-          std::format("No service key has been set yet to sign"));
-      }
-
       store.commit(
         txid,
         std::make_unique<MerkleTreeHistoryPendingTx<T>>(
@@ -1011,7 +1025,8 @@ namespace ccf
           id,
           node_kp,
           *signing_identity->service_kp,
-          pq_signing_state,
+          signing_identity->pq_service_kp,
+          signing_id_state,
           std::move(endorsed_cert_),
           signing_identity->cose_signatures_config,
           signing_identity->ledger_sign_mode),

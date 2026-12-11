@@ -425,8 +425,10 @@ TEST_CASE("Check signature verification with the signing identities table")
         other_key->self_sign("CN=Other", valid_from, valid_to)));
     REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
 
+    INFO("The primary does not hold the published key, so does not sign");
+    const auto version = primary_store.current_version();
     primary_history->emit_signature();
-    REQUIRE(consensus->last_apply_result == ccf::kv::ApplyResult::FAIL);
+    REQUIRE(primary_store.current_version() == version);
   }
 
   SUBCASE("A published signing identity verifies without service information")
@@ -615,6 +617,22 @@ TEST_CASE("Every COSE signature is verified with the identity of its type")
     }) == ccf::kv::ApplyResult::FAIL);
   }
 
+  SUBCASE("A CLASSICAL signature by another key fails verification")
+  {
+    const auto other_cert = ccf::crypto::make_ec_key_pair()->self_sign(
+      "CN=Service", valid_from, valid_to);
+    f.commit([&](ccf::kv::Tx& tx) {
+      tx.wo<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+        ->put(
+          ccf::IdentityType::CLASSICAL,
+          ccf::signing_identity_from_cert(other_cert));
+    });
+
+    REQUIRE(f.emit_signature([&](auto& tx, const auto& txid, const auto& root) {
+      sign_with(tx, txid, root, true);
+    }) == ccf::kv::ApplyResult::FAIL);
+  }
+
   SUBCASE("A PQ signature by a rotated key verifies")
   {
     // The fixture's first signature cached a verifier for the previous key
@@ -753,56 +771,81 @@ TEST_CASE("A published CLASSICAL identity requires a CLASSICAL COSE signature")
   }
 }
 
-TEST_CASE("Signatures sign with ML-DSA from after the PQ identity is published")
+TEST_CASE("Signing needs the key of each identity published before it")
 {
-  ccf::PQSigningState state;
-  const auto key =
+  using ccf::IdentityType;
+  using Serialiser = ccf::SigningIdentities;
+  ccf::SigningIdState state;
+  const auto service_kp = ccf::crypto::make_ec_key_pair();
+  const auto pq_kp =
     ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_65);
-  const auto identity = ccf::signing_identity_from_cert(
-    key->self_sign("CN=Service", valid_from, valid_to));
+  const auto identity_of = [](const auto& kp) {
+    return ccf::signing_identity_from_cert(
+      kp->self_sign("CN=Service", valid_from, valid_to));
+  };
+  const auto put = [](IdentityType identity_type, const ccf::Identity& id) {
+    return std::make_pair(
+      Serialiser::KeySerialiser::to_serialised(identity_type),
+      std::make_optional(Serialiser::ValueSerialiser::to_serialised(id)));
+  };
+  const auto remove = [](IdentityType identity_type) {
+    return std::make_pair(
+      Serialiser::KeySerialiser::to_serialised(identity_type),
+      std::optional<ccf::kv::serialisers::SerialisedEntry>{});
+  };
+  const ccf::SigningIdState::HeldKeys classical{
+    {IdentityType::CLASSICAL, service_kp->public_key_der()}};
+  auto both = classical;
+  both.emplace(IdentityType::PQ, pq_kp->public_key_der());
+  const auto unheld = [&state](
+                        ccf::kv::Version version,
+                        const ccf::SigningIdState::HeldKeys& held) {
+    return ccf::SigningIdState::unheld(state.published_before(version), held);
+  };
+  const std::vector<IdentityType> pq_unheld{IdentityType::PQ};
 
-  REQUIRE_FALSE(state.key_for(10).required);
+  REQUIRE(state.published_before(10).empty());
 
-  state.publish(5, true, identity);
-  REQUIRE_FALSE(state.key_for(5).required);
+  state.write(3, {put(IdentityType::CLASSICAL, identity_of(service_kp))});
+  REQUIRE(unheld(4, classical).empty());
+  INFO("A different CLASSICAL key cannot sign");
+  REQUIRE(
+    unheld(4, {{IdentityType::CLASSICAL, pq_kp->public_key_der()}}) ==
+    std::vector<IdentityType>{IdentityType::CLASSICAL});
+
+  state.write(5, {put(IdentityType::PQ, identity_of(pq_kp))});
+  REQUIRE(unheld(5, classical).empty());
   INFO("Published but not held, so this node cannot sign");
-  REQUIRE(state.key_for(6).required);
-  REQUIRE(state.key_for(6).key == nullptr);
-
-  state.set_held_key(key);
-  REQUIRE(state.key_for(6).key == key);
-
-  SUBCASE("A different held key cannot sign")
-  {
-    state.set_held_key(ccf::crypto::make_mldsa_key_pair(
-      ccf::crypto::MLDSAParameterSet::ML_DSA_65));
-    REQUIRE(state.key_for(6).required);
-    REQUIRE(state.key_for(6).key == nullptr);
-  }
+  REQUIRE(unheld(6, classical) == pq_unheld);
+  REQUIRE(unheld(6, both).empty());
+  REQUIRE(state.published_before(6).size() == 2);
 
   SUBCASE("A malformed identity cannot sign")
   {
-    state.publish(7, true, std::nullopt);
-    REQUIRE(state.key_for(7).key == key);
-    REQUIRE(state.key_for(8).required);
-    REQUIRE(state.key_for(8).key == nullptr);
+    state.write(
+      7,
+      {std::make_pair(
+        Serialiser::KeySerialiser::to_serialised(IdentityType::PQ),
+        std::make_optional(ccf::kv::serialisers::SerialisedEntry{0xff}))});
+    REQUIRE(unheld(7, both).empty());
+    REQUIRE(unheld(8, both) == pq_unheld);
   }
 
-  SUBCASE("Removal stops ML-DSA signing")
+  SUBCASE("Removal stops signing with that key")
   {
-    state.publish(7, false, std::nullopt);
-    REQUIRE_FALSE(state.key_for(8).required);
+    state.write(7, {remove(IdentityType::PQ)});
+    REQUIRE(unheld(8, classical).empty());
+    REQUIRE(state.published_before(8).size() == 1);
   }
 
-  SUBCASE("Rolling back the publication reverts to classical signing")
+  SUBCASE("Rolling back the publication reverts to the earlier identities")
   {
     state.rollback(5);
-    REQUIRE(state.key_for(6).key == key);
+    REQUIRE(unheld(6, both).empty());
     state.rollback(4);
-    REQUIRE_FALSE(state.key_for(6).required);
-    INFO("The held key survives the rollback");
-    state.publish(6, true, identity);
-    REQUIRE(state.key_for(7).key == key);
+    REQUIRE(unheld(6, classical).empty());
+    state.write(6, {put(IdentityType::PQ, identity_of(pq_kp))});
+    REQUIRE(unheld(7, classical) == pq_unheld);
   }
 }
 
