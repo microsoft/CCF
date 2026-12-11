@@ -3332,18 +3332,15 @@ namespace ccf
           trusted_nodes.size()));
       }
       // Otherwise a later action could trust a node which cannot hold the key
-      bool has_pending_nodes = false;
-      tx.ro(network.nodes)
-        ->foreach([&has_pending_nodes](const auto&, const auto& node_info) {
-          has_pending_nodes = node_info.status == NodeStatus::PENDING;
-          return !has_pending_nodes;
-        });
-      if (has_pending_nodes)
-      {
-        throw std::logic_error(
-          "Cannot activate a PQ service identity with pending nodes: only a "
-          "single-node network is supported");
-      }
+      tx.ro(network.nodes)->foreach([](const auto&, const auto& node_info) {
+        if (node_info.status == NodeStatus::PENDING)
+        {
+          throw std::logic_error(
+            "Cannot activate a PQ service identity with pending nodes: only a "
+            "single-node network is supported");
+        }
+        return true;
+      });
       // Also covers configurations which are not yet committed
       for (const auto& configuration : consensus->get_details().configs)
       {

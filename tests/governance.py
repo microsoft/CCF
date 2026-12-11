@@ -650,13 +650,17 @@ def pq_service_identity_activation(args):
             http.HTTPStatus.OK
         )
 
-        def check_activation_rejected(pq_cert=None):
+        validity_days = args.maximum_service_certificate_validity_days // 2
+
+        def check_activation_rejected(reason, pq_cert=None):
             try:
                 network.consortium.activate_pq_service_identity(
-                    primary, valid_from=str(datetime.now(UTC))
+                    primary,
+                    valid_from=str(datetime.now(UTC)),
+                    validity_period_days=validity_days,
                 )
-            except infra.proposal.ProposalNotAccepted:
-                pass
+            except infra.proposal.ProposalNotAccepted as e:
+                assert reason in e.response.body.text(), e.response
             else:
                 raise AssertionError("Activation should be rejected")
             assert network.get_pq_service_certificate() == pq_cert
@@ -664,14 +668,13 @@ def pq_service_identity_activation(args):
         LOG.info("Activation is rejected while another node is pending or trusted")
         new_node = network.create_node()
         network.join_node(new_node, args.package, args, from_snapshot=False)
-        check_activation_rejected()
+        check_activation_rejected("pending nodes")
         network.trust_node(new_node, args)
-        check_activation_rejected()
+        check_activation_rejected("2 trusted nodes")
         network.retire_node(primary, new_node)
         new_node.stop()
 
         LOG.info("Activation publishes the PQ identity on a single node")
-        validity_days = args.maximum_service_certificate_validity_days // 2
         network.consortium.activate_pq_service_identity(
             primary,
             valid_from=str(datetime.now(UTC)),
@@ -689,7 +692,7 @@ def pq_service_identity_activation(args):
         )
 
         LOG.info("Activation is additive only")
-        check_activation_rejected(pq_cert)
+        check_activation_rejected("already has a PQ identity", pq_cert)
 
         LOG.info("A node joining after the activation holds the PQ identity")
         new_node = network.create_node()
