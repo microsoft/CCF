@@ -15,9 +15,12 @@
 #include "node/history.h"
 #include "node/rpc/network_identity_chain_helpers.h"
 #include "node/snapshot_verification_info.h"
+#include "service/tables/identity_types.h"
 
 #include <istream>
 #include <nlohmann/json.hpp>
+#include <optional>
+#include <tav/cbor.hpp>
 
 namespace ccf
 {
@@ -291,26 +294,107 @@ namespace ccf
       collected, target_key, snapshot_seqno);
   }
 
-  static auto decode_and_verify_cose_snapshot_receipt(
-    const SnapshotSegments& segments)
+  // Returns the COSE_Sign1 receipt of the CLASSICAL identity. Later releases
+  // write the receipts of a snapshot as a CBOR map, rather than this single
+  // receipt:
+  //
+  //   snapshot-receipts = {
+  //     0 => bstr .cbor COSE_Sign1_Tagged,   ; CLASSICAL
+  //     ? 1 => bstr .cbor COSE_Sign1_Tagged, ; PQ
+  //   }
+  //
+  // The PQ receipt is neither decoded nor verified.
+  static std::vector<uint8_t> classical_snapshot_receipt(
+    std::span<const uint8_t> raw)
   {
-    if (segments.receipt.empty())
+    if (raw.empty())
     {
       throw std::logic_error("Empty snapshot receipt");
     }
 
     constexpr uint8_t ENCODED_COSE_SIGN1_TAG = 0xD2;
-    if (segments.receipt[0] != ENCODED_COSE_SIGN1_TAG)
+    if (raw[0] == ENCODED_COSE_SIGN1_TAG)
     {
-      throw std::logic_error("Snapshot receipt is not a COSE_Sign1 receipt");
+      return {raw.begin(), raw.end()};
     }
 
-    auto receipt = ccf::cose::decode_ccf_receipt(
-      {segments.receipt.begin(), segments.receipt.end()},
-      /* recompute_root */ true);
+    constexpr uint8_t CBOR_MAJOR_TYPE_MASK = 0xE0;
+    constexpr uint8_t CBOR_MAJOR_TYPE_MAP = 0xA0;
+    if ((raw[0] & CBOR_MAJOR_TYPE_MASK) != CBOR_MAJOR_TYPE_MAP)
+    {
+      throw std::logic_error(
+        "Snapshot receipt is not a COSE_Sign1 receipt or a map of COSE_Sign1 "
+        "receipts");
+    }
 
-    auto snapshot_digest = ccf::crypto::Sha256Hash(
-      segments.header_and_body.data(), segments.header_and_body.size());
+    std::optional<std::vector<uint8_t>> classical_receipt = std::nullopt;
+    bool has_pq_receipt = false;
+    try
+    {
+      const auto map = tav::cbor::nondet_parse(raw);
+      for (size_t i = 0; i < map.size(); ++i)
+      {
+        const auto key = map.map_key_at(i);
+        if (key.kind() != tav::cbor::Kind::SIGNED)
+        {
+          throw std::logic_error(
+            "Snapshot receipts are not keyed by identity type");
+        }
+        const auto receipt = map.map_value_at(i).as_bytes();
+        switch (key.as_signed())
+        {
+          case static_cast<int64_t>(IdentityType::CLASSICAL):
+          {
+            if (classical_receipt.has_value())
+            {
+              throw std::logic_error(
+                "Snapshot receipts have several CLASSICAL receipts");
+            }
+            classical_receipt.emplace(receipt.begin(), receipt.end());
+            break;
+          }
+          case static_cast<int64_t>(IdentityType::PQ):
+          {
+            if (has_pq_receipt)
+            {
+              throw std::logic_error(
+                "Snapshot receipts have several PQ receipts");
+            }
+            has_pq_receipt = true;
+            break;
+          }
+          default:
+          {
+            throw std::logic_error(fmt::format(
+              "Snapshot receipts have an unknown identity type {}",
+              key.as_signed()));
+          }
+        }
+      }
+    }
+    catch (const tav::Exception& e)
+    {
+      throw std::logic_error(
+        fmt::format("Failed to parse snapshot receipts: {}", e.what()));
+    }
+
+    if (!classical_receipt.has_value())
+    {
+      throw std::logic_error("Snapshot receipts have no CLASSICAL receipt");
+    }
+
+    return std::move(classical_receipt.value());
+  }
+
+  static auto decode_and_verify_cose_snapshot_receipt(
+    std::span<const uint8_t> header_and_body,
+    const std::vector<uint8_t>& classical_receipt)
+  {
+    auto receipt = ccf::cose::decode_ccf_receipt(
+      classical_receipt, /* recompute_root */ true);
+
+    auto snapshot_digest =
+      ccf::crypto::Sha256Hash(header_and_body.data(), header_and_body.size());
     if (
       receipt.claims_digest.size() != ccf::crypto::Sha256Hash::SIZE ||
       std::memcmp(
@@ -351,13 +435,15 @@ namespace ccf
       ds::to_hex(
         segments.receipt.data(), segments.receipt.data() + printed_size));
 
-    const auto receipt = decode_and_verify_cose_snapshot_receipt(segments);
+    const auto classical_receipt = classical_snapshot_receipt(segments.receipt);
+    const auto receipt = decode_and_verify_cose_snapshot_receipt(
+      segments.header_and_body, classical_receipt);
 
     if (prev_service_identity)
     {
       auto verifier = ccf::crypto::make_cose_verifier_from_pem_cert(
         ccf::crypto::Pem(*prev_service_identity));
-      if (!verifier->verify_detached(segments.receipt, receipt.merkle_root))
+      if (!verifier->verify_detached(classical_receipt, receipt.merkle_root))
       {
         throw std::logic_error(
           "Previous service identity does not match the service identity that "
@@ -372,7 +458,9 @@ namespace ccf
     const SnapshotVerificationInfo& verification_info,
     ccf::kv::Version snapshot_seqno)
   {
-    const auto receipt = decode_and_verify_cose_snapshot_receipt(segments);
+    const auto classical_receipt = classical_snapshot_receipt(segments.receipt);
+    const auto receipt = decode_and_verify_cose_snapshot_receipt(
+      segments.header_and_body, classical_receipt);
     const auto key = ccf::crypto::public_key_der_from_cert(
       ccf::crypto::cert_pem_to_der(verification_info.trust_anchor));
     const auto snapshot_signer_key = validate_snapshot_endorsement_chain(
@@ -380,7 +468,7 @@ namespace ccf
 
     const auto verifier =
       ccf::crypto::make_cose_verifier_from_key(snapshot_signer_key);
-    if (!verifier->verify_detached(segments.receipt, receipt.merkle_root))
+    if (!verifier->verify_detached(classical_receipt, receipt.merkle_root))
     {
       throw std::logic_error(
         "Snapshot receipt signature verification failed under the "

@@ -221,6 +221,7 @@ Time-based snapshotting can also be enabled with ``snapshots.time_interval``. Wh
 
 To guarantee that the identity of the primary node that generated the snapshot can be verified offline, the SHA-256 digest of the snapshot (i.e. evidence) is recorded in the :ref:`audit/builtin_maps:``snapshot_evidence``` table. The snapshot evidence will be signed by the primary node on the next signature transaction (see :ref:`operations/configuration:``ledger_signatures```).
 A COSE receipt of that signature is appended to the snapshot file, and is verified before a node joins or recovers from the snapshot.
+Later releases append a CBOR map from service identity type to COSE receipt instead; nodes and the Python package accept it and verify its receipt of the classical service identity, ignoring any other.
 Snapshots written by 6.x and earlier releases carry a JSON receipt instead; these releases are out of support and nodes reject their snapshots, as do ``ccf.ledger.Snapshot`` and ``read_ledger.py --snapshot`` in the Python package.
 
 .. warning:: A service running 6.x reaches this release through a 7.0 release up to 7.0.24, which accepts JSON receipts and writes COSE receipts.
