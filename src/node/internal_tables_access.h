@@ -695,8 +695,7 @@ namespace ccf
   public:
     // Endorses, with the service key of each identity type, the previous
     // service identity of that type, or the service key itself if there is
-    // none. pq_service_key is the ML-DSA key this node holds, if any, which is
-    // only used once its PQ identity is published.
+    // none. pq_service_key is nullptr for a service without a PQ identity.
     // Writes the endorsements of every type or none, and returns false if they
     // cannot be signed (already logged).
     static bool endorse_previous_identity(
@@ -724,15 +723,8 @@ namespace ccf
       }
 
       std::optional<ccf::CoseEndorsement> pq_endorsement = std::nullopt;
-      if (get_service_signing_identity(tx, IdentityType::PQ).has_value())
+      if (pq_service_key != nullptr)
       {
-        if (pq_service_key == nullptr)
-        {
-          throw std::logic_error(
-            "No ML-DSA service key for the published PQ service signing "
-            "identity");
-        }
-
         // The PQ chain continues only from a PQ endorsement written with the
         // previous CLASSICAL one, by the opening of the previous service, so
         // that the PQ back-endorsement has the same epochs and previous root
@@ -759,6 +751,12 @@ namespace ccf
         {
           return false;
         }
+      }
+      else if (get_service_signing_identity(tx, IdentityType::PQ).has_value())
+      {
+        throw std::logic_error(
+          "No ML-DSA service key for the published PQ service signing "
+          "identity");
       }
 
       previous_identity_endorsement->put(

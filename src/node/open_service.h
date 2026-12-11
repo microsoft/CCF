@@ -36,8 +36,8 @@ namespace ccf
   // identity type with the current one, and requests a snapshot. Shared by
   // service creation and the end of recovery; the caller is responsible for
   // checking the node is entitled to open (it is the primary) and for any
-  // state-specific preconditions. pq_service_key is the ML-DSA key this node
-  // holds, if any. Returns false if the service could not be opened or
+  // state-specific preconditions. pq_service_key is nullptr for a service
+  // without a PQ identity. Returns false if the service could not be opened or
   // the previous identities could not be endorsed (both already logged),
   // leaving the caller to decide whether that is fatal.
   [[nodiscard]] inline bool open_service(

@@ -563,6 +563,10 @@ namespace ccf
       RecoveredServiceOpening::NotRecovering;
     // View of this node's latest attempt to open the recovered service
     std::atomic<ccf::View> recovered_service_open_view = VIEW_UNKNOWN;
+    // ML-DSA service key of a service started with its PQ identity deferred,
+    // held outside network.identity until its activation is committed. Set
+    // at startup only.
+    ccf::crypto::MLDSAKeyPairPtr deferred_pq_service_key = nullptr;
 
     //
     // JWT key auto-refresh
@@ -1808,18 +1812,21 @@ namespace ccf
           check_pq_service_identity();
           if (config.command.start.defer_pq_service_identity)
           {
-            // The service key is held, and distributed to joiners, but neither
-            // published nor signed with until it is activated
             LOG_INFO_FMT(
               "Deferring the ML-DSA service identity until it is activated");
+            deferred_pq_service_key = network.identity->get_pq_key_pair();
+            network.identity->pq_priv_key = std::nullopt;
             network.identity->set_pq_certificate(std::nullopt);
           }
 
           network.ledger_secrets->init();
 
+          // History signs with the deferred key only once it is published
           history->set_service_signing_identity(
             network.identity->get_key_pair(),
-            network.identity->get_pq_key_pair(),
+            config.command.start.defer_pq_service_identity ?
+              deferred_pq_service_key :
+              network.identity->get_pq_key_pair(),
             config.command.start.cose_signatures);
 
           setup_consensus(false);
@@ -3312,7 +3319,7 @@ namespace ccf
       size_t validity_period_days) override
     {
       // Unlike rekey_ledger, takes no lock: this only reads the transaction,
-      // consensus details, and the ML-DSA key, which is set at startup
+      // consensus details, and the deferred ML-DSA key, set at startup
       sm.expect(NodeStartupState::partOfNetwork);
 
       const auto service_status = InternalTablesAccess::get_service_status(tx);
@@ -3359,14 +3366,14 @@ namespace ccf
         }
       }
 
-      const auto pq_service_key = network.identity->get_pq_key_pair();
-      if (pq_service_key == nullptr)
+      if (deferred_pq_service_key == nullptr)
       {
-        throw std::logic_error("This node holds no ML-DSA service key");
+        throw std::logic_error(
+          "This node holds no deferred ML-DSA service key");
       }
 
       InternalTablesAccess::activate_pq_service_identity(
-        tx, pq_service_key, valid_from, validity_period_days);
+        tx, deferred_pq_service_key, valid_from, validity_period_days);
     }
 
     [[nodiscard]] NodeId get_node_id() const
@@ -3969,6 +3976,15 @@ namespace ccf
 
       network.identity->set_certificate(w->cert);
       network.identity->set_pq_certificate(w->pq_cert);
+      if (
+        w->pq_cert.has_value() && deferred_pq_service_key != nullptr &&
+        !network.identity->pq_priv_key.has_value())
+      {
+        // The activation is committed, so the key is now held and distributed
+        // to joiners
+        network.identity->pq_priv_key =
+          deferred_pq_service_key->private_key_pem();
+      }
       if (w->status == ServiceStatus::OPEN)
       {
         recovered_service_opening = RecoveredServiceOpening::Committed;
