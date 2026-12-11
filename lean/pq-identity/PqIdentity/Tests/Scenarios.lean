@@ -331,6 +331,121 @@ private def signedRemovalBlocksPull : Scenario Unit := do
     fun s =>
       (nodeState s 1).any (fun ns => (Node.servePull s.rolloutTxs 1 ns 2 .hybrid).isNone)
 
+/-- Whether a node is running and its own log lets it stand for election, mirroring
+`Properties.QuorumLive`. -/
+private def liveIn (s : State) (n : NodeID) : Bool :=
+  match nodeState s n with
+  | some ns =>
+      ns.lifecycle == .running
+      && decide
+          (n ∈ ns.consensus.signedActiveMembers
+            ∨ n ∈ ns.consensus.retirementCompletedNodes)
+      && !decide (ns.consensus.isRetiredCommitted n)
+  | none => false
+
+/-- Running majorities do not guarantee an election: the newest signature can be stranded
+on a learner that cannot campaign but can veto a candidate in another signed configuration.
+`replacement` is the configuration 1 signs before stepping down; it must contain 4. -/
+private def learnerBlocksElection (replacement : CCF.Finset NodeID) : Scenario Unit := do
+  commitment
+  let commonCommit := commitIndexOf 1 (← get).state
+  beat "1 signs a replacement configuration containing 4, then steps down"
+  appTx 1 2 { configuration := some replacement }
+  act (.join 4 1 .hybrid 0)
+  act (.sign 1)
+  act (.consensus (.local 1 (.timeout .checkQuorum)))
+  beat "2 and 3 elect 2 without seeing the signed replacement"
+  elect 2 [3]
+  expect "2 became primary using the original configuration" (isPrimary 2)
+  beat "2 signs in the new term, then speculatively adds 4 without signing its addition"
+  act (.sign 2)
+  let newerSignature := ((nodeState (← get).state 2).map (·.consensus.log.length)).getD 0
+  appTx 2 4 { configuration := some {1, 2, 3, 4} }
+  beat "4 receives the newer signature but not its own membership entry"
+  deliverLatest 2 4
+  deliverLatest 4 2
+  act (.consensus (.local 2 (.sendEntries 4 commonCommit)))
+  deliverLatest 2 4
+  deliverLatest 4 2
+  act (.consensus (.local 2 (.sendEntries 4 newerSignature)))
+  deliverLatest 2 4
+  beat "2 crashes before either reconfiguration commits"
+  act (.crash 2)
+  expect "every active configuration still has a running majority"
+    fun s =>
+      s.nodes.any (fun (_, ns) => ns.lifecycle == .running)
+      && s.nodes.all
+          (fun (_, ns) =>
+            ns.consensus.activeConfigurations.all
+              fun c =>
+                decide
+                  (c.nodes.card
+                    < 2
+                      * (c.nodes.filter fun n => nodeLifecycle s n = some .running).card))
+  expect "but 1's signed replacement lacks a live majority, because 4 cannot stand"
+    fun s =>
+      !liveIn s 4
+      && (nodeState s 1).any
+          fun ns =>
+            ns.consensus.signedActiveConfigurations.any
+              fun c =>
+                c.nodes == replacement
+                && !decide (c.nodes.card < 2 * (c.nodes.filter fun n => liveIn s n).card)
+  expect "bootstrapping and the commitment remain committed on all survivors"
+    fun s =>
+      commonCommit > 0
+      && [1, 3, 4].all
+          fun n =>
+            commitIndexOf n s == commonCommit
+            && (committedView s n).phase == .distributing K
+  expect "all logged configuration members are configured in the model"
+    fun s =>
+      s.nodes.all
+        fun (_, ns) =>
+          (Consensus.Model.Node.configurationHistory ns.consensus.log).all
+            fun c =>
+              c.nodes.sort.all fun n => (nodeState s n).isSome
+  expect "queued traffic cannot extend the logs, commit more entries, or supply a vote"
+    fun s =>
+      s.consensusNetwork.all
+        fun envelope =>
+          match envelope.payload with
+          | .appendEntriesRequest req =>
+              req.entries.isEmpty && req.primaryCommit <= commonCommit
+          | .requestVoteResponse response => !response.voteGranted
+          | _ => true
+  let s := (← get).state
+  let some one := (nodeState s 1).map (·.consensus) | abort "missing node 1"
+  let some three := (nodeState s 3).map (·.consensus) | abort "missing node 3"
+  let some four := (nodeState s 4).map (·.consensus) | abort "missing node 4"
+  expect "survivors are followers without any accumulated votes"
+    fun _ =>
+      [one, three, four].all
+        fun ns =>
+          ns.role == .follower && ns.votesGranted == ∅ && ns.preVotesGranted == ∅
+  expect "1 requires 4's vote, but 4 has a strictly fresher signed log"
+    fun _ =>
+      one.signedActiveConfigurations.any (fun c => c.nodes == replacement)
+      && !(decide
+            (Consensus.Model.Node.voteLogUpToDate four
+              (Consensus.Model.Node.makeRequestVoteRequest one)))
+  expect "3 requires 1's vote, but 1 has a strictly fresher signed log"
+    fun _ =>
+      three.signedActiveConfigurations.any (fun c => c.nodes == {1, 2, 3})
+      && !(decide
+            (Consensus.Model.Node.voteLogUpToDate one
+              (Consensus.Model.Node.makeRequestVoteRequest three)))
+  expect "4 cannot run for election because its own membership was not replicated"
+    fun _ => !(decide (4 ∈ four.signedActiveMembers ∨ 4 ∈ four.retirementCompletedNodes))
+  beat "none of the survivors can establish a primary even after trying each candidate"
+  for _ in [0:2] do
+    elect 1 [3, 4]
+    elect 3 [1, 4]
+  expectDisabled "the learner still cannot start an election"
+    (.consensus (.local 4 (.timeout .election)))
+  expect "no running primary can retry the rollout"
+    fun state => [1, 3, 4].all fun n => !(isPrimary n state)
+
 def run : IO Unit := do
   runScenario "happyPath" config happyPath
   runScenario "reconfigurationDuringRollout" config reconfigurationDuringRollout
@@ -339,6 +454,8 @@ def run : IO Unit := do
   runScenario "rollbackReAdd" config rollbackReAdd
   runScenario "strandedEmptyJoiner" singletonConfig strandedEmptyJoiner
   runScenario "signedRemovalBlocksPull" singletonConfig signedRemovalBlocksPull
+  runScenario "learnerBlocksElection" config (learnerBlocksElection {4})
+  runScenario "learnerBlocksElectionFull" config (learnerBlocksElection {1, 2, 3, 4})
   IO.println "All rollout scenarios passed."
 
 #eval run

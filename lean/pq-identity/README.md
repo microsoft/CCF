@@ -15,7 +15,8 @@ An executable Lean model of the live ML-DSA service identity rollout proposed in
 
 [`Properties.lean`](PqIdentity/Properties.lean) states the model's formal claims, which are safety properties of the abstract model, not liveness, cryptographic security or implementation correspondence.
 See the [checked custody, slot stability, and serving results](PqIdentity/Properties.lean) under Recoverability.
-`QuorumRunning` is the intended hypothesis of the still-unproved end-to-end recoverability theorem: from any reachable state with a running quorum, the rollout can still complete.
+`QuorumLive` is the intended hypothesis of the still-unproved end-to-end recoverability theorem: from any reachable state where every active configuration has a live majority, the rollout can still complete.
+A node is live when it is running and its own log lets it stand for election; a running node whose own configuration entry was rolled back counts as failed, since it can veto candidates but never become primary (`learnerBlocksElection`).
 The scenarios record the counterexamples that shaped the refusal rule, the active-membership pull check and the hypothesis.
 
 ## Source map

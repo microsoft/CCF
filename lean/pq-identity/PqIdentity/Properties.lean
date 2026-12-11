@@ -273,18 +273,31 @@ theorem appendEntries_enabled_iff {txs : List TxPayload} {self source : NodeID}
       ↔ ∀ key, (after.speculativeView txs).phase = .active key -> key ∈ after.heldKeys :=
   Proofs.appendEntries_enabled_iff ran
 
-/-- Some node is running, and every configuration active in any node's log has a strict
-majority of running members.
-Including crashed nodes excludes `strandedEmptyJoiner`, where the only node with a
-configuration is crashed. -/
-def QuorumRunning (state : State) : Prop :=
-  (∃ node, nodeLifecycle state node = some .running)
+/-- A node is live when it is running and its own log lets it stand for election
+(`Consensus.Model.Node.canStartElection`, minus the role).
+A running node whose own configuration entry was rolled back counts as failed: in
+`learnerBlocksElection` such a node vetoes every candidate in a signed configuration
+containing it but can never become primary itself. -/
+def Live (state : State) (node : NodeID) : Prop :=
+  ∃ ns,
+    nodeState state node = some ns
+    ∧ ns.lifecycle = .running
+    ∧ (node ∈ ns.consensus.signedActiveMembers
+        ∨ node ∈ ns.consensus.retirementCompletedNodes)
+    ∧ ¬ns.consensus.isRetiredCommitted node
+
+open Classical in
+/-- Some node is live, and every configuration active in any node's log has a strict
+majority of live members.
+Including crashed nodes' logs excludes `strandedEmptyJoiner`, where the only node with a
+configuration is crashed; requiring live rather than running members excludes
+`learnerBlocksElection`. -/
+def QuorumLive (state : State) : Prop :=
+  (∃ node, Live state node)
   ∧ ∀ node ns,
       (node, ns) ∈ state.nodes
       -> ∀ configuration ∈ ns.consensus.activeConfigurations,
           configuration.nodes.card
-          < 2
-            * (configuration.nodes.filter
-                fun member => nodeLifecycle state member = some .running).card
+          < 2 * (configuration.nodes.filter fun member => Live state member).card
 
 end PqIdentity.Properties
