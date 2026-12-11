@@ -702,6 +702,8 @@ def pq_service_identity_activation(args):
         pq_txid = committed_txid(network, primary)
         network.wait_for_all_nodes_to_commit(primary=primary)
         assert get_pq_receipt_status(network, new_node, pq_txid) == (http.HTTPStatus.OK)
+        # The joiner starts its PQ endorsement chain from the activation
+        assert new_node.check_log_for_error_message("Got PQ self-endorsement at")
 
 
 @reqs.description("Binding proposal to service identity")

@@ -498,7 +498,8 @@ namespace ccf
 
     // Publishes the PQ identity of a service which has none, issuing a PQ
     // certificate for pq_service_key with the service certificate's subject,
-    // and writing it with its signing identity in the same transaction.
+    // and writing it with its signing identity and PQ self-endorsement in the
+    // same transaction.
     // Signing follows from the next signature after this transaction.
     static void activate_pq_service_identity(
       ccf::kv::Tx& tx,
@@ -530,6 +531,20 @@ namespace ccf
         ->put(IdentityType::PQ, signing_identity_from_cert(pq_service_cert));
       service_info->pq_cert = pq_service_cert;
       service->put(service_info.value());
+
+      // Starts the PQ chain as if the current service had opened with it
+      const auto iat = std::chrono::duration_cast<std::chrono::seconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+      const auto pq_endorsement = sign_previous_identity_endorsement(
+        tx, IdentityType::PQ, *pq_service_key, false /* back_endorse */, iat);
+      if (!pq_endorsement.has_value())
+      {
+        throw std::logic_error("Failed to endorse the PQ service identity");
+      }
+      tx.wo<ccf::PreviousServiceIdentityEndorsement>(
+          ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+        ->put(IdentityType::PQ, pq_endorsement.value());
     }
 
     static bool is_service_created(

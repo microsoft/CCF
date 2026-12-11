@@ -2155,6 +2155,14 @@ TEST_CASE("A service created without a PQ identity can activate one")
     REQUIRE(ccf::is_same_key(
       ccf::get_service_signing_identity(tx, IdentityType::PQ).value(),
       identity.pq_key->public_key_der()));
+    const auto pq_endorsement =
+      tx.ro<ccf::PreviousServiceIdentityEndorsement>(
+          Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+        ->get(IdentityType::PQ);
+    REQUIRE(pq_endorsement.has_value());
+    REQUIRE(pq_endorsement->endorsement_epoch_begin == ccf::TxID{1, 1});
+    REQUIRE_FALSE(pq_endorsement->endorsement_epoch_end.has_value());
+    REQUIRE(pq_endorsement->endorsing_key == identity.pq_key->public_key_der());
     REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
   }
 

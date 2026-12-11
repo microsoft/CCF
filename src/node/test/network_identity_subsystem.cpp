@@ -1568,14 +1568,14 @@ TEST_CASE("No PQ chain for a service without a PQ identity")
   REQUIRE(sub->get_cose_endorsements_chain(100)->size() == 2);
 }
 
-TEST_CASE("No PQ chain for a PQ identity activated after the service opened")
+TEST_CASE("No PQ chain for a held PQ key whose identity is not activated")
 {
   SubsystemFixture f;
   ChainBuilder cb;
   cb.add_self({2, 1}).add_next({2, 1}, {4, 200}).add_next({6, 201}, {8, 400});
   f.use_identity_key(cb.current_key_pair());
   wire_chain(f, cb);
-  // The node holds the activated PQ key, but no PQ endorsement was written
+  // The node holds the PQ key, but its identity is not activated yet
   f.use_pq_identity_key(ccf::crypto::make_mldsa_key_pair(
     ccf::crypto::MLDSAParameterSet::ML_DSA_44));
 
@@ -1736,7 +1736,7 @@ TEST_CASE("An inconsistent PQ chain fails fetching")
   }
   SUBCASE("No PQ endorsement written when the current service opened")
   {
-    // As after a live activation, which cannot follow older PQ endorsements
+    // As before a live activation, which cannot follow older PQ endorsements
     f.node_state->pq_topmost = std::nullopt;
     expected_error =
       "a PQ endorsement was written with the classical endorsement for 2.1 - "
@@ -2053,6 +2053,31 @@ TEST_CASE(
     doctest::Contains(
       "The PQ previous service identity endorsement was written at"),
     std::logic_error);
+}
+
+TEST_CASE("The current PQ endorsement may be written by a live activation")
+{
+  StoreNodeStateAccessor node_state;
+  const ccf::TxID create_txid{2, 1};
+  ccf::CoseEndorsement classical;
+  classical.endorsement_epoch_begin = create_txid;
+  classical.endorsement = {1};
+  ccf::CoseEndorsement pq;
+  pq.endorsement_epoch_begin = create_txid;
+  pq.endorsement = {2};
+
+  node_state.commit_service(ccf::ServiceStatus::OPEN, create_txid, classical);
+  {
+    auto tx = node_state.store->create_tx();
+    tx.wo<ccf::PreviousServiceIdentityEndorsement>(
+        ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+      ->put(ccf::IdentityType::PQ, pq);
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+  const auto current = node_state.get_current_service_identity();
+  REQUIRE(current.endorsement.has_value());
+  REQUIRE(current.pq_endorsement.has_value());
+  REQUIRE(current.pq_endorsement->endorsement == pq.endorsement);
 }
 
 TEST_CASE("A service without a PQ identity has no current PQ endorsement")
