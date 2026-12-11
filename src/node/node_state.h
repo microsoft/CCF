@@ -631,20 +631,9 @@ namespace ccf
 
       const ccf::crypto::Pem target_identity(
         *startup_inputs.previous_service_identity);
-      if (receipt_bytes.empty())
-      {
-        throw std::logic_error("Empty snapshot receipt");
-      }
-
-      constexpr uint8_t ENCODED_COSE_SIGN1_TAG = 0xD2;
-      if (receipt_bytes[0] != ENCODED_COSE_SIGN1_TAG)
-      {
-        throw std::logic_error("Snapshot receipt is not a COSE_Sign1 receipt");
-      }
-
+      const auto classical_receipt = classical_snapshot_receipt(receipt_bytes);
       const auto receipt = ccf::cose::decode_ccf_receipt(
-        {receipt_bytes.begin(), receipt_bytes.end()},
-        /* recompute_root */ true);
+        classical_receipt, /* recompute_root */ true);
       if (receipt.claims_digest.size() != ccf::crypto::Sha256Hash::SIZE)
       {
         throw std::logic_error("Invalid snapshot receipt claims digest size");
@@ -658,7 +647,7 @@ namespace ccf
       {
         const auto verifier =
           ccf::crypto::make_cose_verifier_from_pem_cert(target_identity);
-        if (verifier->verify_detached(receipt_bytes, receipt.merkle_root))
+        if (verifier->verify_detached(classical_receipt, receipt.merkle_root))
         {
           LOG_INFO_FMT(
             "Recovery snapshot at {} is directly signed by the configured "
@@ -691,7 +680,7 @@ namespace ccf
           scan.endorsements, target_key, snapshot_seqno);
       const auto verifier =
         ccf::crypto::make_cose_verifier_from_key(snapshot_signer_key);
-      if (!verifier->verify_detached(receipt_bytes, receipt.merkle_root))
+      if (!verifier->verify_detached(classical_receipt, receipt.merkle_root))
       {
         throw std::logic_error(
           "Snapshot receipt signature verification failed under the "

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from enum import Enum, Flag, IntEnum, auto
 from hashlib import sha256
 from types import TracebackType
-from typing import Any, BinaryIO, Self, overload
+from typing import Any, BinaryIO, Self, cast, overload
 
 from cryptography.hazmat.backends import default_backend
 from cryptography.x509 import load_pem_x509_certificate
@@ -75,6 +75,9 @@ IGNORED_FILE_SUFFIX = ".ignored"
 
 SHA256_DIGEST_SIZE = sha256().digest_size
 ENCODED_COSE_SIGN1_TAG = 0xD2
+# Identity types keying the map of snapshot receipts written by later releases
+_SNAPSHOT_RECEIPT_CLASSICAL = 0
+_SNAPSHOT_RECEIPT_PQ = 1
 
 
 class NodeStatus(Enum):
@@ -1128,17 +1131,49 @@ class Snapshot(Entry):
     def get_len(self) -> int:
         return self._file_size
 
-    def _verify_snapshot_receipt(self, receipt_bytes: bytes, snapshot_digest: bytes):
+    @staticmethod
+    def _classical_snapshot_receipt(receipt_bytes: bytes) -> bytes:
         if not receipt_bytes:
             raise InvalidSnapshotException("Empty snapshot receipt")
 
-        if receipt_bytes[0] != ENCODED_COSE_SIGN1_TAG:
-            raise InvalidSnapshotException(
-                "Snapshot receipt is not a COSE_Sign1 receipt"
-            )
+        if receipt_bytes[0] == ENCODED_COSE_SIGN1_TAG:
+            return receipt_bytes
 
+        # Later releases write a CBOR map from identity type to COSE_Sign1
+        # receipt. Only the CLASSICAL receipt is verified.
+        try:
+            # Decoded as strictly as the receipts themselves
+            receipts = cast(
+                dict[Any, Any],
+                ccf.receipt._decode_receipt_cbor(  # pyright: ignore[reportPrivateUsage]
+                    receipt_bytes
+                ),
+            )
+        except ValueError as exc:
+            raise InvalidSnapshotException(
+                "Snapshot receipt is not a COSE_Sign1 receipt or a map of COSE_Sign1 receipts by identity type"
+            ) from exc
+
+        if (
+            type(receipts) is not dict
+            or any(
+                type(key) is not int
+                or key not in (_SNAPSHOT_RECEIPT_CLASSICAL, _SNAPSHOT_RECEIPT_PQ)
+                for key in receipts
+            )
+            or any(type(receipt) is not bytes for receipt in receipts.values())
+            or _SNAPSHOT_RECEIPT_CLASSICAL not in receipts
+        ):
+            raise InvalidSnapshotException(
+                "Snapshot receipt is not a COSE_Sign1 receipt or a map of COSE_Sign1 receipts by identity type, including a CLASSICAL receipt"
+            )
+        return receipts[_SNAPSHOT_RECEIPT_CLASSICAL]
+
+    def _verify_snapshot_receipt(self, receipt_bytes: bytes, snapshot_digest: bytes):
         ccf.receipt.verify_cose(
-            receipt_bytes, self._service_public_key(), snapshot_digest
+            self._classical_snapshot_receipt(receipt_bytes),
+            self._service_public_key(),
+            snapshot_digest,
         )
 
     def _service_public_key(self):

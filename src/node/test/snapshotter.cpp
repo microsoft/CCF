@@ -1793,12 +1793,53 @@ TEST_CASE("Snapshot receipt")
   invalid_receipt.front() ^= 1;
   REQUIRE_THROWS_WITH_AS(
     ccf::verify_snapshot(ccf::SnapshotSegments{snapshot_body, invalid_receipt}),
-    "Snapshot receipt is not a COSE_Sign1 receipt",
+    "Snapshot receipt is not a COSE_Sign1 receipt or a map of COSE_Sign1 "
+    "receipts",
     std::logic_error);
   REQUIRE_THROWS_WITH_AS(
     ccf::verify_snapshot(ccf::SnapshotSegments{snapshot_body, {}}),
     "Empty snapshot receipt",
     std::logic_error);
+
+  INFO("Receipts written as a map by later releases are accepted");
+  const std::vector<uint8_t> pq_receipt = {0xD2, 0x84};
+  const auto receipts_map =
+    [](const std::vector<std::pair<int64_t, std::vector<uint8_t>>>& receipts) {
+      std::vector<tav::cbor::MapItem> entries;
+      for (const auto& [identity_type, bytes] : receipts)
+      {
+        entries.emplace_back(
+          tav::cbor::make_signed(identity_type), tav::cbor::make_bytes(bytes));
+      }
+      return tav::cbor::make_map(std::move(entries)).det_serialize();
+    };
+  for (const auto& receipts :
+       {receipts_map({{0, receipt}}),
+        receipts_map({{0, receipt}, {1, pq_receipt}})})
+  {
+    const ccf::SnapshotSegments map_segments{snapshot_body, receipts};
+    REQUIRE_NOTHROW(ccf::verify_snapshot(map_segments));
+    REQUIRE_NOTHROW(ccf::verify_snapshot(map_segments, service_cert.raw()));
+    REQUIRE_NOTHROW(ccf::verify_snapshot(map_segments, historical, 5));
+    REQUIRE_THROWS(ccf::verify_snapshot(map_segments, other_cert.raw()));
+    REQUIRE_THROWS(ccf::verify_snapshot(
+      ccf::SnapshotSegments{other_body, receipts}, service_cert.raw()));
+  }
+
+  INFO("The map must have a valid CLASSICAL receipt");
+  REQUIRE_THROWS_WITH_AS(
+    ccf::verify_snapshot(
+      ccf::SnapshotSegments{snapshot_body, receipts_map({{1, receipt}})}),
+    "Snapshot receipts have no CLASSICAL receipt",
+    std::logic_error);
+  for (const auto& receipts :
+       {receipts_map({}),
+        receipts_map({{0, corrupted_receipt}}),
+        receipts_map({{0, receipt}, {2, receipt}})})
+  {
+    REQUIRE_THROWS(ccf::verify_snapshot(
+      ccf::SnapshotSegments{snapshot_body, receipts}, service_cert.raw()));
+  }
 
   INFO("The receipt requires a signature of the requested identity type");
   REQUIRE_THROWS(ccf::build_and_serialise_receipt(
