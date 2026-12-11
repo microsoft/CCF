@@ -331,6 +331,14 @@ theorem localFrame {txs : List TxPayload} {self : NodeID} {before after : NodeSt
       simp_all [Node.isExternalConsensusInput]
     · simp
 
+def FreshInput (slots : Nat) : Input → Prop
+  | .commitKey req
+  | .setAttestationPolicy req _
+  | .recordAck _ _ req
+  | .writeActivation req =>
+      req = rolloutReqId slots
+  | _ => True
+
 /-- Every global transition is one local update, a delivery, or a two-node exchange. -/
 inductive StepTrace (state : State) : State -> Prop where
   | atomic {node input next effects}
@@ -339,6 +347,7 @@ inductive StepTrace (state : State) : State -> Prop where
     (noJoin : ∀ entries key, input ≠ .initAsJoiner entries key)
     (noReceive : ∀ source msg, input ≠ .consensus (.receive source msg))
     (noAck : ∀ node key req, input ≠ .recordAck node key req)
+    (fresh : FreshInput state.rolloutTxs.length input)
     : StepTrace state next
   | consensusDelivery {envelope next effects}
     (queued : state.consensusNetwork.contains envelope = true)
@@ -379,7 +388,7 @@ theorem stepTrace {state next : State} {action : Action}
       cases action with
       | «local» node input =>
           obtain ⟨⟨_, _⟩, h, rfl⟩ := Option.map_eq_some_iff.mp ran
-          exact .atomic h (by simp) (by simp) (by simp) (by simp)
+          exact .atomic h (by simp) (by simp) (by simp) (by simp) (by simp [FreshInput])
       | deliver env =>
           simp only [step, Bind.bind, Option.bind_eq_some_iff, guard, pure, failure] at ran
           split at ran
@@ -393,6 +402,7 @@ theorem stepTrace {state next : State} {action : Action}
       · obtain ⟨_, _, mapped⟩ := ran
         obtain ⟨⟨_, _⟩, h, rfl⟩ := Option.map_eq_some_iff.mp mapped
         exact .atomic h (by intro _ eq; cases eq; assumption) (by simp) (by simp) (by simp)
+          (by simp [FreshInput])
       · simp at ran
   | pull requester responder group =>
       simp only [step, Bind.bind, Option.bind_eq_some_iff, Prod.exists] at ran
@@ -411,6 +421,6 @@ theorem stepTrace {state next : State} {action : Action}
       exact .join sent snapshot joined
   | _ =>
       obtain ⟨⟨_, _⟩, h, rfl⟩ := Option.map_eq_some_iff.mp ran
-      exact .atomic h (by simp) (by simp) (by simp) (by simp)
+      exact .atomic h (by simp) (by simp) (by simp) (by simp) (by simp [FreshInput])
 
 end PqIdentity.Proofs

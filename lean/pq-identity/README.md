@@ -14,7 +14,9 @@ An executable Lean model of the live ML-DSA service identity rollout proposed in
    If the key is lost before every member holds it, the rollout stalls until governance retries: a new commitment (another `.commitKey`) generates a new key and wipes the previous key's acks, and it is a no-op once the rollout is active.
 
 [`Properties.lean`](PqIdentity/Properties.lean) states the model's formal claims, which are safety properties of the abstract model, not liveness, cryptographic security or implementation correspondence.
-`QuorumRunning` is the intended hypothesis of a recoverability theorem (from any reachable state with a running quorum, the rollout can still complete), which is not yet proved; the scenarios record the counterexamples that shaped the refusal rule, the active-membership pull check and the hypothesis.
+See the [checked custody, slot stability, and serving results](PqIdentity/Properties.lean) under Recoverability.
+`QuorumRunning` is the intended hypothesis of the still-unproved end-to-end recoverability theorem: from any reachable state with a running quorum, the rollout can still complete.
+The scenarios record the counterexamples that shaped the refusal rule, the active-membership pull check and the hypothesis.
 
 ## Source map
 

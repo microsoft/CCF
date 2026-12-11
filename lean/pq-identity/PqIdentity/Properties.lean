@@ -3,8 +3,10 @@ module
 public import PqIdentity.Model
 public import CCF.Execution
 
+import PqIdentity.Proofs.ActivationCustody
 import PqIdentity.Proofs.Invariants
 import PqIdentity.Proofs.Projection
+import PqIdentity.Proofs.Recoverability
 import PqIdentity.Proofs.Steps
 import PqIdentity.Proofs.Witnesses
 
@@ -203,6 +205,73 @@ theorem deadlock_free_witness
   exact Proofs.Witnesses.deadlock_free_witness
 
 /-! ## Recoverability -/
+
+/-- A running node holds the key activated in its speculative log, even before activation
+commits. -/
+theorem running_holds_activated_key {config : Config} {state : State} {node : NodeID}
+    {key : KeyId} (reachable : (transitionSystem config).Reachable state)
+    (running : nodeLifecycle state node = some .running)
+    (active : (speculativeView state node).phase = .active key)
+    : key ∈ nodeHeldKeys state node := by
+  exact Proofs.running_holds_activated_key reachable running active
+
+/-- Once a running node learns that activation committed, it either already serves the
+joint identity or can switch to it in one local step. -/
+theorem committed_activation_can_serve {config : Config} {state : State} {node : NodeID}
+    {key : KeyId} (reachable : (transitionSystem config).Reachable state)
+    (running : nodeLifecycle state node = some .running)
+    (active : (committedView state node).phase = .active key)
+    : nodeServingIdentity state node = some (.joint key)
+      ∨ ∃ next,
+          step state (.applyCommittedActivation node) = some next
+          ∧ nodeServingIdentity next node = some (.joint key) := by
+  exact Proofs.committed_activation_can_serve reachable running active
+
+/-- Witness: the primary already holds the activated key before its activation commits. -/
+theorem running_holds_activated_key_witness
+    : ∃ (config : Config) (state : State) (node : NodeID) (key : KeyId),
+        (transitionSystem config).Reachable state
+        ∧ nodeLifecycle state node = some .running
+        ∧ (speculativeView state node).phase = .active key
+        ∧ (committedView state node).phase = .distributing key
+        ∧ key ∈ nodeHeldKeys state node := by
+  exact Proofs.Witnesses.running_holds_activated_key_witness
+
+/-- A transition can publish new payloads but cannot change existing slots. -/
+theorem rollout_payloads_append_only {state next : State} {action : Action}
+    (ran : step state action = some next)
+    : state.rolloutTxs <+: next.rolloutTxs := by
+  exact Proofs.rollout_payloads_append_only ran
+
+/-- Publishing new payloads cannot reinterpret any reachable node's existing log or
+snapshot prefix, or any queued AppendEntries batch. -/
+theorem rollout_slot_stability {config : Config} {state : State}
+    (reachable : (transitionSystem config).Reachable state) (suffix : List TxPayload)
+    : (∀ node ns,
+        nodeState state node = some ns
+        → ∀ idx,
+            viewOfLog (state.rolloutTxs ++ suffix) (ns.consensus.log.take idx)
+            = viewOfLog state.rolloutTxs (ns.consensus.log.take idx))
+      ∧ ∀ packet ∈ state.consensusNetwork,
+          ∀ request,
+            (packet : Consensus.Model.Envelope).payload = .appendEntriesRequest request
+            → viewOfLog (state.rolloutTxs ++ suffix) request.entries
+              = viewOfLog state.rolloutTxs request.entries := by
+  exact Proofs.reachable_rollout_slot_stability reachable suffix
+
+/-- The AppendEntries rollout guard accepts a successful consensus result precisely when
+any key activated in the resulting log is held by the receiver. -/
+theorem appendEntries_enabled_iff {txs : List TxPayload} {self source : NodeID}
+    {before after : NodeState} {request : Consensus.Model.Node.AppendEntriesRequest}
+    {effects : Node.Effects}
+    (ran
+      : Node.runLocalConsensus self before
+          (.receive source (.appendEntriesRequest request))
+        = some (after, effects))
+    : Node.consensus txs self before (.receive source (.appendEntriesRequest request))
+        = some (after, effects)
+      ↔ ∀ key, (after.speculativeView txs).phase = .active key -> key ∈ after.heldKeys :=
+  Proofs.appendEntries_enabled_iff ran
 
 /-- Some node is running, and every configuration active in any node's log has a strict
 majority of running members.

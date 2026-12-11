@@ -2,12 +2,31 @@ module
 
 public import PqIdentity.Proofs.Replay
 
+import PqIdentity.Proofs.ActivationCustody
+
 @[expose] public section
 
 namespace PqIdentity.Proofs.Witnesses
 
 open Model Replay
 open Model.Node (Message)
+
+theorem running_holds_activated_key_witness
+    : ∃ (config : Config) (state : State) (node : NodeID) (key : KeyId),
+        (transitionSystem config).Reachable state
+        ∧ nodeLifecycle state node = some .running
+        ∧ (speculativeView state node).phase = .active key
+        ∧ (committedView state node).phase = .distributing key
+        ∧ key ∈ nodeHeldKeys state node := by
+  obtain ⟨_, state, member, running, active, distributing⟩ :=
+    script_witness twoNodes jointSigning
+      (fun state => nodeLifecycle state 1 = some .running
+        ∧ (speculativeView state 1).phase = .active (1, 0)
+        ∧ (committedView state 1).phase = .distributing (1, 0))
+      (by decide) (by decide +kernel)
+  have reachable := CCF.Execution.reachable_iff_behaviour.mpr ⟨_, member⟩
+  exact ⟨_, state, 1, (1, 0), reachable, running, active, distributing,
+    Proofs.running_holds_activated_key reachable running active⟩
 
 theorem pq_key_only_sent_over_attested_hybrid_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
