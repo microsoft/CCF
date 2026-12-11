@@ -455,9 +455,30 @@ function invalidateOtherOpenProposals(proposalIdToRetain) {
 }
 
 function setServiceCertificateValidityPeriod(validFrom, validityPeriodDays) {
+  const rawConfig =
+    ccf.kv["public:ccf.gov.service.config"].get(getSingletonKvKey());
+  if (rawConfig === undefined) {
+    throw new Error("Service configuration could not be found");
+  }
+  const serviceConfig = ccf.bufToJsonCompatible(rawConfig);
+
+  const default_validity_period_days = 365;
+  const max_allowed_cert_validity_period_days =
+    serviceConfig.maximum_service_certificate_validity_days ??
+    default_validity_period_days;
+
+  if (
+    validityPeriodDays !== undefined &&
+    validityPeriodDays > max_allowed_cert_validity_period_days
+  ) {
+    throw new Error(
+      `Validity period ${validityPeriodDays} (days) is not allowed: service max allowed is ${max_allowed_cert_validity_period_days} (days)`,
+    );
+  }
+
   const renewed_service_certificate = ccf.network.generateNetworkCertificate(
     validFrom,
-    checkedServiceCertificateValidityPeriodDays(validityPeriodDays),
+    validityPeriodDays ?? max_allowed_cert_validity_period_days,
   );
 
   const serviceInfoTable = "public:ccf.gov.service.info";
