@@ -74,7 +74,7 @@ TestState create_and_init_state(
     std::make_shared<ccf::MerkleTxHistory>(*ts.kv_store, node_id, *ts.node_kp);
   h->set_endorsed_certificate({});
   h->set_service_signing_identity(
-    ts.service_kp, std::move(pq_service_kp), ccf::COSESignaturesConfig{});
+    ts.service_kp, pq_service_kp, ccf::COSESignaturesConfig{});
   ts.kv_store->set_history(h);
   ts.kv_store->initialise_term(2);
 
@@ -87,6 +87,15 @@ TestState create_and_init_state(
     ni.status = ccf::NodeStatus::TRUSTED;
     ni.encryption_pub_key = ts.node_kp->public_key_pem();
     nodes->put(node_id, ni);
+    if (pq_service_kp != nullptr)
+    {
+      // Signatures carry an ML-DSA signature once its identity is published
+      tx.rw<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+        ->put(
+          ccf::IdentityType::PQ,
+          ccf::signing_identity_from_cert(
+            pq_service_kp->self_sign("CN=Service", valid_from, valid_to)));
+    }
     REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
   }
 
@@ -1810,7 +1819,7 @@ TEST_CASE("Historical receipts preserve the transaction view across signatures")
           ccf::NodeId{"node_id"},
           *state.node_kp,
           *state.service_kp,
-          nullptr,
+          std::make_shared<const ccf::PQSigningState>(),
           cert,
           history->get_cose_signatures_config(),
           signing_mode),

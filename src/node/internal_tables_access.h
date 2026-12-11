@@ -19,6 +19,7 @@
 #include "ccf/service/tables/uvm_endorsements.h"
 #include "ccf/service/tables/virtual_measurements.h"
 #include "consensus/aft/cft_types.h"
+#include "crypto/certs.h"
 #include "crypto/cose.h"
 #include "node/history.h"
 #include "node/ledger_secrets.h"
@@ -412,8 +413,13 @@ namespace ccf
       }
       const auto signing_identity = signing_identity_from_key(service_key);
 
-      // Every node holds a PQ identity for the service it creates.
-      if (!pq_service_cert.has_value())
+      // A service never loses its PQ identity. A new service has one unless it
+      // starts without, to be published later by activate_pq_service_identity.
+      if (
+        !pq_service_cert.has_value() &&
+        ((prev_service_info.has_value() &&
+          prev_service_info->pq_cert.has_value()) ||
+         signing_identities->has(IdentityType::PQ)))
       {
         throw std::logic_error("An ML-DSA service certificate is required");
       }
@@ -487,6 +493,57 @@ namespace ccf
         .service_data = service_data,
         .current_service_create_txid = create_txid};
       service->put(service_info);
+    }
+
+    // Publishes the PQ identity of a service which has none, issuing a PQ
+    // certificate for pq_service_key with the service certificate's subject,
+    // and writing it with its signing identity and PQ self-endorsement in the
+    // same transaction.
+    // Signing follows from the next signature after this transaction.
+    static void activate_pq_service_identity(
+      ccf::kv::Tx& tx,
+      const ccf::crypto::MLDSAKeyPairPtr& pq_service_key,
+      const std::string& valid_from,
+      size_t validity_period_days)
+    {
+      auto* service = tx.rw<ccf::Service>(Tables::SERVICE);
+      auto service_info = service->get();
+      if (!service_info.has_value())
+      {
+        throw std::logic_error("No service to activate a PQ identity for");
+      }
+      if (
+        service_info->pq_cert.has_value() ||
+        tx.ro<SigningIdentities>(Tables::SIGNING_IDENTITIES)
+          ->has(IdentityType::PQ))
+      {
+        throw std::logic_error("The service already has a PQ identity");
+      }
+
+      const auto pq_service_cert = ccf::crypto::create_self_signed_cert(
+        pq_service_key,
+        ccf::crypto::make_verifier(service_info->cert)->subject_der(),
+        {} /* SAN */,
+        valid_from,
+        validity_period_days);
+      tx.wo<SigningIdentities>(Tables::SIGNING_IDENTITIES)
+        ->put(IdentityType::PQ, signing_identity_from_cert(pq_service_cert));
+      service_info->pq_cert = pq_service_cert;
+      service->put(service_info.value());
+
+      // Starts the PQ chain as if the current service had opened with it
+      const auto iat = std::chrono::duration_cast<std::chrono::seconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+      const auto pq_endorsement = sign_previous_identity_endorsement(
+        tx, IdentityType::PQ, *pq_service_key, false /* back_endorse */, iat);
+      if (!pq_endorsement.has_value())
+      {
+        throw std::logic_error("Failed to endorse the PQ service identity");
+      }
+      tx.wo<ccf::PreviousServiceIdentityEndorsement>(
+          ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+        ->put(IdentityType::PQ, pq_endorsement.value());
     }
 
     static bool is_service_created(

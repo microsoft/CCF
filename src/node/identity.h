@@ -28,7 +28,7 @@ namespace ccf
     NetworkIdentity(
       const std::string& subject_name,
       ccf::crypto::CurveID curve_id,
-      ccf::crypto::MLDSAParameterSet pq_parameter_set,
+      std::optional<ccf::crypto::MLDSAParameterSet> pq_parameter_set,
       const std::string& valid_from,
       size_t validity_period_days)
     {
@@ -42,8 +42,14 @@ namespace ccf
         {} /* SAN */,
         valid_from,
         validity_period_days);
-      create_pq_identity(
-        subject_name, pq_parameter_set, valid_from, validity_period_days);
+      if (pq_parameter_set.has_value())
+      {
+        create_pq_identity(
+          subject_name,
+          pq_parameter_set.value(),
+          valid_from,
+          validity_period_days);
+      }
     }
 
     NetworkIdentity(

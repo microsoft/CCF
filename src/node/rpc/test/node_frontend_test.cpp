@@ -654,6 +654,12 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
       throw std::logic_error("Unimplemented");
     }
 
+    void activate_pq_service_identity(
+      ccf::kv::Tx&, const std::string&, size_t) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
     void trigger_recovery_shares_refresh(ccf::kv::Tx&) override
     {
       throw std::logic_error("Unimplemented");

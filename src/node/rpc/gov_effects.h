@@ -26,6 +26,14 @@ namespace ccf
       return impl.rekey_ledger(tx);
     }
 
+    void activate_pq_service_identity(
+      ccf::kv::Tx& tx,
+      const std::string& valid_from,
+      size_t validity_period_days) override
+    {
+      impl.activate_pq_service_identity(tx, valid_from, validity_period_days);
+    }
+
     void trigger_recovery_shares_refresh(ccf::kv::Tx& tx) override
     {
       impl.trigger_recovery_shares_refresh(tx);

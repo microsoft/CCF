@@ -563,6 +563,10 @@ namespace ccf
       RecoveredServiceOpening::NotRecovering;
     // View of this node's latest attempt to open the recovered service
     std::atomic<ccf::View> recovered_service_open_view = VIEW_UNKNOWN;
+    // ML-DSA service key of a service started without a PQ identity, held
+    // outside network.identity until its activation is committed. Set at
+    // startup only.
+    ccf::crypto::MLDSAKeyPairPtr pq_service_key_to_activate = nullptr;
 
     //
     // JWT key auto-refresh
@@ -1799,19 +1803,36 @@ namespace ccf
             "member(s) required for recovery)",
             config.command.start.members.size(),
             config.command.start.service_configuration.recovery_threshold);
+          const bool without_pq =
+            config.command.start.without_pq_service_identity;
           network.identity = std::make_unique<ccf::NetworkIdentity>(
             config.command.start.service_subject_name,
             curve_id,
-            config.command.start.service_mldsa_parameter_set,
+            without_pq ?
+              std::nullopt :
+              std::optional(config.command.start.service_mldsa_parameter_set),
             startup_time,
             config.command.start.initial_service_certificate_validity_days);
-          check_pq_service_identity();
+          if (without_pq)
+          {
+            LOG_INFO_FMT(
+              "Starting without an ML-DSA service identity, until it is "
+              "activated");
+            pq_service_key_to_activate = ccf::crypto::make_mldsa_key_pair(
+              config.command.start.service_mldsa_parameter_set);
+          }
+          else
+          {
+            check_pq_service_identity();
+          }
 
           network.ledger_secrets->init();
 
+          // History signs with the key to activate only once it is published
           history->set_service_signing_identity(
             network.identity->get_key_pair(),
-            network.identity->get_pq_key_pair(),
+            without_pq ? pq_service_key_to_activate :
+                         network.identity->get_pq_key_pair(),
             config.command.start.cose_signatures);
 
           setup_consensus(false);
@@ -3295,6 +3316,72 @@ namespace ccf
       return true;
     }
 
+    // Additive live activation of the ML-DSA service identity, restricted to
+    // a single-node network: the only node holds the key, so it is the
+    // degenerate case of the unanimous acks the rollout protocol waits for.
+    void activate_pq_service_identity(
+      ccf::kv::Tx& tx,
+      const std::string& valid_from,
+      size_t validity_period_days) override
+    {
+      // Unlike rekey_ledger, takes no lock: this only reads the transaction,
+      // consensus details, and the ML-DSA key to activate, set at startup
+      sm.expect(NodeStartupState::partOfNetwork);
+
+      const auto service_status = InternalTablesAccess::get_service_status(tx);
+      if (
+        !service_status.has_value() ||
+        service_status.value() != ServiceStatus::OPEN)
+      {
+        throw std::logic_error(
+          "Cannot activate a PQ service identity while the service is not "
+          "open");
+      }
+
+      const auto trusted_nodes = InternalTablesAccess::get_trusted_nodes(tx);
+      if (trusted_nodes.size() != 1 || !trusted_nodes.contains(self))
+      {
+        throw std::logic_error(std::format(
+          "Cannot activate a PQ service identity with {} trusted nodes: only "
+          "a single-node network is supported",
+          trusted_nodes.size()));
+      }
+      // Otherwise a later action could trust a node which cannot hold the key
+      tx.ro(network.nodes)->foreach([](const auto&, const auto& node_info) {
+        if (node_info.status == NodeStatus::PENDING)
+        {
+          throw std::logic_error(
+            "Cannot activate a PQ service identity with pending nodes: only a "
+            "single-node network is supported");
+        }
+        return true;
+      });
+      // Also covers configurations which are not yet committed
+      for (const auto& configuration : consensus->get_details().configs)
+      {
+        if (
+          configuration.nodes.size() != 1 ||
+          !configuration.nodes.contains(self))
+        {
+          throw std::logic_error(std::format(
+            "Cannot activate a PQ service identity with a consensus "
+            "configuration of {} nodes at {}: only a single-node network is "
+            "supported",
+            configuration.nodes.size(),
+            configuration.idx));
+        }
+      }
+
+      if (pq_service_key_to_activate == nullptr)
+      {
+        throw std::logic_error(
+          "This node holds no ML-DSA service key to activate");
+      }
+
+      InternalTablesAccess::activate_pq_service_identity(
+        tx, pq_service_key_to_activate, valid_from, validity_period_days);
+    }
+
     [[nodiscard]] NodeId get_node_id() const
     {
       return self;
@@ -3895,6 +3982,15 @@ namespace ccf
 
       network.identity->set_certificate(w->cert);
       network.identity->set_pq_certificate(w->pq_cert);
+      if (
+        w->pq_cert.has_value() && pq_service_key_to_activate != nullptr &&
+        !network.identity->pq_priv_key.has_value())
+      {
+        // The activation is committed, so the key is now held and distributed
+        // to joiners
+        network.identity->pq_priv_key =
+          pq_service_key_to_activate->private_key_pem();
+      }
       if (w->status == ServiceStatus::OPEN)
       {
         recovered_service_opening = RecoveredServiceOpening::Committed;

@@ -2044,15 +2044,6 @@ TEST_CASE("create_service rejects invalid or missing PQ certificates")
   auto* signing_identities =
     tx.rw<ccf::SigningIdentities>(Tables::SIGNING_IDENTITIES);
 
-  SUBCASE("New services require PQ")
-  {
-    REQUIRE_THROWS_WITH_AS(
-      InternalTablesAccess::create_service(
-        tx, identity.cert, std::nullopt, {1, 1}),
-      "An ML-DSA service certificate is required",
-      std::logic_error);
-  }
-
   SUBCASE("An existing PQ entry cannot be silently retained or discarded")
   {
     const auto previous =
@@ -2112,6 +2103,63 @@ TEST_CASE("create_service rejects invalid or missing PQ certificates")
     Tables::PREVIOUS_SERVICE_LAST_SIGNED_ROOT);
   REQUIRE_FALSE(previous_root->has());
   REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+}
+
+TEST_CASE("A service created without a PQ identity can activate one")
+{
+  ccf::kv::Store store;
+  store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+  const TestIdentity identity;
+  const auto activate = [&identity](ccf::kv::Tx& tx) {
+    InternalTablesAccess::activate_pq_service_identity(
+      tx, identity.pq_key, "20260101000000Z", 365);
+  };
+
+  {
+    auto tx = store.create_tx();
+    REQUIRE_THROWS_WITH_AS(
+      activate(tx),
+      "No service to activate a PQ identity for",
+      std::logic_error);
+  }
+
+  {
+    auto tx = store.create_tx();
+    InternalTablesAccess::create_service(
+      tx, identity.cert, std::nullopt, {1, 1});
+    REQUIRE_FALSE(tx.ro<ccf::Service>(Tables::SERVICE)->get()->pq_cert);
+    REQUIRE_FALSE(
+      ccf::get_service_signing_identity(tx, IdentityType::PQ).has_value());
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+
+  {
+    auto tx = store.create_tx();
+    activate(tx);
+    const auto pq_cert = tx.ro<ccf::Service>(Tables::SERVICE)->get()->pq_cert;
+    REQUIRE(pq_cert.has_value());
+    REQUIRE(
+      ccf::crypto::make_verifier(pq_cert.value())->subject() ==
+      ccf::crypto::make_verifier(identity.cert)->subject());
+    REQUIRE(ccf::is_same_key(
+      ccf::get_service_signing_identity(tx, IdentityType::PQ).value(),
+      identity.pq_key->public_key_der()));
+    const auto pq_endorsement =
+      tx.ro<ccf::PreviousServiceIdentityEndorsement>(
+          Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+        ->get(IdentityType::PQ);
+    REQUIRE(pq_endorsement.has_value());
+    REQUIRE(pq_endorsement->endorsement_epoch_begin == ccf::TxID{1, 1});
+    REQUIRE_FALSE(pq_endorsement->endorsement_epoch_end.has_value());
+    REQUIRE(pq_endorsement->endorsing_key == identity.pq_key->public_key_der());
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+
+  {
+    auto tx = store.create_tx();
+    REQUIRE_THROWS_WITH_AS(
+      activate(tx), "The service already has a PQ identity", std::logic_error);
+  }
 }
 
 TEST_CASE("Signing identity lookup prefers the table over the certificate")

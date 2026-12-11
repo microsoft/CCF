@@ -2029,6 +2029,31 @@ TEST_CASE(
     std::logic_error);
 }
 
+TEST_CASE("The current PQ endorsement may be written by a live activation")
+{
+  StoreNodeStateAccessor node_state;
+  const ccf::TxID create_txid{2, 1};
+  ccf::CoseEndorsement classical;
+  classical.endorsement_epoch_begin = create_txid;
+  classical.endorsement = {1};
+  ccf::CoseEndorsement pq;
+  pq.endorsement_epoch_begin = create_txid;
+  pq.endorsement = {2};
+
+  node_state.commit_service(ccf::ServiceStatus::OPEN, create_txid, classical);
+  {
+    auto tx = node_state.store->create_tx();
+    tx.wo<ccf::PreviousServiceIdentityEndorsement>(
+        ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+      ->put(ccf::IdentityType::PQ, pq);
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+  const auto current = node_state.get_current_service_identity();
+  REQUIRE(current.endorsement.has_value());
+  REQUIRE(current.pq_endorsement.has_value());
+  REQUIRE(current.pq_endorsement->endorsement == pq.endorsement);
+}
+
 TEST_CASE("A service without a PQ identity has no current PQ endorsement")
 {
   StoreNodeStateAccessor node_state;

@@ -62,13 +62,15 @@ namespace ccf
       ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
     result.endorsement = endorsements->get(ccf::IdentityType::CLASSICAL);
     // The transaction which opens a service with a PQ identity writes the PQ
-    // endorsement with the CLASSICAL one, and a service which has a PQ
-    // identity never loses it
+    // endorsement with the CLASSICAL one, or the one which activates it
+    // later, and a service which has a PQ identity never loses it
     const auto classical_version =
       endorsements->get_version_of_previous_write(ccf::IdentityType::CLASSICAL);
     const auto pq_version =
       endorsements->get_version_of_previous_write(ccf::IdentityType::PQ);
-    if (pq_version.has_value() && pq_version != classical_version)
+    if (
+      pq_version.has_value() &&
+      (!classical_version.has_value() || pq_version < classical_version))
     {
       const auto err = std::format(
         "The PQ previous service identity endorsement was written at {}, and "
