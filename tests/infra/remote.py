@@ -688,6 +688,7 @@ class CCFRemote:
             for identity_file_key in (
                 "previous_service_identity_file",
                 "previous_pq_service_identity_file",
+                "join_pq_service_certificate_file",
             ):
                 identity_file = kwargs.get(identity_file_key)
                 if node_container_image and identity_file:
