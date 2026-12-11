@@ -1175,9 +1175,7 @@ namespace ccf
         throw std::logic_error("Expected network info in join response");
       }
 
-      // The service signs with the keys in the response, which must be the
-      // ones the operator expects
-      if (!service_identity_matches(
+      if (!received_identity_matches_configured(
             resp.network_info->identity,
             startup_inputs.join_service_cert,
             startup_inputs.join_pq_service_cert))

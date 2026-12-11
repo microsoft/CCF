@@ -154,14 +154,12 @@ namespace ccf
     }
   };
 
-  // Whether a service signs with the keys of the certificates supplied by an
-  // operator, logging the first difference. Renewal re-issues a certificate for
-  // the same key, so the certificates themselves are not compared. Throws if a
-  // key is unreadable, which is not a mismatch.
-  inline bool service_identity_matches(
-    const NetworkIdentity& identity,
-    const std::vector<uint8_t>& service_cert,
-    const std::optional<std::vector<uint8_t>>& pq_service_cert)
+  // Compares keys rather than certificates, as renewal re-issues a
+  // certificate for the same key. Throws if a key is unreadable.
+  inline bool received_identity_matches_configured(
+    const NetworkIdentity& received_identity,
+    const std::vector<uint8_t>& configured_service_cert,
+    const std::optional<std::vector<uint8_t>>& configured_pq_service_cert)
   {
     const auto certificate_key = [](const std::vector<uint8_t>& cert) {
       return ccf::crypto::public_key_der_from_cert(
@@ -169,8 +167,8 @@ namespace ccf
     };
 
     if (
-      ccf::crypto::make_ec_key_pair(identity.priv_key)->public_key_der() !=
-      certificate_key(service_cert))
+      ccf::crypto::make_ec_key_pair(received_identity.priv_key)
+        ->public_key_der() != certificate_key(configured_service_cert))
     {
       LOG_FAIL_FMT(
         "Service does not match the configured service certificate: the "
@@ -178,12 +176,12 @@ namespace ccf
       return false;
     }
 
-    if (!pq_service_cert.has_value())
+    if (!configured_pq_service_cert.has_value())
     {
       return true;
     }
 
-    const auto pq_key_pair = identity.get_pq_key_pair();
+    const auto pq_key_pair = received_identity.get_pq_key_pair();
     if (pq_key_pair == nullptr)
     {
       LOG_FAIL_FMT(
@@ -192,7 +190,8 @@ namespace ccf
       return false;
     }
     if (
-      pq_key_pair->public_key_der() != certificate_key(pq_service_cert.value()))
+      pq_key_pair->public_key_der() !=
+      certificate_key(configured_pq_service_cert.value()))
     {
       LOG_FAIL_FMT(
         "Service does not match the configured ML-DSA service certificate: "

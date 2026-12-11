@@ -601,7 +601,7 @@ TEST_CASE("A joined service signs with the keys of the operator's certificates")
                          const NetworkIdentity& service,
                          const ccf::crypto::Pem& cert,
                          const std::optional<ccf::crypto::Pem>& pq_cert) {
-    return service_identity_matches(
+    return received_identity_matches_configured(
       service,
       cert.raw(),
       pq_cert.has_value() ? std::make_optional(pq_cert->raw()) : std::nullopt);
