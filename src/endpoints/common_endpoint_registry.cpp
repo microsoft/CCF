@@ -12,7 +12,6 @@
 #include "ccf/node_context.h"
 #include "ccf/receipt.h"
 #include "ccf/service/identity_type.h"
-#include "ccf/service/tables/code_id.h"
 #include "ccf/service/tables/host_data.h"
 #include "ccf/service/tables/snp_measurements.h"
 #include "ccf/tx_id.h"

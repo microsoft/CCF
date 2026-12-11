@@ -4,7 +4,6 @@
 
 #include "ccf/ds/json_schema.h"
 #include "ccf/receipt.h"
-#include "ccf/service/tables/code_id.h"
 #include "ccf/service/tables/nodes.h"
 #include "ccf/tx_id.h"
 #include "ccf/tx_status.h"
@@ -17,20 +16,6 @@
 
 namespace ccf
 {
-  struct GetCode
-  {
-    struct Version
-    {
-      std::string digest;
-      ccf::CodeStatus status{};
-    };
-
-    struct Out
-    {
-      std::vector<Version> versions;
-    };
-  };
-
   struct GetSnpHostDataMap
   {
     struct HostData

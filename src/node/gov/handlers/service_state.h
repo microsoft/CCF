@@ -4,6 +4,7 @@
 
 #include "ccf/base_endpoint_registry.h"
 #include "ccf/ds/json.h"
+#include "ccf/service/tables/code_id.h"
 #include "node/gov/api_version.h"
 
 #include <format>

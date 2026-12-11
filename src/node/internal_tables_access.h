@@ -9,7 +9,6 @@
 #include "ccf/kv/tx.h"
 #include "ccf/pal/attestation_sev_snp.h"
 #include "ccf/pal/sev_snp_cpuid.h"
-#include "ccf/service/tables/code_id.h"
 #include "ccf/service/tables/constitution.h"
 #include "ccf/service/tables/host_data.h"
 #include "ccf/service/tables/members.h"
@@ -842,14 +841,6 @@ namespace ccf
               CodeStatus::ALLOWED_TO_JOIN);
           break;
         }
-        case QuoteFormat::oe_sgx_v1:
-        {
-          tx.wo<CodeIDs>(Tables::NODE_CODE_IDS)
-            ->put(
-              pal::SgxAttestationMeasurement(node_measurement),
-              CodeStatus::ALLOWED_TO_JOIN);
-          break;
-        }
         case QuoteFormat::amd_sev_snp_v1:
         {
           tx.wo<SnpMeasurements>(Tables::NODE_SNP_MEASUREMENTS)
@@ -858,6 +849,7 @@ namespace ccf
               CodeStatus::ALLOWED_TO_JOIN);
           break;
         }
+        case QuoteFormat::oe_sgx_v1:
         default:
         {
           throw std::logic_error(std::format(
