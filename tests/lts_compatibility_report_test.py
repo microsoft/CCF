@@ -24,7 +24,12 @@ class NodeTransportCompatibilityTest(unittest.TestCase):
             (None, False, True),
         ):
             with self.subTest(version=version):
-                node = infra.node.Node(0, infra.interfaces.HostSpec(), version=version)
+                host = infra.interfaces.HostSpec(
+                    node_to_node_tls_interface=infra.interfaces.NodeToNodeInterface(
+                        port=8001
+                    )
+                )
+                node = infra.node.Node(0, host, version=version)
                 with patch("infra.remote.CCFRemote") as remote:
                     node._setup(
                         infra.remote.StartType.start,
@@ -38,6 +43,14 @@ class NodeTransportCompatibilityTest(unittest.TestCase):
                     "node_to_node_tls_interface" in remote.call_args.kwargs, tls
                 )
                 self.assertEqual(len(node.n2n_interfaces), 2 if legacy and tls else 1)
+                config = remote.call_args.kwargs
+                _, legacy_port = infra.interfaces.split_netloc(config["node_address"])
+                self.assertEqual(legacy_port, 0)
+                if tls:
+                    _, configured_tls_port = infra.interfaces.split_netloc(
+                        config["node_to_node_tls_interface"]["bind_address"]
+                    )
+                    self.assertEqual(configured_tls_port, 8001)
 
     def test_resolves_only_selected_addresses(self):
         node = infra.node.Node(0, infra.interfaces.HostSpec(), version="ccf-7.0.31")

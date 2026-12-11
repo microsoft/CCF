@@ -363,6 +363,7 @@ class Node:
             kwargs["node_to_node_tls_interface"] = (
                 infra.interfaces.NodeToNodeInterface.to_json(interface)
             )
+        legacy_port = self.n2n_interface.port if self.uses_legacy_n2n else 0
         self.remote = infra.remote.CCFRemote(
             start_type,
             lib_path,
@@ -373,9 +374,9 @@ class Node:
             local_node_id=self.local_node_id,
             host=self.host,
             node_address=infra.interfaces.make_address(
-                self.n2n_interface.host, self.n2n_interface.port
+                self.n2n_interface.host, legacy_port
             ),
-            node_address_port=self.n2n_interface.port,
+            node_address_port=legacy_port,
             node_client_interface=self.node_client_host,
             members_info=members_info,
             version=self.version,
