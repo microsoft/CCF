@@ -1015,13 +1015,6 @@ namespace ccf
         true);
     }
 
-    // Holds an ML-DSA service key which may not be published yet, so that this
-    // node signs with it from when it is.
-    void set_pq_service_key(ccf::crypto::MLDSAKeyPairPtr pq_service_kp)
-    {
-      pq_signing_state->set_held_key(std::move(pq_service_kp));
-    }
-
     std::vector<uint8_t> get_proof(ccf::kv::Version index) override
     {
       std::scoped_lock guard(state_lock);

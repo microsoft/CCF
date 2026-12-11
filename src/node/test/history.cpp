@@ -804,7 +804,11 @@ TEST_CASE("Signatures sign with ML-DSA from after the PQ identity is published")
 
 TEST_CASE("Signing follows a live PQ identity activation and its rollback")
 {
-  SigningFixture f;
+  INFO("A held key is not used before it is published");
+  SigningFixture f(ccf::crypto::make_mldsa_key_pair(
+    ccf::crypto::MLDSAParameterSet::ML_DSA_65));
+  const auto pq_service_cert = f.pq_service_cert.value();
+  f.pq_service_cert.reset();
   f.publish_service_keys();
 
   const auto has_pq_signature = [&f]() {
@@ -814,10 +818,6 @@ TEST_CASE("Signing follows a live PQ identity activation and its rollback")
       .has_value();
   };
 
-  INFO("A held key is not used before it is published");
-  const auto pq_service_kp =
-    ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_65);
-  f.primary_history->set_pq_service_key(pq_service_kp);
   REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::PASS_SIGNATURE);
   REQUIRE_FALSE(has_pq_signature());
 
@@ -825,8 +825,6 @@ TEST_CASE("Signing follows a live PQ identity activation and its rollback")
     f.primary_store.current_txid().view, f.primary_store.current_version()};
 
   INFO("Activation publishes the PQ identity");
-  const auto pq_service_cert =
-    pq_service_kp->self_sign("CN=Service", valid_from, valid_to);
   f.commit([&](ccf::kv::Tx& tx) {
     tx.wo<ccf::Service>(ccf::Tables::SERVICE)
       ->put(

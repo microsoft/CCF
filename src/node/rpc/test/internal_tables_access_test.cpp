@@ -2132,6 +2132,17 @@ TEST_CASE("A service created without a PQ identity can activate one")
   }
 
   {
+    INFO("The held PQ key does not endorse until its identity is published");
+    auto tx = store.create_tx();
+    REQUIRE(InternalTablesAccess::endorse_previous_identity(
+      tx, *identity.key, identity.pq_key));
+    auto* endorsements = tx.ro<ccf::PreviousServiceIdentityEndorsement>(
+      Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
+    REQUIRE(endorsements->has(IdentityType::CLASSICAL));
+    REQUIRE_FALSE(endorsements->has(IdentityType::PQ));
+  }
+
+  {
     auto tx = store.create_tx();
     REQUIRE_THROWS_WITH_AS(
       InternalTablesAccess::activate_pq_service_identity(tx, identity.cert),

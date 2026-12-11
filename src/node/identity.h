@@ -101,16 +101,6 @@ namespace ccf
       {
         return std::nullopt;
       }
-      return create_pq_certificate(key_pair, valid_from, validity_period_days);
-    }
-
-    /// Issues an ML-DSA certificate for key_pair with the service
-    /// certificate's subject.
-    [[nodiscard]] ccf::crypto::Pem create_pq_certificate(
-      const ccf::crypto::MLDSAKeyPairPtr& key_pair,
-      const std::string& valid_from,
-      size_t validity_period_days) const
-    {
       return ccf::crypto::create_self_signed_cert(
         key_pair,
         ccf::crypto::make_verifier(cert)->subject_der(),
