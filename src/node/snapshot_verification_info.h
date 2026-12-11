@@ -8,32 +8,18 @@
 
 namespace ccf
 {
-  // A trusted service identity and the endorsements which lead from it back
-  // to the identity which signed a snapshot
-  struct SnapshotIdentityChain
-  {
-    ccf::crypto::Pem trust_anchor;
-    // Oldest endorsement first
-    std::vector<CollectedCoseEndorsement> endorsements;
-
-    bool operator==(const SnapshotIdentityChain&) const = default;
-  };
-
-  DECLARE_JSON_TYPE(SnapshotIdentityChain);
-  DECLARE_JSON_REQUIRED_FIELDS(
-    SnapshotIdentityChain, trust_anchor, endorsements);
-
   struct SnapshotVerificationInfo
   {
     ccf::crypto::Pem trust_anchor;
     // Oldest endorsement first, as collected by recovery. The anchor is the
     // previous service identity, authenticated to joiners by the join response.
     std::vector<CollectedCoseEndorsement> endorsements;
-    // As above for the PQ service identity. Set only if the snapshot which
-    // the joining node starts from was written by a service with a PQ identity
-    // which these endorsements reach back to: the snapshot then has a PQ
-    // receipt, which the joining node requires.
-    std::optional<SnapshotIdentityChain> pq = std::nullopt;
+    // As above for the PQ service identity. The anchor is set only if the
+    // snapshot which the joining node starts from was written by a service
+    // with a PQ identity which pq_endorsements reach back to: the snapshot
+    // then has a PQ receipt, which the joining node requires.
+    std::optional<ccf::crypto::Pem> pq_trust_anchor = std::nullopt;
+    std::vector<CollectedCoseEndorsement> pq_endorsements = {};
 
     bool operator==(const SnapshotVerificationInfo&) const = default;
   };
@@ -41,10 +27,11 @@ namespace ccf
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(SnapshotVerificationInfo);
   DECLARE_JSON_REQUIRED_FIELDS(
     SnapshotVerificationInfo, trust_anchor, endorsements);
-  DECLARE_JSON_OPTIONAL_FIELDS(SnapshotVerificationInfo, pq);
+  DECLARE_JSON_OPTIONAL_FIELDS(
+    SnapshotVerificationInfo, pq_trust_anchor, pq_endorsements);
 
-  // Drops the PQ chain unless the snapshot at startup_seqno is known to have a
-  // PQ receipt, which snapshots do from pq_from
+  // Drops the PQ identity unless the snapshot at startup_seqno is known to have
+  // a PQ receipt, which snapshots do from pq_from
   inline std::optional<SnapshotVerificationInfo> snapshot_verification_info_at(
     std::optional<SnapshotVerificationInfo> info,
     std::optional<ccf::kv::Version> pq_from,
@@ -55,7 +42,8 @@ namespace ccf
       (!pq_from.has_value() || !startup_seqno.has_value() ||
        startup_seqno.value() < pq_from.value()))
     {
-      info->pq.reset();
+      info->pq_trust_anchor.reset();
+      info->pq_endorsements.clear();
     }
     return info;
   }

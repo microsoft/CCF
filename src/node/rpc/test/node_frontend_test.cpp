@@ -1424,7 +1424,7 @@ TEST_CASE("Historical snapshot joins wait for identity history")
       info.endorsements.front().endorsement.endorsement ==
       history->chain.front());
     // The PQ endorsements do not reach back to the snapshot
-    CHECK_FALSE(info.pq.has_value());
+    CHECK_FALSE(info.pq_trust_anchor.has_value());
 
     const auto pq_key = network.identity->get_pq_key_pair();
     const auto previous_pq_key = ccf::crypto::make_mldsa_key_pair(
@@ -1435,15 +1435,14 @@ TEST_CASE("Historical snapshot joins wait for identity history")
     REQUIRE(with_pq.status == HTTP_STATUS_OK);
     const auto pq_out =
       parse_response_body<JoinNetworkNodeToNode::Out>(with_pq);
-    const auto& pq_info = pq_out.network_info->snapshot_verification_info->pq;
-    REQUIRE(pq_info.has_value());
-    CHECK(pq_info->trust_anchor == network.identity->pq_cert);
-    REQUIRE(pq_info->endorsements.size() == 1);
+    const auto& pq_info = *pq_out.network_info->snapshot_verification_info;
+    CHECK(pq_info.pq_trust_anchor == network.identity->pq_cert);
+    REQUIRE(pq_info.pq_endorsements.size() == 1);
     CHECK(
-      pq_info->endorsements.front().endorsement.endorsement ==
+      pq_info.pq_endorsements.front().endorsement.endorsement ==
       history->pq_chain->front());
     CHECK(
-      pq_info->endorsements.front().endorsement.endorsing_key ==
+      pq_info.pq_endorsements.front().endorsement.endorsing_key ==
       pq_key->public_key_der());
 
     // An endorsement which the PQ service key did not sign is not served
@@ -1463,9 +1462,8 @@ TEST_CASE("Historical snapshot joins wait for identity history")
     REQUIRE(out.network_info->snapshot_verification_info.has_value());
     const auto& info = *out.network_info->snapshot_verification_info;
     CHECK(info.endorsements.empty());
-    REQUIRE(info.pq.has_value());
-    CHECK(info.pq->trust_anchor == network.identity->pq_cert);
-    CHECK(info.pq->endorsements.empty());
+    CHECK(info.pq_trust_anchor == network.identity->pq_cert);
+    CHECK(info.pq_endorsements.empty());
   }
 
   SUBCASE("Public recovery does not wait for live identity history")

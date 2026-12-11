@@ -1934,28 +1934,28 @@ TEST_CASE("Snapshot receipt")
       ccf::crypto::MLDSAParameterSet::ML_DSA_65);
     const auto other_pq_cert =
       other_pq_kp->self_sign("CN=Other PQ service", valid_from, valid_to);
-    const auto info = [&](std::optional<ccf::SnapshotIdentityChain> pq) {
-      return ccf::SnapshotVerificationInfo{service_cert, {}, std::move(pq)};
-    };
+    const auto info =
+      [&](
+        std::optional<ccf::crypto::Pem> pq_anchor,
+        std::vector<ccf::CollectedCoseEndorsement> pq_endorsements = {}) {
+        return ccf::SnapshotVerificationInfo{
+          service_cert, {}, std::move(pq_anchor), std::move(pq_endorsements)};
+      };
 
-    REQUIRE_NOTHROW(ccf::verify_snapshot(
-      pq_segments, info(ccf::SnapshotIdentityChain{pq_cert, {}}), 5));
+    REQUIRE_NOTHROW(ccf::verify_snapshot(pq_segments, info(pq_cert), 5));
     REQUIRE_THROWS_WITH(
-      ccf::verify_snapshot(
-        pq_segments, info(ccf::SnapshotIdentityChain{other_pq_cert, {}}), 5),
+      ccf::verify_snapshot(pq_segments, info(other_pq_cert), 5),
       "PQ snapshot receipt signature verification failed under the join "
       "response's trusted snapshot service identity");
     // A CLASSICAL identity is not a PQ trust anchor
-    REQUIRE_THROWS(ccf::verify_snapshot(
-      pq_segments, info(ccf::SnapshotIdentityChain{service_cert, {}}), 5));
+    REQUIRE_THROWS(ccf::verify_snapshot(pq_segments, info(service_cert), 5));
 
     // The PQ receipt is last, and ends with its signature
     auto forged_pq_receipts = serialised_pq_receipts;
     forged_pq_receipts.back() ^= 1;
     const ccf::SnapshotSegments forged_pq_segments{
       snapshot_body, forged_pq_receipts};
-    REQUIRE_THROWS(ccf::verify_snapshot(
-      forged_pq_segments, info(ccf::SnapshotIdentityChain{pq_cert, {}}), 5));
+    REQUIRE_THROWS(ccf::verify_snapshot(forged_pq_segments, info(pq_cert), 5));
     // Without a trusted PQ identity, the PQ signature is not verified
     REQUIRE_NOTHROW(
       ccf::verify_snapshot(forged_pq_segments, info(std::nullopt), 5));
@@ -1963,31 +1963,32 @@ TEST_CASE("Snapshot receipt")
     // A PQ identity is only served for a snapshot which has a PQ receipt
     REQUIRE_NOTHROW(ccf::verify_snapshot(segments, info(std::nullopt), 5));
     REQUIRE_THROWS_WITH(
-      ccf::verify_snapshot(
-        segments, info(ccf::SnapshotIdentityChain{pq_cert, {}}), 5),
+      ccf::verify_snapshot(segments, info(pq_cert), 5),
       "Snapshot at 5 has no PQ receipt, but was written by a service with a "
       "PQ identity");
 
     // A later PQ identity endorses the one which signed the snapshot
     const auto pq_endorsement = ccf::cose::sign_endorsement(
       *other_pq_kp, 0, "2.1", "2.10", {}, pq_service_kp->public_key_der());
-    const ccf::SnapshotIdentityChain historical_pq{
+    const auto historical_pq = info(
       other_pq_cert,
       {{12,
         {pq_endorsement,
          other_pq_kp->public_key_der(),
          {2, 1},
          ccf::TxID{2, 10},
-         1}}}};
-    REQUIRE_NOTHROW(ccf::verify_snapshot(pq_segments, info(historical_pq), 5));
-    REQUIRE_THROWS(ccf::verify_snapshot(pq_segments, info(historical_pq), 15));
+         1}}});
+    REQUIRE_NOTHROW(ccf::verify_snapshot(pq_segments, historical_pq, 5));
+    REQUIRE_THROWS(ccf::verify_snapshot(pq_segments, historical_pq, 15));
     auto corrupted_pq = historical_pq;
-    corrupted_pq.endorsements.front().endorsement.endorsement.back() ^= 1;
-    REQUIRE_THROWS(ccf::verify_snapshot(pq_segments, info(corrupted_pq), 5));
+    corrupted_pq.pq_endorsements.front().endorsement.endorsement.back() ^= 1;
+    REQUIRE_THROWS(ccf::verify_snapshot(pq_segments, corrupted_pq, 5));
 
-    const auto j = nlohmann::json(info(historical_pq));
-    REQUIRE(j.get<ccf::SnapshotVerificationInfo>() == info(historical_pq));
-    REQUIRE_FALSE(nlohmann::json(info(std::nullopt)).contains("pq"));
+    const auto j = nlohmann::json(historical_pq);
+    REQUIRE(j.get<ccf::SnapshotVerificationInfo>() == historical_pq);
+    const auto classical_only = nlohmann::json(info(std::nullopt));
+    REQUIRE_FALSE(classical_only.contains("pq_trust_anchor"));
+    REQUIRE_FALSE(classical_only.contains("pq_endorsements"));
 
     // A recovering node serves the PQ identity from the first snapshot known
     // to have a PQ receipt
@@ -1995,8 +1996,8 @@ TEST_CASE("Snapshot receipt")
                           std::optional<ccf::kv::Version> pq_from,
                           std::optional<ccf::kv::Version> startup_seqno) {
       return ccf::snapshot_verification_info_at(
-               info(historical_pq), pq_from, startup_seqno)
-        ->pq.has_value();
+               historical_pq, pq_from, startup_seqno)
+        ->pq_trust_anchor.has_value();
     };
     REQUIRE(served(5, 5));
     REQUIRE(served(5, 6));
@@ -2012,12 +2013,12 @@ TEST_CASE("Snapshot receipt")
     const auto pq_key = pq_service_kp->public_key_der();
     REQUIRE(
       ccf::pq_snapshot_receipts_start(
-        historical_pq.endorsements, std::nullopt, other_pq_key) == 1);
+        historical_pq.pq_endorsements, std::nullopt, other_pq_key) == 1);
     REQUIRE_FALSE(ccf::pq_snapshot_receipts_start(
-                    historical_pq.endorsements, std::nullopt, pq_key)
+                    historical_pq.pq_endorsements, std::nullopt, pq_key)
                     .has_value());
     REQUIRE_FALSE(ccf::pq_snapshot_receipts_start(
-                    corrupted_pq.endorsements, std::nullopt, other_pq_key)
+                    corrupted_pq.pq_endorsements, std::nullopt, other_pq_key)
                     .has_value());
 
     // Or of the service which introduced that identity

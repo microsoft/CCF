@@ -650,7 +650,7 @@ namespace ccf
 
     if (!receipts.pq_receipt.has_value())
     {
-      if (verification_info.pq.has_value())
+      if (verification_info.pq_trust_anchor.has_value())
       {
         // The receipts are not signed as a whole, so the PQ one can be removed
         throw std::logic_error(std::format(
@@ -660,7 +660,7 @@ namespace ccf
       }
       return;
     }
-    if (!verification_info.pq.has_value())
+    if (!verification_info.pq_trust_anchor.has_value())
     {
       LOG_INFO_FMT(
         "No trusted PQ service identity for the snapshot at {}: its PQ "
@@ -671,8 +671,8 @@ namespace ccf
     verify_snapshot_receipt_signature(
       receipts.pq_receipt.value(),
       receipts.merkle_root,
-      verification_info.pq->trust_anchor,
-      verification_info.pq->endorsements,
+      verification_info.pq_trust_anchor.value(),
+      verification_info.pq_endorsements,
       snapshot_seqno,
       IdentityType::PQ);
   }

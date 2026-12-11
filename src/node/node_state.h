@@ -1384,7 +1384,7 @@ namespace ccf
           std::move(resp.network_info->snapshot_verification_info);
         // The PQ chain was served for the snapshot this node started from
         recovery_snapshot_pq_from = snapshot_verification_info.has_value() &&
-            snapshot_verification_info->pq.has_value() ?
+            snapshot_verification_info->pq_trust_anchor.has_value() ?
           std::make_optional(startup_seqno) :
           std::nullopt;
         sm.advance(NodeStartupState::partOfPublicNetwork);
@@ -2729,9 +2729,9 @@ namespace ccf
         {
           recovery_snapshot_pq_from = replayed_pq_from;
         }
-        snapshot_verification_info->pq = SnapshotIdentityChain{
-          .trust_anchor = pq_identity,
-          .endorsements = std::move(recovery_snapshot_pq_endorsements)};
+        snapshot_verification_info->pq_trust_anchor = pq_identity;
+        snapshot_verification_info->pq_endorsements =
+          std::move(recovery_snapshot_pq_endorsements);
       }
 
       setup_consensus(true);

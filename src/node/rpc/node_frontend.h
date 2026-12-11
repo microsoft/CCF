@@ -471,9 +471,7 @@ namespace ccf
       const auto pq_key_pair = network.identity->get_pq_key_pair();
       if (pq_key_pair != nullptr && network.identity->pq_cert.has_value())
       {
-        verification_info.pq = SnapshotIdentityChain{
-          .trust_anchor = network.identity->pq_cert.value(),
-          .endorsements = {}};
+        verification_info.pq_trust_anchor = network.identity->pq_cert.value();
       }
 
       // The chain is newest first, starting with the endorsement signed by
@@ -547,14 +545,14 @@ namespace ccf
           std::move(endorsements.value()),
           network.identity->get_key_pair()->public_key_der());
 
-        if (verification_info.pq.has_value())
+        if (verification_info.pq_trust_anchor.has_value())
         {
           auto pq_endorsements =
             identity_subsystem->get_cose_endorsements_chain_pq(
               in.startup_seqno.value());
           if (pq_endorsements.has_value())
           {
-            verification_info.pq->endorsements = collect(
+            verification_info.pq_endorsements = collect(
               std::move(pq_endorsements.value()),
               pq_key_pair->public_key_der());
           }
@@ -566,7 +564,7 @@ namespace ccf
               "PQ snapshot endorsement chain does not cover joining node at "
               "{}",
               in.startup_seqno.value());
-            verification_info.pq.reset();
+            verification_info.pq_trust_anchor.reset();
           }
         }
       }
