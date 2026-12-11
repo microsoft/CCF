@@ -78,7 +78,7 @@ namespace ccf
     std::optional<ccf::crypto::Pem> find_cached_service_endorsement(
       const EndorsedIdentity& identity, const ccf::crypto::Pem& service_cert)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(service_endorsement_lock);
+      std::scoped_lock guard(service_endorsement_lock);
       const auto& endorsements = caches_of_unsafe(service_cert).endorsements;
       const auto it = endorsements.find(identity);
       if (it == endorsements.end())
@@ -95,7 +95,7 @@ namespace ccf
       const ccf::crypto::Pem& endorsement,
       const ccf::crypto::Pem& service_cert)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(service_endorsement_lock);
+      std::scoped_lock guard(service_endorsement_lock);
       return caches_of_unsafe(service_cert)
         .endorsements.emplace(identity, endorsement)
         .first->second;
@@ -238,7 +238,7 @@ namespace ccf
         {
           // Steps already taken by earlier requests do not need to be fetched
           // again, so that only the first request pays for a long walk.
-          std::lock_guard<ccf::ds::Mutex> guard(service_endorsement_lock);
+          std::scoped_lock guard(service_endorsement_lock);
           const auto& known_infos =
             caches_of_unsafe(current_service_cert).previous_service_infos;
           const auto known = known_infos.find(i);
@@ -270,7 +270,7 @@ namespace ccf
         hservice_info = hservice->get();
         if (hservice_info)
         {
-          std::lock_guard<ccf::ds::Mutex> guard(service_endorsement_lock);
+          std::scoped_lock guard(service_endorsement_lock);
           caches_of_unsafe(current_service_cert)
             .previous_service_infos.insert_or_assign(i, *hservice_info);
         }
