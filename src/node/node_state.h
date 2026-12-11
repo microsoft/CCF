@@ -1073,30 +1073,27 @@ namespace ccf
       {
         throw std::logic_error("Expected network info in join response");
       }
+      if (!resp.network_info->snapshot_verification_info.has_value())
+      {
+        throw std::logic_error(
+          "Expected snapshot verification info in join response");
+      }
 
       if (startup_snapshot_info)
       {
         try
         {
           const auto segments = separate_segments(startup_snapshot_info->raw);
-          if (resp.network_info->snapshot_verification_info.has_value())
-          {
-            verify_snapshot(
-              segments,
-              resp.network_info->snapshot_verification_info.value(),
-              startup_seqno);
-            verify_snapshot_seqno(
-              segments, network.tables->get_encryptor(), startup_seqno);
-            LOG_INFO_FMT(
-              "Verified startup snapshot at {} using join response "
-              "endorsements",
-              startup_seqno);
-          }
-          else if (fetched_snapshot_path.has_value())
-          {
-            // Preserve fetched-snapshot authentication with older joinees.
-            verify_snapshot(segments, startup_inputs.join_service_cert);
-          }
+          verify_snapshot(
+            segments,
+            resp.network_info->snapshot_verification_info.value(),
+            startup_seqno);
+          verify_snapshot_seqno(
+            segments, network.tables->get_encryptor(), startup_seqno);
+          LOG_INFO_FMT(
+            "Verified startup snapshot at {} using join response "
+            "endorsements",
+            startup_seqno);
         }
         catch (const std::exception& e)
         {
