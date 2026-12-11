@@ -200,9 +200,8 @@ def rolloutKey (phase : Phase) : Option KeyId :=
   | .distributing key | .active key => some key
   | .idle => none
 
-/-- RPC handler: send the committed rollout key to `requester` over `.hybrid`, only if `key`
-is held and, in this node's current (speculative) view, both are trusted and `requester` is
-attested. -/
+/-- Send the held, committed rollout key over `.hybrid` to an attested requester in any
+active configuration. A removal must commit before it revokes pull eligibility. -/
 def servePull (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState)
     (requester : NodeID) (group : KeyExchangeGroup)
     : Result := do
@@ -211,7 +210,7 @@ def servePull (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState)
   let spec := ns.speculativeView rolloutTxs
   guard
     (key ∈ ns.heldKeys
-      ∧ requester ∈ spec.trusted
+      ∧ requester ∈ ns.consensus.activeMembers
       ∧ spec.validAttestation requester = true
       ∧ group = .hybrid)
   pure (ns, { keyMessage := some ⟨self, requester, key, group⟩ })

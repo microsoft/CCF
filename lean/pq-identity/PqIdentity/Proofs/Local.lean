@@ -2,12 +2,16 @@ module
 
 public import PqIdentity.Model
 
+import Consensus.Proofs.Liveness.Invariants
+import CCF.Proofs.Finset
+
 @[expose] public section
 
 namespace PqIdentity.Proofs
 
 open Model
 open Model.Node (Effects Input NodeState)
+open Consensus.Model.Node (configurationHistory latestConfigurationMembers)
 
 theorem nodeState_updateNode_eq {state : State} {node : NodeID}
     {before after : NodeState} {outgoing : List Consensus.Model.Envelope}
@@ -226,7 +230,7 @@ structure LocalFrame {txs : List TxPayload} {self : NodeID} {before : NodeState}
         effects.keyMessage = some msg
         -> msg.source = self
             ∧ msg.group = .hybrid
-            ∧ msg.target ∈ (before.speculativeView txs).trusted
+            ∧ msg.target ∈ before.consensus.activeMembers
             ∧ (before.speculativeView txs).validAttestation msg.target = true
   joinTarget
     : ∀ target group idx msg,
@@ -265,6 +269,30 @@ theorem consensus_eq_some {txs : List TxPayload} {self : NodeID} {before : NodeS
         simp [Node.consensus, Bind.bind, guard, pure, failure, Option.bind_eq_some_iff] at h <;>
         grind
 
+private theorem trusted_mem_active {txs : List TxPayload} {ns : NodeState} {node : NodeID}
+    (trusted : node ∈ (ns.speculativeView txs).trusted)
+    : node ∈ ns.consensus.activeMembers := by
+  let history := configurationHistory ns.consensus.log
+  change node ∈ latestConfigurationMembers history at trusted
+  cases last : history.getLast? with
+  | none => simp [latestConfigurationMembers, last, CCF.Finset.notMem_empty] at trusted
+  | some configuration =>
+      have nonempty : history ≠ [] := by
+        intro empty
+        simp [empty] at last
+      have dropLt : (history.filter (·.index ≤ ns.consensus.commitIndex)).length - 1
+          < history.length := by
+        have le := List.length_filter_le (·.index ≤ ns.consensus.commitIndex) history
+        have pos := List.length_pos_iff.mpr nonempty
+        omega
+      apply Consensus.Proofs.Liveness.mem_configurationMembers_iff.mpr
+      refine ⟨configuration, List.mem_of_getLast? ?_, ?_⟩
+      · change (history.drop
+          ((history.filter (·.index ≤ ns.consensus.commitIndex)).length - 1)).getLast? =
+          some configuration
+        simp [List.getLast?_drop, Nat.not_le.mpr dropLt, last]
+      · simpa [latestConfigurationMembers, last] using trusted
+
 theorem localFrame {txs : List TxPayload} {self : NodeID} {before after : NodeState}
     {input : Input} {effects : Effects}
     (ran : Node.step txs self before input = some (after, effects))
@@ -293,7 +321,7 @@ theorem localFrame {txs : List TxPayload} {self : NodeID} {before after : NodeSt
         (by assumption : Node.runLocalConsensus _ _ _ = some (_, _))
       obtain ⟨cs, eff, hStep, hAfter, hEffects⟩ := hc
     subst_vars
-    constructor <;> (try simp_all) <;> try grind
+    constructor <;> (try simp_all) <;> try grind [trusted_mem_active]
   all_goals
     right
     refine ⟨_, _, _, hStep, rfl, rfl, ?_, ?_⟩

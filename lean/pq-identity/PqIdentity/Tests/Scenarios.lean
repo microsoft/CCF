@@ -24,6 +24,9 @@ open PqIdentity.Tests.ScenarioDsl
 private def config : Config :=
   { initialConfiguration := {1, 2, 3}, nodes := [1, 2, 3, 4] }
 
+private def singletonConfig : Config :=
+  { initialConfiguration := {1}, nodes := [1, 2] }
+
 /-- The ML-DSA key that node 1 generates in its first `commitKey`, as (generator, nonce). -/
 private def K : KeyId := (1, 0)
 
@@ -209,12 +212,131 @@ private def rollbackReAdd : Scenario Unit := do
   expect "commit advances with 4 holding K"
     fun s => commitIndexOf 3 s > before && holds K 4 s
 
+/-- Counterexample to checking running majorities only in running nodes' logs.
+The only possible message exchange ends at the crashed primary, so nothing can
+supply a signed log to the joiner. -/
+private def strandedEmptyJoiner : Scenario Unit := do
+  beat "1 bootstraps the service as its sole member"
+  act (.sign 1)
+  beat "1 adds 2 speculatively, and 2 initializes from an empty snapshot"
+  appTx 1 2 { configuration := some {1, 2} }
+  act (.join 2 1 .hybrid 0)
+  beat "1 crashes before replicating any log entries to 2"
+  act (.crash 1)
+  expect "the crashed node still witnesses Bootstrapped"
+    fun s =>
+      nodeLifecycle s 1 == some .crashed && commitIndexOf 1 s > 0
+  expect "all logged configurations name configured nodes"
+    fun s =>
+      s.nodes.all
+        fun (_, ns) =>
+          (Consensus.Model.Node.configurationHistory ns.consensus.log).all
+            fun c =>
+              c.nodes.sort.all fun n => (nodeState s n).isSome
+  expect "the old quorum check holds vacuously at the only running node"
+    fun s =>
+      (nodeState s 2).any
+        fun ns =>
+          ns.lifecycle == .running
+          && ns.consensus.log.isEmpty
+          && ns.consensus.activeConfigurations.isEmpty
+  expect "the crashed node's active singleton fails the strengthened quorum check"
+    fun s =>
+      (nodeState s 1).any
+        fun ns =>
+          ns.consensus.activeConfigurations.any
+            fun c =>
+              c.nodes == {1}
+  beat "the only queued consensus message is a heartbeat, not a source of log entries"
+  let [heartbeat] := (← get).state.consensusNetwork
+  | abort "expected only the new-peer heartbeat"
+  let .appendEntriesRequest request := heartbeat.payload
+  | abort "expected AppendEntries"
+  expect "there are no queued log entries or private keys"
+    fun s =>
+      heartbeat.target == 2 && request.entries.isEmpty && s.messages.isEmpty
+  act (.consensus (.deliver heartbeat))
+  let [reply] := (← get).state.consensusNetwork
+  | abort "expected only the joiner's reply"
+  expectDisabled "the crashed node cannot receive the reply" (.consensus (.deliver reply))
+  expect "the joiner's log stays empty"
+    fun s =>
+      (nodeState s 2).any (·.consensus.log.isEmpty)
+  expectDisabled "the empty joiner cannot start an election"
+    (.consensus (.local 2 (.timeout .election)))
+  expectDisabled "the empty joiner cannot sign" (.sign 2)
+  expectDisabled "the empty joiner cannot start a rollout" (.commitKey 2)
+
+/-- A signed suffix still needs node 2 for commit after its speculative removal.
+Node 2 remains eligible to pull the key until the removal commits. -/
+private def signedRemovalBlocksPull : Scenario Unit := do
+  beat "2 joins before rollout; 1 re-elects itself and rolls back 2's unsigned addition"
+  act (.sign 1)
+  let genesis := commitIndexOf 1 (← get).state
+  appTx 1 2 { configuration := some {1, 2} }
+  act (.join 2 1 .hybrid genesis)
+  act (.consensus (.local 1 (.timeout .checkQuorum)))
+  elect 1 []
+  beat "1 commits and activates K in the singleton configuration"
+  act (.commitKey 1)
+  act (.sign 1)
+  let distributing := commitIndexOf 1 (← get).state
+  ackAll 1 [1]
+  activate K 1 []
+  let active := commitIndexOf 1 (← get).state
+  beat "1 re-adds 2, then removes 2 in the same signed but uncommitted suffix"
+  appTx 1 4 { configuration := some {1, 2} }
+  appTx 1 6 { configuration := some {1} }
+  act (.sign 1)
+  expect "all logged configurations consist of running nodes"
+    fun s =>
+      s.nodes.all
+        fun (_, ns) =>
+          (Consensus.Model.Node.configurationHistory ns.consensus.log).all
+            fun c =>
+              decide c.nodes.Nonempty
+              && c.nodes.sort.all (nodeLifecycle s · == some .running)
+  expect "1 still needs 2 even though 2 is absent from the latest configuration"
+    fun s =>
+      (nodeState s 1).any (fun ns => decide (2 ∈ ns.consensus.activeMembers))
+      && !(decide (2 ∈ (speculativeView s 1).trusted))
+      && commitIndexOf 1 s == active
+  beat "2 accepts entries through the commitment, but cannot yet accept activation"
+  deliverLatest 1 2
+  deliverLatest 2 1
+  act (.consensus (.local 1 (.sendEntries 2 distributing)))
+  deliverLatest 1 2
+  deliverLatest 2 1
+  expect "2 knows which key to request but does not hold it"
+    fun s =>
+      (committedView s 2).phase == .distributing K && !holds K 2 s && s.messages.isEmpty
+  let endIndex := ((nodeState (← get).state 1).map (·.consensus.log.length)).getD 0
+  act (.consensus (.local 1 (.sendEntries 2 endIndex)))
+  let some envelope := (← get).state.consensusNetwork.getLast?
+  | abort "expected AppendEntries through the signed configurations"
+  expectDisabled "2 refuses the entries containing activation"
+    (.consensus (.deliver envelope))
+  beat "2 pulls K while it is still needed, then acknowledges the signed removal"
+  gossip 1 2
+  act (.consensus (.deliver envelope))
+  deliverLatest 2 1
+  expect "the removal commits and 2 is no longer an active member"
+    fun s =>
+      holds K 2 s
+      && commitIndexOf 1 s == endIndex
+      && (nodeState s 1).any (fun ns => decide (2 ∉ ns.consensus.activeMembers))
+  expect "the responder denies key release after removal commits"
+    fun s =>
+      (nodeState s 1).any (fun ns => (Node.servePull s.rolloutTxs 1 ns 2 .hybrid).isNone)
+
 def run : IO Unit := do
   runScenario "happyPath" config happyPath
   runScenario "reconfigurationDuringRollout" config reconfigurationDuringRollout
   runScenario "primaryCrash" config primaryCrash
   runScenario "stallThenRetry" config stallThenRetry
   runScenario "rollbackReAdd" config rollbackReAdd
+  runScenario "strandedEmptyJoiner" singletonConfig strandedEmptyJoiner
+  runScenario "signedRemovalBlocksPull" singletonConfig signedRemovalBlocksPull
   IO.println "All rollout scenarios passed."
 
 #eval run

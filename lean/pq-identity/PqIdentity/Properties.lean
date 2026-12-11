@@ -28,9 +28,8 @@ abbrev Behaviour (config : Config) := CCF.Execution.Behaviour (transitionSystem 
 
 /-! ## Key custody -/
 
-/-- PQ private keys are only sent over attested hybrid channels: every step only appends
-messages, each over `.hybrid` to a target that the sender's current (speculative) view
-trusts and attests, as checked by an RPC handler. -/
+/-- Every key message uses `.hybrid`, targets a member of one of the sender's active
+configurations, and passes the sender's speculative attestation policy. -/
 theorem pq_key_only_sent_over_attested_hybrid
     : ∀ (state next : State) (action : Action),
         step state action = some next
@@ -38,7 +37,10 @@ theorem pq_key_only_sent_over_attested_hybrid
             next.messages = state.messages ++ new
             ∧ ∀ message ∈ new,
                 message.group = .hybrid
-                ∧ message.target ∈ (speculativeView state message.source).trusted
+                ∧ message.target
+                  ∈ ((nodeState state message.source).map
+                      (·.consensus.activeMembers)).getD
+                      ∅
                 ∧ (speculativeView state message.source).validAttestation message.target
                   = true := by
   exact Proofs.pq_key_only_sent_over_attested_hybrid
@@ -199,5 +201,21 @@ theorem deadlock_free_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state : State),
         state ∈ behaviour := by
   exact Proofs.Witnesses.deadlock_free_witness
+
+/-! ## Recoverability -/
+
+/-- Some node is running, and every configuration active in any node's log has a strict
+majority of running members.
+Including crashed nodes excludes `strandedEmptyJoiner`, where the only node with a
+configuration is crashed. -/
+def QuorumRunning (state : State) : Prop :=
+  (∃ node, nodeLifecycle state node = some .running)
+  ∧ ∀ node ns,
+      (node, ns) ∈ state.nodes
+      -> ∀ configuration ∈ ns.consensus.activeConfigurations,
+          configuration.nodes.card
+          < 2
+            * (configuration.nodes.filter
+                fun member => nodeLifecycle state member = some .running).card
 
 end PqIdentity.Properties

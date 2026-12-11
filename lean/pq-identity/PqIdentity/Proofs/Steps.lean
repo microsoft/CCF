@@ -43,13 +43,13 @@ private theorem messages_apply {state : State} {node : NodeID} {before after : N
     (ran : Node.step state.rolloutTxs node before input = some (after, effects))
     : ∀ msg ∈ effects.keyMessage.toList,
         msg.group = .hybrid
-        ∧ msg.target ∈ (speculativeView state msg.source).trusted
+        ∧ msg.target
+          ∈ ((nodeState state msg.source).map (·.consensus.activeMembers)).getD ∅
         ∧ (speculativeView state msg.source).validAttestation msg.target = true := by
   intro msg member
   obtain ⟨rfl, group, trusted, attested⟩ :=
     LocalFrame.keyMessage (localFrame ran) msg (Option.mem_toList.mp member)
-  rw [speculativeView_found found]
-  exact ⟨group, trusted, attested⟩
+  simpa [found, speculativeView_found found] using And.intro group ⟨trusted, attested⟩
 
 theorem pq_key_only_sent_over_attested_hybrid
     : ∀ (state next : State) (action : Action),
@@ -58,7 +58,8 @@ theorem pq_key_only_sent_over_attested_hybrid
             next.messages = state.messages ++ new
             ∧ ∀ msg ∈ new,
                 msg.group = .hybrid
-                ∧ msg.target ∈ (speculativeView state msg.source).trusted
+                ∧ msg.target
+                  ∈ ((nodeState state msg.source).map (·.consensus.activeMembers)).getD ∅
                 ∧ (speculativeView state msg.source).validAttestation msg.target
                   = true := by
   intro state next action ran

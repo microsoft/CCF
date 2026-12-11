@@ -55,7 +55,8 @@ def appTx (primary : NodeID) (reqId : Nat) (metadata : TransactionMetadata := {}
     : Scenario Unit :=
   act (.consensus (.local primary (.append [{ content := .transaction reqId metadata }])))
 
-private def deliverLatest (source target : NodeID) : Scenario Unit := do
+/-- Deliver the most recently queued consensus envelope from `source` to `target`. -/
+def deliverLatest (source target : NodeID) : Scenario Unit := do
   match (← get).state.consensusNetwork.reverse.find?
           (fun e => e.source == source && e.target == target) with
   | some envelope => act (.consensus (.deliver envelope))

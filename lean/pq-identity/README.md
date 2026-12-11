@@ -3,14 +3,17 @@
 An executable Lean model of the live ML-DSA service identity rollout proposed in [#8972](https://github.com/microsoft/CCF/issues/8972), using **off-ledger attested gossip** and **unanimous, KV-recorded acks**:
 
 1. **Commitment:** a governance transaction (`.commitKey`) generates a fresh ML-DSA key in RAM on the primary and writes its commitment to the ledger.
-2. **Gossip:** a node that sees a committed rollout key it does not hold periodically pulls it from peers over attested hybrid TLS (`.pull` / `.deliver`), checked by an RPC handler against the responder's current (speculative) KV.
+2. **Gossip:** a node that sees a committed rollout key it does not hold periodically pulls it from peers over attested hybrid TLS (`.pull` / `.deliver`).
+   The responder requires the requester to be attested and in one of its active configurations, so a speculative removal does not cut off a node whose acknowledgement may still be needed to commit it.
 3. **Acks:** a node holding the committed distributing key periodically reports it to the primary (`.ack`); if the key matches the commitment, the primary records the node in a KV set of acks.
 4. **Activation:** once every active consensus member (the last committed configuration and any pending one) has acked, the primary writes the activation transaction (`.writeActivation`).
    Each node signs under the joint identity once the activation is in its local log (`.updateSigningIdentity`), and serves under it once the activation is globally committed (`.applyCommittedActivation`).
+   A node refuses AppendEntries that would put an activation of a key it does not hold into its log, so a node without the key never counts towards a commit after activation (in CCF, this would be a failure to decrypt entries under a ledger secret rotated at activation and released only with the key).
 5. **Retry:** the protocol never stops a node.
    If the key is lost before every member holds it, the rollout stalls until governance retries: a new commitment (another `.commitKey`) generates a new key and wipes the previous key's acks, and it is a no-op once the rollout is active.
 
 [`Properties.lean`](PqIdentity/Properties.lean) states the model's formal claims, which are safety properties of the abstract model, not liveness, cryptographic security or implementation correspondence.
+`QuorumRunning` is the intended hypothesis of a recoverability theorem (from any reachable state with a running quorum, the rollout can still complete), which is not yet proved; the scenarios record the counterexamples that shaped the refusal rule, the active-membership pull check and the hypothesis.
 
 ## Source map
 
@@ -32,16 +35,16 @@ Transaction request IDs are partitioned by parity: even `ReqID`s carry generic/c
 Each node derives two views by folding its consensus log over odd `ReqID`s: a **speculative view** (full log) and a **committed view** (committed prefix).
 ML-DSA private keys (`NodeState.heldKeys`) live in RAM across rollback and are cleared on crash.
 
-| State / view                | Written by                                                                                         | Read by                                                                  |
-| --------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `consensus`                 | `runLocalConsensus` (generic consensus, `sign`, rollout txs, `initAsJoiner`)                       | speculative and committed views, `sign`, `serveJoin`, `writeActivation`  |
-| `rolloutTxs`                | `appendRolloutTx` (`commitKey`, `setAttestationPolicy`, `recordAck`, `writeActivation`)            | `tablesOfLog`                                                            |
-| `phase`, `acks`, `attested` | `RolloutTables.apply` (`commitment`, `ack`, `activation`, `attestationPolicy`)                     | gossip, acks, `writeActivation`, `applyCommittedActivation`, `serveJoin` |
-| `heldKeys` (RAM)            | `commitKey`, `receiveKey`, `initAsJoiner` (cleared on crash)                                       | gossip, `sendAck`, `writeActivation`, identity hooks, `serveJoin`        |
-| `signingIdentity`           | `updateSigningIdentity` (follows the local log's ledger identity)                                  | `sign` (must equal the ledger identity)                                  |
-| `servingIdentity`           | `applyCommittedActivation` (reset on crash)                                                        | `applyCommittedActivation`                                               |
-| `messages`                  | `servePull`, `serveJoin` (`.hybrid`, target trusted and attested in the sender's speculative view) | `receiveKey`                                                             |
-| `lifecycle`                 | `initialState`, `initAsJoiner`, `crash`                                                            | every local hook                                                         |
+| State / view                | Written by                                                                                                          | Read by                                                                  |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `consensus`                 | `runLocalConsensus` (generic consensus, `sign`, rollout txs, `initAsJoiner`)                                        | speculative and committed views, `sign`, `serveJoin`, `writeActivation`  |
+| `rolloutTxs`                | `appendRolloutTx` (`commitKey`, `setAttestationPolicy`, `recordAck`, `writeActivation`)                             | `tablesOfLog`                                                            |
+| `phase`, `acks`, `attested` | `RolloutTables.apply` (`commitment`, `ack`, `activation`, `attestationPolicy`)                                      | gossip, acks, `writeActivation`, `applyCommittedActivation`, `serveJoin` |
+| `heldKeys` (RAM)            | `commitKey`, `receiveKey`, `initAsJoiner` (cleared on crash)                                                        | gossip, `sendAck`, `writeActivation`, identity hooks, `serveJoin`        |
+| `signingIdentity`           | `updateSigningIdentity` (follows the local log's ledger identity)                                                   | `sign` (must equal the ledger identity)                                  |
+| `servingIdentity`           | `applyCommittedActivation` (reset on crash)                                                                         | `applyCommittedActivation`                                               |
+| `messages`                  | `servePull`, `serveJoin` (`.hybrid`, attested target; pull checks active membership, join checks latest membership) | `receiveKey`                                                             |
+| `lifecycle`                 | `initialState`, `initAsJoiner`, `crash`                                                                             | every local hook                                                         |
 
 **Abstractions and limits:** cryptography and attestation freshness are symbolic, periodic tasks (pull, ack) fire nondeterministically, and the ack RPC is modelled as one atomic step.
 
@@ -62,9 +65,9 @@ sequenceDiagram
     N1-->>N2: replicate commitment
     N1-->>N3: replicate commitment
     Note over N1,N3: commitment globally committed: nodes without K start pulling
-    N2->>N1: pull (hybrid, N2 trusted and attested)
+    N2->>N1: pull (hybrid, N2 active and attested)
     N1->>N2: deliver K
-    N3->>N2: pull (hybrid, N3 trusted and attested)
+    N3->>N2: pull (hybrid, N3 active and attested)
     N2->>N3: deliver K
     Note over N1: ack from itself: record ack N1
     N2->>N1: ack K
