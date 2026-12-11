@@ -12,6 +12,7 @@ import runpy
 import struct
 from unittest.mock import patch
 
+import cbor2
 import ccf.ledger
 import ccf.ledger_viz
 import ccf.merkletree
@@ -25,6 +26,13 @@ TESTDATA_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "tests", "tes
 # Snapshots written by releases before 7.0 carry JSON receipts, which
 # ccf.ledger.Snapshot rejects
 LEGACY_RECEIPT_SNAPSHOT_SERVICES = {"eol_service", "expired_service", "sgx_service"}
+# Written by a node of a later release, of a service with an ML-DSA identity
+NODE_SNAPSHOT_WITH_RECEIPTS_MAP = os.path.join(
+    os.path.dirname(__file__),
+    "testdata",
+    "snapshot_receipts_map",
+    "snapshot_10_11.committed",
+)
 
 
 def length_prefixed(data: bytes) -> bytes:
@@ -1055,6 +1063,61 @@ class TestSnapshotFileName:
             match="Snapshot receipt is not a COSE_Sign1 receipt",
         ):
             ccf.ledger.Snapshot(path)
+
+
+class TestSnapshotReceiptsMap:
+    @staticmethod
+    def node_snapshot() -> tuple[bytes, dict[int, bytes]]:
+        with open(NODE_SNAPSHOT_WITH_RECEIPTS_MAP, "rb") as f:
+            raw = f.read()
+        size = ccf.ledger.TransactionHeader(raw[:8]).size + 8
+        return raw[:size], cbor2.loads(raw[size:])
+
+    @staticmethod
+    def open_snapshot(tmp_path, snapshot: bytes, receipt: bytes):
+        path = tmp_path / "snapshot_10_11.committed"
+        path.write_bytes(snapshot + receipt)
+        return ccf.ledger.Snapshot(str(path))
+
+    def test_classical_receipt_verified(self, tmp_path):
+        with ccf.ledger.Snapshot(NODE_SNAPSHOT_WITH_RECEIPTS_MAP) as s:
+            assert s.get_public_domain().get_seqno() == 10
+
+        snapshot, receipts = self.node_snapshot()
+        assert sorted(receipts) == [0, 1]
+        for receipt in [
+            cbor2.dumps({0: receipts[0]}),
+            # The PQ receipt is not verified
+            cbor2.dumps({0: receipts[0], 1: b"not a receipt"}),
+            # As written by this release
+            receipts[0],
+        ]:
+            with self.open_snapshot(tmp_path, snapshot, receipt) as s:
+                assert s.get_public_domain().get_seqno() == 10
+
+        # The final COSE_Sign1 array element is the signature byte string
+        forged = receipts[0][:-1] + bytes([receipts[0][-1] ^ 1])
+        with pytest.raises(ccf.signatures.InvalidRootCoseSignatureException):
+            self.open_snapshot(tmp_path, snapshot, cbor2.dumps(receipts | {0: forged}))
+
+    def test_malformed_receipt_maps_rejected(self, tmp_path):
+        snapshot, receipts = self.node_snapshot()
+        valid = cbor2.dumps(receipts)
+        for receipt in [
+            b"\xa0",
+            cbor2.dumps({1: receipts[1]}),
+            cbor2.dumps(receipts | {2: receipts[1]}),
+            cbor2.dumps({"0": receipts[0]}),
+            cbor2.dumps({False: receipts[0]}),
+            # Receipt not in a byte string
+            b"\xa1\x00" + receipts[0],
+            # Duplicate key
+            b"\xa4" + valid[1:] + valid[1:],
+            valid + b"\x00",
+            valid[:-1],
+        ]:
+            with pytest.raises(ccf.ledger.InvalidSnapshotException):
+                self.open_snapshot(tmp_path, snapshot, receipt)
 
 
 def test_read_ledger_does_not_modify_rules(tmp_path):
