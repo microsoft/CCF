@@ -210,23 +210,16 @@ private def primaryCrash : IO Unit := do
     "new primary 2 must activate with its expired timer; 2 and 3 use the joint identity"
 
 private def failureNeedsDR : IO Unit := do
+  -- Primary 1 generates the key and commits the commitment, then crashes before gossip.
   let state <- runSteps "dr/setup" (initialState threeNodeConfig)
-                (committedRollout [1, 2, 3]
-                  ++ [
-                    .act (.rolloutTimeout 2),
-                    .act (.rolloutTimeout 3),
-                    .act (.rolloutTimeout 1),
-                    .act (.writeActivation 1),
-                    .act (.updateSigningIdentity 1),
-                    .act (.sign 1)
-                  ])
+                (committedRollout [1, 2, 3] ++ [.act (.crash 1)] ++ campaign 2 [3])
+  check (role state 2 == some .primary) "2 must become primary"
+  assertDisabled state (.pull 2 3 .hybrid) "no surviving node holds the key"
+  let state <- runSteps "dr/timeouts" state
+                [.act (.rolloutTimeout 2), .act (.rolloutTimeout 3)]
   check
-    (nodeLifecycle state 2 == some .shutdown && nodeLifecycle state 3 == some .shutdown)
-    "followers without the key must shut down on timeout"
-  check
-    ((speculativeView state 1).phase == .active (1, 0)
-      && (committedView state 1).phase == .distributing (1, 0))
-    "the activation cannot commit without a quorum: the service needs DR"
+    ([1, 2, 3].all (nodeLifecycle state · != some .running))
+    "with the only key holder gone, every node stops: the service needs DR"
 
 def run : IO Unit := do
   happyPath

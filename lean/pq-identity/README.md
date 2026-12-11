@@ -47,10 +47,64 @@ ML-DSA private keys (`NodeState.heldKeys`) live in RAM across rollback and are c
 
 **Abstractions and limits:** cryptography and attestation freshness are symbolic, and rollout timer expiry is nondeterministic, so `.rolloutTimeout` may fire at any point after the timer is armed.
 
+## Message flows
+
+Solid arrows are off-ledger traffic (key gossip and join responses over attested hybrid TLS); dashed arrows are consensus replication.
+
+<details>
+<summary>Happy path (scenario <code>happyPath</code>)</summary>
+
+```mermaid
+sequenceDiagram
+    participant N1 as Node 1 (primary)
+    participant N2 as Node 2
+    participant N3 as Node 3
+    participant N4 as Node 4 (joiner)
+    Note over N1: commitKey: generate key K in RAM, append commitment
+    N1-->>N2: replicate commitment
+    N1-->>N3: replicate commitment
+    Note over N1,N3: commitment globally committed: every node arms its rollout timer
+    N2->>N1: pull (hybrid, N2 trusted and attested)
+    N1->>N2: deliver K
+    N3->>N2: pull (hybrid, N3 trusted and attested)
+    N2->>N3: deliver K
+    Note over N1,N3: timers expire: every node holds K, so timers become expired
+    Note over N1: writeActivation, then sign under the joint identity once it is in the local log
+    N1-->>N2: replicate activation and signature
+    N1-->>N3: replicate activation and signature
+    Note over N2,N3: activation in local log: sign under the joint identity
+    Note over N1,N3: activation globally committed: every node serves under the joint identity
+    N4->>N1: join (hybrid, N4 trusted and attested)
+    N1->>N4: snapshot and K
+```
+
+</details>
+
+<details>
+<summary>DR path: the primary fails before gossip (scenario <code>failureNeedsDR</code>)</summary>
+
+```mermaid
+sequenceDiagram
+    participant N1 as Node 1 (primary)
+    participant N2 as Node 2
+    participant N3 as Node 3
+    Note over N1: commitKey: generate key K in RAM, append commitment
+    N1-->>N2: replicate commitment
+    N1-->>N3: replicate commitment
+    Note over N1,N3: commitment globally committed: every node arms its rollout timer
+    Note over N1: crash: K is lost with node 1's RAM
+    Note over N2,N3: N2 elected primary; no surviving node holds K, so pulls cannot succeed
+    Note over N2: timer expires without K: shut down
+    Note over N3: timer expires without K: shut down
+    Note over N1,N3: no running nodes: the service needs disaster recovery
+```
+
+</details>
+
 ## Scenarios and validation
 
 [`Tests/Scenarios.lean`](PqIdentity/Tests/Scenarios.lean) runs fixed scripted schedules via `#eval run` during module elaboration (imported by `PqIdentity.lean`) and fails elaboration if an assertion breaks.
-The scripts cover the happy path (including a post-activation join), a happy path where the original primary crashes and a follower holding the key activates, and a failure path where too few nodes hold the key and the service needs disaster recovery.
+The scripts cover the happy path (including a post-activation join), a happy path where the original primary crashes and a follower holding the key activates, and a failure path where the primary crashes before any other node receives the key, so the service needs disaster recovery.
 To add a scenario, define an `IO Unit` helper and call it from `run` in `Tests/Scenarios.lean`.
 
 Install Lean through [elan](https://lean-lang.org/install/), then run from `lean/pq-identity/`:
