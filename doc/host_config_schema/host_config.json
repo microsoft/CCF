@@ -469,7 +469,7 @@
                   },
                   "previous_pq_service_identity_file": {
                     "type": "string",
-                    "description": "Path to the previous ML-DSA service certificate (PEM) file. Required to recover from a snapshot with a ``PQ`` receipt. When configured, a snapshot without that receipt is rejected unless authenticated ledger endorsements show that it predates the ML-DSA identity"
+                    "description": "Path to the previous ML-DSA service certificate (PEM) file. Required to recover from a snapshot with a ``PQ`` receipt. When configured, a snapshot without that receipt is rejected unless authenticated ledger endorsements show that it predates the ML-DSA identity. Recovery stops if the recovered service does not have this ML-DSA identity"
                   }
                 },
                 "required": ["previous_service_identity_file"],

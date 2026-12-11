@@ -315,7 +315,7 @@ A service has its ML-DSA identity from the transaction which created it, so the 
 A recovering node only knows from the start of the oldest service that the ``PQ`` endorsements it retained reach back to, or from its own startup snapshot if the previous service signed that directly; it does not include the ML-DSA identity for older snapshots, and never does without ``command.recover.previous_pq_service_identity_file``.
 A public-only joiner which is elected primary includes it from its own startup snapshot.
 
-Missing or null verification material prevents the join from completing, even when the joiner has no startup snapshot; missing or null fields within the material are also rejected.
+Missing or null verification material prevents the join from completing, even when the joiner has no startup snapshot; missing or null fields within the material, other than those of the ``PQ`` identity, are also rejected.
 Pending and other untrusted join responses may still omit ``network_info``.
 New joiners therefore cannot join older joinees that omit this material, including for ledger-only joins; see :ref:`releases/migration_7_x_to_8_x:Snapshot Verification on Join` for upgrade implications.
 Private-state deserialisation additionally authenticates the snapshot using AEAD once the required ledger secrets are available.
