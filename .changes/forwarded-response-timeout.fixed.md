@@ -1,0 +1,1 @@
+A request forwarded to the primary now always gets a response: if the forwarded response cannot be received, for instance because the node-to-node channel was reset in the meantime, the client gets the `ForwardingTimeout` error rather than no reply.

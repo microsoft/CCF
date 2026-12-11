@@ -351,6 +351,17 @@ namespace ccf
               serialized::peek<ForwardedHeader_v2>(data, size);
             const auto cmd_id = forwarded_hdr_v2.id;
 
+            // A response which cannot be received, for instance because the
+            // channel was reset since the command was sent, must leave the
+            // timeout task in place. It is the only reply the client will get.
+            auto rep = recv_forwarded_response<ForwardedResponseHeader_v3>(
+              from, data, size, tls);
+
+            if (!rep.has_value())
+            {
+              return;
+            }
+
             // Cancel and delete the corresponding timeout task, so it will no
             // longer trigger a timeout error
             std::scoped_lock guard(timeout_tasks_lock);
@@ -366,14 +377,6 @@ namespace ccf
                 "Response for {} received too late - already sent timeout "
                 "error to client",
                 cmd_id);
-              return;
-            }
-
-            auto rep = recv_forwarded_response<ForwardedResponseHeader_v3>(
-              from, data, size, tls);
-
-            if (!rep.has_value())
-            {
               return;
             }
 
