@@ -4,7 +4,6 @@
 
 #include "ccf/ds/json.h"
 #include "ccf/service/consensus_type.h"
-#include "ccf/service/tables/code_id.h"
 #include "node/rpc/call_types.h"
 
 namespace ccf
@@ -120,11 +119,6 @@ namespace ccf
   DECLARE_JSON_REQUIRED_FIELDS(VerifyReceipt::In, receipt);
   DECLARE_JSON_TYPE(VerifyReceipt::Out);
   DECLARE_JSON_REQUIRED_FIELDS(VerifyReceipt::Out, valid);
-
-  DECLARE_JSON_TYPE(GetCode::Version);
-  DECLARE_JSON_REQUIRED_FIELDS(GetCode::Version, digest, status);
-  DECLARE_JSON_TYPE(GetCode::Out);
-  DECLARE_JSON_REQUIRED_FIELDS(GetCode::Out, versions);
 
   DECLARE_JSON_TYPE(GetSnpHostDataMap::HostData);
   DECLARE_JSON_REQUIRED_FIELDS(GetSnpHostDataMap::HostData, raw, metadata);

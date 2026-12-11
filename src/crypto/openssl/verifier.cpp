@@ -299,6 +299,35 @@ namespace ccf::crypto
     return {der, der + der_size};
   }
 
+  std::vector<uint8_t> Verifier_OpenSSL::issuer_der() const
+  {
+    const unsigned char* der = nullptr;
+    size_t der_size = 0;
+    CHECK1(X509_NAME_get0_der(X509_get_issuer_name(cert), &der, &der_size));
+    return {der, der + der_size};
+  }
+
+  bool Verifier_OpenSSL::is_signed_by(const Pem& public_key) const
+  {
+    Unique_BIO mem(public_key);
+    Unique_PKEY key(mem);
+
+    // 1 only if the signature verifies. A mismatch is 0 and queues an error,
+    // which is removed so that a later, unrelated, failure on this thread
+    // does not report it. Errors queued before this call are kept.
+    ERR_set_mark();
+    const auto valid = X509_verify(cert, key) == 1;
+    if (valid)
+    {
+      ERR_clear_last_mark();
+    }
+    else
+    {
+      ERR_pop_to_mark();
+    }
+    return valid;
+  }
+
   size_t Verifier_OpenSSL::remaining_seconds(
     const ccf::nonstd::SystemClock::time_point& now) const
   {

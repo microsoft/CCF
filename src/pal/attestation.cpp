@@ -463,7 +463,7 @@ namespace ccf::pal
     else
     {
       throw std::logic_error(
-        "CCF 7.0.0 only supports SNP and Virtual attestation formats");
+        "CCF only supports SNP and Virtual attestation formats");
     }
   }
 }

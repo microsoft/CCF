@@ -4,6 +4,7 @@
 #include "ccf/historical_queries_utils.h"
 
 #include "ccf/crypto/cose_verifier.h"
+#include "ccf/ds/locking.h"
 #include "ccf/rpc_context.h"
 #include "ccf/service/tables/service.h"
 #include "consensus/aft/cft_types.h"
@@ -16,6 +17,7 @@
 #include "service/tables/previous_service_identity.h"
 
 #include <format>
+#include <mutex>
 
 namespace
 {
@@ -38,8 +40,163 @@ namespace ccf
 {
   namespace
   {
-    std::map<ccf::crypto::Pem, std::vector<ccf::crypto::Pem>>
-      service_endorsement_cache;
+    using DerEncodedSubjectName = std::vector<uint8_t>;
+
+    // Public key and subject name of a previous service identity
+    using EndorsedIdentity = std::pair<ccf::crypto::Pem, DerEncodedSubjectName>;
+
+    // Shared by all historical queries. These describe the predecessors of
+    // one service, so they are dropped when the current service certificate
+    // changes, which also renews the validity period of the endorsements.
+    struct ServiceEndorsementCaches
+    {
+      ccf::crypto::Pem service_cert;
+
+      // Endorsements of previous service identities by the current one, keyed
+      // by the endorsed public key and DER-encoded subject name
+      std::map<EndorsedIdentity, ccf::crypto::Pem> endorsements;
+
+      // Committed writes to the service table, as discovered by
+      // find_previous_service_identity
+      std::map<ccf::SeqNo, ServiceInfo> previous_service_infos;
+    };
+
+    ccf::ds::Mutex service_endorsement_lock;
+    ServiceEndorsementCaches service_endorsement_caches;
+
+    ServiceEndorsementCaches& caches_of_unsafe(
+      const ccf::crypto::Pem& service_cert)
+    {
+      if (service_endorsement_caches.service_cert != service_cert)
+      {
+        service_endorsement_caches = {};
+        service_endorsement_caches.service_cert = service_cert;
+      }
+      return service_endorsement_caches;
+    }
+
+    std::optional<ccf::crypto::Pem> find_cached_service_endorsement(
+      const EndorsedIdentity& identity, const ccf::crypto::Pem& service_cert)
+    {
+      std::scoped_lock guard(service_endorsement_lock);
+      const auto& endorsements = caches_of_unsafe(service_cert).endorsements;
+      const auto it = endorsements.find(identity);
+      if (it == endorsements.end())
+      {
+        return std::nullopt;
+      }
+      return it->second;
+    }
+
+    // Returns the cached endorsement, which is an earlier one if another
+    // request cached the same identity first
+    ccf::crypto::Pem cache_service_endorsement(
+      const EndorsedIdentity& identity,
+      const ccf::crypto::Pem& endorsement,
+      const ccf::crypto::Pem& service_cert)
+    {
+      std::scoped_lock guard(service_endorsement_lock);
+      return caches_of_unsafe(service_cert)
+        .endorsements.emplace(identity, endorsement)
+        .first->second;
+    }
+
+    ccf::crypto::Pem create_service_endorsement(
+      const EndorsedIdentity& identity,
+      const ccf::crypto::Pem& service_priv_key,
+      const ccf::crypto::Pem& service_cert)
+    {
+      const auto& [public_key, subject_der] = identity;
+      auto ncv = ccf::crypto::make_unique_verifier(service_cert);
+      return create_endorsed_cert(
+        public_key,
+        subject_der,
+        {},
+        ncv->validity_period(),
+        service_priv_key,
+        service_cert,
+        true /* CA */);
+    }
+
+    // Builds the endorsement from the identity history already fetched and
+    // validated by the network identity subsystem, so that no further
+    // historical entries are needed. The service identity which signed the
+    // receipt is named by the issuer of the node certificate. Returns nullopt
+    // if that history does not provide an identity which endorses the node
+    // certificate, for instance because it does not reach back far enough.
+    std::optional<ccf::crypto::Pem> endorse_from_identity_history(
+      ccf::SeqNo seqno,
+      ccf::crypto::Verifier& node_cert_verifier,
+      NetworkIdentitySubsystemInterface& network_identity_subsystem,
+      const ccf::crypto::Pem& service_cert)
+    {
+      const auto fetching =
+        network_identity_subsystem.endorsements_fetching_status();
+      if (fetching != FetchStatus::Done && fetching != FetchStatus::Partial)
+      {
+        return std::nullopt;
+      }
+
+      try
+      {
+        const auto trusted_key =
+          network_identity_subsystem.get_trusted_identity_for(seqno);
+        if (trusted_key == nullptr)
+        {
+          return std::nullopt;
+        }
+
+        // Nothing ties the trusted key to this node certificate until its
+        // signature, which also covers its issuer name, verifies with that
+        // key. The service key signs nothing for it before then.
+        const auto trusted_key_pem = trusted_key->public_key_pem();
+        if (!node_cert_verifier.is_signed_by(trusted_key_pem))
+        {
+          LOG_DEBUG_FMT(
+            "Trusted service identity at seqno {} did not sign the node "
+            "certificate of the receipt",
+            seqno);
+          return std::nullopt;
+        }
+
+        const EndorsedIdentity identity{
+          trusted_key_pem, node_cert_verifier.issuer_der()};
+
+        auto endorsement =
+          find_cached_service_endorsement(identity, service_cert);
+        const bool cached = endorsement.has_value();
+        if (!cached)
+        {
+          endorsement = create_service_endorsement(
+            identity, network_identity_subsystem.get()->priv_key, service_cert);
+        }
+
+        // Check the chain which a client verifies, from the node certificate
+        // to the current service identity through the endorsement
+        if (!node_cert_verifier.verify_certificate(
+              {&service_cert}, {&*endorsement}, /* ignore_time */ true))
+        {
+          LOG_DEBUG_FMT(
+            "Trusted service identity at seqno {} does not endorse the node "
+            "certificate of the receipt",
+            seqno);
+          return std::nullopt;
+        }
+
+        return cached ?
+          endorsement :
+          cache_service_endorsement(identity, *endorsement, service_cert);
+      }
+      catch (const std::exception& e)
+      {
+        LOG_DEBUG_FMT(
+          "Could not use fetched identity history to endorse the receipt at "
+          "seqno {}: {}",
+          seqno,
+          e.what());
+        return std::nullopt;
+      }
+    }
   }
 
   namespace historical
@@ -47,7 +204,8 @@ namespace ccf
     std::optional<ServiceInfo> find_previous_service_identity(
       ccf::kv::ReadOnlyTx& tx,
       ccf::historical::StatePtr& state,
-      AbstractStateCache& state_cache)
+      AbstractStateCache& state_cache,
+      const ccf::crypto::Pem& current_service_cert)
     {
       SeqNo target_seqno = state->transaction_id.seqno;
 
@@ -77,6 +235,20 @@ namespace ccf
         i = hservice_info->previous_service_identity_version.value_or(i - 1);
         LOG_TRACE_FMT("historical service identity search at: {}", i);
 
+        {
+          // Steps already taken by earlier requests do not need to be fetched
+          // again, so that only the first request pays for a long walk.
+          std::scoped_lock guard(service_endorsement_lock);
+          const auto& known_infos =
+            caches_of_unsafe(current_service_cert).previous_service_infos;
+          const auto known = known_infos.find(i);
+          if (known != known_infos.end())
+          {
+            hservice_info = known->second;
+            continue;
+          }
+        }
+
         const auto system_handle = make_system_handle(i);
         auto* cache_impl =
           dynamic_cast<ccf::historical::StateCacheImpl*>(&state_cache);
@@ -96,6 +268,12 @@ namespace ccf
         auto htx = hstate->store->create_read_only_tx();
         auto* hservice = htx.ro<Service>(Tables::SERVICE);
         hservice_info = hservice->get();
+        if (hservice_info)
+        {
+          std::scoped_lock guard(service_endorsement_lock);
+          caches_of_unsafe(current_service_cert)
+            .previous_service_infos.insert_or_assign(i, *hservice_info);
+        }
       } while (i > target_seqno || (i > 1 && !hservice_info));
 
       if (!hservice_info)
@@ -140,48 +318,62 @@ namespace ccf
                 "transaction is in a pre-2.0 part of the ledger.");
             }
 
+            if (!network_identity)
+            {
+              throw std::runtime_error(
+                "The current network identity is not available.");
+            }
+
+            // The certificate can be renewed while this runs. Using one copy
+            // keeps an endorsement with the certificate which it was built
+            // from.
+            const ccf::crypto::Pem service_cert = network_identity->cert;
+
             auto v = ccf::crypto::make_unique_verifier(node_cert.value());
             if (!v->verify_certificate(
-                  {&network_identity->cert}, {}, /* ignore_time */ true))
+                  {&service_cert}, {}, /* ignore_time */ true))
             {
               // The current service identity does not endorse the node
-              // certificate in the receipt, so we search for the the most
-              // recent write to the service info table before the historical
-              // transaction ID to get the historical service identity.
+              // certificate in the receipt, so it was signed by a previous
+              // service identity, which needs endorsing.
+              auto endorsement = endorse_from_identity_history(
+                state->transaction_id.seqno,
+                *v,
+                *network_identity_subsystem,
+                service_cert);
 
-              auto opt_psi =
-                find_previous_service_identity(tx, state, state_cache);
-              if (!opt_psi)
+              if (!endorsement.has_value())
               {
-                return false;
-              }
+                // Otherwise search for the most recent write to the service
+                // info table before the historical transaction ID to get the
+                // historical service identity. This needs one asynchronous
+                // lookup of the service table per recovery since the
+                // transaction, and defers the request while one is pending.
+                auto opt_psi = find_previous_service_identity(
+                  tx, state, state_cache, service_cert);
+                if (!opt_psi)
+                {
+                  return false;
+                }
 
-              auto hpubkey = ccf::crypto::public_key_pem_from_cert(
-                ccf::crypto::cert_pem_to_der(opt_psi->cert));
-
-              auto eit = service_endorsement_cache.find(hpubkey);
-              if (eit != service_endorsement_cache.end())
-              {
-                // Note: validity period of service certificate may have changed
-                // since we created the cached endorsements.
-                receipt->service_endorsements = eit->second;
-              }
-              else
-              {
-                auto ncv =
-                  ccf::crypto::make_unique_verifier(network_identity->cert);
-                auto endorsement = create_endorsed_cert(
-                  hpubkey,
+                const EndorsedIdentity identity{
+                  ccf::crypto::public_key_pem_from_cert(
+                    ccf::crypto::cert_pem_to_der(opt_psi->cert)),
                   ccf::crypto::make_unique_verifier(opt_psi->cert)
-                    ->subject_der(),
-                  {},
-                  ncv->validity_period(),
-                  network_identity->priv_key,
-                  network_identity->cert,
-                  true /* CA */);
-                service_endorsement_cache[hpubkey] = {endorsement};
-                receipt->service_endorsements = {endorsement};
+                    ->subject_der()};
+                endorsement =
+                  find_cached_service_endorsement(identity, service_cert);
+                if (!endorsement.has_value())
+                {
+                  endorsement = cache_service_endorsement(
+                    identity,
+                    create_service_endorsement(
+                      identity, network_identity->priv_key, service_cert),
+                    service_cert);
+                }
               }
+
+              receipt->service_endorsements = {*endorsement};
             }
           }
         }
