@@ -2540,6 +2540,28 @@ namespace ccf
       network.tables->rollback(
         {.view = last_recovered_term, .seqno = last_recovered_signed_idx},
         new_term);
+
+      if (startup_inputs.previous_pq_service_identity.has_value())
+      {
+        auto identity_tx =
+          network.tables->create_read_only_tx_at_replicated_state();
+        const auto recovered_pq_identity =
+          get_service_signing_identity(identity_tx, IdentityType::PQ);
+        if (
+          !recovered_pq_identity.has_value() ||
+          !is_same_key(
+            recovered_pq_identity.value(),
+            ccf::crypto::public_key_der_from_cert(ccf::crypto::cert_pem_to_der(
+              ccf::crypto::Pem(*startup_inputs.previous_pq_service_identity)))))
+        {
+          network.tables->set_readiness(ccf::kv::StoreReadiness::Failed);
+          runtime_control.report_fatal_error(
+            "The recovered service does not have the ML-DSA identity of "
+            "command.recover.previous_pq_service_identity_file");
+          return;
+        }
+      }
+
       truncate_ledger(last_recovered_signed_idx, true);
       snapshotter->rollback(last_recovered_signed_idx);
 

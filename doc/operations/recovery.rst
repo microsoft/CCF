@@ -54,6 +54,7 @@ The recovery procedure can be accelerated by specifying a valid snapshot file cr
 Recovery checks each candidate snapshot's header and authenticates its receipt against the configured previous service identity, directly or through COSE endorsements in the ledger, before reading its body.
 If a candidate has a ``PQ`` receipt, recovery stops unless ``command.recover.previous_pq_service_identity_file`` names the previous ML-DSA service certificate.
 With that certificate configured, the node verifies the ``PQ`` receipt and rejects a candidate without one unless authenticated endorsements in the ledger suffix show that the snapshot predates that ML-DSA identity.
+Recovery also stops at the end of the public ledger if the recovered service does not have the ML-DSA identity of that certificate.
 Only after receipt authentication succeeds is the body read, hashed against the receipt's claims digest, and checked against the sequence number in the file name.
 An invalid candidate is skipped in favour of an older snapshot; if none can be validated, recovery replays the public ledger without a snapshot.
 

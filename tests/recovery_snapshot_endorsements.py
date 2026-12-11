@@ -74,10 +74,15 @@ def _start_recovery_attempt(
     snapshots_dir,
     previous_service_identity_file,
     next_node_id,
+    previous_pq_service_identity_file=None,
 ):
     attempt_args = copy.deepcopy(args)
     attempt_args.label = label
     attempt_args.previous_service_identity_file = previous_service_identity_file
+    if previous_pq_service_identity_file is not None:
+        attempt_args.previous_pq_service_identity_file = (
+            previous_pq_service_identity_file
+        )
     attempt = infra.network.Network(
         attempt_args.nodes,
         attempt_args.binary_dir,
@@ -94,6 +99,47 @@ def _start_recovery_attempt(
         common_dir=base_network.common_dir,
     )
     return attempt
+
+
+def _recovery_stop_logs(
+    base_network,
+    args,
+    label,
+    ledger_dir,
+    committed_ledger_dirs,
+    snapshots_dir,
+    previous_service_identity_file,
+    previous_pq_service_identity_file,
+    next_node_id,
+):
+    attempt_args = copy.deepcopy(args)
+    attempt_args.label = label
+    attempt_args.previous_service_identity_file = previous_service_identity_file
+    attempt_args.previous_pq_service_identity_file = previous_pq_service_identity_file
+    attempt = infra.network.Network(
+        attempt_args.nodes,
+        attempt_args.binary_dir,
+        attempt_args.debug_nodes,
+        existing_network=base_network,
+        next_node_id=next_node_id,
+    )
+    attempt.ignore_errors_on_shutdown()
+    try:
+        try:
+            attempt.start_in_recovery(
+                attempt_args,
+                ledger_dir=ledger_dir,
+                committed_ledger_dirs=committed_ledger_dirs,
+                snapshots_dir=snapshots_dir,
+                common_dir=base_network.common_dir,
+            )
+        except Exception as e:
+            LOG.info(f"Recovery stopped as expected: {e}")
+        else:
+            raise AssertionError(f"Recovery {label} did not stop")
+        return _logs(attempt.nodes[0])
+    finally:
+        _stop_incomplete_recovery(attempt)
 
 
 def _copy_ledger_prefix(source_dirs, destination, first_excluded_seqno):
@@ -288,6 +334,9 @@ def run_recovery_snapshot_endorsements(args):
             first_recovery, first_args, f"{args.label}_identity_2"
         )
 
+        # The ML-DSA identity of the first recovered service, which a ledger
+        # truncated before the second one ends in
+        first_recovery_pq_identity_file = second_args.previous_pq_service_identity_file
         second_recovery.save_service_identity(second_args)
         target_identity_file = second_args.previous_service_identity_file
         primary, _ = second_recovery.find_primary()
@@ -514,6 +563,7 @@ def run_recovery_snapshot_endorsements(args):
             source_snapshots_dir,
             target_identity_file,
             101,
+            previous_pq_service_identity_file=first_recovery_pq_identity_file,
         )
         try:
             fallback_primary, _ = fallback_attempt.find_primary()
@@ -540,43 +590,42 @@ def run_recovery_snapshot_endorsements(args):
             missing_pq_snapshots_dir,
         )
         shutil.copy(without_pq_receipt_path, missing_pq_snapshots_dir)
-        missing_pq_args = copy.deepcopy(second_args)
-        missing_pq_args.label = f"{args.label}_missing_pq_certificate"
-        missing_pq_args.previous_service_identity_file = target_identity_file
-        missing_pq_args.previous_pq_service_identity_file = None
-        missing_pq_attempt = infra.network.Network(
-            missing_pq_args.nodes,
-            missing_pq_args.binary_dir,
-            missing_pq_args.debug_nodes,
-            existing_network=second_recovery,
-            next_node_id=103,
+        logs = _recovery_stop_logs(
+            second_recovery,
+            second_args,
+            f"{args.label}_missing_pq_certificate",
+            current_ledger_dir,
+            committed_ledger_dirs,
+            missing_pq_snapshots_dir,
+            target_identity_file,
+            None,
+            103,
         )
-        missing_pq_attempt.ignore_errors_on_shutdown()
-        try:
-            try:
-                missing_pq_attempt.start_in_recovery(
-                    missing_pq_args,
-                    ledger_dir=current_ledger_dir,
-                    committed_ledger_dirs=committed_ledger_dirs,
-                    snapshots_dir=missing_pq_snapshots_dir,
-                    common_dir=second_recovery.common_dir,
-                )
-            except Exception as e:
-                LOG.info(f"Recovery stopped as expected: {e}")
-            else:
-                raise AssertionError(
-                    "Recovery started without the previous ML-DSA certificate"
-                )
-            logs = _logs(missing_pq_attempt.nodes[0])
-            seqno, _ = infra.node.get_snapshot_seqnos(malformed_snapshot_name)
-            assert (
-                f"The recovery snapshot at {seqno} has a PQ receipt, which "
-                "cannot be verified"
-            ) in logs
-            assert "Selected recovery snapshot" not in logs
-            assert "Setting startup snapshot seqno" not in logs
-        finally:
-            _stop_incomplete_recovery(missing_pq_attempt)
+        seqno, _ = infra.node.get_snapshot_seqnos(malformed_snapshot_name)
+        assert (
+            f"The recovery snapshot at {seqno} has a PQ receipt, which "
+            "cannot be verified"
+        ) in logs
+        assert "Selected recovery snapshot" not in logs
+        assert "Setting startup snapshot seqno" not in logs
+
+        # The previous ML-DSA certificate must be that of the recovered
+        # service, even when no snapshot is verified with it
+        logs = _recovery_stop_logs(
+            second_recovery,
+            second_args,
+            f"{args.label}_other_pq_certificate",
+            current_ledger_dir,
+            committed_ledger_dirs,
+            None,
+            target_identity_file,
+            first_args.previous_pq_service_identity_file,
+            104,
+        )
+        assert (
+            "The recovered service does not have the ML-DSA identity of "
+            "command.recover.previous_pq_service_identity_file"
+        ) in logs
 
         LOG.success(
             "In-memory recovery snapshot endorsement validation and "
