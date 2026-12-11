@@ -80,6 +80,16 @@ theorem pq_key_only_sent_over_attested_hybrid
         unchanged_rolloutTxs (effects := {})
           rfl]
         using h
+  | ack sent ackKey recorded =>
+      obtain ⟨_, _, _, localSend, rfl⟩ := stepNode_eq_some sent
+      obtain ⟨rfl, rfl, _⟩ := sendAck_unchanged localSend ackKey
+      obtain ⟨_, _, _, localRecord, rfl⟩ := stepNode_eq_some recorded
+      exact ⟨
+        [],
+        by simp [State.applyNodeStep, State.updateNode,
+          (recordAck_effects localRecord).2],
+        by simp
+      ⟩
   | join sent snapshot joined =>
       obtain ⟨_, _, found, localSend, rfl⟩ := stepNode_eq_some sent
       obtain ⟨_, _, _, localJoin, rfl⟩ := stepNode_eq_some joined
@@ -130,6 +140,15 @@ theorem serving_requires_committed_activation
       exact (old
               (by simpa only [nodeServingIdentity, unchanged_lookup responder,
                 unchanged_lookup found] using new)).elim
+  | ack sent ackKey recorded =>
+      obtain ⟨_, _, found, localSend, rfl⟩ := stepNode_eq_some sent
+      obtain ⟨rfl, rfl, _⟩ := sendAck_unchanged localSend ackKey
+      obtain ⟨_, _, primary, localRecord, rfl⟩ := stepNode_eq_some recorded
+      have h := serving_apply primary localRecord
+        (fun eq => old (by simpa only [nodeServingIdentity, unchanged_lookup found] using eq)) new
+      simpa only [nodeHeldKeys, unchanged_lookup found,
+        unchanged_committedView (effects := { ackKey := some _ }) found rfl]
+        using h
   | join sent snapshot joined =>
       obtain ⟨_, _, found, localSend, rfl⟩ := stepNode_eq_some sent
       obtain ⟨rfl, _, tx, _, _⟩ := serveJoin_snapshot localSend
@@ -141,51 +160,29 @@ theorem serving_requires_committed_activation
         unchanged_rolloutTxs tx]
         using h
 
-theorem timeout_without_key_shuts_down
-    : ∀ (state next : State) (node : NodeID) (key : KeyId),
-        (committedView state node).phase = .distributing key
-        -> key ∉ nodeHeldKeys state node
-        -> step state (.rolloutTimeout node) = some next
-        -> nodeLifecycle next node = some .shutdown ∧ nodeHeldKeys next node = [] := by
-  intro state next node key phase missing ran
-  obtain ⟨before, after, effects, found, localRan, rfl⟩ := stepNode_map_eq_some ran
-  rw [committedView_found found] at phase
-  simp only [nodeHeldKeys, found, Option.map_some, Option.getD_some] at missing
-  by_cases running : before.lifecycle = .running <;>
-    by_cases armed : before.rolloutTimer = .armed <;>
-    simp [Node.step, Node.rolloutTimeout, phase, missing, guard, Bind.bind, failure, pure,
-      running, armed] at localRan
-  obtain ⟨rfl, rfl⟩ := localRan
-  simp [nodeLifecycle, nodeHeldKeys, nodeState_applyNodeStep_eq (effects := {}) found,
-    Node.shutdown]
-
-theorem activation_requires_expired_timer_and_key
+theorem activation_requires_unanimous_acks
     : ∀ (state next : State) (node : NodeID),
         step state (.writeActivation node) = some next
-        -> ∃ key,
-            (committedView state node).phase = .distributing key
-            ∧ (nodeState state node).map (·.rolloutTimer) = some .expired
-            ∧ (nodeState state node).map (·.consensus.role) = some .primary
-            ∧ key ∈ nodeHeldKeys state node
+        -> ∃ ns key,
+            nodeState state node = some ns
+            ∧ ns.consensus.role = .primary
+            ∧ key ∈ ns.heldKeys
+            ∧ (speculativeView state node).phase = .distributing key
+            ∧ ns.consensus.activeMembers ⊆ (speculativeView state node).acks
             ∧ next.rolloutTxs = state.rolloutTxs ++ [.activation key] := by
   intro state next node ran
   obtain ⟨before, after, effects, found, localRan, rfl⟩ := stepNode_map_eq_some ran
-  rw [committedView_found found]
-  cases phase : (before.committedView state.rolloutTxs).phase <;>
+  rw [speculativeView_found found]
+  cases phase : (before.speculativeView state.rolloutTxs).phase <;>
     simp only [Node.step, Node.writeActivation, phase, guard, Bind.bind, failure, pure,
       Option.bind_eq_some_iff, reduceCtorEq] at localRan
   rename_i key
   split at localRan
   · rename_i checks
-    obtain ⟨timer, held, role, _, _⟩ := checks
+    obtain ⟨held, role, _, allAcked⟩ := checks
     obtain ⟨_, _, appended⟩ := localRan
-    simp only [Node.appendRolloutTx, guard, Bind.bind, failure, pure, Option.bind_eq_some_iff,
-      Option.some.injEq, Prod.mk.injEq, Prod.exists] at appended
-    split at appended
-    · obtain ⟨_, _, _, _, _, _, rfl⟩ := appended
-      exact ⟨key, rfl, by simp [found, timer], by simp [found, role],
-        by simpa [nodeHeldKeys, found] using held, rfl⟩
-    · simp at appended
+    exact ⟨before, key, found, role, held, rfl, allAcked,
+      by simp [State.applyNodeStep, State.updateNode, (appendRolloutTx_effects appended).1]⟩
   · simp at localRan
 
 end PqIdentity.Proofs

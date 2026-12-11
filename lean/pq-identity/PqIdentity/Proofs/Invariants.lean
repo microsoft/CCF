@@ -24,7 +24,8 @@ theorem step_nodes_keys {state next : State} {action : Action}
   | consensusDelivery _ h =>
       have eq := stepNode_keys h
       exact eq
-  | pull h1 h2 | join h1 _ h2 => exact (stepNode_keys h2).trans (stepNode_keys h1)
+  | pull h1 h2 | join h1 _ h2 | ack h1 _ h2 =>
+      exact (stepNode_keys h2).trans (stepNode_keys h1)
 
 theorem reachable_nodes_keys {config : Config} {state : State}
     (reachable : (transitionSystem config).Reachable state)
@@ -124,6 +125,9 @@ private theorem preservesKeys_step {state next : State} {action : Action}
   | pull asked sent =>
       exact preservesKeys (preservesKeys known asked (by simp) (by simp)) sent
         (by simp) (by simp)
+  | ack sent _ recorded =>
+      exact preservesKeys (preservesKeys known sent (by simp) (by simp)) recorded
+        (by simp) (by simp)
   | join sent snap joined =>
       have middle := preservesKeys known sent (by simp) (by simp)
       have evidence := stepNode_eq_some sent
@@ -184,5 +188,83 @@ theorem sign_requires_ledger_key
   · simpa [nodeHeldKeys, found]
       using (reachable_holdsKeys (behaviour.reachable member) node before found).2 key id
   · simp [Node.step, Node.sign, ledger, guard, Bind.bind, failure, id] at localSign
+
+private def AckCustody (state : State) (node : NodeID) (key : KeyId) : Prop :=
+  key ∈ nodeHeldKeys state node ∨ nodeLifecycle state node = some .crashed
+
+private theorem preservesCustody {state next : State} {self node : NodeID} {key : KeyId}
+    {input : Input} {effects : Effects}
+    (ran : stepNode state self input = some (next, effects))
+    (known : AckCustody state node key)
+    : AckCustody next node key := by
+  obtain ⟨before, after, found, localRan, rfl⟩ := stepNode_eq_some ran
+  by_cases same : node = self
+  · subst node
+    simp only [AckCustody, nodeHeldKeys, nodeLifecycle, found,
+      nodeState_applyNodeStep_eq (effects := effects) found, Option.map_some,
+      Option.getD_some, Option.some.injEq] at known ⊢
+    rcases LocalFrame.preservesCustody (localFrame localRan) with crashed | ⟨running, held⟩
+    · exact Or.inr crashed
+    · exact Or.inl (held key (known.resolve_right running))
+  · simpa only [AckCustody, nodeHeldKeys, nodeLifecycle,
+      nodeState_applyNodeStep_ne (state := state) (after := after) (effects := effects) same]
+      using known
+
+private def TruthfulAcks (state : State) : Prop :=
+  ∀ node key, TxPayload.ack node key ∈ state.rolloutTxs -> AckCustody state node key
+
+private theorem preservesAcks {state next : State} {self : NodeID} {input : Input}
+    {effects : Effects} (ran : stepNode state self input = some (next, effects))
+    (known : TruthfulAcks state)
+    (fromSender
+      : ∀ node key req, input = .recordAck node key req -> AckCustody state node key)
+    : TruthfulAcks next := by
+  obtain ⟨_, _, _, localRan, rfl⟩ := stepNode_eq_some ran
+  intro node key member
+  apply preservesCustody ran
+  rcases List.mem_append.mp member with old | new
+  · exact known node key old
+  · obtain ⟨req, eq⟩ :=
+      LocalFrame.ackSource (localFrame localRan) node key (Option.mem_toList.mp new)
+    exact fromSender node key req eq
+
+private theorem truthful_acks_step {state next : State} {action : Action}
+    (known : TruthfulAcks state) (ran : step state action = some next)
+    : TruthfulAcks next := by
+  cases stepTrace ran with
+  | atomic ran _ _ _ noAck =>
+      exact preservesAcks ran known (fun node key req eq => (noAck node key req eq).elim)
+  | consensusDelivery _ ran => exact preservesAcks ran known (by simp)
+  | pull asked sent =>
+      exact preservesAcks sent (preservesAcks asked known (by simp)) (by simp)
+  | join sent _ joined =>
+      exact preservesAcks joined (preservesAcks sent known (by simp)) (by simp)
+  | ack sent ackKey recorded =>
+      apply preservesAcks recorded (preservesAcks sent known (by simp))
+      intro node key req eq
+      cases eq
+      apply preservesCustody sent
+      obtain ⟨_, _, found, localSent, _⟩ := stepNode_eq_some sent
+      exact Or.inl
+        (by simpa [nodeHeldKeys, found] using (sendAck_unchanged localSent ackKey).2.2)
+
+theorem acks_only_from_key_holders
+    : ∀ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
+        (state : State),
+        state ∈ behaviour
+        -> ∀ node key,
+            TxPayload.ack node key ∈ state.rolloutTxs
+            -> key ∈ nodeHeldKeys state node
+                ∨ nodeLifecycle state node = some .crashed := by
+  intro config behaviour state member
+  have reachable := behaviour.reachable member
+  clear member behaviour
+  change TruthfulAcks state
+  induction reachable
+    using @CCF.TransitionSystem.Reachable.rec (transitionSystem config) with
+  | initial initialized =>
+      obtain ⟨rfl, _⟩ := initialized
+      simp [TruthfulAcks, initialState]
+  | step _ ran ih => exact truthful_acks_step ih ran
 
 end PqIdentity.Proofs

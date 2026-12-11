@@ -1,14 +1,13 @@
 module
 
 public import PqIdentity.Proofs.Replay
-public import PqIdentity.Proofs.Liveness
 
 @[expose] public section
 
 namespace PqIdentity.Proofs.Witnesses
 
-open Model Replay Properties
-open Model.Node (Message NodeState)
+open Model Replay
+open Model.Node (Message)
 
 theorem pq_key_only_sent_over_attested_hybrid_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
@@ -50,22 +49,17 @@ theorem held_key_provenance_witness
       (by decide) (by decide +kernel)
   exact ⟨_, behaviour, state, 2, (1, 0), _, member, held, sent, rfl, rfl⟩
 
-theorem timeout_without_key_shuts_down_witness
+theorem acks_only_from_key_holders_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (state next : State) (node : NodeID) (key : KeyId),
-        state ∈ behaviour
-        ∧ (committedView state node).phase = .distributing key
-        ∧ key ∉ nodeHeldKeys state node
-        ∧ step state (.rolloutTimeout node) = some next := by
-  obtain ⟨behaviour, state, member, dist, keyless, enabled⟩ :=
-    script_witness twoNodes pullReady
-      (fun state => (committedView state 2).phase = .distributing (1, 0)
-        ∧ (1, 0) ∉ nodeHeldKeys state 2 ∧ (step state (.rolloutTimeout 2)).isSome)
-      (by decide) (by decide +kernel)
+        (state next : State) (node primary : NodeID),
+        state ∈ behaviour ∧ step state (.ack node primary) = some next := by
+  obtain ⟨behaviour, state, member, enabled⟩ :=
+    script_witness twoNodes keyReceived
+      (fun state => (step state (.ack 2 1)).isSome) (by decide) (by decide +kernel)
   obtain ⟨next, stepped⟩ := Option.isSome_iff_exists.mp enabled
-  exact ⟨twoNodes, behaviour, state, next, 2, (1, 0), member, dist, keyless, stepped⟩
+  exact ⟨twoNodes, behaviour, state, next, 2, 1, member, stepped⟩
 
-theorem activation_requires_expired_timer_and_key_witness
+theorem activation_requires_unanimous_acks_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
         (state next : State) (node : NodeID),
         state ∈ behaviour ∧ step state (.writeActivation node) = some next := by
@@ -120,67 +114,6 @@ theorem sign_requires_ledger_key_witness
         ∧ (step state (.sign 1)).isSome) (by decide) (by decide +kernel)
   obtain ⟨next, stepped⟩ := Option.isSome_iff_exists.mp enabled
   exact ⟨twoNodes, behaviour, state, next, 1, (1, 0), member, stepped, ledger⟩
-
-private theorem find_configured {state : State} {node : NodeID} {ns : NodeState}
-    (keys : state.nodes.map Prod.fst = [1, 2, 3])
-    (found : nodeState state node = some ns)
-    : node = 1 ∨ node = 2 ∨ node = 3 := by
-  obtain ⟨entry, h, _⟩ := Option.map_eq_some_iff.mp found
-  have hit := List.find?_some (p := fun e : NodeID × NodeState => e.1 == node) h
-  have hId : entry.1 = node := beq_iff_eq.mp hit
-  have sk := List.mem_map_of_mem (f := Prod.fst) (List.mem_of_find?_eq_some h)
-  simpa [keys, hId] using sk
-
-private def completedState : State :=
-  (runScript (initialState twoNodes) rolloutDone).get (by decide +kernel)
-
-private def completedNode (node : NodeID)
-    (present : (nodeState completedState node).isSome)
-    : NodeState :=
-  (nodeState completedState node).get present
-
-theorem rollout_end_state_is_pq_service_witness
-    : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))
-        (state : State) (primary : NodeID),
-        state ∈ behaviour
-        ∧ Settled state primary
-        ∧ Quiescent state
-        ∧ (committedView state primary).phase ≠ .idle := by
-  have ran : runScript (initialState twoNodes) rolloutDone = some completedState := by
-    exact (Option.some_get _).symm
-  have init : (transitionSystem twoNodes).init (initialState twoNodes) :=
-    ⟨rfl, by decide, by decide, rfl, by decide, rfl, by
-      simp [initialState, State.toConsensusState, Consensus.Model.protocol]⟩
-  obtain ⟨behaviour, member⟩ := CCF.Execution.reachable_iff_behaviour.mp
-    (runScript_reachable rolloutDone (.initial init) ran)
-  have keys : completedState.nodes.map Prod.fst = [1, 2, 3] := rfl
-  let ps := completedNode 1 (by decide +kernel)
-  have phase : (committedView completedState 1).phase = .active (1, 0) := rfl
-  refine ⟨twoNodes, behaviour, completedState, 1, member, ?_, ?_, by rw [phase]; decide⟩
-  · refine ⟨ps, rfl, rfl, rfl, by decide +kernel, by decide +kernel, ?_⟩
-    intro node ns found running
-    rcases find_configured keys found with rfl | rfl | rfl
-    · change some ps = some ns at found
-      have eq := Option.some.inj found
-      subst ns
-      exact ⟨rfl, rfl⟩
-    · let other := completedNode 2 (by decide +kernel)
-      change some other = some ns at found
-      have eq := Option.some.inj found
-      subst ns
-      exact ⟨rfl, rfl⟩
-    · let other := completedNode 3 (by decide +kernel)
-      change some other = some ns at found
-      have eq := Option.some.inj found
-      subst ns
-      change Model.Node.Lifecycle.unstarted = .running at running
-      contradiction
-  · intro node
-    cases look : nodeState completedState node with
-    | none => simp [step, stepNode, look]
-    | some ns =>
-        rcases find_configured keys look with rfl | rfl | rfl <;>
-          exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem consensus_projection_witness
     : ∃ (config : Config) (behaviour : CCF.Execution.Behaviour (transitionSystem config))

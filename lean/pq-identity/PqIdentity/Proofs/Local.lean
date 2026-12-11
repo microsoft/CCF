@@ -101,8 +101,17 @@ theorem requestKey_unchanged {txs : List TxPayload} {self : NodeID}
     {before after : NodeState} {effects : Effects}
     (ran : Node.step txs self before .requestKey = some (after, effects))
     : after = before ∧ effects = {} := by
-  cases hp : (before.committedView txs).phase <;>
+  cases hp : Node.rolloutKey (before.committedView txs).phase <;>
     simp [Node.step, Node.requestKey, hp, guard, Bind.bind, failure, pure] at ran
+  grind
+
+theorem sendAck_unchanged {txs : List TxPayload} {self : NodeID}
+    {before after : NodeState} {effects : Effects} {key : KeyId}
+    (ran : Node.step txs self before .sendAck = some (after, effects))
+    (ack : effects.ackKey = some key)
+    : after = before ∧ effects = { ackKey := some key } ∧ key ∈ before.heldKeys := by
+  cases phase : (before.committedView txs).phase <;>
+    simp [Node.step, Node.sendAck, phase, guard, Bind.bind, failure, pure] at ran
   grind
 
 theorem serveJoin_snapshot {txs : List TxPayload} {self joiner : NodeID}
@@ -144,6 +153,23 @@ theorem localConsensus_eq_some {self : NodeID} {before after : NodeState}
     exact ⟨cs, eff, h, rfl, rfl⟩
   · simp at h
 
+private theorem localConsensus_running {self : NodeID} {before after : NodeState}
+    {event : Consensus.Model.Node.Event} {effects : Effects}
+    (h : Node.runLocalConsensus self before event = some (after, effects))
+    : before.lifecycle = .running := by
+  by_cases running : before.lifecycle = .running
+  · exact running
+  · simp [Node.runLocalConsensus, Bind.bind, guard, pure, failure, running] at h
+
+theorem appendRolloutTx_effects {self : NodeID} {before after : NodeState}
+    {req : Consensus.Model.Node.ReqID} {payload : TxPayload} {effects : Effects}
+    (ran : Node.appendRolloutTx self before req payload = some (after, effects))
+    : effects.rolloutTx = some payload ∧ effects.keyMessage = none := by
+  simp [Node.appendRolloutTx, guard, failure, pure, Bind.bind, Option.bind_eq_some_iff] at ran
+  obtain ⟨_, _, base, h, rfl, rfl⟩ := ran
+  obtain ⟨_, _, _, _, rfl⟩ := localConsensus_eq_some h
+  exact ⟨rfl, rfl⟩
+
 theorem initAsJoiner_noMessage {txs : List TxPayload} {self : NodeID}
     {entries : List Consensus.Model.Node.Entry} {key : Option KeyId}
     {before after : NodeState} {effects : Effects}
@@ -154,20 +180,15 @@ theorem initAsJoiner_noMessage {txs : List TxPayload} {self : NodeID}
   obtain ⟨_, _, _, _, rfl⟩ := localConsensus_eq_some (after := base) h
   rfl
 
-def Allocates (input : Input) (req : Consensus.Model.Node.ReqID) : Prop :=
-  input = .commitKey req
-  ∨ (∃ valid, input = .setAttestationPolicy req valid)
-  ∨ input = .writeActivation req
-
-def AppendFrame (input : Input) (effects : Effects)
-    (entries : List Consensus.Model.Node.AppendEntryInput)
-    : Prop :=
-  (∀ entry ∈ entries,
-    entry.content = .signature ∨ Node.isExternalAppendEntry entry = true)
-  ∨ ∃ req payload,
-      entries = [{ content := .transaction req {} }]
-      ∧ effects.rolloutTx = some payload
-      ∧ Allocates input req
+theorem recordAck_effects {txs : List TxPayload} {self node : NodeID}
+    {before after : NodeState} {key : KeyId} {req : Consensus.Model.Node.ReqID}
+    {effects : Effects}
+    (ran : Node.step txs self before (.recordAck node key req) = some (after, effects))
+    : effects.rolloutTx = some (.ack node key) ∧ effects.keyMessage = none := by
+  simp only [Node.step, Node.recordAck, Bind.bind, guard, pure, failure] at ran
+  split at ran
+  · exact appendRolloutTx_effects ran
+  · contradiction
 
 /-- Evidence carried by a local transition, independent of the global action. -/
 structure LocalFrame {txs : List TxPayload} {self : NodeID} {before : NodeState}
@@ -189,11 +210,12 @@ structure LocalFrame {txs : List TxPayload} {self : NodeID} {before : NodeState}
         -> after.signingIdentity = before.signingIdentity
               ∧ (key ∈ before.heldKeys -> key ∈ after.heldKeys)
             ∨ key ∈ after.heldKeys
-  expiredKey
-    : after.rolloutTimer = .expired
-      -> (before.rolloutTimer = .expired ∧ ∀ key ∈ before.heldKeys, key ∈ after.heldKeys)
-          ∨ ∃ key,
-              (before.committedView txs).phase = .distributing key ∧ key ∈ after.heldKeys
+  preservesCustody
+    : after.lifecycle = .crashed
+      ∨ (before.lifecycle ≠ .crashed ∧ ∀ key ∈ before.heldKeys, key ∈ after.heldKeys)
+  ackSource
+    : ∀ node key,
+        effects.rolloutTx = some (.ack node key) -> ∃ req, input = .recordAck node key req
   newServing
     : ∀ key,
         before.servingIdentity ≠ .joint key
@@ -225,8 +247,6 @@ structure LocalFrame {txs : List TxPayload} {self : NodeID} {before : NodeState}
               -> ∃ key, input = .initAsJoiner entries key)
           ∧ (∀ source msg,
               event = .receive source msg -> input = .consensus (.receive source msg))
-          ∧ (∀ entries,
-              event = .internal (.append entries) -> AppendFrame input effects entries)
 
 theorem localFrame {txs : List TxPayload} {self : NodeID} {before after : NodeState}
     {input : Input} {effects : Effects}
@@ -235,8 +255,8 @@ theorem localFrame {txs : List TxPayload} {self : NodeID} {before after : NodeSt
   cases input <;> simp only [Node.step] at ran
   all_goals
     simp only [Node.consensus, Node.sign, Node.commitKey, Node.setAttestationPolicy,
-      Node.appendRolloutTx, Node.startRolloutTimer, Node.requestKey, Node.servePull,
-      Node.receiveKey, Node.rolloutTimeout, Node.writeActivation,
+      Node.appendRolloutTx, Node.requestKey, Node.servePull,
+      Node.receiveKey, Node.sendAck, Node.recordAck, Node.writeActivation,
       Node.updateSigningIdentity, Node.applyCommittedActivation, Node.serveJoin,
       Node.initAsJoiner, Node.crash, Bind.bind, Option.bind_eq_some_iff, guard,
       failure, pure, Option.some.injEq, Prod.mk.injEq, Prod.exists] at ran
@@ -249,30 +269,21 @@ theorem localFrame {txs : List TxPayload} {self : NodeID} {before after : NodeSt
   all_goals try contradiction
   all_goals
     try
+      have running := localConsensus_running
+        (by assumption : Node.runLocalConsensus _ _ _ = some (_, _))
       have hc := localConsensus_eq_some
         (by assumption : Node.runLocalConsensus _ _ _ = some (_, _))
       obtain ⟨cs, eff, hStep, hAfter, hEffects⟩ := hc
     subst_vars
-    constructor <;> (try simp_all [Node.shutdown]) <;> try grind
+    constructor <;> (try simp_all) <;> try grind
   all_goals
     right
-    refine ⟨_, _, _, hStep, rfl, rfl, ?_, ?_, ?_⟩
+    refine ⟨_, _, _, hStep, rfl, rfl, ?_, ?_⟩
     · intro entries eq
       simp only [Consensus.Model.Node.Event.internal.injEq] at eq
       subst_vars
       simp_all [Node.isExternalConsensusInput]
     · simp
-    · intro entries eq
-      simp only [Consensus.Model.Node.Event.internal.injEq,
-        Consensus.Model.Node.Input.append.injEq] at eq
-      subst_vars
-      first
-      | exact Or.inr ⟨_, _, rfl, rfl, by simp [Allocates]⟩
-      | left
-        first
-        | have h : Node.isExternalConsensusInput (.append entries) = true := by assumption
-          exact fun e he => Or.inr (List.all_eq_true.mp h e he)
-        | simp
 
 /-- Every global transition is one local update, a delivery, or a two-node exchange. -/
 inductive StepTrace (state : State) : State -> Prop where
@@ -281,8 +292,7 @@ inductive StepTrace (state : State) : State -> Prop where
     (received : ∀ msg, input = .receiveKey msg -> msg ∈ state.messages)
     (noJoin : ∀ entries key, input ≠ .initAsJoiner entries key)
     (noReceive : ∀ source msg, input ≠ .consensus (.receive source msg))
-    (allocation
-      : ∀ req, Allocates input req -> req = rolloutReqId state.rolloutTxs.length)
+    (noAck : ∀ node key req, input ≠ .recordAck node key req)
     : StepTrace state next
   | consensusDelivery {envelope next effects}
     (queued : state.consensusNetwork.contains envelope = true)
@@ -300,6 +310,13 @@ inductive StepTrace (state : State) : State -> Prop where
     (asked : stepNode state requester .requestKey = some (mid, request))
     (sent : stepNode mid responder (.servePull requester group) = some (next, response))
     : StepTrace state next
+  | ack {node primary key mid next request response}
+    (sent : stepNode state node .sendAck = some (mid, request))
+    (ackKey : request.ackKey = some key)
+    (recorded
+      : stepNode mid primary (.recordAck node key (rolloutReqId mid.rolloutTxs.length))
+        = some (next, response))
+    : StepTrace state next
   | join {joiner responder group idx mid next response initialized entries}
     (sent : stepNode state responder (.serveJoin joiner group idx) = some (mid, response))
     (snapshot : response.snapshot = some entries)
@@ -316,7 +333,7 @@ theorem stepTrace {state next : State} {action : Action}
       cases action with
       | «local» node input =>
           obtain ⟨⟨_, _⟩, h, rfl⟩ := Option.map_eq_some_iff.mp ran
-          exact .atomic h (by simp) (by simp) (by simp) (by simp [Allocates])
+          exact .atomic h (by simp) (by simp) (by simp) (by simp)
       | deliver env =>
           simp only [step, Bind.bind, Option.bind_eq_some_iff, guard, pure, failure] at ran
           split at ran
@@ -329,14 +346,18 @@ theorem stepTrace {state next : State} {action : Action}
       split at ran
       · obtain ⟨_, _, mapped⟩ := ran
         obtain ⟨⟨_, _⟩, h, rfl⟩ := Option.map_eq_some_iff.mp mapped
-        exact .atomic h (by intro _ eq; cases eq; assumption) (by simp) (by simp)
-          (by simp [Allocates])
+        exact .atomic h (by intro _ eq; cases eq; assumption) (by simp) (by simp) (by simp)
       · simp at ran
   | pull requester responder group =>
       simp only [step, Bind.bind, Option.bind_eq_some_iff, Prod.exists] at ran
       obtain ⟨_, _, asked, mapped⟩ := ran
       obtain ⟨⟨_, _⟩, sent, rfl⟩ := Option.map_eq_some_iff.mp mapped
       exact .pull asked sent
+  | ack node primary =>
+      simp only [step, Bind.bind, Option.bind_eq_some_iff, Prod.exists] at ran
+      obtain ⟨_, _, sent, _, _, key, mapped⟩ := ran
+      obtain ⟨⟨_, _⟩, recorded, rfl⟩ := Option.map_eq_some_iff.mp mapped
+      exact .ack sent key recorded
   | join joiner responder group idx =>
       simp only [step, Bind.bind, Option.bind_eq_some_iff, Prod.exists] at ran
       obtain ⟨_, _, sent, _, snapshot, mapped⟩ := ran
@@ -344,6 +365,6 @@ theorem stepTrace {state next : State} {action : Action}
       exact .join sent snapshot joined
   | _ =>
       obtain ⟨⟨_, _⟩, h, rfl⟩ := Option.map_eq_some_iff.mp ran
-      exact .atomic h (by simp) (by simp) (by simp) (by simp [Allocates])
+      exact .atomic h (by simp) (by simp) (by simp) (by simp)
 
 end PqIdentity.Proofs

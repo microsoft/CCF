@@ -24,41 +24,44 @@ open PqIdentity.Tests.ScenarioDsl
 private def config : Config :=
   { initialConfiguration := {1, 2, 3}, nodes := [1, 2, 3, 4] }
 
-/-- The ML-DSA key that node 1 generates in `commitKey`, as (generator, nonce). -/
+/-- The ML-DSA key that node 1 generates in its first `commitKey`, as (generator, nonce). -/
 private def K : KeyId := (1, 0)
+
+/-- The key that node 2 generates in a governance retry. -/
+private def K2 : KeyId := (2, 0)
 
 private def isPrimary (node : NodeID) (state : State) : Bool :=
   (nodeState state node).map (·.consensus.role) == some .primary
 
-private def holdsK (node : NodeID) (state : State) : Bool := K ∈ nodeHeldKeys state node
+private def holds (key : KeyId) (node : NodeID) (state : State) : Bool :=
+  key ∈ nodeHeldKeys state node
 
-private def lifecycleIs (node : NodeID) (lifecycle : Node.Lifecycle) (state : State)
-    : Bool :=
-  nodeLifecycle state node == some lifecycle
+/-- `node` signs and serves under `.joint key`, and has committed the activation. -/
+private def usesJoint (key : KeyId) (node : NodeID) (state : State) : Bool :=
+  nodeSigningIdentity state node == some (.joint key)
+  && nodeServingIdentity state node == some (.joint key)
+  && (committedView state node).phase == .active key
 
-/-- `node` signs and serves under the joint identity, and has committed the activation. -/
-private def usesJointK (node : NodeID) (state : State) : Bool :=
-  nodeSigningIdentity state node == some (.joint K)
-  && nodeServingIdentity state node == some (.joint K)
-  && (committedView state node).phase == .active K
-
-/-- Opening shared by every diagram: 1 commits the commitment and every node arms its timer. -/
+/-- Opening shared by every diagram: 1 generates K and commits the commitment. -/
 private def commitment : Scenario Unit := do
   beat "1 signs and commits the genesis transaction"
   signAndCommit 1 [2, 3]
   beat "commitKey: 1 generates K in RAM and appends the commitment"
   act (.commitKey 1)
-  expect "only 1 holds K" fun s => holdsK 1 s && !holdsK 2 s && !holdsK 3 s
+  expect "only 1 holds K" fun s => holds K 1 s && !holds K 2 s && !holds K 3 s
   beat "1 replicates the commitment until it is globally committed"
   signAndCommit 1 [2, 3]
-  beat "commitment globally committed: every node arms its rollout timer"
-  for node in [1, 2, 3] do
-    act (.startRolloutTimer node)
 
-/-- Closing of a successful rollout. `writeActivation` is enabled only if `primary` holds K and
-its timer has expired. -/
-private def activate (primary : NodeID) (followers : List NodeID) : Scenario Unit := do
-  beat s!"{primary} writes the activation and signs under the joint identity"
+/-- Each of `nodes` reports holding the distributing key to `primary`, which records an ack. -/
+private def ackAll (primary : NodeID) (nodes : List NodeID) : Scenario Unit := do
+  beat s!"acks: {nodes} report holding the key to primary {primary}"
+  for node in nodes do
+    act (.ack node primary)
+
+/-- Closing of a successful rollout: unanimity is already reached in `primary`'s log. -/
+private def activate (key : KeyId) (primary : NodeID) (followers : List NodeID)
+    : Scenario Unit := do
+  beat s!"every active member acked: {primary} writes the activation, signs joint"
   act (.writeActivation primary)
   act (.updateSigningIdentity primary)
   signAndCommit primary followers
@@ -69,7 +72,7 @@ private def activate (primary : NodeID) (followers : List NodeID) : Scenario Uni
   for node in primary :: followers do
     act (.applyCommittedActivation node)
   expect "primary and followers must sign and serve under the joint identity"
-    fun s => (primary :: followers).all (usesJointK · s)
+    fun s => (primary :: followers).all (usesJoint key · s)
 
 /-- README "Happy path" diagram. -/
 private def happyPath : Scenario Unit := do
@@ -81,13 +84,12 @@ private def happyPath : Scenario Unit := do
   beat "gossip over attested hybrid TLS: 2 pulls K from 1, then 3 pulls K from 2"
   gossip 1 2
   gossip 2 3
-  beat "timers expire: every node holds K, so every node keeps running"
-  for node in [1, 2, 3] do
-    act (.rolloutTimeout node)
-  expect "key holders must keep running on timeout"
-    fun s => [1, 2, 3].all (lifecycleIs · .running s)
+  ackAll 1 [1, 2]
+  expectDisabled "activation waits for 3's ack" (.writeActivation 1)
+  ackAll 1 [3]
   expectDisabled "a follower must not write the activation" (.writeActivation 2)
-  activate 1 [2, 3]
+  activate K 1 [2, 3]
+  expectDisabled "governance commitKey is a no-op once active" (.commitKey 1)
   beat "aside: the service keeps committing under the joint identity"
   appTx 1 4
   signAndCommit 1 [2, 3]
@@ -99,46 +101,71 @@ private def happyPath : Scenario Unit := do
     "join: 1 adds 4 to the configuration; 4 joins from 1's snapshot at index 0 and receives K"
   appTx 1 6 { configuration := some {1, 2, 3, 4} }
   act (.join 4 1 .hybrid 0)
-  expect "a post-activation joiner must receive the key" (holdsK 4)
+  expect "a post-activation joiner must receive the key" (holds K 4)
 
-/-- Primary crash after gossip. Unlike `failureNeedsDR`, K reached 2 and 3 before 1 crashed;
-that alone decides whether the new primary can activate. -/
+/-- Unanimity follows consensus membership: a node added mid-rollout must ack too. -/
+private def reconfigurationDuringRollout : Scenario Unit := do
+  commitment
+  gossip 1 2
+  gossip 1 3
+  ackAll 1 [1, 2, 3]
+  beat "governance adds 4 before the activation: 4 is now an active member"
+  appTx 1 2 { configuration := some {1, 2, 3, 4} }
+  signAndCommit 1 [2, 3]
+  expectDisabled "activation waits for the new member's ack" (.writeActivation 1)
+  beat "4 joins from 3's snapshot at index 0 and receives K with it"
+  act (.join 4 3 .hybrid 0)
+  signAndCommit 1 [2, 3, 4]
+  ackAll 1 [4]
+  activate K 1 [2, 3, 4]
+
+/-- Primary crash after the acks are committed: they survive in the KV, so the new primary
+activates without collecting them again. -/
 private def primaryCrash : Scenario Unit := do
   commitment
   beat "gossip: 2 and 3 pull K from 1"
   gossip 1 2
   gossip 1 3
-  beat "2 and 3 time out holding K, so keep running with expired timers"
-  act (.rolloutTimeout 2)
-  act (.rolloutTimeout 3)
+  ackAll 1 [1, 2, 3]
+  signAndCommit 1 [2, 3]
   beat "1 crashes before writing the activation; 2 is elected"
   act (.crash 1)
   elect 2 [3]
   expect "2 must become primary" (isPrimary 2)
-  expect "2 and 3 must still hold K" fun s => holdsK 2 s && holdsK 3 s
-  activate 2 [3]
+  activate K 2 [3]
 
-/-- README "DR path" diagram: 1 crashes before gossip, so K is lost with its RAM. -/
-private def failureNeedsDR : Scenario Unit := do
+/-- README "Retry path" diagram: 1 crashes before gossip, so K is lost with its RAM and the
+rollout stalls until governance retries. -/
+private def stallThenRetry : Scenario Unit := do
   commitment
   beat "1 crashes before gossip, losing K; 2 is elected"
   act (.crash 1)
   elect 2 [3]
   expect "2 must become primary" (isPrimary 2)
-  beat "no node holds K, so neither survivor can pull it from the other"
-  expect "no node holds K" fun s => [1, 2, 3].all (!holdsK · s)
+  beat "no node holds K: nothing to pull, ack or activate, so the rollout stalls"
+  expect "no node holds K" fun s => [1, 2, 3].all (!holds K · s)
   expectDisabled "3 holds no key to serve to 2" (.pull 2 3 .hybrid)
-  expectDisabled "2 holds no key to serve to 3" (.pull 3 2 .hybrid)
-  beat "2 and 3 time out without K and shut down"
-  act (.rolloutTimeout 2)
-  act (.rolloutTimeout 3)
-  expect "1 crashed and 2 and 3 shut down: no node runs, so the service needs DR"
-    fun s => lifecycleIs 1 .crashed s && [2, 3].all (lifecycleIs · .shutdown s)
+  expectDisabled "2 cannot ack K" (.ack 2 2)
+  expectDisabled "2 cannot activate" (.writeActivation 2)
+  expect "2 and 3 keep running"
+    fun s =>
+      [2, 3].all (nodeLifecycle s · == some .running)
+  beat "governance retry: 2 generates K2; the new commitment wipes K's state"
+  act (.commitKey 2)
+  signAndCommit 2 [3]
+  gossip 2 3
+  ackAll 2 [2, 3]
+  expectDisabled "crashed member 1 has not acked K2" (.writeActivation 2)
+  beat "governance removes crashed node 1 from the configuration"
+  appTx 2 2 { configuration := some {2, 3} }
+  signAndCommit 2 [3]
+  activate K2 2 [3]
 
 def run : IO Unit := do
   runScenario "happyPath" config happyPath
+  runScenario "reconfigurationDuringRollout" config reconfigurationDuringRollout
   runScenario "primaryCrash" config primaryCrash
-  runScenario "failureNeedsDR" config failureNeedsDR
+  runScenario "stallThenRetry" config stallThenRetry
   IO.println "All rollout scenarios passed."
 
 #eval run

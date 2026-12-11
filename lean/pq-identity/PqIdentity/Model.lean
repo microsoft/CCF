@@ -81,11 +81,11 @@ inductive Action where
   | pull (requester responder : NodeID) (group : KeyExchangeGroup)
   /-- Deliver a previously sent private-key message into `message.target`'s RAM. -/
   | deliver (message : Message)
-  /-- Hook on `node` after seeing `.distributing key` committed: arm its rollout timer. -/
-  | startRolloutTimer (node : NodeID)
-  /-- Rollout timer expiry on `node`. -/
-  | rolloutTimeout (node : NodeID)
-  /-- Primary `node` with an expired timer writes the activation tx at an odd `ReqID`. -/
+  /-- Ack RPC: `node` reports holding the distributing key to `primary`, which records it at
+  an odd `ReqID`. -/
+  | ack (node primary : NodeID)
+  /-- Primary `node` writes the activation tx at an odd `ReqID` once every active member has
+  acked. -/
   | writeActivation (node : NodeID)
   /-- Local hook on `node`: signing identity follows its log's ledger identity. -/
   | updateSigningIdentity (node : NodeID)
@@ -137,8 +137,12 @@ def step (state : State) : Action -> Option State
   | .deliver message => do
       guard (message ∈ state.messages)
       (·.1) <$> stepNode state message.target (.receiveKey message)
-  | .startRolloutTimer node => (·.1) <$> stepNode state node .startRolloutTimer
-  | .rolloutTimeout node => (·.1) <$> stepNode state node .rolloutTimeout
+  | .ack node primary => do
+      let (state, request) <- stepNode state node .sendAck
+      let key <- request.ackKey
+      (·.1)
+      <$> stepNode state primary
+            (.recordAck node key (rolloutReqId state.rolloutTxs.length))
   | .writeActivation node =>
       (·.1)
       <$> stepNode state node (.writeActivation (rolloutReqId state.rolloutTxs.length))

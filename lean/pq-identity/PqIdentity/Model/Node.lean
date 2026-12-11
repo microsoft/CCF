@@ -32,24 +32,13 @@ structure Message where
   group : KeyExchangeGroup
 deriving DecidableEq, Repr
 
-/-- Node execution lifecycle: `.unstarted` before joining, `.running` once started,
-`.shutdown` when stopped by the rollout protocol (missing key at timeout or activation),
-or `.crashed` on fault. Both `.shutdown` and `.crashed` drop in-memory keys and stop
-consensus participation. -/
+/-- Node execution lifecycle: `.unstarted` before joining, `.running` once started, or
+`.crashed` on fault, which drops in-memory keys and stops consensus participation. The
+rollout protocol never stops a node. -/
 inductive Lifecycle where
   | unstarted
   | running
-  | shutdown
   | crashed
-deriving DecidableEq, Repr
-
-/-- Local rollout timer. Armed on observing `.distributing key` globally committed; expiry
-is nondeterministic (abstract time). An expired timer is kept so that a key holder that
-later becomes primary can still write the activation tx. -/
-inductive RolloutTimer where
-  | idle
-  | armed
-  | expired
 deriving DecidableEq, Repr
 
 /-- Complete local state of one node. -/
@@ -57,15 +46,14 @@ structure NodeState where
   consensus : Consensus.Model.Node.NodeState
   lifecycle : Lifecycle
   /-- ML-DSA private key IDs held in RAM on this node (survive rollback, cleared on
-  shutdown or crash). -/
+  crash). -/
   heldKeys : List KeyId := []
   /-- Service identity this node signs under. Follows `ledgerIdentity` of the local log via
-  `updateSigningIdentity`. Reset on shutdown or crash. -/
+  `updateSigningIdentity`. Reset on crash. -/
   signingIdentity : Identity := .classical
   /-- Service identity this node serves under (e.g., PQ TLS listener). Switches to
-  `.joint key` on global commit of `.activation key`. Reset on shutdown or crash. -/
+  `.joint key` on global commit of `.activation key`. Reset on crash. -/
   servingIdentity : Identity := .classical
-  rolloutTimer : RolloutTimer := .idle
   /-- Per-node monotonic nonce for generating locally unique `KeyId`s. -/
   keyNonce : Nat := 0
 
@@ -103,20 +91,18 @@ inductive Input where
   | commitKey (reqId : ReqID)
   /-- Governance attestation-policy tx at odd `reqId`. -/
   | setAttestationPolicy (reqId : ReqID) (valid : Finset NodeID)
-  /-- Hook on observing `.distributing key` globally committed: arm the rollout timer.
-  Level-triggered here; in CCF this must also run when a node starts from a snapshot whose
-  committed phase is already `.distributing`, since global hooks fire only on compaction. -/
-  | startRolloutTimer
-  /-- Ask a peer for the key over attested TLS while the timer is armed and the key is
-  missing. -/
+  /-- Periodic task: ask a peer for the committed rollout key over attested TLS while it
+  is missing. -/
   | requestKey
   /-- Answer an attested gossip pull from `requester`. -/
   | servePull (requester : NodeID) (group : KeyExchangeGroup)
   /-- Install a gossiped private key. -/
   | receiveKey (message : Message)
-  /-- Rollout timer expiry: shut down without the key, else mark the timer expired. -/
-  | rolloutTimeout
-  /-- Primary with an expired timer and the key writes the activation tx at odd `reqId`. -/
+  /-- Periodic task: report holding the committed distributing key to the primary. -/
+  | sendAck
+  /-- Primary's ack RPC handler: record that `node` holds `key` at odd `reqId`. -/
+  | recordAck (node : NodeID) (key : KeyId) (reqId : ReqID)
+  /-- Primary writes the activation tx at odd `reqId` once every active member has acked. -/
   | writeActivation (reqId : ReqID)
   /-- Signing identity follows the local log. -/
   | updateSigningIdentity
@@ -137,6 +123,8 @@ structure Effects where
   rolloutTx : Option TxPayload := none
   /-- Private-key message sent to another node. -/
   keyMessage : Option Message := none
+  /-- Key this node reports holding in an ack RPC to the primary. -/
+  ackKey : Option KeyId := none
   /-- Committed log prefix sent to a joiner. -/
   snapshot : Option (List Entry) := none
 
@@ -237,66 +225,57 @@ def updateSigningIdentity (rolloutTxs : List TxPayload) (ns : NodeState) : Resul
   | .classical => pure ()
   pure ({ ns with signingIdentity := identity }, {})
 
-/-- Stop the node and drop in-memory keys and listener state. -/
-def shutdown (ns : NodeState) : NodeState :=
-  {
-    ns with
-      lifecycle := .shutdown
-      heldKeys := []
-      signingIdentity := .classical
-      servingIdentity := .classical
-      rolloutTimer := .idle
-  }
-
-/-- Hook on observing `.distributing key` globally committed: arm the rollout timer. -/
-def startRolloutTimer (rolloutTxs : List TxPayload) (ns : NodeState) : Result := do
-  guard (ns.lifecycle = .running)
-  let .distributing _ := (ns.committedView rolloutTxs).phase | none
-  guard (ns.rolloutTimer = .idle)
-  pure ({ ns with rolloutTimer := .armed }, {})
-
-/-- Gossip request: only while the timer is armed for the committed `.distributing key` and
-`key` is not yet held. -/
+/-- Periodic task: request the committed rollout key from a peer while it is missing. Also
+runs after activation, so a node that joined without the key still obtains it. -/
 def requestKey (rolloutTxs : List TxPayload) (ns : NodeState) : Result := do
   guard (ns.lifecycle = .running)
-  let .distributing key := (ns.committedView rolloutTxs).phase | none
-  guard (ns.rolloutTimer = .armed ∧ key ∉ ns.heldKeys)
+  let key <- rolloutKey (ns.committedView rolloutTxs).phase
+  guard (key ∉ ns.heldKeys)
   pure (ns, {})
 
-/-- Rollout timer expiry for the committed `.distributing key`: a node without `key` shuts
-down; a node with `key` marks the timer expired (and may then write the activation tx while
-primary). -/
-def rolloutTimeout (rolloutTxs : List TxPayload) (ns : NodeState) : Result := do
+/-- Periodic task: report holding the committed distributing key to the primary. -/
+def sendAck (rolloutTxs : List TxPayload) (ns : NodeState) : Result := do
   guard (ns.lifecycle = .running)
   let .distributing key := (ns.committedView rolloutTxs).phase | none
-  guard (ns.rolloutTimer = .armed)
-  if key ∉ ns.heldKeys then
-    return (shutdown ns, {})
-  pure ({ ns with rolloutTimer := .expired }, {})
+  guard (key ∈ ns.heldKeys)
+  pure (ns, { ackKey := some key })
 
-/-- Primary holding `key` with an expired timer for the committed `.distributing key`
-appends `.activation key`, unless its log already contains the activation. -/
+/-- Primary's ack RPC handler: if `key` matches the distributing commitment in its current
+(speculative) view, and `node` is trusted and not yet acked, append `.ack node key`. -/
+def recordAck (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState)
+    (node : NodeID) (key : KeyId) (reqId : ReqID)
+    : Result := do
+  let spec := ns.speculativeView rolloutTxs
+  guard
+    (ns.consensus.role = .primary
+      ∧ spec.phase = .distributing key
+      ∧ node ∈ spec.trusted
+      ∧ node ∉ spec.acks)
+  appendRolloutTx self ns reqId (.ack node key)
+
+/-- Unanimity: a primary holding the distributing `key` appends `.activation key` once
+every active consensus member (last committed configuration and any pending one) has acked
+it in its current (speculative) view. KV ordering places the activation after those acks,
+so a rollback that drops an ack also drops the activation. -/
 def writeActivation (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState)
     (reqId : ReqID)
     : Result := do
-  let .distributing key := (ns.committedView rolloutTxs).phase | none
+  let spec := ns.speculativeView rolloutTxs
+  let .distributing key := spec.phase | none
   guard
-    (ns.rolloutTimer = .expired
-      ∧ key ∈ ns.heldKeys
+    (key ∈ ns.heldKeys
       ∧ ns.consensus.role = .primary
-      ∧ (ns.speculativeView rolloutTxs).phase = .distributing key
-      ∧ self ∈ (ns.speculativeView rolloutTxs).trusted)
+      ∧ self ∈ spec.trusted
+      ∧ ns.consensus.activeMembers ⊆ spec.acks)
   appendRolloutTx self ns reqId (.activation key)
 
-/-- On global commit of `.activation key`: switch the serving identity to joint if `key` is
-held, else shut down. As with `startRolloutTimer`, CCF must also check this on snapshot
-start. -/
+/-- On global commit of `.activation key`: switch the serving identity to joint once `key` is
+held (a node without it keeps pulling). Level-triggered here; in CCF this must also run when
+a node starts from a snapshot, since global hooks fire only on compaction. -/
 def applyCommittedActivation (rolloutTxs : List TxPayload) (ns : NodeState) : Result := do
   guard (ns.lifecycle = .running)
   let .active key := (ns.committedView rolloutTxs).phase | none
-  if key ∉ ns.heldKeys then
-    return (shutdown ns, {})
-  guard (ns.servingIdentity ≠ .joint key)
+  guard (key ∈ ns.heldKeys ∧ ns.servingIdentity ≠ .joint key)
   pure ({ ns with servingIdentity := .joint key }, {})
 
 /-- Join RPC handler for an already-trusted joiner (the pending/governance phase is
@@ -330,9 +309,19 @@ def initAsJoiner (self : NodeID) (ns : NodeState) (entries : List Entry)
                         (.internal (.initAsBackup entries))
   pure ({ ns with heldKeys := exportedKey.toList ++ ns.heldKeys }, effects)
 
-/-- Crash fault: as `shutdown`, but marked `.crashed`. -/
+/-- Crash fault: stop the node and drop in-memory keys and listener state. -/
 def crash (ns : NodeState) : Result :=
-  pure ({ shutdown ns with lifecycle := .crashed }, {})
+  pure
+    (
+      {
+        ns with
+          lifecycle := .crashed
+          heldKeys := []
+          signingIdentity := .classical
+          servingIdentity := .classical
+      },
+      {}
+    )
 
 /-- Local step function for one node. -/
 def step (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState) : Input -> Result
@@ -341,11 +330,11 @@ def step (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState) : Input 
   | .commitKey reqId => commitKey rolloutTxs self ns reqId
   | .setAttestationPolicy reqId valid =>
       setAttestationPolicy rolloutTxs self ns reqId valid
-  | .startRolloutTimer => startRolloutTimer rolloutTxs ns
   | .requestKey => requestKey rolloutTxs ns
   | .servePull requester group => servePull rolloutTxs self ns requester group
   | .receiveKey message => receiveKey rolloutTxs self ns message
-  | .rolloutTimeout => rolloutTimeout rolloutTxs ns
+  | .sendAck => sendAck rolloutTxs ns
+  | .recordAck node key reqId => recordAck rolloutTxs self ns node key reqId
   | .writeActivation reqId => writeActivation rolloutTxs self ns reqId
   | .updateSigningIdentity => updateSigningIdentity rolloutTxs ns
   | .applyCommittedActivation => applyCommittedActivation rolloutTxs ns

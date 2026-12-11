@@ -2,10 +2,8 @@ module
 
 public import PqIdentity.Model
 public import CCF.Execution
-public import PqIdentity.Properties.Rollout
 
 import PqIdentity.Proofs.Invariants
-import PqIdentity.Proofs.Liveness
 import PqIdentity.Proofs.Projection
 import PqIdentity.Proofs.Steps
 import PqIdentity.Proofs.Witnesses
@@ -14,8 +12,8 @@ import PqIdentity.Proofs.Witnesses
 
 /-!
 Model properties over `Model.transitionSystem`: PQ keys only travel over attested hybrid
-channels, key provenance, signing and serving identity guards, timer and activation checks,
-end-state characterisation, consensus projection, and structural deadlock freedom.
+channels, key provenance, signing and serving identity guards, truthful acks and unanimous
+activation, consensus projection, and structural deadlock freedom. Liveness is future work.
 
 These are properties of the abstract model, not cryptographic security or implementation
 correspondence.
@@ -24,7 +22,7 @@ correspondence.
 namespace PqIdentity.Properties
 
 open Model
-open Model.Node (Lifecycle Message NodeState RolloutTimer)
+open Model.Node (Lifecycle Message NodeState)
 
 abbrev Behaviour (config : Config) := CCF.Execution.Behaviour (transitionSystem config)
 
@@ -125,83 +123,46 @@ theorem serving_requires_committed_activation_witness
         ∧ nodeServingIdentity next node = some (.joint key) := by
   exact Proofs.Witnesses.serving_requires_committed_activation_witness
 
-/-! ## Timer and activation -/
+/-! ## Acks and activation -/
 
-/-- On rollout timer expiry, a node without the distributing key shuts down and drops its
-keys. -/
-theorem timeout_without_key_shuts_down
-    : ∀ (state next : State) (node : NodeID) (key : KeyId),
-        (committedView state node).phase = .distributing key
-        -> key ∉ nodeHeldKeys state node
-        -> step state (.rolloutTimeout node) = some next
-        -> nodeLifecycle next node = some .shutdown ∧ nodeHeldKeys next node = [] := by
-  exact Proofs.timeout_without_key_shuts_down
-
-/-- Witness: a reachable `.rolloutTimeout` on a node without the key. -/
-theorem timeout_without_key_shuts_down_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
-        (node : NodeID) (key : KeyId),
+/-- Acks are truthful: every ack in the ledger names a node that holds the acked key, unless
+that node has since crashed. -/
+theorem acks_only_from_key_holders
+    : ∀ (config : Config) (behaviour : Behaviour config) (state : State),
         state ∈ behaviour
-        ∧ (committedView state node).phase = .distributing key
-        ∧ key ∉ nodeHeldKeys state node
-        ∧ step state (.rolloutTimeout node) = some next := by
-  exact Proofs.Witnesses.timeout_without_key_shuts_down_witness
+        -> ∀ node key,
+            TxPayload.ack node key ∈ state.rolloutTxs
+            -> key ∈ nodeHeldKeys state node
+                ∨ nodeLifecycle state node = some .crashed := by
+  exact Proofs.acks_only_from_key_holders
 
-/-- Only a primary holding the committed distributing key, whose rollout timer has expired,
-writes `.activation key`. -/
-theorem activation_requires_expired_timer_and_key
+/-- Witness: a reachable step records an ack. -/
+theorem acks_only_from_key_holders_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
+        (node primary : NodeID),
+        state ∈ behaviour ∧ step state (.ack node primary) = some next := by
+  exact Proofs.Witnesses.acks_only_from_key_holders_witness
+
+/-- Unanimity: only a primary holding the distributing key writes `.activation key`, and only
+once every active consensus member has acked it in the primary's current view. -/
+theorem activation_requires_unanimous_acks
     : ∀ (state next : State) (node : NodeID),
         step state (.writeActivation node) = some next
-        -> ∃ key,
-            (committedView state node).phase = .distributing key
-            ∧ (nodeState state node).map (·.rolloutTimer) = some .expired
-            ∧ (nodeState state node).map (·.consensus.role) = some .primary
-            ∧ key ∈ nodeHeldKeys state node
+        -> ∃ ns key,
+            nodeState state node = some ns
+            ∧ ns.consensus.role = .primary
+            ∧ key ∈ ns.heldKeys
+            ∧ (speculativeView state node).phase = .distributing key
+            ∧ ns.consensus.activeMembers ⊆ (speculativeView state node).acks
             ∧ next.rolloutTxs = state.rolloutTxs ++ [.activation key] := by
-  exact Proofs.activation_requires_expired_timer_and_key
+  exact Proofs.activation_requires_unanimous_acks
 
 /-- Witness: a reachable `.writeActivation`. -/
-theorem activation_requires_expired_timer_and_key_witness
+theorem activation_requires_unanimous_acks_witness
     : ∃ (config : Config) (behaviour : Behaviour config) (state next : State)
         (node : NodeID),
         state ∈ behaviour ∧ step state (.writeActivation node) = some next := by
-  exact Proofs.Witnesses.activation_requires_expired_timer_and_key_witness
-
-/-! ## End states -/
-
-/-- Once a rollout has been committed, every reachable end state (consensus settled and no
-rollout hook enabled) is under the new identity: the ledger is `.active key`
-and every running node, including the primary, holds `key` and signs and serves under
-`.joint key`. This is a safety characterisation of end states, not temporal liveness: it
-does not show an end state is reached, and `Settled` has no quorum clause, so a lone
-surviving primary also qualifies. If no node with the key survives, no settled end state
-exists and the service needs DR. -/
-theorem rollout_end_state_is_pq_service
-    : ∀ (config : Config) (behaviour : Behaviour config) (state : State)
-        (primary : NodeID),
-        state ∈ behaviour
-        -> Settled state primary
-        -> Quiescent state
-        -> (committedView state primary).phase ≠ .idle
-        -> ∃ key,
-            (committedView state primary).phase = .active key
-            ∧ ∀ node ns,
-                nodeState state node = some ns
-                -> ns.lifecycle = .running
-                -> key ∈ ns.heldKeys
-                    ∧ ns.signingIdentity = .joint key
-                    ∧ ns.servingIdentity = .joint key := by
-  exact Proofs.rollout_end_state_is_pq_service
-
-/-- Witness: a reachable settled, quiescent end state after a rollout. -/
-theorem rollout_end_state_is_pq_service_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state : State)
-        (primary : NodeID),
-        state ∈ behaviour
-        ∧ Settled state primary
-        ∧ Quiescent state
-        ∧ (committedView state primary).phase ≠ .idle := by
-  exact Proofs.Witnesses.rollout_end_state_is_pq_service_witness
+  exact Proofs.Witnesses.activation_requires_unanimous_acks_witness
 
 /-! ## Consensus refinement -/
 

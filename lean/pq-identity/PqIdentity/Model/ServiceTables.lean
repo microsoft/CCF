@@ -49,7 +49,8 @@ structure Config where
   nodes : List NodeID
 
 /-- Effective rollout phase in a log prefix: `.idle -> .distributing key -> .active key`.
-A single rollout per service; activation is terminal. -/
+A governance retry moves `.distributing key` to `.distributing key'`; activation is
+terminal. -/
 inductive Phase where
   | idle
   | distributing (key : KeyId)
@@ -64,8 +65,12 @@ inductive TxPayload where
   this transaction onward. -/
   | attestationPolicy (valid : Finset NodeID)
   /-- Governance transaction committing to a fresh ML-DSA `key` generated in RAM on
-  `generator`; only accepted while `.idle`. -/
+  `generator`. Accepted while `.idle` or `.distributing` (a retry, which wipes the acks);
+  ignored once `.active`. -/
   | commitment (key : KeyId) (generator : NodeID)
+  /-- Primary records that `node` reported holding `key`. Ignored unless `key` is the
+  distributing key, so acks for a superseded commitment are dropped. -/
+  | ack (node : NodeID) (key : KeyId)
   /-- Make `key` the active joint service identity (pure metadata write; no
   reconfiguration). -/
   | activation (key : KeyId)
@@ -76,6 +81,8 @@ means no attestation restriction has been written yet (all nodes valid). -/
 structure RolloutTables where
   attested : Option (Finset NodeID) := none
   phase : Phase := .idle
+  /-- Nodes that acknowledged holding the distributing key; wiped by each commitment. -/
+  acks : Finset NodeID := ∅
 deriving DecidableEq
 
 /-- Whether `node` is valid under the folded attestation policy. -/
@@ -95,7 +102,11 @@ def RolloutTables.apply (tables : RolloutTables) (payload : TxPayload)
     : Option RolloutTables :=
   match tables.phase, payload with
   | _, .attestationPolicy valid => some { tables with attested := some valid }
-  | .idle, .commitment key _ => some { tables with phase := .distributing key }
+  | .idle, .commitment key _ | .distributing _, .commitment key _ =>
+      some { tables with phase := .distributing key, acks := ∅ }
+  | .distributing currentKey, .ack node key => do
+      guard (currentKey = key)
+      pure { tables with acks := insert node tables.acks }
   | .distributing currentKey, .activation key => do
       guard (currentKey = key)
       pure { tables with phase := .active key }

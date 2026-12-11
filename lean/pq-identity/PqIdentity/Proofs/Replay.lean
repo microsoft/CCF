@@ -151,20 +151,17 @@ def distribute (holder : NodeID) (targets : List NodeID) (key : KeyId) : List Sc
     fun target =>
       [.act (.pull target holder .hybrid), .act (.deliver ⟨holder, target, key, .hybrid⟩)]
 
-/-- Node 1 has committed key `(1, 0)`; node 2 is ready to pull it (or shut down on timeout). -/
+/-- Node 1 has committed key `(1, 0)`; node 2 is ready to pull it. -/
 def pullReady : List Script :=
-  bootstrap [2]
-  ++ [.act (.commitKey 1), .act (.sign 1)]
-  ++ commitAll 1 [2]
-  ++ [.act (.startRolloutTimer 1), .act (.startRolloutTimer 2)]
+  bootstrap [2] ++ [.act (.commitKey 1), .act (.sign 1)] ++ commitAll 1 [2]
 
 /-- Node 2 receives key `(1, 0)`, committed by node 1. -/
 def keyReceived : List Script :=
   pullReady ++ distribute 1 [2] (1, 0)
 
-/-- Node 1 appends activation after its timer expires. -/
+/-- Both active members have acked the distributing key in the primary's log. -/
 def activationReady : List Script :=
-  keyReceived ++ [.act (.rolloutTimeout 1), .act (.rolloutTimeout 2)]
+  keyReceived ++ [.act (.ack 1 1), .act (.ack 2 1)]
 
 /-- Node 1 adopts the speculative ledger identity before signing its activation. -/
 def jointSigning : List Script :=
@@ -172,13 +169,5 @@ def jointSigning : List Script :=
 
 def activationCommitted : List Script :=
   jointSigning ++ [.act (.sign 1)] ++ commitAll 1 [2]
-
-def rolloutDone : List Script :=
-  activationCommitted
-  ++ [
-    .act (.updateSigningIdentity 2),
-    .act (.applyCommittedActivation 1),
-    .act (.applyCommittedActivation 2)
-  ]
 
 end PqIdentity.Proofs.Replay

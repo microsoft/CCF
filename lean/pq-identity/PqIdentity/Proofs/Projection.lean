@@ -160,6 +160,30 @@ private theorem prefix_allowed {state : State} {responder : NodeID} {ns : NodeSt
   · have hGe : ns.consensus.log.length ≤ idx := Nat.le_of_not_ge h
     rw [Nat.min_eq_right hGe, List.take_length, List.take_of_length_le hGe]
 
+private theorem project_atomic {initCfg : Finset NodeID} {state next : State}
+    {node : NodeID} {input : Input} {effects : Effects}
+    (unique : (state.nodes.map Prod.fst).Nodup)
+    (ran : stepNode state node input = some (next, effects))
+    (noJoin : ∀ entries key, input ≠ .initAsJoiner entries key)
+    (noReceive : ∀ source msg, input ≠ .consensus (.receive source msg))
+    : next.toConsensusState = state.toConsensusState
+      ∨ ∃ ca,
+          Consensus.Model.networkStep initCfg state.toConsensusState ca
+          = some next.toConsensusState := by
+  obtain ⟨before, after, found, localRan, rfl⟩ := stepNode_eq_some ran
+  rcases LocalFrame.consensusTrace (localFrame localRan) with ⟨same, out⟩
+    | ⟨event, cs, eff, h, csEq, out, isJoin, isReceive⟩
+  · exact Or.inl (project_stutter unique found same out)
+  · subst cs
+    cases event with
+    | internal input =>
+        exact Or.inr ⟨_, project_local
+          (fun entries eq => by
+            obtain ⟨key, eq⟩ := isJoin entries (congrArg Consensus.Model.Node.Event.internal eq)
+            exact (noJoin entries key eq).elim) found h out⟩
+    | receive source msg =>
+        exact (noReceive source msg (isReceive source msg rfl)).elim
+
 theorem step_consensus {initCfg : Finset NodeID} {state next : State} {action : Action}
     (unique : (state.nodes.map Prod.fst).Nodup) (ran : step state action = some next)
     : next.toConsensusState = state.toConsensusState
@@ -167,20 +191,7 @@ theorem step_consensus {initCfg : Finset NodeID} {state next : State} {action : 
           Consensus.Model.networkStep initCfg state.toConsensusState ca
           = some next.toConsensusState := by
   cases stepTrace ran with
-  | atomic ran _ noJoin noReceive =>
-      obtain ⟨before, after, found, localRan, rfl⟩ := stepNode_eq_some ran
-      rcases LocalFrame.consensusTrace (localFrame localRan) with ⟨same, out⟩
-        | ⟨event, cs, eff, h, csEq, out, isJoin, isReceive, _⟩
-      · exact Or.inl (project_stutter unique found same out)
-      · subst cs
-        cases event with
-        | internal input =>
-            exact Or.inr ⟨_, project_local
-              (fun entries eq => by
-                obtain ⟨key, eq⟩ := isJoin entries (congrArg Consensus.Model.Node.Event.internal eq)
-                exact (noJoin entries key eq).elim) found h out⟩
-        | receive source msg =>
-            exact (noReceive source msg (isReceive source msg rfl)).elim
+  | atomic ran _ noJoin noReceive _ => exact project_atomic unique ran noJoin noReceive
   | consensusDelivery queued ran =>
       exact Or.inr ⟨_, project_delivery queued ran⟩
   | pull asked sent =>
@@ -191,6 +202,14 @@ theorem step_consensus {initCfg : Finset NodeID} {state next : State} {action : 
       obtain ⟨rfl, out, _⟩ := servePull_unchanged localSend
       exact Or.inl ((project_stutter uniqueMid responder rfl out).trans
         (project_stutter unique found rfl rfl))
+  | ack sent ackKey recorded =>
+      have uniqueMid := (stepNode_keys sent).symm ▸ unique
+      obtain ⟨_, _, found, localSend, rfl⟩ := stepNode_eq_some sent
+      obtain ⟨same, effects, _⟩ := sendAck_unchanged localSend ackKey
+      have stutter := project_stutter unique found (congrArg NodeState.consensus same)
+        (congrArg Effects.outgoing effects)
+      rw [← stutter]
+      exact project_atomic uniqueMid recorded (by simp) (by simp)
   | join sent snap joined =>
       obtain ⟨_, _, found, localSend, rfl⟩ := stepNode_eq_some sent
       obtain ⟨rfl, out, _, snapshot, le⟩ := serveJoin_snapshot localSend
