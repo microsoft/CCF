@@ -32,7 +32,7 @@ The simplest workflow is using the [JavaScript Debug Terminal](https://code.visu
 
 Debugging problems that only happen in CCF is harder.
 
-If the problem occurs in native functions/properties exposed from C++ (see `src/global.ts`) then VS Code's C++ debugger can be used when running a CCF end-to-end test in virtual mode (not SGX).
+If the problem occurs in native functions/properties exposed from C++ (see `src/global.ts`) then VS Code's C++ debugger can be used when running a CCF end-to-end test in virtual mode.
 
 Debugging of JavaScript code running in CCF is currently not possible.
 However, all uncaught exceptions and output from `console.log()` are dumped to the node's log files.

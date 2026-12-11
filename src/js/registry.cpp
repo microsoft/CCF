@@ -476,7 +476,7 @@ namespace ccf::js
     // thread's request execution) here.
     std::lock_guard<ccf::ds::Mutex> guard(ctx.lock);
     // Update the top of the stack for the current thread, used by the stack
-    // guard Note this is only active outside SGX
+    // guard.
     JS_UpdateStackTop(ctx.runtime());
     // Make the heap and stack limits safe while we init the runtime
     ctx.runtime().reset_runtime_options();

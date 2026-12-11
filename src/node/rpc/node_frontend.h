@@ -42,6 +42,7 @@
 #include <format>
 #include <llhttp/llhttp.h>
 #include <stdexcept>
+#include <utility>
 
 namespace ccf
 {
@@ -1801,8 +1802,11 @@ namespace ccf
           break;
         }
         case QuoteFormat::oe_sgx_v1:
+        default:
         {
-          break;
+          throw std::logic_error(std::format(
+            "Unexpected quote format {} when creating service",
+            std::to_underlying(in.quote_info.format)));
         }
       }
 
