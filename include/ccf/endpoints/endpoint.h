@@ -57,7 +57,7 @@ namespace ccf::kv::serialisers
       }
       auto verb = str.substr(0, i);
       auto uri_path = str.substr(i + 1);
-      return {uri_path, verb};
+      return {.uri_path = uri_path, .verb = verb};
     }
   };
 }
@@ -125,11 +125,12 @@ namespace ccf::endpoints
     Command
   };
 
-  enum QueryParamPresence : uint8_t
+  enum class QueryParamPresence : uint8_t
   {
     RequiredParameter,
     OptionalParameter,
   };
+  using enum QueryParamPresence;
 
   DECLARE_JSON_ENUM(
     ForwardingRequired,

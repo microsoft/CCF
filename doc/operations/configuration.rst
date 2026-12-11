@@ -171,7 +171,7 @@ IPv6 Addresses
 
 .. note:: IPv6 support is currently **experimental**.
 
-Every address field accepts an IPv4 address, an IPv6 address, or a fully qualified domain name. IPv6 literals must be written in bracketed form, ``[host]:port``, so that the colons in the address are not mistaken for the host/port separator. This applies to all address fields, including:
+Every address field accepts an IPv4 address, an IPv6 address, or a fully qualified domain name. Hosts must be non-empty, and ports must contain only a numeric value in the range 0 to 65535. IPv6 literals must be written in bracketed form, ``[host]:port``, so that the colons in the address are not mistaken for the host/port separator. This applies to all address fields, including:
 
 - ``network.node_to_node_tls_interface.bind_address`` and ``published_address``
 - ``network.rpc_interfaces.[name].bind_address`` and ``published_address``

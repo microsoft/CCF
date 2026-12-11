@@ -13,7 +13,6 @@ import infra.clients
 import infra.crypto
 import infra.proc
 import infra.proposal
-from infra.node import CCFVersion
 
 
 class MemberEndpointException(Exception):
@@ -148,65 +147,6 @@ class MemberAPI:
     class Latest(v1_Base):
         API_VERSION = infra.clients.API_VERSION_LATEST
 
-    # A special client used only for lts_compatibility tests. Attempts to use latest
-    # API by default, but checks node version to fallback to a supported older API
-    # where required
-    class LtsCompat:
-        def __init__(self):
-            self._preview_v1 = MemberAPI.Preview_v1()
-
-        def _by_node_version(self, remote_node):
-            min_version = "4.0.0"
-            if CCFVersion(remote_node.version) > CCFVersion(min_version):
-                return self._preview_v1
-            else:
-                raise ValueError(
-                    f"No longer support speaking to nodes using the classic governance API. Min supported version is {min_version}"
-                )
-
-        def propose(self, member, remote_node, proposal):
-            return self._by_node_version(remote_node).propose(
-                member, remote_node, proposal
-            )
-
-        def get_proposal_raw(self, remote_node, proposal_id):
-            return self._by_node_version(remote_node).get_proposal_raw(
-                remote_node, proposal_id
-            )
-
-        def get_proposal(self, remote_node, proposal_id):
-            return self._by_node_version(remote_node).get_proposal(
-                remote_node, proposal_id
-            )
-
-        def vote(self, member, remote_node, proposal, ballot):
-            return self._by_node_version(remote_node).vote(
-                member, remote_node, proposal, ballot
-            )
-
-        def withdraw(self, member, remote_node, proposal):
-            return self._by_node_version(remote_node).withdraw(
-                member, remote_node, proposal
-            )
-
-        def update_ack_state_digest(self, member, remote_node):
-            return self._by_node_version(remote_node).update_ack_state_digest(
-                member, remote_node
-            )
-
-        def ack(self, member, remote_node, state_digest):
-            return self._by_node_version(remote_node).ack(
-                member, remote_node, state_digest
-            )
-
-        def get_recovery_share(self, member, remote_node):
-            return self._by_node_version(remote_node).get_recovery_share(
-                member, remote_node
-            )
-
-        def api_version(self, remote_node):
-            return self._by_node_version(remote_node).API_VERSION
-
 
 class Member:
     def __init__(
@@ -216,7 +156,7 @@ class Member:
         share_script,
         recovery_role=RecoveryRole.Participant,
         key_generator=None,
-        curve=None,
+        key_params: infra.crypto.KeyParams | None = None,
         member_data=None,
         authenticate_session=True,
         gov_api_impl=None,
@@ -234,8 +174,8 @@ class Member:
         assert self.authenticate_session == "COSE", self.authenticate_session
 
         if "LTS_COMPAT_GOV_CLIENT" in os.environ:
-            LOG.warning("Using custom LTS compatibility mode for member client!")
-            gov_api_impl = MemberAPI.LtsCompat
+            LOG.warning("Using preview governance API for LTS compatibility")
+            gov_api_impl = MemberAPI.Preview_v1
 
         self.gov_api_impl_inst = gov_api_impl()
 
@@ -254,13 +194,12 @@ class Member:
             self.member_info["recovery_role"] = "Owner"
 
         if key_generator is not None:
-            assert curve is not None
+            assert key_params is not None
 
             key_generator_args = [
                 "--name",
                 self.local_id,
-                "--curve",
-                f"{curve.name}",
+                *infra.crypto.keygenerator_args(key_params),
             ]
             if id_format == "did:key":
                 key_generator_args += ["--public-key-only"]
@@ -397,51 +336,27 @@ class Member:
         if self.recovery_role == RecoveryRole.NonParticipant:
             raise ValueError(f"Member {self.local_id} does not have a recovery share")
 
-        help_res = infra.proc.ccall(self.share_script, "--help", log_output=False)
-        help_res.check_returncode()
-        help_out = help_res.stdout.decode()
-        supports_api_version = "--api-version" in help_out
-        support_member_id_cert = "--member-id-cert" in help_out
-
         cmd = [
             self.share_script,
             f"https://{remote_node.get_public_rpc_address()}",
             "--member-enc-privk",
             os.path.join(self.common_dir, f"{self.local_id}_enc_privk.pem"),
+            "--member-id-privk",
+            os.path.join(self.common_dir, f"{self.local_id}_privk.pem"),
+            "--api-version",
+            self.gov_api_impl_inst.API_VERSION,
         ]
         if self.id_format != "sha256":
+            help_res = infra.proc.ccall(self.share_script, "--help", log_output=False)
+            help_res.check_returncode()
+            help_out = help_res.stdout.decode()
             if "--member-did-key" not in help_out:
                 raise ValueError("Recovery script does not support did:key identities")
             cmd += ["--member-did-key", self.service_id]
 
-        # Versions of the script that support --member-id arguments use COSE Sign1
-        # to authenticate with the service.
-        if support_member_id_cert:
+        if self.id_format == "sha256":
             cmd += [
-                "--member-id-privk",
-                os.path.join(self.common_dir, f"{self.local_id}_privk.pem"),
-            ]
-            if self.id_format == "sha256":
-                cmd += [
-                    "--member-id-cert",
-                    os.path.join(self.common_dir, f"{self.local_id}_cert.pem"),
-                ]
-
-        if supports_api_version:
-            api_version = (
-                self.gov_api_impl_inst.API_VERSION
-                if hasattr(self.gov_api_impl_inst, "API_VERSION")
-                else self.gov_api_impl_inst.api_version(remote_node)
-            )
-            cmd += ["--api-version", api_version]
-
-        # Versions of the script that do not support --member-id arguments use
-        # client certificates (forward to curl) to authenticate with the service.
-        if not support_member_id_cert:
-            cmd += [
-                "--key",
-                os.path.join(self.common_dir, f"{self.local_id}_privk.pem"),
-                "--cert",
+                "--member-id-cert",
                 os.path.join(self.common_dir, f"{self.local_id}_cert.pem"),
             ]
 
@@ -460,17 +375,16 @@ class Member:
         res.check_returncode()
         response = infra.clients.Response.from_raw(res.stdout)
 
-        if supports_api_version and support_member_id_cert:
-            path = infra.clients.APIVersionedCCFClient.add_query_arg_to_path(
-                f"/gov/recovery/members/{self.service_id}:recover",
-                "api-version",
-                api_version,
-            )
-            remote_node.openapi_validator.validate(
-                infra.clients.Request(path, None, "POST", {}),
-                response,
-                host_url=f"https://{remote_node.get_public_rpc_address()}",
-                cose=True,
-            )
+        path = infra.clients.APIVersionedCCFClient.add_query_arg_to_path(
+            f"/gov/recovery/members/{self.service_id}:recover",
+            "api-version",
+            self.gov_api_impl_inst.API_VERSION,
+        )
+        remote_node.openapi_validator.validate(
+            infra.clients.Request(path, None, "POST", {}),
+            response,
+            host_url=f"https://{remote_node.get_public_rpc_address()}",
+            cose=True,
+        )
 
         return response

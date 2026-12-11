@@ -11,7 +11,9 @@
 #include "kv_serialiser.h"
 #include "kv_types.h"
 
+#include <algorithm>
 #include <list>
+#include <utility>
 
 namespace ccf::kv
 {
@@ -84,10 +86,9 @@ namespace ccf::kv
 
     [[nodiscard]] bool has_writes() const
     {
-      return std::any_of(
-        all_changes.begin(), all_changes.end(), [](const auto& it) {
-          return it.second.changeset->has_writes();
-        });
+      return std::ranges::any_of(all_changes, [](const auto& it) {
+        return it.second.changeset->has_writes();
+      });
     }
 
     size_t projected_serialised_size(const ccf::ClaimsDigest& claims_digest_)
@@ -105,7 +106,7 @@ namespace ccf::kv
 
       SizeKvStoreSerialiser size_serialiser(
         e,
-        TxID{pimpl->commit_view, NoVersion},
+        TxID{.view = pimpl->commit_view, .seqno = NoVersion},
         EntryType::WriteSetWithCommitEvidenceAndClaims,
         entry_flags,
         // Both digests are fixed-size, so their values do not affect the
@@ -150,19 +151,21 @@ namespace ccf::kv
         throw KvSerialiserException("No encryptor set");
       }
 
-      commit_evidence = e->get_commit_evidence({pimpl->commit_view, version});
+      commit_evidence =
+        e->get_commit_evidence({.view = pimpl->commit_view, .seqno = version});
       LOG_TRACE_FMT("Commit evidence: {}", commit_evidence);
       ccf::crypto::Sha256Hash tx_commit_evidence_digest(commit_evidence);
       commit_evidence_digest = tx_commit_evidence_digest;
 
       if (tx_flag_enabled(TxFlag::LEDGER_CHUNK_BEFORE_THIS_TX))
       {
-        entry_flags |= EntryFlags::FORCE_LEDGER_CHUNK_BEFORE;
+        entry_flags |=
+          std::to_underlying(EntryFlags::FORCE_LEDGER_CHUNK_BEFORE);
       }
 
       RawKvStoreSerialiser serialiser(
         e,
-        {pimpl->commit_view, version},
+        {.view = pimpl->commit_view, .seqno = version},
         EntryType::WriteSetWithCommitEvidenceAndClaims,
         entry_flags,
         tx_commit_evidence_digest,
@@ -412,7 +415,7 @@ namespace ccf::kv
         auto claims_ = claims;
 
         auto result = pimpl->store->commit(
-          {pimpl->commit_view, version},
+          {.view = pimpl->commit_view, .seqno = version},
           std::make_unique<MovePendingTx>(
             std::move(data),
             std::move(claims_),
@@ -668,7 +671,7 @@ namespace ccf::kv
 
       if (should_create_chunk.value())
       {
-        entry_flags |= EntryFlags::FORCE_LEDGER_CHUNK_AFTER;
+        entry_flags |= std::to_underlying(EntryFlags::FORCE_LEDGER_CHUNK_AFTER);
         LOG_DEBUG_FMT(
           "Ending ledger chunk with signature at {}.{}",
           pimpl->commit_view,

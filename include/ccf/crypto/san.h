@@ -29,12 +29,12 @@ namespace ccf::crypto
   {
     if (str.starts_with(IP_ADDRESS_PREFIX))
     {
-      return {str.substr(IP_ADDRESS_PREFIX.size()), true};
+      return {.san = str.substr(IP_ADDRESS_PREFIX.size()), .is_ip = true};
     }
 
     if (str.starts_with(DNS_NAME_PREFIX))
     {
-      return {str.substr(DNS_NAME_PREFIX.size()), false};
+      return {.san = str.substr(DNS_NAME_PREFIX.size()), .is_ip = false};
     }
 
     throw std::logic_error(std::format(

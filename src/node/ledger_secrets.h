@@ -71,6 +71,8 @@ namespace ccf
       // ledger_secrets contains two keys for version 0 and 10 then the key
       // associated with version 0 is used for version [0..9] and version 10 for
       // versions 10+)
+      // The comparator is heterogeneous, which std::ranges does not accept
+      // NOLINTNEXTLINE(modernize-use-ranges)
       auto search = std::upper_bound(
         ledger_secrets.begin(),
         ledger_secrets.end(),
@@ -114,7 +116,7 @@ namespace ccf
 
     void init(ccf::kv::Version initial_version = 1)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       ledger_secrets.emplace(initial_version, make_ledger_secret());
       initial_latest_ledger_secret_version = initial_version;
@@ -122,7 +124,7 @@ namespace ccf
 
     void init_from_map(LedgerSecretsMap&& ledger_secrets_)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       CCF_ASSERT_FMT(
         ledger_secrets.empty(), "Should only init an empty LedgerSecrets");
@@ -138,7 +140,7 @@ namespace ccf
       // complete should point to the version at which the past ledger secret
       // has just been written to the store. This can only be done once the
       // private recovery is complete.
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       if (ledger_secrets.empty())
       {
@@ -151,7 +153,7 @@ namespace ccf
 
     bool is_empty()
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       return ledger_secrets.empty();
     }
@@ -160,7 +162,7 @@ namespace ccf
     {
       // This does not need a transaction as the first ledger secret is
       // considered stable with regards to concurrent rekey transactions
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       if (ledger_secrets.empty())
       {
@@ -175,7 +177,7 @@ namespace ccf
     {
       take_dependency_on_secrets(tx);
 
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       if (ledger_secrets.empty())
       {
@@ -191,7 +193,7 @@ namespace ccf
     {
       take_dependency_on_secrets(tx);
 
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       if (ledger_secrets.empty())
       {
@@ -214,7 +216,7 @@ namespace ccf
     {
       take_dependency_on_secrets(tx);
 
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       if (!up_to.has_value())
       {
@@ -233,7 +235,7 @@ namespace ccf
 
     void restore_historical(LedgerSecretsMap&& restored_ledger_secrets)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       if (
         !ledger_secrets.empty() && !restored_ledger_secrets.empty() &&
@@ -253,13 +255,13 @@ namespace ccf
     LedgerSecretPtr get_secret_for(
       ccf::kv::Version version, bool historical_hint = false)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       return get_secret_for_version(version, historical_hint);
     }
 
     void set_secret(ccf::kv::Version version, LedgerSecretPtr&& secret)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       CCF_ASSERT_FMT(
         !ledger_secrets.contains(version),
@@ -273,7 +275,7 @@ namespace ccf
 
     void rollback(ccf::kv::Version version)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       if (ledger_secrets.empty())
       {
         return;

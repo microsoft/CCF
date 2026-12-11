@@ -10,10 +10,11 @@
 
 namespace ccf
 {
-  enum DerivedSealingKeyAlgorithm : uint8_t
+  enum class DerivedSealingKeyAlgorithm : uint8_t
   {
     SNP_v1 = 0
   };
+  using enum DerivedSealingKeyAlgorithm;
 
   DECLARE_JSON_ENUM(
     DerivedSealingKeyAlgorithm,

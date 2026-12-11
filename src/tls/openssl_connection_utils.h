@@ -15,6 +15,7 @@
 #include <string>
 #include <sys/socket.h>
 #include <system_error>
+#include <utility>
 #include <uv.h>
 
 namespace ccf::tls::details
@@ -51,7 +52,7 @@ namespace ccf::tls::details
                               int value) -> std::optional<SocketOptionError> {
       if (setsockopt(fd, level, option, &value, sizeof(value)) != 0)
       {
-        return SocketOptionError{option_name, errno};
+        return SocketOptionError{.option = option_name, .error = errno};
       }
       return std::nullopt;
     };
@@ -81,13 +82,13 @@ namespace ccf::tls::details
     const int one = 1;
     if (setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one)) != 0)
     {
-      return SocketOptionError{"TCP_QUICKACK", errno};
+      return SocketOptionError{.option = "TCP_QUICKACK", .error = errno};
     }
     return std::nullopt;
   }
 
-  // Heap-allocate a libuv handle whose lifetime is independent of this
-  // server, and close it so that it frees itself.
+  // Close a heap-allocated libuv handle whose lifetime is independent of its
+  // owner, so that it frees itself.
   //
   // uv_close() is asynchronous: the close callback only runs when the loop
   // next runs, which may be long after the server has been destroyed - or
@@ -101,13 +102,6 @@ namespace ccf::tls::details
   // Nothing dereferences handle->data after uv_close(), because libuv
   // guarantees no further callbacks for a handle beyond its close callback,
   // and that callback does nothing but free the handle.
-  template <typename THandle>
-  inline THandle* new_handle()
-  {
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    return new THandle{};
-  }
-
   template <typename THandle>
   inline void close_handle(THandle*& handle)
   {
@@ -153,8 +147,8 @@ namespace ccf::tls::details
     if (
       timeout &&
       (timeout->count() <= 0 ||
-       static_cast<uint64_t>(timeout->count()) >
-         std::numeric_limits<unsigned int>::max()))
+       std::cmp_greater(
+         timeout->count(), std::numeric_limits<unsigned int>::max())))
     {
       throw std::invalid_argument(
         "TCP user timeout must fit a positive uint32");

@@ -83,7 +83,8 @@ namespace ccf::gov::endpoints
           }
 
           // Build response
-          const api::Transaction body{status, tx_id.value()};
+          const api::Transaction body{
+            .status = status, .transaction_id = tx_id.value()};
 
           ctx.rpc_ctx->set_response_json(body, HTTP_STATUS_OK);
           return;
@@ -139,7 +140,9 @@ namespace ccf::gov::endpoints
           }
 
           // Build response
-          const api::Transaction body{status, ccf::TxID{view, seqno}};
+          const api::Transaction body{
+            .status = status,
+            .transaction_id = ccf::TxID{.view = view, .seqno = seqno}};
 
           ctx.rpc_ctx->set_response_json(body, HTTP_STATUS_OK);
           return;

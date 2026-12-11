@@ -1,0 +1,1 @@
+*/*;q=0.5, text/*;q=0.5, application/*;q=0.5, image/*;q=0.5, audio/*;q=0.5, text/plain;q=0.5, text/html;q=0.5, application/json;q=0.5, application/xml;q=0.5, */*;q=0.8, text/*;q=0.8, application/*;q=0.8, text/plain;q=0.8, application/json;q=0.8, */*;q=1, text/*;q=1, application/*;q=1, text/html;q=1, application/json;q=1, */*;q=0, text/csv;q=0.001

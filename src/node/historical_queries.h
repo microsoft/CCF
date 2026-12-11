@@ -17,6 +17,7 @@
 #include "service/tables/node_signature.h"
 #include "tasks/periodic_task_owner.h"
 
+#include <algorithm>
 #include <format>
 #include <list>
 #include <map>
@@ -122,7 +123,7 @@ namespace ccf::historical
     const auto sig = get_signature(sig_store);
     if (sig.has_value())
     {
-      return ccf::TxID{sig->view, sig->seqno};
+      return ccf::TxID{.view = sig->view, .seqno = sig->seqno};
     }
 
     const auto described_cose_sig =
@@ -211,7 +212,7 @@ namespace ccf::historical
           }
           auto e = store->get_encryptor();
           return e->get_commit_evidence(
-            {transaction_id.view, transaction_id.seqno}, true);
+            {.view = transaction_id.view, .seqno = transaction_id.seqno}, true);
         }
 
         return std::nullopt;
@@ -611,16 +612,12 @@ namespace ccf::historical
           for (auto seqno : new_seqnos)
           {
             auto more_to_add = populate_receipts(seqno);
-            std::sort(added.begin(), added.end());
-            std::sort(more_to_add.begin(), more_to_add.end());
+            std::ranges::sort(added);
+            std::ranges::sort(more_to_add);
 
             std::vector<SeqNo> together;
-            std::merge(
-              added.begin(),
-              added.end(),
-              more_to_add.begin(),
-              more_to_add.end(),
-              std::back_inserter(together));
+            std::ranges::merge(
+              added, more_to_add, std::back_inserter(together));
 
             if (more_to_add.size() + added.size() != together.size())
             {
@@ -1485,7 +1482,7 @@ namespace ccf::historical
           "Invalid range for historical query: Cannot request empty range");
       }
 
-      std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
+      std::scoped_lock guard(requests_lock);
 
       if (
         seconds_until_expiry > std::chrono::duration_cast<ExpiryDuration>(
@@ -1760,7 +1757,7 @@ namespace ccf::historical
 
     bool drop_cached_states(const CompoundHandle& handle)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
+      std::scoped_lock guard(requests_lock);
       return erase_request(handle);
     }
 
@@ -1771,7 +1768,7 @@ namespace ccf::historical
 
     bool handle_ledger_entry(ccf::SeqNo seqno, const uint8_t* data, size_t size)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
+      std::scoped_lock guard(requests_lock);
       last_reply_work = {};
       const auto it = all_stores.find(seqno);
       auto details = it == all_stores.end() ? nullptr : it->second.lock();
@@ -1957,7 +1954,7 @@ namespace ccf::historical
 
     void handle_no_entry_range(ccf::SeqNo from_seqno, ccf::SeqNo to_seqno)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
+      std::scoped_lock guard(requests_lock);
 
       LOG_TRACE_FMT("handle_no_entry_range({}, {})", from_seqno, to_seqno);
 
@@ -2051,13 +2048,13 @@ namespace ccf::historical
 
     size_t get_estimated_store_cache_size()
     {
-      std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
+      std::scoped_lock guard(requests_lock);
       return estimated_store_cache_size;
     }
 
     void tick(const std::chrono::milliseconds& elapsed_ms)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
+      std::scoped_lock guard(requests_lock);
 
       cache_time = add_cache_time(cache_time, elapsed_ms);
       last_tick_work = {};

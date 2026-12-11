@@ -86,11 +86,11 @@ namespace ccf::pal::snp
       }
       // NOLINTBEGIN(bugprone-unchecked-optional-access)
       return TcbVersionMilanGenoa{
-        static_cast<uint8_t>(boot_loader.value()),
-        static_cast<uint8_t>(tee.value()),
-        {0, 0, 0, 0}, // reserved
-        static_cast<uint8_t>(snp.value()),
-        static_cast<uint8_t>(microcode.value())};
+        .boot_loader = static_cast<uint8_t>(boot_loader.value()),
+        .tee = static_cast<uint8_t>(tee.value()),
+        .reserved = {0, 0, 0, 0}, // reserved
+        .snp = static_cast<uint8_t>(snp.value()),
+        .microcode = static_cast<uint8_t>(microcode.value())};
       // NOLINTEND(bugprone-unchecked-optional-access)
     }
 
@@ -109,12 +109,12 @@ namespace ccf::pal::snp
       }
       // NOLINTBEGIN(bugprone-unchecked-optional-access)
       return TcbVersionTurin{
-        static_cast<uint8_t>(fmc.value()),
-        static_cast<uint8_t>(boot_loader.value()),
-        static_cast<uint8_t>(tee.value()),
-        static_cast<uint8_t>(snp.value()),
-        {0, 0, 0}, // reserved
-        static_cast<uint8_t>(microcode.value())};
+        .fmc = static_cast<uint8_t>(fmc.value()),
+        .boot_loader = static_cast<uint8_t>(boot_loader.value()),
+        .tee = static_cast<uint8_t>(tee.value()),
+        .snp = static_cast<uint8_t>(snp.value()),
+        .reserved = {0, 0, 0}, // reserved
+        .microcode = static_cast<uint8_t>(microcode.value())};
       // NOLINTEND(bugprone-unchecked-optional-access)
     }
 
@@ -179,7 +179,7 @@ namespace ccf::pal::snp
     {
       auto data = this->data();
       // reverse to match endianness
-      std::reverse(data.begin(), data.end());
+      std::ranges::reverse(data);
       return ccf::ds::to_hex(data);
     }
 
@@ -192,7 +192,7 @@ namespace ccf::pal::snp
           std::format("Invalid TCB version data size: {}", data.size()));
       }
       // reverse to match endianness
-      std::reverse(data.begin(), data.end());
+      std::ranges::reverse(data);
       TcbVersionRaw tcb_version{};
       std::memcpy(
         static_cast<void*>(tcb_version.underlying_data),
@@ -330,9 +330,9 @@ namespace ccf::pal::snp
       auto pos = url.find(':');
       if (pos == std::string::npos)
       {
-        return {url, default_values.port};
+        return {.host = url, .port = default_values.port};
       }
-      return {url.substr(0, pos), url.substr(pos + 1)};
+      return {.host = url.substr(0, pos), .port = url.substr(pos + 1)};
     }
 
     return default_values;

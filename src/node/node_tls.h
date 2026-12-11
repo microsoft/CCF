@@ -152,7 +152,7 @@ namespace ccf
 
     bool handshake(::tcp::ConnID id, SSL* ssl, bool is_outgoing)
     {
-      std::lock_guard guard(mutex);
+      std::scoped_lock guard(mutex);
       if (!is_outgoing)
       {
         connections.try_emplace(id);
@@ -261,7 +261,7 @@ namespace ccf
 
     void receive(::tcp::ConnID id, std::vector<uint8_t> bytes)
     {
-      std::lock_guard guard(mutex);
+      std::scoped_lock guard(mutex);
       auto it = connections.find(id);
       if (it == connections.end() || it->second.rejected)
       {
@@ -326,7 +326,7 @@ namespace ccf
 
     void closed(::tcp::ConnID id)
     {
-      std::lock_guard guard(mutex);
+      std::scoped_lock guard(mutex);
       const auto it = connections.find(id);
       if (it == connections.end())
       {
@@ -400,7 +400,7 @@ namespace ccf
           .tcp_user_timeout = tcp_timeout,
           .context_factory =
             [this](const std::string& cert, const std::string& private_key) {
-              std::lock_guard guard(mutex);
+              std::scoped_lock guard(mutex);
               return make_context(cert, private_key, true);
             }},
         data,
@@ -427,7 +427,7 @@ namespace ccf
 
     void set_handler(std::shared_ptr<NodeInboundHandler> handler_)
     {
-      std::lock_guard guard(mutex);
+      std::scoped_lock guard(mutex);
       handler = std::move(handler_);
     }
 
@@ -436,7 +436,7 @@ namespace ccf
       crypto::ECKeyPairPtr key_,
       const crypto::Pem& cert)
     {
-      std::lock_guard guard(mutex);
+      std::scoped_lock guard(mutex);
       service_cert = service;
       key = std::move(key_);
       self_key_id = compute_node_id_from_kp(key);
@@ -447,7 +447,7 @@ namespace ccf
 
     void close(const NodeId& peer)
     {
-      std::lock_guard guard(mutex);
+      std::scoped_lock guard(mutex);
       const auto peer_key_id = sha256_node_id(peer);
       for (auto& [id, connection] : connections)
       {
@@ -460,7 +460,7 @@ namespace ccf
 
     bool has_authenticated_stream(const NodeId& peer)
     {
-      std::lock_guard guard(mutex);
+      std::scoped_lock guard(mutex);
       const auto peer_key_id = sha256_node_id(peer);
       return std::ranges::any_of(
         std::array{consensus_msg, forwarded_msg}, [&](const auto purpose) {
@@ -484,7 +484,7 @@ namespace ccf
       const std::optional<std::string>& address,
       std::function<void(::tcp::ConnID)> submit_frame)
     {
-      std::lock_guard guard(mutex);
+      std::scoped_lock guard(mutex);
       if (!node_cert)
       {
         LOG_DEBUG_FMT("N2N TLS: dropping send to {} before setup", peer);
@@ -581,7 +581,7 @@ namespace ccf
 
     void send_frame(::tcp::ConnID id, std::vector<uint8_t>&& frame)
     {
-      std::lock_guard guard(mutex);
+      std::scoped_lock guard(mutex);
       const auto it = connections.find(id);
       if (it == connections.end() || it->second.rejected)
       {

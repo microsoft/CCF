@@ -28,6 +28,7 @@
 #include "ccf/node/node_configuration_interface.h"
 #include "ccf/version.h"
 
+#include <algorithm>
 #include <charconv>
 #include <format>
 #include <utility>
@@ -367,7 +368,9 @@ namespace loggingapp
       auto inclusion_proof =
         ccf::cose::edit::pos::AtKey{COSE_HEADER_PARAM_INCLUSION_PROOFS};
       ccf::cose::edit::desc::Value desc{
-        inclusion_proof, COSE_HEADER_PARAM_VDP, *proof};
+        .position = inclusion_proof,
+        .key = COSE_HEADER_PARAM_VDP,
+        .value = *proof};
       return ccf::cose::edit::set_unprotected_header(*signature, desc);
     }
 
@@ -784,7 +787,7 @@ namespace loggingapp
       // locally-targetted sample, we only index from the _currently_
       // committed TxID
       committed_records = std::make_shared<CommittedRecords>(
-        PRIVATE_RECORDS, ccf::TxID{view, seqno});
+        PRIVATE_RECORDS, ccf::TxID{.view = view, .seqno = seqno});
 
       _context.get_indexing_strategies().install_strategy(committed_records);
     }
@@ -1618,7 +1621,8 @@ namespace loggingapp
           const auto result = get_view_for_seqno_v1(to_seqno, view_of_to_seqno);
           if (result == ccf::ApiResult::OK)
           {
-            index_per_public_key->extend_index_to({view_of_to_seqno, to_seqno});
+            index_per_public_key->extend_index_to(
+              {.view = view_of_to_seqno, .seqno = to_seqno});
           }
         }
         ctx.rpc_ctx->set_response_status(HTTP_STATUS_ACCEPTED);
@@ -1818,7 +1822,7 @@ namespace loggingapp
 
       // End of range must be committed
 
-      std::sort(seqnos.begin(), seqnos.end());
+      std::ranges::sort(seqnos);
 
       const auto final_seqno = seqnos.back();
       const auto tx_status = get_tx_status(final_seqno);
@@ -2209,7 +2213,9 @@ namespace loggingapp
 
       // Build "transparent statement".
       ccf::cose::edit::desc::Value receipts_desc{
-        ccf::cose::edit::pos::InArray{}, COSE_HEADER_PARAM_VDP, *cose_receipt};
+        .position = ccf::cose::edit::pos::InArray{},
+        .key = COSE_HEADER_PARAM_VDP,
+        .value = *cose_receipt};
       auto transparent_statement =
         ccf::cose::edit::set_unprotected_header(*entry, receipts_desc);
 

@@ -29,6 +29,7 @@
 #include <random>
 #include <tav/cbor.hpp>
 #include <unistd.h>
+#include <utility>
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
@@ -281,8 +282,8 @@ MerkleProofData decode_merkle_proof(const std::vector<uint8_t>& encoded)
 
   auto decoded = tav::cbor::nondet_parse(encoded);
 
-  const auto& leaf = decoded.map_at(
-    tav::cbor::make_signed(ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL));
+  const auto& leaf = decoded.map_at(tav::cbor::make_signed(
+    std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL)));
 
   REQUIRE_EQ(leaf.size(), 3);
 
@@ -294,8 +295,8 @@ MerkleProofData decode_merkle_proof(const std::vector<uint8_t>& encoded)
   const auto& cd = leaf.array_at(2).as_bytes();
   data.claims_digest.assign(cd.begin(), cd.end());
 
-  const auto& path = decoded.map_at(
-    tav::cbor::make_signed(ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL));
+  const auto& path = decoded.map_at(tav::cbor::make_signed(
+    std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL)));
 
   for (size_t i = 0; i < path.size(); i++)
   {

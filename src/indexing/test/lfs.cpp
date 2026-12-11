@@ -179,7 +179,6 @@ TEST_CASE("Basic cache" * doctest::test_suite("lfs"))
     index_dir / ccf::indexing::EnclaveLFSAccess::obfuscate_key(key_b);
   const auto original_b_contents = read_file(b_path);
 
-#ifndef PLAINTEXT_CACHE
   {
     INFO("Cache provides corrupt file");
 
@@ -197,7 +196,6 @@ TEST_CASE("Basic cache" * doctest::test_suite("lfs"))
       REQUIRE(result->contents != blob_b);
     }
   }
-#endif
 
   {
     INFO("Cache provides truncated file");
@@ -533,19 +531,9 @@ TEST_CASE("Integrated cache" * doctest::test_suite("lfs"))
       {
         auto original = read_file(f);
 
-#ifndef PLAINTEXT_CACHE
         // With encrypted files, corruption of any single byte should be
         // recognised as corruption
         write_file_corrupted_at(f, rand() % original.size(), original);
-#else
-        // For plaintext files, make a simple corruption of resizing them, so
-        // bytes remain after parsing
-        original.resize(original.size() + 1);
-
-        std::ofstream ofs(f, std::ios::trunc | std::ios::binary);
-        ofs.write((char const*)original.data(), original.size());
-        ofs.close();
-#endif
       }
 
       identify_error_and_reindex();

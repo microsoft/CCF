@@ -4,16 +4,13 @@
 
 #include <cstdint>
 
-enum CreateNodeStatus : std::uint8_t
+enum class CreateNodeStatus : std::uint8_t
 {
   /** Call was successful and the node was successfully created */
   OK = 0,
 
   /** The node could not be created because of an internal error */
   InternalError = 1,
-
-  /** The node has already been created */
-  NodeAlreadyCreated = 2,
 
   /** Enclave initialisation failed */
   EnclaveInitFailed = 6,
@@ -22,3 +19,4 @@ enum CreateNodeStatus : std::uint8_t
   ReconfigurationMethodNotSupported = 8,
 
 };
+using enum CreateNodeStatus;

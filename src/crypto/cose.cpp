@@ -12,6 +12,7 @@
 #include <format>
 #include <stdexcept>
 #include <tav/cbor.hpp>
+#include <utility>
 #include <vector>
 
 namespace ccf::cose
@@ -164,15 +165,15 @@ namespace ccf::cose
     {
       case crypto::CurveID::SECP256R1:
       {
-        return {alg::ES256, crypto::MDType::SHA256};
+        return {.alg = alg::ES256, .md = crypto::MDType::SHA256};
       }
       case crypto::CurveID::SECP384R1:
       {
-        return {alg::ES384, crypto::MDType::SHA384};
+        return {.alg = alg::ES384, .md = crypto::MDType::SHA384};
       }
       case crypto::CurveID::SECP521R1:
       {
-        return {alg::ES512, crypto::MDType::SHA512};
+        return {.alg = alg::ES512, .md = crypto::MDType::SHA512};
       }
       case crypto::CurveID::NONE:
       case crypto::CurveID::CURVE25519:
@@ -328,13 +329,13 @@ namespace ccf::cose::edit
 
       major = input[0] >> CBOR_MAJOR_TYPE_SHIFT;
       const auto additional = input[0] & CBOR_ADDITIONAL_INFO_MASK;
-      if (additional < CBOR_ADDITIONAL_INFO_UINT8)
+      if (std::cmp_less(additional, CBOR_ADDITIONAL_INFO_UINT8))
       {
         argument = additional;
         return 1;
       }
 
-      if (additional > CBOR_ADDITIONAL_INFO_UINT64)
+      if (std::cmp_greater(additional, CBOR_ADDITIONAL_INFO_UINT64))
       {
         throw tav::Exception(
           tav::ErrorCode::CBOR_DECODE_FAILED, "Expected definite-length CBOR");

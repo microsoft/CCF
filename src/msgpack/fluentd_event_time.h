@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ccf::msgpack
@@ -59,8 +60,7 @@ namespace ccf::msgpack
       const auto secs =
         std::chrono::duration_cast<std::chrono::seconds>(since_epoch);
       const auto secs_count = secs.count();
-      if (
-        secs_count > static_cast<int64_t>(std::numeric_limits<uint32_t>::max()))
+      if (std::cmp_greater(secs_count, std::numeric_limits<uint32_t>::max()))
       {
         throw MsgpackEncodeError::make(
           Error::INVALID_EVENT_TIME,

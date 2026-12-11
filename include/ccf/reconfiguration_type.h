@@ -8,11 +8,12 @@
 
 namespace ccf
 {
-  enum ReconfigurationType : uint8_t
+  enum class ReconfigurationType : uint8_t
   {
     ONE_TRANSACTION = 0,
     TWO_TRANSACTION = 1
   };
+  using enum ReconfigurationType;
 
   DECLARE_JSON_ENUM(
     ReconfigurationType,

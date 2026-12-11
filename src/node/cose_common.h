@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <tav/cbor.hpp>
+#include <utility>
 #include <variant>
 
 namespace ccf::cose
@@ -224,10 +225,12 @@ namespace ccf::cose
 
     std::vector<MapItem> encoded;
     encoded.emplace_back(
-      make_signed(ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL),
+      make_signed(
+        std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL)),
       make_array(std::move(leaf)));
     encoded.emplace_back(
-      make_signed(ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL),
+      make_signed(
+        std::to_underlying(ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL)),
       make_array(std::move(path)));
     return make_map(std::move(encoded)).nondet_serialize();
   }
@@ -369,8 +372,8 @@ namespace ccf::cose
 
       const auto leaf = rethrow_with_msg(
         [&]() {
-          return cbor_proof.map_at(
-            make_signed(ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL));
+          return cbor_proof.map_at(make_signed(std::to_underlying(
+            ccf::MerkleProofLabel::MERKLE_PROOF_LEAF_LABEL)));
         },
         "Parse proof: leaf");
 
@@ -380,7 +383,8 @@ namespace ccf::cose
       rethrow_with_msg(
         [&]() {
           const auto& bytes =
-            leaf.array_at(ccf::MerkleProofPathBranch::LEFT).as_bytes();
+            leaf.array_at(std::to_underlying(ccf::MerkleProofPathBranch::LEFT))
+              .as_bytes();
           validate_sha256_bytes(bytes, "Merkle proof write set digest");
           proof.leaf.write_set_digest.assign(bytes.begin(), bytes.end());
         },
@@ -388,7 +392,9 @@ namespace ccf::cose
 
       proof.leaf.commit_evidence = rethrow_with_msg(
         [&]() {
-          return leaf.array_at(ccf::MerkleProofPathBranch::RIGHT).as_string();
+          return leaf
+            .array_at(std::to_underlying(ccf::MerkleProofPathBranch::RIGHT))
+            .as_string();
         },
         "Parse leaf at ce");
 
@@ -411,8 +417,8 @@ namespace ccf::cose
 
       const auto cbor_path = rethrow_with_msg(
         [&]() {
-          return cbor_proof.map_at(
-            make_signed(ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL));
+          return cbor_proof.map_at(make_signed(std::to_underlying(
+            ccf::MerkleProofLabel::MERKLE_PROOF_PATH_LABEL)));
         },
         "Parse proof: path");
 
@@ -459,8 +465,8 @@ namespace ccf::cose
           [&]() {
             return sha256_from_bytes(
               cbor_proof
-                .map_at(make_signed(
-                  ccf::ConsistencyProofLabel::CONSISTENCY_PROOF_ANCHOR_LABEL))
+                .map_at(make_signed(std::to_underlying(
+                  ccf::ConsistencyProofLabel::CONSISTENCY_PROOF_ANCHOR_LABEL)))
                 .as_bytes(),
               "Consistency proof anchor");
           },
@@ -468,8 +474,9 @@ namespace ccf::cose
 
         const auto path = rethrow_with_msg(
           [&]() {
-            return decode_proof_path(cbor_proof.map_at(make_signed(
-              ccf::ConsistencyProofLabel::CONSISTENCY_PROOF_PATH_LABEL)));
+            return decode_proof_path(
+              cbor_proof.map_at(make_signed(std::to_underlying(
+                ccf::ConsistencyProofLabel::CONSISTENCY_PROOF_PATH_LABEL))));
           },
           "Parse consistency proof: path");
 

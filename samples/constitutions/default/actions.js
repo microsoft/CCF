@@ -242,9 +242,10 @@ function checkEntityId(value, field) {
   checkType(value, "string", field);
   if (value.startsWith("did:key:")) {
     // An ID which looks up an identity is only checked for syntax. The key it
-    // contains is validated when the identity is enrolled.
+    // contains is validated when the identity is enrolled. The longest did:key
+    // is that of an ML-DSA-87 key.
     const re = new RegExp("^did:key:z[1-9A-HJ-NP-Za-km-z]+$");
-    if (value.length > 104 || !re.test(value)) {
+    if (value.length > 3552 || !re.test(value)) {
       throw new Error(`${field} must be a base58-btc did:key`);
     }
     return;

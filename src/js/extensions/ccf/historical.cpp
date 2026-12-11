@@ -456,7 +456,8 @@ namespace ccf::js::extensions
         auto tx = state->store->create_read_only_tx_ptr();
         impl->historical_handles.emplace(
           transaction_id.seqno,
-          Impl::HistoricalHandle{state, std::move(tx), {}});
+          Impl::HistoricalHandle{
+            .state = state, .tx = std::move(tx), .kv_handles = {}});
       }
     }
     catch (const std::exception& e)

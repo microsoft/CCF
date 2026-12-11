@@ -17,14 +17,15 @@ namespace ccf
   // NOLINTBEGIN(performance-enum-size)
 
   // Type of messages exchanged between nodes
-  enum NodeMsgType : Node2NodeMsg
+  enum class NodeMsgType : Node2NodeMsg
   {
     consensus_msg = 1,
     forwarded_msg
   };
+  using enum NodeMsgType;
 
   // Types of frontend messages
-  enum ForwardedMsg : Node2NodeMsg
+  enum class ForwardedMsg : Node2NodeMsg
   {
     // No longer accepted on receive: all supported peers emit at least v3.
     forwarded_cmd_v1 = 0,
@@ -42,6 +43,7 @@ namespace ccf
     forwarded_cmd_v3,
     forwarded_response_v3
   };
+  using enum ForwardedMsg;
 
   // NOLINTEND(performance-enum-size)
 

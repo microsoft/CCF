@@ -21,7 +21,7 @@ def test_add_member(network, args, recovery_role=infra.member.RecoveryRole.Parti
 
     new_member = network.consortium.generate_and_add_new_member(
         primary,
-        curve=infra.network.EllipticCurve(args.participants_curve).next(),
+        key_params=args.participants_key_params.next(),
         member_data=member_data,
         recovery_role=recovery_role,
     )

@@ -103,7 +103,7 @@ namespace ccf::indexing::strategies
 
     static LFSContents serialise(const auto& seqnos)
     {
-      LFSContents blob(sizeof(size_t) + seqnos.size() * sizeof(ccf::SeqNo));
+      LFSContents blob(sizeof(size_t) + (seqnos.size() * sizeof(ccf::SeqNo)));
       auto* data = blob.data();
       auto size = blob.size();
       serialized::write(data, size, seqnos.size());
@@ -244,7 +244,7 @@ namespace ccf::indexing::strategies
       auto it = manifest_searches.find(key);
       if (it == manifest_searches.end())
       {
-        it = manifest_searches.insert(key, {0, page_count});
+        it = manifest_searches.insert(key, {.low = 0, .high = page_count});
       }
       manifest_searches.promote(it);
       auto& search = it->second;
@@ -254,7 +254,7 @@ namespace ccf::indexing::strategies
       // consulted is required; an unavailable page cannot prove a gap.
       while (search.low < search.high)
       {
-        const auto mid = search.low + (search.high - search.low) / 2;
+        const auto mid = search.low + ((search.high - search.low) / 2);
         const auto* page = load_page({key.first, mid}, last_paged_bucket);
         if (page == nullptr)
         {
@@ -271,8 +271,7 @@ namespace ccf::indexing::strategies
         }
         else
         {
-          const auto found =
-            std::binary_search(page->begin(), page->end(), start);
+          const auto found = std::ranges::binary_search(*page, start);
           manifest_searches.erase(key);
           return found;
         }
@@ -428,8 +427,8 @@ namespace ccf::indexing::strategies
           break;
         }
 
-        const auto required = std::binary_search(
-          head.manifest.begin(), head.manifest.end(), range.first);
+        const auto required =
+          std::ranges::binary_search(head.manifest, range.first);
         if (
           !required &&
           (!head.last_paged_bucket.has_value() ||
@@ -494,7 +493,14 @@ namespace ccf::indexing::strategies
     if (it == impl->current_results.end())
     {
       it = impl->current_results
-             .emplace(k, Impl::CurrentResult{range, {}, 0, std::nullopt, {}})
+             .emplace(
+               k,
+               Impl::CurrentResult{
+                 .range = range,
+                 .seqnos = {},
+                 .page_count = 0,
+                 .last_paged_bucket = std::nullopt,
+                 .manifest = {}})
              .first;
     }
     else if (it->second.range != range)

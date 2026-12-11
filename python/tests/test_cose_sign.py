@@ -61,18 +61,16 @@ def hash_algo(priv: ec.EllipticCurvePrivateKey):
     }[priv.key_size]
 
 
-def verify_with_did_key(did: str, cose_sign1: bytes):
-    key = ccf.identity.public_key_from_did_key(did)
-    pem = key.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
-    cose_key = cwt.COSEKey.from_pem(pem, kid=did.encode("ascii"))
-    return cwt.COSE.new().decode_with_headers(cose_sign1, cose_key)
-
-
 def make_self_signed_cert(
     priv, subject_name: str, cert_hash: hashes.SHA256 | hashes.SHA384 | None = None
 ):
     subject = issuer = x509.Name(
         [x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, subject_name)]
+    )
+    sign_hash = (
+        cert_hash or hash_algo(priv)
+        if isinstance(priv, ec.EllipticCurvePrivateKey)
+        else None
     )
     cert = (
         x509.CertificateBuilder()
@@ -84,7 +82,7 @@ def make_self_signed_cert(
         .not_valid_after(
             datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=30)
         )
-        .sign(priv, cert_hash or hash_algo(priv))
+        .sign(priv, sign_hash)
     )
     return cert.public_bytes(Encoding.PEM).decode("ascii")
 
@@ -159,7 +157,7 @@ def test_certificate_free_signing(curve):
     did = ccf.identity.did_key_from_public_key(private_key.public_key())
     payload = b"Certificate-free governance"
     signed = ccf.cose.create_cose_sign1(payload, private_pem, did_key=did)
-    protected, _, verified = verify_with_did_key(did, signed)
+    protected, _, verified = ccf.cose.verify_cose_sign1_with_did_key(did, signed)
     assert protected[int(cwt.COSEHeaders.KID)] == did.encode("ascii")
     assert verified == payload
 
@@ -174,7 +172,7 @@ def test_certificate_free_signing(curve):
     finished = ccf.cose.create_cose_sign1_finish(
         payload, signature=base64.urlsafe_b64encode(raw), did_key=did
     )
-    assert verify_with_did_key(did, finished)[2] == payload
+    assert ccf.cose.verify_cose_sign1_with_did_key(did, finished)[2] == payload
 
     wrong_private_pem, _ = make_pem_pair(make_private_key(curve))
     with pytest.raises(ValueError, match="does not match"):
@@ -229,7 +227,7 @@ def test_certificate_free_signing_cli(curve, tmp_path):
         )
 
     result = run_cli("sign", "--signing-key", str(key_file))
-    protected, _, verified = verify_with_did_key(did, result.stdout)
+    protected, _, verified = ccf.cose.verify_cose_sign1_with_did_key(did, result.stdout)
     assert protected[int(cwt.COSEHeaders.KID)] == did.encode("ascii")
     assert protected["ccf.gov.msg.type"] == "proposal"
     assert verified == payload
@@ -247,7 +245,9 @@ def test_certificate_free_signing_cli(curve, tmp_path):
         encoding="ascii",
     )
     finished = run_cli("finish", "--signature", str(signature_file))
-    protected, _, verified = verify_with_did_key(did, finished.stdout)
+    protected, _, verified = ccf.cose.verify_cose_sign1_with_did_key(
+        did, finished.stdout
+    )
     assert protected[int(cwt.COSEHeaders.KID)] == did.encode("ascii")
     assert verified == payload
 
@@ -385,3 +385,124 @@ def test_mldsa_preserves_semantic_tags():
     message = cbor2.dumps(cbor2.CBORTag(18, [phdr, {}, b"payload", signature]))
     with pytest.raises(ValueError, match="Protected alg"):
         ccf.cose.verify_cose_sign1_mldsa(spki, message)
+
+
+@pytest.mark.parametrize(
+    "key_cls,expected_alg",
+    [
+        (mldsa.MLDSA44PrivateKey, ccf.cose.COSE_ALG_ML_DSA_44),
+        (mldsa.MLDSA65PrivateKey, ccf.cose.COSE_ALG_ML_DSA_65),
+        (mldsa.MLDSA87PrivateKey, ccf.cose.COSE_ALG_ML_DSA_87),
+    ],
+)
+def test_mldsa_create_and_verify_cose_sign1(key_cls, expected_alg: int):
+    priv = key_cls.generate()
+    priv_pem, _ = make_pem_pair(priv)
+    cert_pem = make_self_signed_cert(priv, "mldsa-member")
+    did = ccf.identity.did_key_from_public_key(priv.public_key())
+    payload = b'{"actions": []}'
+    extra_headers = {"ccf.gov.msg.type": "proposal", "ccf.gov.msg.created_at": 42}
+
+    assert ccf.cose.default_algorithm_for_key(priv.public_key()) == expected_alg
+
+    # Certificate identity
+    cert_signed = ccf.cose.create_cose_sign1(
+        payload, priv_pem, cert_pem, additional_protected_header=extra_headers
+    )
+    phdr, uhdr, verified = ccf.cose.verify_cose_sign1_with_cert(
+        cert_pem.encode("ascii"), cert_signed, use_key=False
+    )
+    assert phdr[int(cwt.COSEHeaders.ALG)] == expected_alg
+    assert phdr[int(cwt.COSEHeaders.KID)] == ccf.cose.cert_fingerprint(cert_pem)
+    assert phdr["ccf.gov.msg.type"] == "proposal"
+    assert phdr["ccf.gov.msg.created_at"] == 42
+    assert uhdr == {}
+    assert verified == payload
+
+    # Mismatched kid (use_key=True expects SPKI fingerprint, not cert fingerprint)
+    with pytest.raises(ValueError, match="expected key"):
+        ccf.cose.verify_cose_sign1_with_cert(
+            cert_pem.encode("ascii"), cert_signed, use_key=True
+        )
+
+    # did:key identity
+    did_signed = ccf.cose.create_cose_sign1(
+        payload, priv_pem, additional_protected_header=extra_headers, did_key=did
+    )
+    phdr, uhdr, verified = ccf.cose.verify_cose_sign1_with_did_key(did, did_signed)
+    assert phdr[int(cwt.COSEHeaders.ALG)] == expected_alg
+    assert phdr[int(cwt.COSEHeaders.KID)] == did.encode("ascii")
+    assert phdr["ccf.gov.msg.type"] == "proposal"
+    assert verified == payload
+
+    # Detached payload verification for both cert and did:key
+    tag = cbor2.loads(did_signed)
+    detached_did = cbor2.dumps(
+        cbor2.CBORTag(tag.tag, [tag.value[0], tag.value[1], None, tag.value[3]])
+    )
+    assert (
+        ccf.cose.verify_cose_sign1_with_did_key(did, detached_did, payload=payload)[2]
+        == payload
+    )
+
+    # Mismatched did_key rejected at signing time
+    other_priv_pem, _ = make_pem_pair(key_cls.generate())
+    with pytest.raises(ValueError, match="does not match"):
+        ccf.cose.create_cose_sign1(payload, other_priv_pem, did_key=did)
+
+    # Offline prepare/finish rejected for ML-DSA
+    with pytest.raises(NotImplementedError, match="ML-DSA"):
+        ccf.cose.create_cose_sign1_prepare(payload, cert_pem)
+    with pytest.raises(NotImplementedError, match="ML-DSA"):
+        ccf.cose.create_cose_sign1_prepare(payload, did_key=did)
+    with pytest.raises(NotImplementedError, match="ML-DSA"):
+        ccf.cose.create_cose_sign1_finish(payload, cert_pem, signature=b"AAAA")
+    with pytest.raises(NotImplementedError, match="ML-DSA"):
+        ccf.cose.create_cose_sign1_finish(payload, signature=b"AAAA", did_key=did)
+
+
+def test_mldsa_sign_cli(tmp_path):
+    priv = mldsa.MLDSA65PrivateKey.generate()
+    priv_pem, _ = make_pem_pair(priv)
+    cert_pem = make_self_signed_cert(priv, "mldsa-cli")
+    did = ccf.identity.did_key_from_public_key(priv.public_key())
+
+    key_file = tmp_path / "mldsa_privk.pem"
+    cert_file = tmp_path / "mldsa_cert.pem"
+    key_file.write_text(priv_pem, encoding="ascii")
+    cert_file.write_text(cert_pem, encoding="ascii")
+    payload = b'{"actions": []}'
+
+    def run_sign_cli(*identity_args: str) -> bytes:
+        return subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from ccf.cose import sign_cli; sign_cli()",
+                "--content",
+                "-",
+                "--signing-key",
+                str(key_file),
+                "--ccf-gov-msg-type",
+                "proposal",
+                "--ccf-gov-msg-created-at",
+                "2026-01-01T00:00:00Z",
+                *identity_args,
+            ],
+            input=payload,
+            capture_output=True,
+            check=True,
+        ).stdout
+
+    cert_out = run_sign_cli("--signing-cert", str(cert_file))
+    phdr, _, verified = ccf.cose.verify_cose_sign1_with_cert(
+        cert_pem.encode("ascii"), cert_out, use_key=False
+    )
+    assert phdr[int(cwt.COSEHeaders.ALG)] == ccf.cose.COSE_ALG_ML_DSA_65
+    assert verified == payload
+
+    did_out = run_sign_cli("--signing-did-key", did)
+    phdr, _, verified = ccf.cose.verify_cose_sign1_with_did_key(did, did_out)
+    assert phdr[int(cwt.COSEHeaders.ALG)] == ccf.cose.COSE_ALG_ML_DSA_65
+    assert phdr[int(cwt.COSEHeaders.KID)] == did.encode("ascii")
+    assert verified == payload

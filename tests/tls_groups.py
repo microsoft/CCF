@@ -16,7 +16,7 @@ HYBRID_GROUPS = ["SecP384r1MLKEM1024", "SecP256r1MLKEM768", "X25519MLKEM768"]
 WEAKEST_GROUP = "P-256"
 WEAKEST_GROUP_REPORTED = "prime256v1"
 
-# TLS NamedGroup IDs reported by OpenSSL 3.3
+# TLS NamedGroup IDs reported by s_client -trace
 # Match IANA Group IDs defined in
 # https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8
 GROUP_IDS = {
@@ -29,7 +29,7 @@ GROUP_IDS = {
 # A group CCF does not offer
 UNSUPPORTED_GROUP = "X448"
 
-# s_client output varies between OpenSSL 3.3 and 3.5
+# s_client reports hybrid and classical groups differently
 NEGOTIATED_GROUP = re.compile(r"^Negotiated TLS1\.3 group: (\S+)$", re.MULTILINE)
 TRACED_GROUP_ID = re.compile(
     r"extension_type=key_share\(51\),[^\n]*\n" r"\s+NamedGroup: [^\n]*\((\d+)\)"
@@ -107,7 +107,7 @@ def test_tls_groups(network, args):
 
 
 def run(args):
-    args.log_level = "info"
+    args.log_level = "debug"
     args.log_format_json = False
     with infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
@@ -121,7 +121,7 @@ def run(args):
     with open(out_path, encoding="utf-8") as logs:
         logged_groups = set(
             re.findall(
-                r"\[info\s*\].*\| TLS handshake completed: "
+                r"\[debug\s*\].*\| TLS handshake completed: "
                 r"connection_id=\d+, negotiated_group=(\S+)$",
                 logs.read(),
                 re.MULTILINE,
@@ -131,7 +131,7 @@ def run(args):
     expected_groups = {*HYBRID_GROUPS, "secp256r1"}
     assert (
         expected_groups <= logged_groups
-    ), f"Missing INFO groups: {expected_groups - logged_groups}"
+    ), f"Missing DEBUG groups: {expected_groups - logged_groups}"
 
 
 if __name__ == "__main__":

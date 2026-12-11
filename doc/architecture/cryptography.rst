@@ -114,14 +114,14 @@ Member and user IDs are the hexadecimal SHA-256 fingerprint of the DER certifica
 Node IDs are the hexadecimal SHA-256 fingerprint of the DER SubjectPublicKeyInfo public key.
 
 New identities can instead use a `did:key <https://w3c-ccg.github.io/did-key-spec/>`_ ID, which embeds the multicodec-tagged public key rather than hashing it.
-CCF supports P-256, P-384, and P-521 keys.
-The ``did:key`` specification lists the P-256 and P-384 key types; P-521 keys use the ``p521-pub`` code from the `multicodec table <https://github.com/multiformats/multicodec/blob/master/table.csv>`_, so other ``did:key`` implementations may not accept them.
+CCF supports P-256, P-384, and P-521 keys, and ML-DSA-44, ML-DSA-65, and ML-DSA-87 keys.
+The ``did:key`` specification lists the P-256 and P-384 key types; P-521 keys use the ``p521-pub`` code from the `multicodec table <https://github.com/multiformats/multicodec/blob/master/table.csv>`_, and ML-DSA keys the ``mldsa-44-pub``, ``mldsa-65-pub``, and ``mldsa-87-pub`` codes over their FIPS 204 public key encoding, so other ``did:key`` implementations may not accept them.
 Existing authentication and signing algorithm restrictions still apply.
 
 The `did:key identifier syntax <https://w3c-ccg.github.io/did-key-spec/#did-key-identifier-syntax>`_ allows either a base58-btc (``z``) or a base64url (``u``) multibase value.
 CCF only accepts and produces the base58-btc (``z``) form, which is the form used by every example in the specification, and rejects the base64url form.
 As the specification describes, a ``did:key`` is a deterministic encoding of its public key, and CCF only accepts the ``did:key`` that it would produce from the decoded key.
-For example, the key must use the compressed point encoding.
+For example, an elliptic curve key must use the compressed point encoding.
 Only bare IDs are accepted; DID URLs with fragments, queries, or paths are not identity IDs.
 
 A ``did:key`` is used as it is in an HTTP path, including before an action suffix, as in ``/gov/members/state-digests/did:key:z...:ack``.
@@ -136,6 +136,12 @@ Certificate-based and ``did:key`` enrollments are independent identities, even w
 CCF does not detect or prevent enrolling the same public key under both ID formats; operators are responsible for deciding whether to do so, and for removing the identity they no longer want.
 Each enrollment has its own ID, data, status, and recovery role, and removing one does not affect the other.
 If both are enrolled in the same role, TLS client certificate authentication with the enrolled certificate identifies the caller by its certificate fingerprint ID; other certificates carrying the same key identify the caller by its ``did:key``.
+
+Members and users can authenticate with an ML-DSA key (ML-DSA-44, ML-DSA-65, or ML-DSA-87), enrolled either with an X.509 certificate (identified by its fingerprint) or with the ``did:key`` of the ML-DSA public key.
+ML-DSA identities can authenticate both over TLS, by presenting a client certificate carrying that key, and via COSE Sign1 requests signed with pure ML-DSA (COSE algorithms ``ML-DSA-44``, ``ML-DSA-65``, and ``ML-DSA-87`` per RFC 9964).
+The ``did:key`` of an ML-DSA key is much longer than that of an elliptic curve key, up to 3552 characters for ML-DSA-87.
+Before enrolling one, make sure that the ID checks of the service's constitution allow for this length, as those of the default constitution do: a constitution limiting IDs to the length of an elliptic curve ``did:key`` can enroll an ML-DSA ``did:key`` with ``set_user`` or ``set_member``, but rejects it in ``remove_user`` or ``remove_member``, so the identity cannot be removed until the constitution is updated.
+Offline HSM prepare/finish COSE signing (``ccf_cose_sign1_prepare`` and ``ccf_cose_sign1_finish``) does not currently support ML-DSA keys.
 
 See :doc:`/governance/migrating_identity_ids` for the user and member migration procedure.
 
@@ -157,4 +163,6 @@ Public-key certificates, signatures, and ephemeral Diffie-Hellman key exchanges 
         :start-after: SNIPPET_START: supported_curves
         :end-before: SNIPPET_END: supported_curves
 
-The ``service_identity_curve_choice`` determines the curve used by CCF for the service and node identities. User and member certificates do not need to match this, and can be created on any supported curve.
+The ``service_identity_curve_choice`` determines the curve used by CCF for the service and node identities.
+User and member certificates do not need to match this, and can be created on any supported curve.
+Member and user identities can also use ML-DSA keys (ML-DSA-44, ML-DSA-65, and ML-DSA-87) for TLS and COSE Sign1 authentication, as described in :ref:`architecture/cryptography:Identity IDs`.
