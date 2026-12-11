@@ -13,10 +13,13 @@ An executable Lean model of the live ML-DSA service identity rollout proposed in
 5. **Retry:** the protocol never stops a node.
    If the key is lost before every member holds it, the rollout stalls until governance retries: a new commitment (another `.commitKey`) generates a new key and wipes the previous key's acks, and it is a no-op once the rollout is active.
 
-[`Properties.lean`](PqIdentity/Properties.lean) states the model's formal claims, which are safety properties of the abstract model, not liveness, cryptographic security or implementation correspondence.
+[`Properties.lean`](PqIdentity/Properties.lean) states safety and partial recoverability results for the abstract model, not cryptographic security or implementation correspondence.
 See the [checked custody, slot stability, and serving results](PqIdentity/Properties.lean) under Recoverability.
-`QuorumLive` is the intended hypothesis of the still-unproved end-to-end recoverability theorem: from any reachable state where every active configuration has a live majority, the rollout can still complete.
+The still-unproved end-to-end recoverability theorem starts from a reachable, bootstrapped state with no unknown nodes in logged configurations and a live majority in every active configuration (`QuorumLive`).
 A node is live when it is running and its own log lets it stand for election; a running node whose own configuration entry was rolled back counts as failed, since it can veto candidates but never become primary (`learnerBlocksElection`).
+The [checked election run](PqIdentity/Properties.lean#L305) preserves `QuorumLive`, and [the final serving run](PqIdentity/Properties.lean#L322) covers the state where every active member has learned the committed activation.
+The replication and rollout schedule connecting those results remains open.
+The `inheritedActivationStall` scenario shows a new primary teaching a keyless voter the committed key with a batch that ends before activation, then committing after the voter pulls the key.
 The scenarios record the counterexamples that shaped the refusal rule, the active-membership pull check and the hypothesis.
 
 ## Source map

@@ -1,12 +1,17 @@
 module
 
 public import PqIdentity.Model
+public import PqIdentity.Properties.Recoverability
 public import CCF.Execution
 
+import PqIdentity.Proofs.ActivationCommitment
 import PqIdentity.Proofs.ActivationCustody
+import PqIdentity.Proofs.Election
 import PqIdentity.Proofs.Invariants
+import PqIdentity.Proofs.LiveQuorum
 import PqIdentity.Proofs.Projection
 import PqIdentity.Proofs.Recoverability
+import PqIdentity.Proofs.Replication
 import PqIdentity.Proofs.Steps
 import PqIdentity.Proofs.Witnesses
 
@@ -15,7 +20,8 @@ import PqIdentity.Proofs.Witnesses
 /-!
 Model properties over `Model.transitionSystem`: PQ keys only travel over attested hybrid
 channels, key provenance, signing and serving identity guards, truthful acks and unanimous
-activation, consensus projection, and structural deadlock freedom. Liveness is future work.
+activation, consensus projection, structural deadlock freedom, and steps toward
+recoverability.
 
 These are properties of the abstract model, not cryptographic security or implementation
 correspondence.
@@ -273,31 +279,84 @@ theorem appendEntries_enabled_iff {txs : List TxPayload} {self source : NodeID}
       ↔ ∀ key, (after.speculativeView txs).phase = .active key -> key ∈ after.heldKeys :=
   Proofs.appendEntries_enabled_iff ran
 
-/-- A node is live when it is running and its own log lets it stand for election
-(`Consensus.Model.Node.canStartElection`, minus the role).
-A running node whose own configuration entry was rolled back counts as failed: in
-`learnerBlocksElection` such a node vetoes every candidate in a signed configuration
-containing it but can never become primary itself. -/
-def Live (state : State) (node : NodeID) : Prop :=
-  ∃ ns,
-    nodeState state node = some ns
-    ∧ ns.lifecycle = .running
-    ∧ (node ∈ ns.consensus.signedActiveMembers
-        ∨ node ∈ ns.consensus.retirementCompletedNodes)
-    ∧ ¬ns.consensus.isRetiredCommitted node
-
 open Classical in
-/-- Some node is live, and every configuration active in any node's log has a strict
-majority of live members.
-Including crashed nodes' logs excludes `strandedEmptyJoiner`, where the only node with a
-configuration is crashed; requiring live rather than running members excludes
-`learnerBlocksElection`. -/
-def QuorumLive (state : State) : Prop :=
-  (∃ node, Live state node)
-  ∧ ∀ node ns,
-      (node, ns) ∈ state.nodes
-      -> ∀ configuration ∈ ns.consensus.activeConfigurations,
-          configuration.nodes.card
-          < 2 * (configuration.nodes.filter fun member => Live state member).card
+/-- `QuorumLive` supplies an electable candidate and a signed quorum of live peers whose
+logs are no fresher than the candidate's. This does not yet construct an election run. -/
+theorem live_election_quorum {config : Config} {state : State}
+    (reachable : (transitionSystem config).Reachable state) (quorum : QuorumLive state)
+    : ∃ node ns,
+        nodeState state node = some ns
+        ∧ Live state node
+        ∧ (ns.consensus.role = .primary
+            ∨ Consensus.Model.Node.canStartElection ns.consensus node)
+        ∧ Consensus.Model.Node.hasQuorum ns.consensus.signedActiveConfigurations
+            (ns.consensus.signedActiveMembers.filter fun voter => Live state voter)
+        ∧ ∀ voter vs,
+            Live state voter
+            → nodeState state voter = some vs
+            → Consensus.Model.Node.voteLogUpToDate vs.consensus
+                (Consensus.Model.Node.makeRequestVoteRequest ns.consensus) := by
+  obtain ⟨node, ns, found, live, fresh⟩ :=
+    Proofs.freshest_live_candidate reachable quorum.1
+  exact ⟨node, ns, found, live, Proofs.live_can_campaign reachable found live,
+    Proofs.live_signed_quorum reachable quorum found live, fresh⟩
+
+/-- A live majority can elect a running primary while preserving `QuorumLive`. -/
+theorem elect_live_primary {config : Config} {state : State}
+    (reachable : (transitionSystem config).Reachable state) (quorum : QuorumLive state)
+    : ∃ actions final p ps,
+        CCF.Execution.Run (transitionSystem config) state actions final
+        ∧ nodeState final p = some ps
+        ∧ ps.consensus.role = .primary
+        ∧ Live final p
+        ∧ QuorumLive final
+        ∧ ∀ v vs,
+            Live final v
+            → nodeState final v = some vs
+            → Consensus.Model.Node.voteLogUpToDate vs.consensus
+                (Consensus.Model.Node.makeRequestVoteRequest ps.consensus) := by
+  exact Proofs.elect_live_primary reachable quorum
+
+/-- Finish the rollout once a running node and its active members know the committed
+activation. This result does not construct the preceding replication run. -/
+theorem finish_committed_activation {config : Config} {state : State} {key : KeyId}
+    {p : NodeID} {ps : NodeState}
+    (reachable : (transitionSystem config).Reachable state)
+    (found : nodeState state p = some ps) (running : ps.lifecycle = .running)
+    (active : (committedView state p).phase = .active key)
+    (ready
+      : ∀ node ∈ ps.consensus.activeMembers,
+          nodeLifecycle state node = some .running
+          ∧ (committedView state node).phase = .active key)
+    : ∃ actions final fs,
+        CCF.Execution.Run (transitionSystem config) state actions final
+        ∧ nodeState final p = some fs
+        ∧ fs.lifecycle = .running
+        ∧ (committedView final p).phase = .active key
+        ∧ ∀ node ∈ fs.consensus.activeMembers,
+            nodeLifecycle final node = some .running
+            ∧ key ∈ nodeHeldKeys final node
+            ∧ nodeServingIdentity final node = some (.joint key) := by
+  exact Proofs.finish_committed_activation reachable found running active ready
+
+/-- Before writing an activation, the writer and every active member already have a
+signed committed prefix that distributes the key. Its local commitment survives later
+leadership changes. -/
+theorem activation_writer_committed_prefix {config : Config} {state next : State}
+    {node : NodeID} (reachable : (transitionSystem config).Reachable state)
+    (ran : step state (.writeActivation node) = some next)
+    : ∃ key ns log,
+        nodeState state node = some ns
+        ∧ log <+: ns.consensus.committedLog
+        ∧ Consensus.Model.Node.isSignatureAt log log.length = true
+        ∧ (viewOfLog state.rolloutTxs log).phase = .distributing key
+        ∧ next.rolloutTxs = state.rolloutTxs ++ [.activation key]
+        ∧ ∀ member ∈ ns.consensus.activeMembers,
+            ∃ ms prefixLog,
+              nodeState state member = some ms
+              ∧ prefixLog <+: ms.consensus.committedLog
+              ∧ Consensus.Model.Node.isSignatureAt prefixLog prefixLog.length = true
+              ∧ (viewOfLog state.rolloutTxs prefixLog).phase = .distributing key := by
+  exact Proofs.activation_writer_committed_prefix reachable ran
 
 end PqIdentity.Properties

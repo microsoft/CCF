@@ -446,6 +446,106 @@ private def learnerBlocksElection (replacement : CCF.Finset NodeID) : Scenario U
   expect "no running primary can retry the rollout"
     fun state => [1, 3, 4].all fun n => !(isPrimary n state)
 
+/-- The new primary needs a keyless voter from a divergent branch. A bounded batch
+can teach the commitment without requiring that voter to accept activation first. -/
+private def inheritedActivationStall : Scenario Unit := do
+  beat "4 inherits a signed configuration on a branch that does not commit"
+  signAndCommit 1 [2, 3]
+  let genesis := commitIndexOf 1 (← get).state
+  appTx 1 2 { configuration := some {1, 2, 3, 4} }
+  act (.join 4 1 .hybrid genesis)
+  act (.sign 1)
+  replicate 1 4
+  act (.consensus (.local 1 (.timeout .checkQuorum)))
+  elect 2 [3]
+  expect "the divergent member 4 can still stand for election" (liveIn · 4)
+  beat "2 commits K2, collects unanimous acks, and writes but does not commit activation"
+  act (.commitKey 2)
+  signAndCommit 2 [1, 3]
+  let distributing := commitIndexOf 2 (← get).state
+  gossip 2 1
+  gossip 2 3
+  ackAll 2 [1, 2, 3]
+  act (.writeActivation 2)
+  act (.updateSigningIdentity 2)
+  beat "5 joins with K2, but its snapshot predates the commitment"
+  appTx 2 4 { configuration := some {1, 2, 3, 5} }
+  act (.join 5 2 .hybrid genesis)
+  expect "a key export is not itself knowledge that the key's commitment has committed"
+    fun s => holds K2 5 s && (committedView s 5).phase == .idle
+  appTx 2 6 { configuration := some {4} }
+  act (.sign 2)
+  replicate 2 5
+  act (.crash 2)
+  beat "5 inherits the signed activation and needs 4 to commit its log"
+  elect 5 [1, 3, 4]
+  expect "the state is bootstrapped and every logged configuration names known nodes"
+    fun s =>
+      genesis > 0
+      && commitIndexOf 5 s >= genesis
+      && s.nodes.all
+          fun (_, ns) =>
+            (Consensus.Model.Node.configurationHistory ns.consensus.log).all
+              fun c =>
+                c.nodes.sort.all fun n => (nodeState s n).isSome
+  expect "every active configuration has a live quorum"
+    fun s =>
+      s.nodes.any (fun (n, _) => liveIn s n)
+      && s.nodes.all
+          fun (_, ns) =>
+            ns.consensus.activeConfigurations.all
+              fun c =>
+                decide
+                  (c.nodes.card < 2 * (c.nodes.filter fun n => liveIn s n = true).card)
+  expect "5 is primary with a signed, uncommitted activation and a committed commitment"
+    fun s =>
+      isPrimary 5 s
+      && (speculativeView s 5).phase == .active K2
+      && (committedView s 5).phase == .distributing K2
+      && (nodeState s 5).any
+          fun ns =>
+            Consensus.Model.Node.isSignatureAt ns.consensus.log ns.consensus.log.length
+            && ns.consensus.activeConfigurations.any (fun c => c.nodes == {4})
+  expect "4 is live but has no K2 or corresponding committed commitment"
+    fun s => liveIn s 4 && !holds K2 4 s && (committedView s 4).phase == .idle
+  expectDisabled "4 cannot pull before it learns the commitment" (.pull 4 5 .hybrid)
+  act (.updateSigningIdentity 5)
+  act (.sign 5)
+  replicate 5 1 (converge := false)
+  replicate 5 3 (converge := false)
+  expect "replicating to all other survivors does not commit the activation"
+    fun s => commitIndexOf 5 s == distributing
+  beat "5 backtracks from the mismatching tail and sends only the prefix through K2"
+  deliverLatest 5 4
+  deliverLatest 4 5
+  let some leader := nodeState (← get).state 5 | abort "missing primary 5"
+  act (.consensus (.local 5 (.sendEntries 4 (leader.consensus.sentIndex 4))))
+  deliverLatest 5 4
+  deliverLatest 4 5
+  act (.consensus (.local 5 (.sendEntries 4 distributing)))
+  deliverLatest 5 4
+  deliverLatest 4 5
+  expect "4 learns the commitment without having to accept activation"
+    fun s => (committedView s 4).phase == .distributing K2 && !holds K2 4 s
+  replicate 5 4 (converge := false)
+  let some blocked := (← get).state.consensusNetwork.getLast?
+  | abort "missing refused activation batch"
+  expectDisabled "the queued activation batch is disabled without K2"
+    (.consensus (.deliver blocked))
+  expect "4 refuses activation and 5 still cannot commit it"
+    fun s =>
+      (speculativeView s 4).phase == .distributing K2 && commitIndexOf 5 s == distributing
+  beat "4 can now pull K2; replication then commits the activation and replacement"
+  gossip 5 4
+  replicate 5 4
+  act (.applyCommittedActivation 4)
+  expect "the sole active member 4 holds K2 and serves the committed activation"
+    fun s =>
+      holds K2 4 s
+      && nodeServingIdentity s 4 == some (.joint K2)
+      && (committedView s 4).phase == .active K2
+      && (nodeState s 4).any (fun ns => ns.consensus.activeMembers == {4})
+
 def run : IO Unit := do
   runScenario "happyPath" config happyPath
   runScenario "reconfigurationDuringRollout" config reconfigurationDuringRollout
@@ -456,6 +556,8 @@ def run : IO Unit := do
   runScenario "signedRemovalBlocksPull" singletonConfig signedRemovalBlocksPull
   runScenario "learnerBlocksElection" config (learnerBlocksElection {4})
   runScenario "learnerBlocksElectionFull" config (learnerBlocksElection {1, 2, 3, 4})
+  runScenario "inheritedActivationStall" { config with nodes := [1, 2, 3, 4, 5] }
+    inheritedActivationStall
   IO.println "All rollout scenarios passed."
 
 #eval run

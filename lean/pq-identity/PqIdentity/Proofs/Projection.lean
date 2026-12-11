@@ -2,6 +2,8 @@ module
 
 public import PqIdentity.Proofs.Invariants
 
+import PqIdentity.Proofs.Recoverability
+
 @[expose] public section
 
 namespace PqIdentity.Proofs
@@ -225,6 +227,254 @@ theorem step_consensus {initCfg : Finset NodeID} {state next : State} {action : 
       exact Or.inr ⟨_, project_local (fun entries eq => by
         cases Consensus.Model.Node.Input.initAsBackup.inj eq
         exact (Option.some.inj (snap.symm.trans snapshot)) ▸ allowed) joiner consRan rfl⟩
+
+theorem projected_reachable {config : Config} {state : State}
+    (reach : (transitionSystem config).Reachable state)
+    : (Consensus.Model.transitionSystem config.initialConfiguration
+        config.nodes).Reachable
+        state.toConsensusState := by
+  induction reach using @CCF.TransitionSystem.Reachable.rec (transitionSystem config) with
+  | initial initialized => exact .initial initialized.2.2
+  | step earlier ran ih =>
+      rcases step_consensus (initCfg := config.initialConfiguration)
+          (reachable_nodes_keys earlier).2 ran with same | ⟨action, taken⟩
+      · exact same.symm ▸ ih
+      · exact .step (action := action) ih taken
+
+private theorem consensus_lifecycle_frame {state : State} {target : NodeID}
+    {before after : NodeState} {effects : Effects}
+    (found : nodeState state target = some before)
+    (same : after.lifecycle = before.lifecycle)
+    : ∀ node,
+        nodeLifecycle (state.applyNodeStep target after effects) node
+        = nodeLifecycle state node := by
+  intro node
+  by_cases eq : node = target
+  · subst node
+    simp only [nodeLifecycle, nodeState_applyNodeStep_eq (effects := effects) found, found,
+      Option.map_some, same]
+  · simp only [nodeLifecycle, nodeState_applyNodeStep_ne (effects := effects) eq]
+
+/-- Lift an external consensus input when its target is running. -/
+theorem lift_external_consensus_step {config : Config} {state : State}
+    {target : NodeID} {input : Consensus.Model.Node.Input} {after : Consensus.Model.State}
+    (running : nodeLifecycle state target = some .running)
+    (external : Node.isExternalConsensusInput input = true)
+    (ran
+      : Consensus.Model.networkStep config.initialConfiguration state.toConsensusState
+          (.local target input)
+        = some after)
+    : ∃ next,
+        step state (.consensus (.local target input)) = some next
+        ∧ next.toConsensusState = after
+        ∧ ∀ node, nodeLifecycle next node = nodeLifecycle state node := by
+  have ordinary : Consensus.Model.networkStep config.initialConfiguration state.toConsensusState
+      (.local target input)
+      = CCF.MultiNodeTransitionSystem.next (Consensus.Model.protocol config.initialConfiguration)
+          state.toConsensusState (.local target input) := by
+    cases input with
+    | initAsBackup => simp [Node.isExternalConsensusInput] at external
+    | _ => rfl
+  cases found : nodeState state target with
+  | none => simp [nodeLifecycle, found] at running
+  | some before =>
+      have started : before.lifecycle = .running := by simpa [nodeLifecycle, found] using running
+      have result := ran
+      rw [ordinary] at ran
+      simp only [CCF.MultiNodeTransitionSystem.next, Consensus.Model.protocol, Bind.bind, pure,
+        nodeState_toConsensus, found, Option.map_some, Option.bind_some, Option.bind_eq_some_iff]
+        at ran
+      obtain ⟨⟨cs, output⟩, ran, _⟩ := ran
+      let updated := { before with consensus := cs }
+      let effects : Effects := { outgoing := output.outgoing }
+      have localRan : Node.step state.rolloutTxs target before (.consensus (.internal input))
+          = some (updated, effects) := by
+        simp [Node.step, Node.consensus, Node.runLocalConsensus, Bind.bind, guard, pure, started,
+          external, ran, updated, effects]
+      have stepRan : step state (.consensus (.local target input))
+          = some (state.applyNodeStep target updated effects) :=
+        stepNode_enabled found localRan
+      have noInit : ∀ entries, input = .initAsBackup entries →
+          Consensus.Model.committedPrefixOf state.toConsensusState entries = true := by
+        intro entries eq
+        simp [eq, Node.isExternalConsensusInput] at external
+      have sameStep := project_local (initCfg := config.initialConfiguration) (after := updated)
+        (effects := effects) noInit found ran rfl
+      exact ⟨_, stepRan, Option.some.inj (sameStep.symm.trans result),
+        consensus_lifecycle_frame found rfl⟩
+
+/-- Replay consensus delivery to a running receiver if the resulting AppendEntries
+log does not activate a key absent from that receiver. -/
+theorem lift_consensus_delivery {config : Config} {state : State}
+    {env : Consensus.Model.Envelope} {after : Consensus.Model.State}
+    (running : nodeLifecycle state env.target = some .running)
+    (custody
+      : ∀ request key,
+          env.payload = .appendEntriesRequest request
+          → (viewOfLog state.rolloutTxs
+              ((CCF.MultiNodeTransitionSystem.nodeState after env.target)
+                |>.map (·.log)
+                |>.getD [])).phase
+            = .active key
+          → key ∈ nodeHeldKeys state env.target)
+    (ran
+      : Consensus.Model.networkStep config.initialConfiguration state.toConsensusState
+          (.deliver env)
+        = some after)
+    : ∃ next,
+        step state (.consensus (.deliver env)) = some next
+        ∧ next.toConsensusState = after
+        ∧ ∀ node, nodeLifecycle next node = nodeLifecycle state node := by
+  have queued : state.consensusNetwork.contains env = true := by
+    by_cases queued : state.consensusNetwork.contains env = true
+    · exact queued
+    · have absent : env ∉ state.consensusNetwork := fun h =>
+        queued (List.contains_iff_mem.mpr h)
+      simp [Consensus.Model.networkStep, CCF.MultiNodeTransitionSystem.next, State.toConsensusState,
+        guard, absent, Bind.bind, pure, failure] at ran
+  cases found : nodeState state env.target with
+  | none => simp [nodeLifecycle, found] at running
+  | some before =>
+      have started : before.lifecycle = .running := by simpa [nodeLifecycle, found] using running
+      have result := ran
+      simp only [Consensus.Model.networkStep, CCF.MultiNodeTransitionSystem.next,
+        Consensus.Model.protocol, show state.toConsensusState.network = state.consensusNetwork
+          from rfl, queued, guard, Bind.bind, pure, ↓reduceIte, Option.bind_some,
+        nodeState_toConsensus, found, Option.map_some, Option.bind_eq_some_iff] at ran
+      obtain ⟨⟨cs, output⟩, ran, resultShape⟩ := ran
+      let updated := { before with consensus := cs }
+      let effects : Effects := { outgoing := output.outgoing }
+      let pending : State := {
+        state with
+        consensusNetwork := CCF.MultiNodeTransitionSystem.removeOne env state.consensusNetwork
+      }
+      have bare : Node.runLocalConsensus env.target before (.receive env.source env.payload)
+          = some (updated, effects) := by
+        simp [Node.runLocalConsensus, Bind.bind, guard, pure, started, ran, updated, effects]
+      have localRan : Node.step state.rolloutTxs env.target before
+          (.consensus (.receive env.source env.payload)) = some (updated, effects) := by
+        cases h : env.payload with
+        | appendEntriesRequest req =>
+            have foundAfter
+                : CCF.MultiNodeTransitionSystem.nodeState after env.target = some cs := by
+              have outputEq
+                  : (pending.applyNodeStep env.target updated effects).toConsensusState
+                    = after := by
+                rw [← Option.some.inj resultShape]
+                simp only [State.applyNodeStep, State.updateNode, State.toConsensusState]
+                congr 1
+                exact projected_update_nodes state.nodes env.target updated
+              rw [← outputEq, nodeState_toConsensus, nodeState_applyNodeStep_eq
+                (state := pending) (effects := effects) (by exact found)]
+              rfl
+            simp only [Node.step]
+            rw [appendEntries_enabled_iff (by simpa only [h] using bare)]
+            intro key active
+            have held := custody req key h (by
+              simp only [foundAfter, Option.map_some, Option.getD_some]
+              exact active)
+            simpa only [nodeHeldKeys, found, Option.map_some, Option.getD_some] using held
+        | _ =>
+            have bypass : Node.consensus state.rolloutTxs env.target before
+              (.receive env.source env.payload) =
+                Node.runLocalConsensus env.target before (.receive env.source env.payload) := by
+              simp [h, Node.consensus, Bind.bind, pure] <;> exact Option.bind_fun_some _
+            simp only [Node.step, ← h, bypass]
+            exact bare
+      have nodeRan : stepNode pending env.target (.consensus (.receive env.source env.payload))
+          = some (pending.applyNodeStep env.target updated effects, effects) := by
+        simp [stepNode, show nodeState pending env.target = some before from found,
+          show pending.rolloutTxs = state.rolloutTxs from rfl, localRan]
+      have stepRan : step state (.consensus (.deliver env))
+          = some (pending.applyNodeStep env.target updated effects) := by
+        have member := List.contains_iff_mem.mp queued
+        simp [step, member, Bind.bind, guard, pure, nodeRan, pending]
+      exact ⟨
+        _,
+        stepRan,
+        Option.some.inj ((project_delivery queued nodeRan).symm.trans result),
+        consensus_lifecycle_frame (state := pending) found rfl
+      ⟩
+
+/-- Election deliveries are independent of the rollout phase. -/
+theorem lift_non_append_delivery {config : Config} {state : State}
+    {env : Consensus.Model.Envelope} {after : Consensus.Model.State}
+    (running : nodeLifecycle state env.target = some .running)
+    (notAppend : ∀ request, env.payload ≠ .appendEntriesRequest request)
+    (ran
+      : Consensus.Model.networkStep config.initialConfiguration state.toConsensusState
+          (.deliver env)
+        = some after)
+    : ∃ next,
+        step state (.consensus (.deliver env)) = some next
+        ∧ next.toConsensusState = after
+        ∧ ∀ node, nodeLifecycle next node = nodeLifecycle state node :=
+  lift_consensus_delivery running (fun req _ h _ => (notAppend req h).elim) ran
+
+private theorem run_nil_eq {system : CCF.TransitionSystem} {before after : system.State}
+    (ran : CCF.Execution.Run system before [] after)
+    : before = after := by
+  cases ran
+  rfl
+
+private theorem run_cons_inv {system : CCF.TransitionSystem} {before after : system.State}
+    {action : system.Action} {rest : List system.Action}
+    (ran : CCF.Execution.Run system before (action :: rest) after)
+    : ∃ middle,
+        system.step before action = some middle
+        ∧ CCF.Execution.Run system middle rest after := by
+  cases ran with
+  | cons taken tail => exact ⟨_, taken, tail⟩
+
+/-- Replay a consensus run with only running targets, external inputs and non-AppendEntries
+deliveries. In particular, election traffic needs no key or attestation checks. -/
+theorem lift_external_consensus_run {config : Config} {state : State}
+    {actions : List Consensus.Model.Action} {before after : Consensus.Model.State}
+    (ran
+      : CCF.Execution.Run
+          (Consensus.Model.transitionSystem config.initialConfiguration config.nodes)
+          before actions after)
+    (projected : state.toConsensusState = before)
+    (allowed
+      : ∀ action ∈ actions,
+          match action with
+          | .local node input =>
+              nodeLifecycle state node = some .running
+              ∧ Node.isExternalConsensusInput input = true
+          | .deliver env =>
+              nodeLifecycle state env.target = some .running
+              ∧ ∀ request, env.payload ≠ .appendEntriesRequest request)
+    : ∃ next,
+        CCF.Execution.Run (transitionSystem config) state (actions.map .consensus) next
+        ∧ next.toConsensusState = after := by
+  induction actions generalizing state before with
+  | nil => exact ⟨state, .nil _, projected.trans (run_nil_eq ran)⟩
+  | cons action rest ih =>
+      obtain ⟨middle, taken, tail⟩ := run_cons_inv ran
+      rw [← projected] at taken
+      have permission := allowed action List.mem_cons_self
+      have lifted : ∃ intermediate, step state (.consensus action) = some intermediate
+          ∧ intermediate.toConsensusState = middle
+          ∧ ∀ node, nodeLifecycle intermediate node = nodeLifecycle state node := by
+        cases action with
+        | «local» node input =>
+            exact lift_external_consensus_step (config := config) permission.1 permission.2 taken
+        | deliver env =>
+            exact lift_non_append_delivery (config := config) permission.1 permission.2 taken
+      obtain ⟨intermediate, lifted, projection, preserved⟩ := lifted
+      have permissionRest : ∀ a ∈ rest,
+          match a with
+          | .local node input =>
+              nodeLifecycle intermediate node = some .running
+              ∧ Node.isExternalConsensusInput input = true
+          | .deliver env =>
+              nodeLifecycle intermediate env.target = some .running
+              ∧ ∀ request, env.payload ≠ .appendEntriesRequest request := by
+        intro a member
+        have h := allowed a (List.mem_cons_of_mem _ member)
+        cases a <;> simpa only [preserved] using h
+      obtain ⟨next, replayed, final⟩ := ih tail projection permissionRest
+      exact ⟨next, .cons lifted replayed, final⟩
 
 private noncomputable def countSteps (P : Nat -> Prop) : Nat -> Nat
   | 0 => 0
