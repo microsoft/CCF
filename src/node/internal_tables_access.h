@@ -20,6 +20,7 @@
 #include "ccf/service/tables/uvm_endorsements.h"
 #include "ccf/service/tables/virtual_measurements.h"
 #include "consensus/aft/cft_types.h"
+#include "crypto/certs.h"
 #include "crypto/cose.h"
 #include "node/history.h"
 #include "node/ledger_secrets.h"
@@ -495,11 +496,15 @@ namespace ccf
       service->put(service_info);
     }
 
-    // Publishes the PQ identity of a service which has none, writing its
-    // certificate and signing identity in the same transaction. Signing
-    // follows from the next signature after this transaction.
+    // Publishes the PQ identity of a service which has none, issuing a PQ
+    // certificate for pq_service_key with the service certificate's subject,
+    // and writing it with its signing identity in the same transaction.
+    // Signing follows from the next signature after this transaction.
     static void activate_pq_service_identity(
-      ccf::kv::Tx& tx, const ccf::crypto::Pem& pq_service_cert)
+      ccf::kv::Tx& tx,
+      const ccf::crypto::MLDSAKeyPairPtr& pq_service_key,
+      const std::string& valid_from,
+      size_t validity_period_days)
     {
       auto* service = tx.rw<ccf::Service>(Tables::SERVICE);
       auto service_info = service->get();
@@ -507,21 +512,22 @@ namespace ccf
       {
         throw std::logic_error("No service to activate a PQ identity for");
       }
-      // Checks both are absent, as they are written together
-      if (get_service_signing_identity(tx, IdentityType::PQ).has_value())
+      if (
+        service_info->pq_cert.has_value() ||
+        tx.ro<SigningIdentities>(Tables::SIGNING_IDENTITIES)
+          ->has(IdentityType::PQ))
       {
         throw std::logic_error("The service already has a PQ identity");
       }
 
-      const auto pq_service_key = ccf::crypto::COSEKey::from_der_cert(
-        ccf::crypto::cert_pem_to_der(pq_service_cert));
-      if (pq_service_key.mldsa_public_key() == nullptr)
-      {
-        throw std::logic_error("PQ service signing key must be an ML-DSA key");
-      }
-
+      const auto pq_service_cert = ccf::crypto::create_self_signed_cert(
+        pq_service_key,
+        ccf::crypto::make_verifier(service_info->cert)->subject_der(),
+        {} /* SAN */,
+        valid_from,
+        validity_period_days);
       tx.wo<SigningIdentities>(Tables::SIGNING_IDENTITIES)
-        ->put(IdentityType::PQ, signing_identity_from_key(pq_service_key));
+        ->put(IdentityType::PQ, signing_identity_from_cert(pq_service_cert));
       service_info->pq_cert = pq_service_cert;
       service->put(service_info.value());
     }

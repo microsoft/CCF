@@ -2110,13 +2110,15 @@ TEST_CASE("A service created without a PQ identity can activate one")
   ccf::kv::Store store;
   store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
   const TestIdentity identity;
-  REQUIRE(identity.pq_cert.has_value());
+  const auto activate = [&identity](ccf::kv::Tx& tx) {
+    InternalTablesAccess::activate_pq_service_identity(
+      tx, identity.pq_key, "20260101000000Z", 365);
+  };
 
   {
     auto tx = store.create_tx();
     REQUIRE_THROWS_WITH_AS(
-      InternalTablesAccess::activate_pq_service_identity(
-        tx, identity.pq_cert.value()),
+      activate(tx),
       "No service to activate a PQ identity for",
       std::logic_error);
   }
@@ -2144,32 +2146,22 @@ TEST_CASE("A service created without a PQ identity can activate one")
 
   {
     auto tx = store.create_tx();
-    REQUIRE_THROWS_WITH_AS(
-      InternalTablesAccess::activate_pq_service_identity(tx, identity.cert),
-      "PQ service signing key must be an ML-DSA key",
-      std::logic_error);
-    REQUIRE_FALSE(tx.ro<ccf::Service>(Tables::SERVICE)->get()->pq_cert);
-  }
-
-  {
-    auto tx = store.create_tx();
-    InternalTablesAccess::activate_pq_service_identity(
-      tx, identity.pq_cert.value());
+    activate(tx);
+    const auto pq_cert = tx.ro<ccf::Service>(Tables::SERVICE)->get()->pq_cert;
+    REQUIRE(pq_cert.has_value());
     REQUIRE(
-      tx.ro<ccf::Service>(Tables::SERVICE)->get()->pq_cert == identity.pq_cert);
-    REQUIRE(
-      ccf::get_service_signing_identity(tx, IdentityType::PQ) ==
-      ccf::signing_identity_from_cert(identity.pq_cert.value()));
+      ccf::crypto::make_verifier(pq_cert.value())->subject() ==
+      ccf::crypto::make_verifier(identity.cert)->subject());
+    REQUIRE(ccf::is_same_key(
+      ccf::get_service_signing_identity(tx, IdentityType::PQ).value(),
+      identity.pq_key->public_key_der()));
     REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
   }
 
   {
     auto tx = store.create_tx();
     REQUIRE_THROWS_WITH_AS(
-      InternalTablesAccess::activate_pq_service_identity(
-        tx, identity.pq_cert.value()),
-      "The service already has a PQ identity",
-      std::logic_error);
+      activate(tx), "The service already has a PQ identity", std::logic_error);
   }
 }
 

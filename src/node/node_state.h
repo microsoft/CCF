@@ -3311,6 +3311,8 @@ namespace ccf
       const std::string& valid_from,
       size_t validity_period_days) override
     {
+      // Unlike rekey_ledger, takes no lock: this only reads the transaction,
+      // consensus details, and the ML-DSA key, which is set at startup
       sm.expect(NodeStartupState::partOfNetwork);
 
       const auto service_status = InternalTablesAccess::get_service_status(tx);
@@ -3357,14 +3359,14 @@ namespace ccf
         }
       }
 
-      const auto pq_cert = network.identity->renew_pq_certificate(
-        valid_from, validity_period_days);
-      if (!pq_cert.has_value())
+      const auto pq_service_key = network.identity->get_pq_key_pair();
+      if (pq_service_key == nullptr)
       {
         throw std::logic_error("This node holds no ML-DSA service key");
       }
 
-      InternalTablesAccess::activate_pq_service_identity(tx, pq_cert.value());
+      InternalTablesAccess::activate_pq_service_identity(
+        tx, pq_service_key, valid_from, validity_period_days);
     }
 
     [[nodiscard]] NodeId get_node_id() const

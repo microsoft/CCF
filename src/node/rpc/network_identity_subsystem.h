@@ -367,9 +367,7 @@ namespace ccf
 
       const auto& current_pq_key =
         current_pq_key_der.emplace(pq_key->public_key_der());
-      if (
-        current.pq_endorsement.has_value() &&
-        current.pq_endorsement->endorsing_key != current_pq_key)
+      if (current.pq_endorsement->endorsing_key != current_pq_key)
       {
         fail_pq_fetching(std::format(
           "the PQ endorsement written when the current service opened is "

@@ -232,11 +232,6 @@ namespace ccf
       held_key.store(std::move(key), std::memory_order_release);
     }
 
-    [[nodiscard]] ccf::crypto::MLDSAKeyPairPtr get_held_key() const
-    {
-      return held_key.load(std::memory_order_acquire);
-    }
-
     void publish(
       ccf::kv::Version version,
       bool published,
@@ -263,11 +258,18 @@ namespace ccf
       }
     }
 
-    // The key with which a signature transaction at version must sign: nullptr
-    // if no PQ identity is published before it, std::nullopt if one is but
-    // this node does not hold its key, and so cannot sign.
-    [[nodiscard]] std::optional<ccf::crypto::MLDSAKeyPairPtr> key_for(
-      ccf::kv::Version version) const
+    struct PQSigningKey
+    {
+      // Whether a PQ identity is published, so signatures must be signed with
+      // its key
+      bool required = false;
+      // nullptr if not required, or if this node does not hold the key of the
+      // published PQ identity, and so cannot sign
+      ccf::crypto::MLDSAKeyPairPtr key = nullptr;
+    };
+
+    // The ML-DSA key of a signature transaction at version
+    [[nodiscard]] PQSigningKey key_for(ccf::kv::Version version) const
     {
       const auto current = publications.load(std::memory_order_acquire);
       const auto latest = std::find_if(
@@ -276,12 +278,12 @@ namespace ccf
         });
       if (latest == current->rend() || !latest->published)
       {
-        return nullptr;
+        return {};
       }
-      auto key = get_held_key();
+      auto key = held_key.load(std::memory_order_acquire);
       if (key == nullptr || !latest->identity.has_value())
       {
-        return std::nullopt;
+        return {.required = true};
       }
       // Matched by public key, as recovery replays the previous service's PQ
       // identity before the create transaction publishes the new one.
@@ -289,14 +291,14 @@ namespace ccf
       {
         if (is_same_key(latest->identity.value(), key->public_key_der()))
         {
-          return key;
+          return {.required = true, .key = key};
         }
       }
       catch (const std::exception& e)
       {
         LOG_FAIL_FMT("Unusable PQ signing identity: {}", e.what());
       }
-      return std::nullopt;
+      return {.required = true};
     }
   };
 
@@ -343,7 +345,7 @@ namespace ccf
       // Every transaction before this one has run its map hooks by now, so
       // this sees exactly the PQ identity published before it.
       const auto pq_service_kp = pq_signing_state->key_for(txid.seqno);
-      if (!pq_service_kp.has_value())
+      if (pq_service_kp.required && pq_service_kp.key == nullptr)
       {
         // emit_signature() refuses to sign in this case, so only a write
         // between its check and here gets here. Backups reject this signature
@@ -401,10 +403,9 @@ namespace ccf
       };
 
       cose_signatures->put(ccf::IdentityType::CLASSICAL, sign(service_kp));
-      if (pq_service_kp.has_value() && pq_service_kp.value() != nullptr)
+      if (pq_service_kp.key != nullptr)
       {
-        cose_signatures->put(
-          ccf::IdentityType::PQ, sign(*pq_service_kp.value()));
+        cose_signatures->put(ccf::IdentityType::PQ, sign(*pq_service_kp.key));
       }
 
       auto* serialised_tree = sig.template wo<ccf::SerialisedMerkleTree>(
@@ -973,7 +974,9 @@ namespace ccf
       // is checked before reserving a version, which must then be committed.
       // It sees every map hook run before this node became primary, so call()
       // can only find otherwise because of this node's own writes.
-      if (!pq_signing_state->key_for(store.current_version() + 1).has_value())
+      const auto pq_service_kp =
+        pq_signing_state->key_for(store.current_version() + 1);
+      if (pq_service_kp.required && pq_service_kp.key == nullptr)
       {
         LOG_FAIL_FMT(
           "Not signing: this node does not hold the ML-DSA key of the "

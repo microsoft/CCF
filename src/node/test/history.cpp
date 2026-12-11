@@ -761,44 +761,48 @@ TEST_CASE("Signatures sign with ML-DSA from after the PQ identity is published")
   const auto identity = ccf::signing_identity_from_cert(
     key->self_sign("CN=Service", valid_from, valid_to));
 
-  REQUIRE(state.key_for(10) == nullptr);
+  REQUIRE_FALSE(state.key_for(10).required);
 
   state.publish(5, true, identity);
-  REQUIRE(state.key_for(5) == nullptr);
+  REQUIRE_FALSE(state.key_for(5).required);
   INFO("Published but not held, so this node cannot sign");
-  REQUIRE_FALSE(state.key_for(6).has_value());
+  REQUIRE(state.key_for(6).required);
+  REQUIRE(state.key_for(6).key == nullptr);
 
   state.set_held_key(key);
-  REQUIRE(state.key_for(6) == key);
+  REQUIRE(state.key_for(6).key == key);
 
   SUBCASE("A different held key cannot sign")
   {
     state.set_held_key(ccf::crypto::make_mldsa_key_pair(
       ccf::crypto::MLDSAParameterSet::ML_DSA_65));
-    REQUIRE_FALSE(state.key_for(6).has_value());
+    REQUIRE(state.key_for(6).required);
+    REQUIRE(state.key_for(6).key == nullptr);
   }
 
   SUBCASE("A malformed identity cannot sign")
   {
     state.publish(7, true, std::nullopt);
-    REQUIRE(state.key_for(7) == key);
-    REQUIRE_FALSE(state.key_for(8).has_value());
+    REQUIRE(state.key_for(7).key == key);
+    REQUIRE(state.key_for(8).required);
+    REQUIRE(state.key_for(8).key == nullptr);
   }
 
   SUBCASE("Removal stops ML-DSA signing")
   {
     state.publish(7, false, std::nullopt);
-    REQUIRE(state.key_for(8) == nullptr);
+    REQUIRE_FALSE(state.key_for(8).required);
   }
 
   SUBCASE("Rolling back the publication reverts to classical signing")
   {
     state.rollback(5);
-    REQUIRE(state.key_for(6) == key);
+    REQUIRE(state.key_for(6).key == key);
     state.rollback(4);
-    REQUIRE(state.key_for(6) == nullptr);
+    REQUIRE_FALSE(state.key_for(6).required);
     INFO("The held key survives the rollback");
-    REQUIRE(state.get_held_key() == key);
+    state.publish(6, true, identity);
+    REQUIRE(state.key_for(7).key == key);
   }
 }
 
