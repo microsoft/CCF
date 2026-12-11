@@ -1989,26 +1989,26 @@ TEST_CASE("Decoded Templated paths")
   }
 }
 
+struct RecordingResponder : public ccf::AbstractRPCResponder
+{
+  int64_t session_id = ccf::InvalidSessionId;
+  bool terminate_session = true;
+  std::vector<uint8_t> response;
+
+  bool reply_async(
+    int64_t id,
+    bool terminate_after_reply,
+    std::vector<uint8_t>&& data) override
+  {
+    session_id = id;
+    terminate_session = terminate_after_reply;
+    response = std::move(data);
+    return true;
+  }
+};
+
 TEST_CASE("Forwarding timeout" * doctest::test_suite("forwarding"))
 {
-  struct RecordingResponder : public ccf::AbstractRPCResponder
-  {
-    int64_t session_id = ccf::InvalidSessionId;
-    bool terminate_session = true;
-    std::vector<uint8_t> response;
-
-    bool reply_async(
-      int64_t id,
-      bool terminate_after_reply,
-      std::vector<uint8_t>&& data) override
-    {
-      session_id = id;
-      terminate_session = terminate_after_reply;
-      response = std::move(data);
-      return true;
-    }
-  };
-
   auto responder = std::make_shared<RecordingResponder>();
   auto channel = std::make_shared<ChannelStubProxy>();
   Forwarder<ChannelStubProxy> forwarder(responder, channel, {});
@@ -2047,6 +2047,96 @@ TEST_CASE("Forwarding timeout" * doctest::test_suite("forwarding"))
     body["error"]["message"] ==
     "Request was forwarded to node n[primary], but no response was received "
     "after 50ms");
+}
+
+// Channels which can drop what they receive, as real channels do for a
+// message protected with keys from before the channel was reset
+struct DroppingChannelProxy
+{
+  bool drop_received = false;
+  std::optional<ForwardedHeader_v2::ForwardedCommandId> sent_command_id;
+
+  template <class T>
+  bool send_encrypted(
+    const NodeId& /*to*/,
+    const NodeMsgType& /*msg_type*/,
+    const std::vector<uint8_t>& /*data*/,
+    const T& header)
+  {
+    sent_command_id = header.id;
+    return true;
+  }
+
+  template <class T>
+  std::pair<T, std::vector<uint8_t>> recv_encrypted(
+    const NodeId& from, const uint8_t* data, size_t size) const
+  {
+    if (drop_received)
+    {
+      throw ccf::NodeToNode::DroppedMessageException(from);
+    }
+    const auto header = serialized::read<T>(data, size);
+    return {header, std::vector<uint8_t>(data, data + size)};
+  }
+};
+
+TEST_CASE(
+  "Dropped forwarded response keeps the forwarding timeout" *
+  doctest::test_suite("forwarding"))
+{
+  auto responder = std::make_shared<RecordingResponder>();
+  auto channel = std::make_shared<DroppingChannelProxy>();
+  Forwarder<DroppingChannelProxy> forwarder(responder, channel, {});
+  constexpr size_t session_id = 42;
+  const NodeId primary_id{"primary"};
+  const std::chrono::milliseconds timeout(50);
+  auto session =
+    std::make_shared<ccf::SessionContext>(session_id, std::vector<uint8_t>{});
+  session->active_view = 1;
+  auto ctx =
+    ccf::make_rpc_context(session, create_simple_request().build_request());
+
+  REQUIRE(forwarder.forward_command(ctx, primary_id, {}, timeout));
+  REQUIRE(channel->sent_command_id.has_value());
+
+  const ForwardedResponseHeader_v3 header(*channel->sent_command_id, false);
+  const std::vector<uint8_t> body = {'o', 'k'};
+  std::vector<uint8_t> message(
+    sizeof(header) + sizeof(session_id) + body.size());
+  auto* data = message.data();
+  auto size = message.size();
+  serialized::write(data, size, header);
+  serialized::write(data, size, session_id);
+  serialized::write(data, size, body.data(), body.size());
+
+  channel->drop_received = true;
+  forwarder.recv_message(primary_id, message.data(), message.size());
+  CHECK(responder->response.empty());
+
+  SUBCASE("The client still gets the timeout error")
+  {
+    ccf::tasks::tick(timeout);
+    auto task = ccf::tasks::get_main_job_board().get_task();
+    REQUIRE(task != nullptr);
+    task->do_task();
+
+    CHECK(responder->session_id == session_id);
+    CHECK(
+      parse_response(responder->response).status ==
+      HTTP_STATUS_GATEWAY_TIMEOUT);
+  }
+
+  SUBCASE("A response received afterwards is delivered")
+  {
+    channel->drop_received = false;
+    forwarder.recv_message(primary_id, message.data(), message.size());
+
+    CHECK(responder->session_id == session_id);
+    CHECK(responder->response == body);
+
+    ccf::tasks::tick(timeout);
+    CHECK(ccf::tasks::get_main_job_board().get_task() == nullptr);
+  }
 }
 
 TEST_CASE(
