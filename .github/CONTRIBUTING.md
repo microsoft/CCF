@@ -1,6 +1,11 @@
 ## Contributing
 
 This project welcomes contributions and suggestions.
+
+Pull requests are limited to repository collaborators.
+If you wish to contribute to this repository, please start by joining a discussion on an existing [issue](https://github.com/microsoft/CCF/issues) or [creating a new issue](https://github.com/microsoft/CCF/issues/new/choose) to introduce yourself and discuss the change or contribution you want to make.
+The team will respond and propose next steps.
+
 Most contributions require you to agree to a Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us the rights to use your contribution.
 For details, visit https://cla.microsoft.com.
 
