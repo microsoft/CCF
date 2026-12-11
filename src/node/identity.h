@@ -124,7 +124,7 @@ namespace ccf
       return std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(priv_key);
     }
 
-    /// The ML-DSA service key, or nullptr for a classical-only service.
+    /// The ML-DSA service key, or nullptr if this node holds none.
     [[nodiscard]] ccf::crypto::MLDSAKeyPairPtr get_pq_key_pair() const
     {
       if (!pq_priv_key.has_value())

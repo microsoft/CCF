@@ -3331,6 +3331,19 @@ namespace ccf
           "a single-node network is supported",
           trusted_nodes.size()));
       }
+      // Otherwise a later action could trust a node which cannot hold the key
+      bool has_pending_nodes = false;
+      tx.ro(network.nodes)
+        ->foreach([&has_pending_nodes](const auto&, const auto& node_info) {
+          has_pending_nodes = node_info.status == NodeStatus::PENDING;
+          return !has_pending_nodes;
+        });
+      if (has_pending_nodes)
+      {
+        throw std::logic_error(
+          "Cannot activate a PQ service identity with pending nodes: only a "
+          "single-node network is supported");
+      }
       // Also covers configurations which are not yet committed
       for (const auto& configuration : consensus->get_details().configs)
       {

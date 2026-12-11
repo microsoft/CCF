@@ -650,19 +650,23 @@ def pq_service_identity_activation(args):
             http.HTTPStatus.OK
         )
 
-        LOG.info("Activation is rejected while the network has two nodes")
+        def check_activation_rejected(pq_cert=None):
+            try:
+                network.consortium.activate_pq_service_identity(
+                    primary, valid_from=str(datetime.now(UTC))
+                )
+            except infra.proposal.ProposalNotAccepted:
+                pass
+            else:
+                raise AssertionError("Activation should be rejected")
+            assert network.get_pq_service_certificate() == pq_cert
+
+        LOG.info("Activation is rejected while another node is pending or trusted")
         new_node = network.create_node()
         network.join_node(new_node, args.package, args, from_snapshot=False)
+        check_activation_rejected()
         network.trust_node(new_node, args)
-        try:
-            network.consortium.activate_pq_service_identity(
-                primary, valid_from=str(datetime.now(UTC))
-            )
-        except infra.proposal.ProposalNotAccepted:
-            pass
-        else:
-            raise AssertionError("Activation should be rejected with two nodes")
-        assert network.get_pq_service_certificate() is None
+        check_activation_rejected()
         network.retire_node(primary, new_node)
         new_node.stop()
 
@@ -679,23 +683,13 @@ def pq_service_identity_activation(args):
 
         # Signatures after the activation are also signed with ML-DSA
         pq_txid = committed_txid(network, primary)
-        assert get_pq_receipt_status(network, primary, pq_txid) == (
-            http.HTTPStatus.OK
-        )
+        assert get_pq_receipt_status(network, primary, pq_txid) == (http.HTTPStatus.OK)
         assert get_pq_receipt_status(network, primary, classical_txid) != (
             http.HTTPStatus.OK
         )
 
         LOG.info("Activation is additive only")
-        try:
-            network.consortium.activate_pq_service_identity(
-                primary, valid_from=str(datetime.now(UTC))
-            )
-        except infra.proposal.ProposalNotAccepted:
-            pass
-        else:
-            raise AssertionError("A second activation should be rejected")
-        assert network.get_pq_service_certificate() == pq_cert
+        check_activation_rejected(pq_cert)
 
         LOG.info("A node joining after the activation holds the PQ identity")
         new_node = network.create_node()
@@ -704,9 +698,7 @@ def pq_service_identity_activation(args):
         assert network.get_pq_service_certificate(new_node) == pq_cert
         pq_txid = committed_txid(network, primary)
         network.wait_for_all_nodes_to_commit(primary=primary)
-        assert get_pq_receipt_status(network, new_node, pq_txid) == (
-            http.HTTPStatus.OK
-        )
+        assert get_pq_receipt_status(network, new_node, pq_txid) == (http.HTTPStatus.OK)
 
 
 @reqs.description("Binding proposal to service identity")

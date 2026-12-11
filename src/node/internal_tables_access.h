@@ -513,18 +513,15 @@ namespace ccf
         throw std::logic_error("The service already has a PQ identity");
       }
 
-      const auto pq_signing_identity =
-        signing_identity_from_cert(pq_service_cert);
-      if (
-        ccf::crypto::COSEKey::from_der_cert(
-          ccf::crypto::cert_pem_to_der(pq_service_cert))
-          .mldsa_public_key() == nullptr)
+      const auto pq_service_key = ccf::crypto::COSEKey::from_der_cert(
+        ccf::crypto::cert_pem_to_der(pq_service_cert));
+      if (pq_service_key.mldsa_public_key() == nullptr)
       {
         throw std::logic_error("PQ service signing key must be an ML-DSA key");
       }
 
       tx.wo<SigningIdentities>(Tables::SIGNING_IDENTITIES)
-        ->put(IdentityType::PQ, pq_signing_identity);
+        ->put(IdentityType::PQ, signing_identity_from_key(pq_service_key));
       service_info->pq_cert = pq_service_cert;
       service->put(service_info.value());
     }
