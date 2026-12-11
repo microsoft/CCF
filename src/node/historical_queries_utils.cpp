@@ -327,7 +327,8 @@ namespace ccf
             // The certificate can be renewed while this runs. Using one copy
             // keeps an endorsement with the certificate which it was built
             // from.
-            const ccf::crypto::Pem service_cert = network_identity->cert;
+            const ccf::crypto::Pem service_cert =
+              network_identity->locked_certs().cert;
 
             auto v = ccf::crypto::make_unique_verifier(node_cert.value());
             if (!v->verify_certificate(
