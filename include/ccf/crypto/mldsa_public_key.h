@@ -86,7 +86,8 @@ namespace ccf::crypto
    * Import an RFC 9964 AKP JSON Web Key, whose algorithm selects the
    * parameter set.
    * @throws std::invalid_argument if the key type is not AKP, the public key
-   * is not base64url, or raw import rejects it
+   * is not the canonical unpadded base64url encoding of a key of the
+   * parameter set's size, or the configured providers reject it
    * @throws std::runtime_error for provider failures
    */
   MLDSAPublicKeyPtr make_mldsa_public_key(const JsonWebKeyAKPPublic& jwk);

@@ -8,6 +8,7 @@
 #include "crypto/openssl/mldsa_public_key.h"
 #include "ds/internal_logger.h"
 
+#include <algorithm>
 #include <format>
 #include <openssl/core_names.h>
 #include <openssl/params.h>
@@ -213,15 +214,32 @@ namespace ccf::crypto
       throw std::invalid_argument(
         "Cannot construct ML-DSA public key from non-AKP JWK");
     }
-    std::vector<uint8_t> raw;
-    try
+    // RFC 9964 Section 4: pub is the unpadded base64url encoding of the
+    // public key, whose size alg fixes. Checked before decoding, as the
+    // decoder also accepts the base64 alphabet, padding and whitespace.
+    const auto raw_size = mldsa::public_key_size(jwk.alg);
+    const auto encoded_size = (raw_size * 4 + 2) / 3;
+    if (jwk.pub.size() != encoded_size)
     {
-      raw = ccf::ds::raw_from_b64url(jwk.pub);
+      throw std::invalid_argument(std::format(
+        "AKP JWK public key must be {} base64url characters long",
+        encoded_size));
     }
-    catch (const std::exception& e)
+    const auto is_b64url = [](char c) {
+      return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_';
+    };
+    if (!std::ranges::all_of(jwk.pub, is_b64url))
+    {
+      throw std::invalid_argument("AKP JWK public key is not base64url");
+    }
+    const auto raw = ccf::ds::raw_from_b64url(jwk.pub);
+    // Reject unused bits set in the last character, so that a key has a
+    // single encoding
+    if (ccf::ds::b64url_from_raw(raw, false /* with_padding */) != jwk.pub)
     {
       throw std::invalid_argument(
-        std::format("AKP JWK public key is not base64url: {}", e.what()));
+        "AKP JWK public key is not canonical base64url");
     }
     return MLDSAPublicKey_OpenSSL::from_raw(raw, jwk.alg);
   }

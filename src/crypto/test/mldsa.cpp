@@ -911,15 +911,36 @@ TEST_CASE("ML-DSA AKP JSON Web Keys")
       CHECK_THROWS_AS(
         (void)make_mldsa_public_key(wrong_alg), std::invalid_argument);
 
-      auto not_b64 = jwk;
-      not_b64.pub = "!" + not_b64.pub;
-      CHECK_THROWS_AS(
-        (void)make_mldsa_public_key(not_b64), std::invalid_argument);
+      // Only the canonical unpadded base64url encoding is accepted, although
+      // the decoder accepts each of these
+      REQUIRE(jwk.pub.size() > 4);
+      std::vector<std::string> malformed = {
+        jwk.pub.substr(0, jwk.pub.size() - 4), // truncated
+        jwk.pub + "AAAA", // extended
+        "!" + jwk.pub.substr(1), // not base64url
+        "+" + jwk.pub.substr(1), // base64 alphabet
+        "/" + jwk.pub.substr(1),
+        " " + jwk.pub.substr(1), // whitespace
+        jwk.pub.substr(0, jwk.pub.size() - 1) + "=", // padding
+      };
+      if (jwk.pub.size() % 4 != 0)
+      {
+        malformed.push_back(jwk.pub + std::string(4 - jwk.pub.size() % 4, '='));
 
-      auto truncated = jwk;
-      truncated.pub.resize(truncated.pub.size() - 4);
-      CHECK_THROWS_AS(
-        (void)make_mldsa_public_key(truncated), std::invalid_argument);
+        // Unused bits set in the last character
+        auto trailing_bits = jwk.pub;
+        trailing_bits.back() = static_cast<char>(trailing_bits.back() + 1);
+        CHECK(ccf::ds::raw_from_b64url(trailing_bits) == key->public_key_raw());
+        malformed.push_back(trailing_bits);
+      }
+      for (const auto& pub : malformed)
+      {
+        CAPTURE(pub);
+        auto bad = jwk;
+        bad.pub = pub;
+        CHECK_THROWS_AS(
+          (void)make_mldsa_public_key(bad), std::invalid_argument);
+      }
       ERR_clear_error();
     }
   }
