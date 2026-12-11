@@ -186,10 +186,14 @@ def commitKey (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState)
   let ns := { ns with heldKeys := key :: ns.heldKeys, keyNonce := ns.keyNonce + 1 }
   appendRolloutTx self ns reqId payload
 
-/-- Append `.attestationPolicy valid`: the valid node set going forward. -/
+/-- Append `.attestationPolicy valid`: the valid node set going forward. The policy must keep
+every member of this node's active configurations attested. A member without the key refuses
+entries past the activation, so it may be needed to commit anything, including its own removal,
+and it can only get the key by an attested pull. Governance removes a node before revoking it. -/
 def setAttestationPolicy (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState)
     (reqId : ReqID) (valid : Finset NodeID)
     : Result := do
+  guard (ns.consensus.activeMembers ⊆ valid)
   let payload := TxPayload.attestationPolicy valid
   guard ((ns.speculativeView rolloutTxs).toRolloutTables.apply payload).isSome
   appendRolloutTx self ns reqId payload

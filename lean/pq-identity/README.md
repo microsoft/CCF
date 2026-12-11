@@ -5,6 +5,7 @@ An executable Lean model of the live ML-DSA service identity rollout proposed in
 1. **Commitment:** a governance transaction (`.commitKey`) generates a fresh ML-DSA key in RAM on the primary and writes its commitment to the ledger.
 2. **Gossip:** a node that sees a committed rollout key it does not hold periodically pulls it from peers over attested hybrid TLS (`.pull` / `.deliver`).
    The responder requires the requester to be attested and in one of its active configurations, so a speculative removal does not cut off a node whose acknowledgement may still be needed to commit it.
+   For the same reason, an attestation policy (`.setAttestationPolicy`) must keep every active member attested: governance removes a node before revoking it.
 3. **Acks:** a node holding the committed distributing key periodically reports it to the primary (`.ack`); if the key matches the commitment, the primary records the node in a KV set of acks.
 4. **Activation:** once every active consensus member (the last committed configuration and any pending one) has acked, the primary writes the activation transaction (`.writeActivation`).
    Each node signs under the joint identity once the activation is in its local log (`.updateSigningIdentity`), and serves under it once the activation is globally committed (`.applyCommittedActivation`).

@@ -316,6 +316,8 @@ private def signedRemovalBlocksPull : Scenario Unit := do
   | abort "expected AppendEntries through the signed configurations"
   expectDisabled "2 refuses the entries containing activation"
     (.consensus (.deliver envelope))
+  expectDisabled "governance cannot revoke 2's attestation while 2 is still needed"
+    (.setAttestationPolicy 1 {1})
   beat "2 pulls K while it is still needed, then acknowledges the signed removal"
   gossip 1 2
   act (.consensus (.deliver envelope))
