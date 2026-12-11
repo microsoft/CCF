@@ -17,7 +17,6 @@
 #include "ccf/version.h"
 #include "common/cli_helper.h"
 #include "common/configuration.h"
-#include "common/create_node_status.h"
 #include "config_schema.h"
 #include "consensus/ledger_enclave_types.h"
 #include "crypto/openssl/hash.h"
@@ -338,7 +337,7 @@ namespace ccf
     }
   }
 
-  std::optional<size_t> run_main_loop(ccf::CCFConfig& config)
+  std::optional<int> run_main_loop(ccf::CCFConfig& config)
   {
     const asynchost::TaskTicker task_ticker(config.tick_interval);
 
@@ -569,20 +568,6 @@ namespace ccf
       return static_cast<int>(CLI::ExitCodes::ValidationError);
     }
 
-    if (
-      config.command.type == StartType::Start &&
-      config.command.start.service_configuration.reconfiguration_type.value_or(
-        ccf::ReconfigurationType::ONE_TRANSACTION) !=
-        ccf::ReconfigurationType::ONE_TRANSACTION)
-    {
-      LOG_FAIL_FMT(
-        "2TX reconfiguration is experimental, disabled in release mode");
-      ccf::logger::write_fatal_diagnostic(
-        "2TX reconfiguration is disabled in release mode");
-      return std::to_underlying(
-        CreateNodeStatus::ReconfigurationMethodNotSupported);
-    }
-
     // The stop callback's owner must outlive RuntimeControl, but the runtime
     // itself must be destroyed before its host dependencies.
     struct RuntimeCleanup
@@ -613,12 +598,10 @@ namespace ccf
       .sigterm = sigterm,
       .sighup = sighup};
 
-    auto failure_status = CreateNodeStatus::EnclaveInitFailed;
     try
     {
       enclave = std::make_unique<Enclave>(
         config, *runtime_control, ledger_subsystem, node_transport);
-      failure_status = CreateNodeStatus::InternalError;
       const auto startup = enclave->initialise(config);
       LOG_INFO_FMT("Created new node");
       if (!config.output_files.rpc_addresses_file.empty())
@@ -639,7 +622,7 @@ namespace ccf
       LOG_FAIL_FMT("Error starting node: {}", e.what());
       ccf::logger::write_fatal_diagnostic(
         "Node startup failed; see stdout logs for details");
-      return std::to_underlying(failure_status);
+      return EXIT_FAILURE;
     }
 
     run_enclave_threads(config, *enclave);
@@ -650,7 +633,7 @@ namespace ccf
     catch (const std::exception& e)
     {
       LOG_FAIL_FMT("Exception in ccf::run: {}", e.what());
-      return std::to_underlying(CreateNodeStatus::InternalError);
+      return EXIT_FAILURE;
     }
 
     return std::nullopt;
@@ -966,7 +949,7 @@ namespace ccf
       ccf::logger::write_fatal_diagnostic(
         "Unhandled exception while running the node; see stdout logs for "
         "details");
-      inner_ret = std::to_underlying(CreateNodeStatus::InternalError);
+      inner_ret = EXIT_FAILURE;
     }
 
     constexpr size_t max_close_iterations = 1000;
@@ -1018,13 +1001,13 @@ namespace ccf
       LOG_FAIL_FMT("Unhandled exception in ccf::run: {}", e.what());
       ccf::logger::write_fatal_diagnostic(
         std::format("Unhandled exception in CCF node: {}", e.what()));
-      return std::to_underlying(CreateNodeStatus::InternalError);
+      return EXIT_FAILURE;
     }
     catch (...)
     {
       LOG_FAIL_FMT("Unhandled exception in ccf::run");
       ccf::logger::write_fatal_diagnostic("Unhandled exception in CCF node");
-      return std::to_underlying(CreateNodeStatus::InternalError);
+      return EXIT_FAILURE;
     }
   }
 }
