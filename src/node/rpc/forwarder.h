@@ -140,7 +140,7 @@ namespace ccf
 
     template <typename TFwdHdr>
     std::shared_ptr<::http::HttpRpcContext> recv_forwarded_command(
-      const NodeId& from, const uint8_t* data, size_t size)
+      const uint8_t* data, size_t size)
     {
       std::pair<TFwdHdr, std::vector<uint8_t>> r;
       try
@@ -229,7 +229,7 @@ namespace ccf
 
     template <typename TFwdHdr>
     std::optional<ForwardedResponseResult> recv_forwarded_response(
-      const NodeId& from, const uint8_t* data, size_t size)
+      const uint8_t* data, size_t size)
     {
       std::pair<TFwdHdr, std::vector<uint8_t>> r;
       try
@@ -307,8 +307,8 @@ namespace ccf
         {
           case ForwardedMsg::forwarded_cmd_v3:
           {
-            auto ctx = recv_forwarded_command<ForwardedCommandHeader_v3>(
-              from, data, size);
+            auto ctx =
+              recv_forwarded_command<ForwardedCommandHeader_v3>(data, size);
 
             auto fwd_handler = get_forwarder_handler(ctx);
             if (fwd_handler == nullptr)
@@ -361,8 +361,8 @@ namespace ccf
               return;
             }
 
-            auto rep = recv_forwarded_response<ForwardedResponseHeader_v3>(
-              from, data, size);
+            auto rep =
+              recv_forwarded_response<ForwardedResponseHeader_v3>(data, size);
 
             if (!rep.has_value())
             {

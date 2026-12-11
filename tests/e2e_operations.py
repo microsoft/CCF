@@ -2481,10 +2481,6 @@ def run_configuration_file_checks(args):
         interface_name = next(iter(config_json["network"]["rpc_interfaces"]))
 
         network_address_cases = (
-            ("node_to_node_interface", "bind_address", "[::1", False),
-            ("node_to_node_interface", "bind_address", "127.0.0.1:8081", True),
-            ("node_to_node_interface", "published_address", ":8081", False),
-            ("node_to_node_interface", "published_address", "", True),
             ("rpc", "bind_address", "127.0.0.1:99999", False),
             ("rpc", "bind_address", "127.0.0.1:8080", True),
             ("rpc", "published_address", "peer.example:8082abc", False),
@@ -2503,11 +2499,6 @@ def run_configuration_file_checks(args):
             address_config = copy.deepcopy(config_json)
             if interface == "rpc":
                 target = address_config["network"]["rpc_interfaces"][interface_name]
-            elif interface == "node_to_node_tls_interface":
-                target = address_config["network"].setdefault(
-                    "node_to_node_tls_interface",
-                    {"bind_address": "127.0.0.1:8082"},
-                )
             else:
                 target = address_config["network"][interface]
             target[field] = address

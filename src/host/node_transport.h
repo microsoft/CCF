@@ -38,7 +38,7 @@ namespace asynchost
       const ccf::NodeId& peer,
       const std::optional<std::string>& address) override
     {
-      std::lock_guard guard(peers_mutex);
+      std::scoped_lock guard(peers_mutex);
       const auto [it, inserted] = peers.try_emplace(peer, address);
       if (!inserted && it->second != address)
       {
@@ -64,7 +64,7 @@ namespace asynchost
     {
       std::optional<std::string> address;
       {
-        std::lock_guard guard(peers_mutex);
+        std::scoped_lock guard(peers_mutex);
         const auto it = peers.find(to);
         if (it != peers.end())
         {

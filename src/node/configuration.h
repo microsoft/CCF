@@ -63,7 +63,7 @@ namespace ccf
     NodeInfoNetwork::NodeToNodeInterface node_to_node_tls_interface;
     NodeInfoNetwork::RpcInterfaces rpc_interfaces;
 
-    NodeInfoNetwork node_info() const
+    [[nodiscard]] NodeInfoNetwork node_info() const
     {
       NodeInfoNetwork info;
       // Retain the historical metadata field for ledger and API compatibility.
