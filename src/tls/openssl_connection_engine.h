@@ -423,8 +423,10 @@ namespace ccf::tls
         }
         // Only completed handshakes reach this point. Ready connections do
         // not re-enter do_handshake(), so retries cannot duplicate this event.
+        // Any client can complete a handshake, so like the handshake failure
+        // below, this stays at a level that cannot be used to flood the log.
         const auto* group = SSL_get0_group_name(c.ssl);
-        LOG_INFO_FMT(
+        LOG_DEBUG_FMT(
           "TLS handshake completed: connection_id={}, negotiated_group={}",
           c.id,
           group != nullptr ? group : "none");

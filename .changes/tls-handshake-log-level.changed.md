@@ -1,0 +1,1 @@
+The `TLS handshake completed` message, which reports each connection's negotiated TLS group, is now logged at `debug` rather than `info` level, so nodes no longer log an `info` line for every connection.
