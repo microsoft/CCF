@@ -3,7 +3,6 @@
 
 #include "tasks/ordered_tasks.h"
 
-#include "ccf/ds/locking.h"
 #include "tasks/basic_task.h"
 #include "tasks/sub_task_queue.h"
 #include "tasks/thread_manager.h"
@@ -12,27 +11,12 @@
 #include <deque>
 #include <doctest/doctest.h>
 #include <format>
-#include <iostream>
 #include <latch>
 #include <optional>
 #include <queue>
 #include <random>
 #include <set>
 #include <thread>
-
-uint8_t thread_name()
-{
-  return std::hash<std::thread::id>{}(std::this_thread::get_id());
-}
-
-void thread_print(const std::string& s)
-{
-#if false
-  static ccf::ds::Mutex logging_mutex;
-  ccf::ds::MutexGuard guard(logging_mutex);
-  std::cout << std::format("[{:0x}] {}\n", thread_name(), s);
-#endif
-}
 
 // Confirm expected semantics of SubTaskQueue type
 TEST_CASE("SubTaskQueue" * doctest::test_suite("ordered_tasks"))
@@ -82,38 +66,30 @@ TEST_CASE("OrderedTasks" * doctest::test_suite("ordered_tasks"))
   std::atomic<bool> executed[14] = {0};
 
   ccf::tasks::OrderedTasks& tasks_a = *p_a;
+  tasks_a.add_action(
+    ccf::tasks::make_basic_action([&]() { executed[0].store(true); }));
   tasks_a.add_action(ccf::tasks::make_basic_action([&]() {
-    thread_print("A (no dependencies)");
-    executed[0].store(true);
-  }));
-  tasks_a.add_action(ccf::tasks::make_basic_action([&]() {
-    thread_print("B (after A)");
     REQUIRE(executed[0].load());
     executed[1].store(true);
   }));
   tasks_a.add_action(ccf::tasks::make_basic_action([&]() {
-    thread_print("C (after B)");
     REQUIRE(executed[1].load());
     executed[2].store(true);
   }));
 
   ccf::tasks::OrderedTasks& tasks_b = *p_b;
   tasks_b.add_action(ccf::tasks::make_basic_action([&]() {
-    thread_print("D (no dependencies)");
     executed[3].store(true);
 
     tasks_b.add_action(ccf::tasks::make_basic_action([&]() {
-      thread_print("E (after D)");
       REQUIRE(executed[3].load());
       executed[4].store(true);
 
       tasks_b.add_action(ccf::tasks::make_basic_action([&]() {
-        thread_print("F (after E)");
         REQUIRE(executed[4].load());
         executed[5].store(true);
 
         tasks_b.add_action(ccf::tasks::make_basic_action([&]() {
-          thread_print("G (after F)");
           REQUIRE(executed[5].load());
           executed[6].store(true);
         }));
@@ -123,22 +99,18 @@ TEST_CASE("OrderedTasks" * doctest::test_suite("ordered_tasks"))
 
   ccf::tasks::OrderedTasks& tasks_c = *p_c;
   tasks_c.add_action(ccf::tasks::make_basic_action([&]() {
-    thread_print("I (no dependencies)");
     executed[7].store(true);
 
     tasks_a.add_action(ccf::tasks::make_basic_action([&]() {
-      thread_print("J (after I and C)");
       REQUIRE(executed[2].load());
       REQUIRE(executed[7].load());
       executed[8].store(true);
 
       tasks_a.add_action(ccf::tasks::make_basic_action([&]() {
-        thread_print("K (after J)");
         REQUIRE(executed[8].load());
         executed[9].store(true);
 
         tasks_c.add_action(ccf::tasks::make_basic_action([&]() {
-          thread_print("L (after K)");
           REQUIRE(executed[9].load());
           executed[10].store(true);
         }));
@@ -146,19 +118,16 @@ TEST_CASE("OrderedTasks" * doctest::test_suite("ordered_tasks"))
     }));
 
     tasks_b.add_action(ccf::tasks::make_basic_action([&]() {
-      thread_print("M (after I and D)");
       REQUIRE(executed[3].load());
       REQUIRE(executed[7].load());
       executed[11].store(true);
 
       tasks_a.add_action(ccf::tasks::make_basic_action([&]() {
-        thread_print("N (after M and C)");
         REQUIRE(executed[2].load());
         REQUIRE(executed[11].load());
         executed[12].store(true);
 
         tasks_c.add_action(ccf::tasks::make_basic_action([&]() {
-          thread_print("O (after N)");
           REQUIRE(executed[12].load());
           executed[13].store(true);
         }));

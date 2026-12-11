@@ -327,6 +327,25 @@ def run_recovery_snapshot_endorsements(args):
             ),
         )
 
+        # No recovery has occurred: the current service signs these snapshots
+        # directly, so the join response carries an empty endorsement chain.
+        for snapshots_dir in (committed_snapshots_dir, None):
+            node = initial_network.create_node()
+            initial_network.join_node(
+                node,
+                args.package,
+                args,
+                copy_ledger=False,
+                from_snapshot=snapshots_dir is not None,
+                snapshots_dir=snapshots_dir,
+            )
+            initial_network.trust_node(node, args)
+            logs = _logs(node)
+            assert "using join response endorsements" in logs
+            assert ("Snapshot verified - now writing to" in logs) == (
+                snapshots_dir is None
+            )
+
         first_recovery, first_args = _recover_and_open(
             initial_network, args, f"{args.label}_identity_1"
         )
@@ -416,6 +435,7 @@ def run_recovery_snapshot_endorsements(args):
                 assert "PQ receipt signature is not verified" not in logs
 
             join(valid_attempt, join_snapshots_dir)
+            join(valid_attempt, None)
 
             served_snapshot_path = next(
                 path

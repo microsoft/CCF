@@ -107,7 +107,7 @@ def test_tls_groups(network, args):
 
 
 def run(args):
-    args.log_level = "info"
+    args.log_level = "debug"
     args.log_format_json = False
     with infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
@@ -121,7 +121,7 @@ def run(args):
     with open(out_path, encoding="utf-8") as logs:
         logged_groups = set(
             re.findall(
-                r"\[info\s*\].*\| TLS handshake completed: "
+                r"\[debug\s*\].*\| TLS handshake completed: "
                 r"connection_id=\d+, negotiated_group=(\S+)$",
                 logs.read(),
                 re.MULTILINE,
@@ -131,7 +131,7 @@ def run(args):
     expected_groups = {*HYBRID_GROUPS, "secp256r1"}
     assert (
         expected_groups <= logged_groups
-    ), f"Missing INFO groups: {expected_groups - logged_groups}"
+    ), f"Missing DEBUG groups: {expected_groups - logged_groups}"
 
 
 if __name__ == "__main__":

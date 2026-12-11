@@ -281,7 +281,8 @@ The legacy behaviour without ``fetch_recent_snapshot`` relies on a shared read-o
 
 In particular, there is a hard lower bound on the age of the snapshot that a joining node can start from. It must be at least as recent as the snapshot that the primary node started from, otherwise the primary will return a ``StartupSeqnoIsOld`` error to the joining node.
 
-The join response includes snapshot verification material when available: a trusted service identity and its COSE endorsement chain to historical snapshot signers.
+To complete a trusted join, the join response must include ``network_info.snapshot_verification_info`` with both ``trust_anchor`` (a trusted service identity) and ``endorsements`` (its COSE endorsement chain to historical snapshot signers).
+An empty ``endorsements`` array is valid when the trust anchor signs the snapshot directly.
 The joiner uses this material to authenticate the receipt of its local or fetched snapshot before installing any snapshot state, and checks that the snapshot's sequence number matches the one advertised during join.
 During public recovery, the trust anchor is the configured previous service identity, not the recovering service's new identity: the authenticated join response conveys that anchor, while the endorsements connect it to older identities.
 The recovering node retains the endorsements needed for its startup snapshot and the recovered suffix, and public-only joiners retain the supplied material so that they can serve it if elected primary.
@@ -314,8 +315,9 @@ A service has its ML-DSA identity from the transaction which created it, so the 
 A recovering node only knows from the start of the oldest service that the ``PQ`` endorsements it retained reach back to, or from its own startup snapshot if the previous service signed that directly; it does not include the ML-DSA identity for older snapshots, and never does without ``command.recover.previous_pq_service_identity_file``.
 A public-only joiner which is elected primary includes it from its own startup snapshot.
 
-This verification material is optional for compatibility with older joinees.
-If it is absent, a fetched snapshot's receipt must be signed directly by the configured service identity, while local snapshots retain the legacy validation path.
+Missing or null verification material prevents the join from completing, even when the joiner has no startup snapshot; missing or null fields within the material are also rejected.
+Pending and other untrusted join responses may still omit ``network_info``.
+New joiners therefore cannot join older joinees that omit this material, including for ledger-only joins; see :ref:`releases/migration_7_x_to_8_x:Snapshot Verification on Join` for upgrade implications.
 Private-state deserialisation additionally authenticates the snapshot using AEAD once the required ledger secrets are available.
 
 .. warning:: The primary serves its newest committed snapshot without verifying it, and a joining node discards a fetched snapshot which fails verification and requests it again on its next join attempt.

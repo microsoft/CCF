@@ -14,6 +14,16 @@ Removal of request forwarding between nodes is planned for 8.0. Migrate applicat
 
 This requires changes to RPC interface configuration, endpoint definitions, and client redirect handling. See :doc:`fwd_to_redirect` for configuration examples, endpoint strategy mappings, and authentication considerations.
 
+Snapshot Verification on Join
+-----------------------------
+
+New joiners require snapshot verification material in trusted join responses, including when joining without a snapshot.
+They cannot complete a join to older joinees that omit this material; disabling snapshot fetching or supplying a local snapshot does not restore compatibility.
+Consequently, a direct rolling upgrade from such versions is not supported.
+A compatible intermediate release must supply the material before introducing new joiners, or operators must use :doc:`disaster recovery </operations/recovery>` instead.
+This receiving-side requirement does not change whether an older joiner is accepted by a newer joinee.
+See :ref:`operations/ledger_snapshot:Join or Recover From Snapshot` for the required fields and verification procedure.
+
 Node-to-Node TLS
 ----------------
 
@@ -146,6 +156,8 @@ The following public C++ headers and compatibility APIs, deprecated in 7.x or ea
      - TAV verifies AMD root signing keys internally during ``ccf::pal::verify_snp_attestation_report()`` and ``ccf::pal::verify_snp_attestation_report_and_get()``
    * - Unused legacy aliases ``ccf::historical::CheckAvailability``, ``ccf::OpenIDJWKMetadataLegacy``, and ``ccf::JwtPublicSigningKeysMetadataLegacy``
      - ``ccf::historical::CheckHistoricalTxStatus``, ``ccf::OpenIDJWKMetadata``, and ``ccf::JwtPublicSigningKeysMetadata``
+   * - Unused SGX symbols ``ccf::pal::sgx_attestation_report_data_size``, ``ccf::pal::SgxAttestationReportData``, ``ccf::pal::schema_name(const SgxAttestationMeasurement*)``, ``ccf::pal::Platform::SGX``, and ``ccf::JwtIssuerKeyFilter``
+     - None; Intel SGX is no longer supported. Use SNP or Virtual attestation types instead.
 
 Removed Deprecated Python SDK Compatibility APIs
 ------------------------------------------------

@@ -425,8 +425,10 @@ namespace ccf::tls
         }
         // Only completed handshakes reach this point. Ready connections do
         // not re-enter do_handshake(), so retries cannot duplicate this event.
+        // Any client can complete a handshake, so like the handshake failure
+        // below, this stays at a level that cannot be used to flood the log.
         const auto* group = SSL_get0_group_name(c.ssl);
-        LOG_INFO_FMT(
+        LOG_DEBUG_FMT(
           "TLS handshake completed: connection_id={}, negotiated_group={}",
           c.id,
           group != nullptr ? group : "none");
@@ -1338,7 +1340,7 @@ namespace ccf::tls
     // and shutdown cannot be held up by a peer which has stopped reading.
     //
     // Nothing here waits for the uv close callbacks. Each handle owns itself
-    // (see new_handle()), so once torn_down is set nothing refers to them any
+    // (see close_handle()), so once torn_down is set nothing refers to them any
     // more and the engine is safe to destroy, whether or not the loop ever
     // runs again.
     void tear_down_on_loop() CCF_EXCLUDES(lifecycle_mutex)

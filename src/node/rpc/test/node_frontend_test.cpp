@@ -865,11 +865,6 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
       return node_data;
     }
 
-    ccf::crypto::Pem get_network_cert() override
-    {
-      return {};
-    }
-
     void stop_notice() override {}
 
     bool has_received_stop_notice() override
