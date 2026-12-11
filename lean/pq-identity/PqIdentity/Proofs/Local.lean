@@ -248,13 +248,31 @@ structure LocalFrame {txs : List TxPayload} {self : NodeID} {before : NodeState}
           ∧ (∀ source msg,
               event = .receive source msg -> input = .consensus (.receive source msg))
 
+theorem consensus_eq_some {txs : List TxPayload} {self : NodeID} {before : NodeState}
+    {event : Consensus.Model.Node.Event} {result : NodeState × Effects}
+    (h : Node.consensus txs self before event = some result)
+    : (∀ input, event = .internal input -> Node.isExternalConsensusInput input = true)
+      ∧ Node.runLocalConsensus self before event = some result := by
+  obtain ⟨after, effects⟩ := result
+  cases event with
+  | internal input =>
+      by_cases g : Node.isExternalConsensusInput input = true
+      · simp_all [Node.consensus, Bind.bind, guard, pure, Option.bind_eq_some_iff]
+      · simp_all [Node.consensus, Bind.bind, guard, pure, failure]
+  | receive source msg =>
+      refine ⟨by simp, ?_⟩
+      cases msg <;>
+        simp [Node.consensus, Bind.bind, guard, pure, failure, Option.bind_eq_some_iff] at h <;>
+        grind
+
 theorem localFrame {txs : List TxPayload} {self : NodeID} {before after : NodeState}
     {input : Input} {effects : Effects}
     (ran : Node.step txs self before input = some (after, effects))
     : @LocalFrame txs self before input after effects := by
   cases input <;> simp only [Node.step] at ran
+  case' consensus => obtain ⟨_, ran⟩ := consensus_eq_some ran
   all_goals
-    simp only [Node.consensus, Node.sign, Node.commitKey, Node.setAttestationPolicy,
+    try simp only [Node.sign, Node.commitKey, Node.setAttestationPolicy,
       Node.appendRolloutTx, Node.requestKey, Node.servePull,
       Node.receiveKey, Node.sendAck, Node.recordAck, Node.writeActivation,
       Node.updateSigningIdentity, Node.applyCommittedActivation, Node.serveJoin,
@@ -280,7 +298,7 @@ theorem localFrame {txs : List TxPayload} {self : NodeID} {before after : NodeSt
     right
     refine ⟨_, _, _, hStep, rfl, rfl, ?_, ?_⟩
     · intro entries eq
-      simp only [Consensus.Model.Node.Event.internal.injEq] at eq
+      try simp only [Consensus.Model.Node.Event.internal.injEq] at eq
       subst_vars
       simp_all [Node.isExternalConsensusInput]
     · simp

@@ -146,13 +146,28 @@ def appendRolloutTx (self : NodeID) (ns : NodeState) (reqId : ReqID) (payload : 
                         (.internal (.append [{ content := .transaction reqId {} }]))
   pure (ns, { effects with rolloutTx := some payload })
 
+/-- Whether `ns`'s log activates a key that `ns` does not hold. -/
+def lacksActivatedKey (rolloutTxs : List TxPayload) (ns : NodeState) : Bool :=
+  match (ns.speculativeView rolloutTxs).phase with
+  | .active key => decide (key ∉ ns.heldKeys)
+  | _ => false
+
 /-- Generic consensus event; internal inputs cannot append odd `ReqID`s, signatures, or raw
-`initAsBackup`. -/
-def consensus (self : NodeID) (ns : NodeState) (event : Event) : Result := do
+`initAsBackup`. A node does not accept an AppendEntries that leaves its log activating a key it
+does not hold, so it never acknowledges, and never counts towards, a commit after activation
+without the key. -/
+def consensus (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState)
+    (event : Event)
+    : Result := do
   match event with
   | .internal input => guard (isExternalConsensusInput input = true)
   | .receive _ _ => pure ()
-  runLocalConsensus self ns event
+  let (after, effects) <- runLocalConsensus self ns event
+  match event with
+  | .receive _ (.appendEntriesRequest _) =>
+      guard (lacksActivatedKey rolloutTxs after = false)
+  | _ => pure ()
+  pure (after, effects)
 
 /-- Append a signature; requires this node's signing identity to match the ledger's. -/
 def sign (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState) : Result := do
@@ -195,8 +210,7 @@ def servePull (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState)
   let key <- rolloutKey (ns.committedView rolloutTxs).phase
   let spec := ns.speculativeView rolloutTxs
   guard
-    (self ∈ spec.trusted
-      ∧ key ∈ ns.heldKeys
+    (key ∈ ns.heldKeys
       ∧ requester ∈ spec.trusted
       ∧ spec.validAttestation requester = true
       ∧ group = .hybrid)
@@ -325,7 +339,7 @@ def crash (ns : NodeState) : Result :=
 
 /-- Local step function for one node. -/
 def step (rolloutTxs : List TxPayload) (self : NodeID) (ns : NodeState) : Input -> Result
-  | .consensus event => consensus self ns event
+  | .consensus event => consensus rolloutTxs self ns event
   | .sign => sign rolloutTxs self ns
   | .commitKey reqId => commitKey rolloutTxs self ns reqId
   | .setAttestationPolicy reqId valid =>

@@ -161,11 +161,60 @@ private def stallThenRetry : Scenario Unit := do
   signAndCommit 2 [3]
   activate K2 2 [3]
 
+private def commitIndexOf (node : NodeID) (state : State) : Nat :=
+  ((nodeState state node).map (·.consensus.commitIndex)).getD 0
+
+/-- Rollback route: 4 joins before activation through a node without K, its membership is
+rolled back, and governance re-adds it after activation without a new join. 4 is then a
+member without K, and a configuration dropping every holder needs only 4's acknowledgement
+from the new configuration. -/
+private def rollbackReAdd : Scenario Unit := do
+  commitment
+  beat "1 appends an unsigned configuration adding 4 and replicates it only to 2"
+  appTx 1 2 { configuration := some {1, 2, 3, 4} }
+  replicate 1 2
+  beat "4 joins through 2, which has not pulled K"
+  act (.join 4 2 .hybrid 0)
+  expect "4 runs without K" fun s => nodeLifecycle s 4 == some .running && !holds K 4 s
+  beat "3 is elected with 2's vote and truncates the unsigned configuration"
+  elect 3 [2]
+  expect "3 must become primary" (isPrimary 3)
+  act (.sign 3)
+  replicate 3 1
+  replicate 3 2
+  replicate 3 1
+  replicate 3 2
+  beat "2 and 3 pull K from 1; unanimity over {1, 2, 3}; activation commits"
+  gossip 1 2
+  gossip 1 3
+  ackAll 3 [1, 2, 3]
+  activate K 3 [1, 2]
+  beat "governance re-adds 4, which is already running; 4 refuses the entries"
+  appTx 3 6 { configuration := some {1, 2, 3, 4} }
+  replicate 3 4 (converge := false)
+  signAndCommit 3 [1, 2]
+  expect "4 is a member without K" fun s => !holds K 4 s
+  beat "governance appends a configuration of only 4; it stalls while 4 lacks K"
+  appTx 3 8 { configuration := some {4} }
+  act (.sign 3)
+  let before := commitIndexOf 3 (← get).state
+  for node in [1, 2, 1, 2] do
+    replicate 3 node
+  replicate 3 4 (converge := false)
+  expect "the configuration dropping every holder does not commit"
+    fun s => commitIndexOf 3 s == before
+  beat "4 pulls K from 3, then accepts the entries; the configuration commits"
+  gossip 3 4
+  replicate 3 4
+  expect "commit advances with 4 holding K"
+    fun s => commitIndexOf 3 s > before && holds K 4 s
+
 def run : IO Unit := do
   runScenario "happyPath" config happyPath
   runScenario "reconfigurationDuringRollout" config reconfigurationDuringRollout
   runScenario "primaryCrash" config primaryCrash
   runScenario "stallThenRetry" config stallThenRetry
+  runScenario "rollbackReAdd" config rollbackReAdd
   IO.println "All rollout scenarios passed."
 
 #eval run

@@ -69,8 +69,10 @@ private def batchEnd (log : List Entry) (previous : Nat) : Nat :=
   let term := termAt log (previous + 1)
   previous + ((log.drop previous).takeWhile (·.term == term)).length
 
-/-- AppendEntries round trips until `follower` matches `primary`'s log and commit index. -/
-private def replicate (primary follower : NodeID) : Scenario Unit := do
+/-- AppendEntries round trips until `follower` matches `primary`'s log and commit index; with
+`converge := false`, stop silently once `follower` refuses the entries or the round budget is
+spent. -/
+def replicate (primary follower : NodeID) (converge := true) : Scenario Unit := do
   for _ in [0:10] do
     let state := (← get).state
     let (some leader, some replica) := (nodeState state primary, nodeState state follower)
@@ -81,9 +83,15 @@ private def replicate (primary follower : NodeID) : Scenario Unit := do
     let endIndex := batchEnd leader.consensus.log (leader.consensus.sentIndex follower)
     act (.consensus (.local primary (.sendEntries follower endIndex)))
     let responses ← pending follower primary
+    if !converge then
+      let some envelope :=
+        (← get).state.consensusNetwork.reverse.find?
+          (fun e => e.source == primary && e.target == follower)
+      | abort s!"no consensus message {primary} -> {follower}"
+      if (step (← get).state (.consensus (.deliver envelope))).isNone then return
     deliverLatest primary follower
     if (← pending follower primary) > responses then deliverLatest follower primary
-  abort s!"replication {primary} -> {follower} did not converge"
+  if converge then abort s!"replication {primary} -> {follower} did not converge"
 
 /-- `primary` signs, then replicates to `followers` until all have committed the signature. Two
 passes, so followers also learn the commit index that the first pass advanced. -/

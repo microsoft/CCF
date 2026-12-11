@@ -133,8 +133,7 @@ private theorem project_delivery {initCfg : Finset NodeID} {state next : State}
       = some next.toConsensusState := by
   obtain ⟨before, after, found, localRan, rfl⟩ := stepNode_eq_some ran
   change nodeState state env.target = some before at found
-  change Node.runLocalConsensus env.target before (.receive env.source env.payload)
-    = some (after, effects) at localRan
+  obtain ⟨_, localRan⟩ := consensus_eq_some (by simpa only [Node.step] using localRan)
   obtain ⟨cs, out, consRan, rfl, rfl⟩ := localConsensus_eq_some localRan
   simp only [Consensus.Model.networkStep, CCF.MultiNodeTransitionSystem.next,
     Consensus.Model.protocol, show state.toConsensusState.network = state.consensusNetwork from rfl,
@@ -143,7 +142,8 @@ private theorem project_delivery {initCfg : Finset NodeID} {state next : State}
   simp only [Option.map_some, Option.bind_some, consRan, Option.some.injEq,
     State.toConsensusState, State.applyNodeStep, State.updateNode]
   congr 1
-  exact (projected_update_nodes state.nodes env.target { before with consensus := cs }).symm
+  exact (projected_update_nodes state.nodes env.target
+          { before with consensus := cs }).symm
 
 private theorem prefix_allowed {state : State} {responder : NodeID} {ns : NodeState}
     {idx : Nat} (found : nodeState state responder = some ns)
