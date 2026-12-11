@@ -154,44 +154,70 @@ namespace ccf
     }
   };
 
-  // Compares keys rather than certificates, as renewal re-issues a
-  // certificate for the same key. Throws if a key is unreadable.
+  // Whether the current service identity received in a join response is
+  // consistent, and is the one the operator configured. Compares public keys
+  // rather than certificates, as renewal re-issues a certificate for the same
+  // key. Throws if a key is unreadable.
   inline bool received_identity_matches_configured(
     const NetworkIdentity& received_identity,
     const std::vector<uint8_t>& configured_service_cert,
     const std::optional<std::vector<uint8_t>>& configured_pq_service_cert)
   {
-    const auto certificate_key = [](const std::vector<uint8_t>& cert) {
+    const auto certificate_key = [](const ccf::crypto::Pem& cert) {
       return ccf::crypto::public_key_der_from_cert(
-        ccf::crypto::cert_pem_to_der(ccf::crypto::Pem(cert)));
+        ccf::crypto::cert_pem_to_der(cert));
     };
 
-    if (
-      ccf::crypto::make_ec_key_pair(received_identity.priv_key)
-        ->public_key_der() != certificate_key(configured_service_cert))
+    const auto key = ccf::crypto::make_ec_key_pair(received_identity.priv_key)
+                       ->public_key_der();
+    if (key != certificate_key(ccf::crypto::Pem(configured_service_cert)))
     {
       LOG_FAIL_FMT(
         "Service does not match the configured service certificate: the "
         "service has another identity");
       return false;
     }
-
-    if (!configured_pq_service_cert.has_value())
+    if (key != certificate_key(received_identity.cert))
     {
+      LOG_FAIL_FMT(
+        "Service does not match the configured service certificate: the "
+        "received service certificate is for another key");
+      return false;
+    }
+
+    if (
+      received_identity.pq_priv_key.has_value() !=
+      received_identity.pq_cert.has_value())
+    {
+      LOG_FAIL_FMT(
+        "Received an ML-DSA service {} without its {}",
+        received_identity.pq_cert.has_value() ? "certificate" : "key",
+        received_identity.pq_cert.has_value() ? "key" : "certificate");
+      return false;
+    }
+    if (!received_identity.pq_priv_key.has_value())
+    {
+      if (configured_pq_service_cert.has_value())
+      {
+        LOG_FAIL_FMT(
+          "Service does not match the configured ML-DSA service certificate: "
+          "the service has no ML-DSA identity");
+        return false;
+      }
       return true;
     }
 
-    const auto pq_key_pair = received_identity.get_pq_key_pair();
-    if (pq_key_pair == nullptr)
+    const auto pq_key = received_identity.get_pq_key_pair()->public_key_der();
+    if (pq_key != certificate_key(received_identity.pq_cert.value()))
     {
       LOG_FAIL_FMT(
-        "Service does not match the configured ML-DSA service certificate: "
-        "the service has no ML-DSA identity");
+        "Received an ML-DSA service certificate which is for another key");
       return false;
     }
     if (
-      pq_key_pair->public_key_der() !=
-      certificate_key(configured_pq_service_cert.value()))
+      configured_pq_service_cert.has_value() &&
+      pq_key !=
+        certificate_key(ccf::crypto::Pem(configured_pq_service_cert.value())))
     {
       LOG_FAIL_FMT(
         "Service does not match the configured ML-DSA service certificate: "

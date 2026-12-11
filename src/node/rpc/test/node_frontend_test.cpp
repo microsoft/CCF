@@ -625,6 +625,11 @@ TEST_CASE("A joined service signs with the keys of the operator's certificates")
     REQUIRE(renewed_pq_cert.has_value());
     REQUIRE(renewed_pq_cert != service->pq_cert);
     CHECK(matches(*service, renewed_cert, renewed_pq_cert));
+
+    auto renewed_service = *service;
+    renewed_service.cert = renewed_cert;
+    renewed_service.pq_cert = renewed_pq_cert;
+    CHECK(matches(renewed_service, service->cert, service->pq_cert));
   }
 
   {
@@ -641,6 +646,32 @@ TEST_CASE("A joined service signs with the keys of the operator's certificates")
     classical_service.pq_cert.reset();
     CHECK(matches(classical_service, service->cert, std::nullopt));
     CHECK_FALSE(matches(classical_service, service->cert, service->pq_cert));
+  }
+
+  {
+    INFO("A received certificate must be for the received key");
+    auto other_cert = *service;
+    other_cert.cert = other_service->cert;
+    CHECK_FALSE(matches(other_cert, service->cert, std::nullopt));
+    CHECK_FALSE(matches(other_cert, service->cert, service->pq_cert));
+
+    auto other_pq_cert = *service;
+    other_pq_cert.pq_cert = other_service->pq_cert;
+    CHECK_FALSE(matches(other_pq_cert, service->cert, std::nullopt));
+    CHECK_FALSE(matches(other_pq_cert, service->cert, service->pq_cert));
+  }
+
+  {
+    INFO("An ML-DSA key and its certificate are received together");
+    auto without_pq_cert = *service;
+    without_pq_cert.pq_cert.reset();
+    CHECK_FALSE(matches(without_pq_cert, service->cert, std::nullopt));
+    CHECK_FALSE(matches(without_pq_cert, service->cert, service->pq_cert));
+
+    auto without_pq_key = *service;
+    without_pq_key.pq_priv_key.reset();
+    CHECK_FALSE(matches(without_pq_key, service->cert, std::nullopt));
+    CHECK_FALSE(matches(without_pq_key, service->cert, service->pq_cert));
   }
 }
 
