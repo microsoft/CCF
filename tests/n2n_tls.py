@@ -6,7 +6,6 @@ import http
 import time
 
 import infra.e2e_args
-import infra.interfaces
 import infra.network
 from infra.runner import ConcurrentRunner
 
@@ -38,17 +37,14 @@ def assert_tls_streams(network):
     """Observe authenticated real N2N streams, not just endpoint metadata."""
     primary, _ = network.find_primary()
     for node in network.get_joined_nodes():
-        tls = node.host.node_to_node_tls_interface
         with primary.client() as client:
             response = client.get(f"/node/network/nodes/{node.node_id}")
             assert response.status_code == http.HTTPStatus.OK, response
-            recorded = response.body.json().get("node_to_node_tls_interface")
-            assert (recorded is not None) == (tls is not None), response
+            assert (
+                response.body.json().get("node_to_node_tls_interface") is not None
+            ), response
         if node == primary:
             continue
-        should_use_tls = (
-            tls is not None and primary.host.node_to_node_tls_interface is not None
-        )
         stdout, _ = node.get_logs()
         deadline = time.monotonic() + 5
         while True:
@@ -56,12 +52,10 @@ def assert_tls_streams(network):
                 text = logs.read()
             consensus = f"authenticated n[{primary.node_id}] (ccf-consensus/1)"
             forwarding = f"authenticated n[{primary.node_id}] (ccf-forwarding/1)"
-            if not should_use_tls or (consensus in text and forwarding in text):
+            if consensus in text and forwarding in text:
                 break
             assert time.monotonic() < deadline, text
             time.sleep(0.1)
-        if not should_use_tls:
-            assert consensus not in text and forwarding not in text
 
 
 def run(args):
@@ -133,10 +127,6 @@ if __name__ == "__main__":
     runner = ConcurrentRunner()
     runner.args.package = "samples/apps/logging/logging"
     hosts = infra.e2e_args.nodes(runner.args, 3)
-    for host in hosts:
-        host.node_to_node_tls_interface = infra.interfaces.NodeToNodeInterface(
-            host=host.get_primary_interface().host
-        )
     runner.add(
         "tls",
         run,

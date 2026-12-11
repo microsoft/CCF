@@ -6,8 +6,8 @@
 #include "ccf/ds/x509_time_fmt.h"
 #include "consensus/aft/cft_types.h"
 #include "crypto/certs.h"
-#include "host/node_transport_bridge.h"
-#include "node/node_channel_bridge.h"
+#include "host/node_transport.h"
+#include "node/node_to_node.h"
 #include "tasks/ordered_tasks.h"
 #include "tasks/task_system.h"
 
@@ -202,12 +202,6 @@ namespace
     std::vector<Message> messages;
 
     void recv_node_inbound(
-      ccf::NodeMsgType, const ccf::NodeId&, std::vector<uint8_t>&&) override
-    {
-      FAIL("TLS ingress must not use legacy delivery");
-    }
-
-    void recv_node_tls_inbound(
       ccf::NodeMsgType purpose,
       const ccf::NodeId& from,
       std::vector<uint8_t>&& payload) override
@@ -356,6 +350,22 @@ namespace
       (void)SSL_write_ex(ssl, data.data(), data.size(), &written);
     }
 
+    std::vector<uint8_t> receive(size_t size)
+    {
+      std::vector<uint8_t> data(size);
+      size_t received = 0;
+      while (received < size)
+      {
+        size_t count = 0;
+        REQUIRE(
+          SSL_read_ex(ssl, data.data() + received, size - received, &count) ==
+          1);
+        REQUIRE(count > 0);
+        received += count;
+      }
+      return data;
+    }
+
     bool closed()
     {
       uint8_t byte = 0;
@@ -374,28 +384,14 @@ namespace
   {
     std::optional<ccf::NodeId> enabled;
     std::vector<Receiver::Message> tls_messages;
-    size_t legacy_messages = 0;
     size_t identities = 0;
-    size_t legacy_closes = 0;
     size_t tls_closes = 0;
+    size_t tls_stops = 0;
     bool tls_send_result = true;
 
-    void associate_node_address(
-      const ccf::NodeId&, const std::string&, const std::string&) override
-    {}
-
-    void send(
-      const ccf::NodeId&,
-      ccf::NodeMsgType,
-      const ccf::NodeId&,
-      std::vector<uint8_t>&&) override
+    void stop_tls() override
     {
-      ++legacy_messages;
-    }
-
-    void close(const ccf::NodeId&) override
-    {
-      ++legacy_closes;
+      ++tls_stops;
     }
 
     void close_tls(const ccf::NodeId&) override
@@ -421,7 +417,7 @@ namespace
       ++identities;
     }
 
-    TlsSendResult send_tls(
+    bool send_tls(
       const ccf::NodeId& to,
       ccf::NodeMsgType purpose,
       const ccf::NodeId& from,
@@ -430,14 +426,14 @@ namespace
     {
       if (enabled != to)
       {
-        return TlsSendResult::NotSelected;
+        return false;
       }
       std::vector<uint8_t> payload;
       payload.reserve(header.size() + data.size());
       payload.insert(payload.end(), header.begin(), header.end());
       payload.insert(payload.end(), data.begin(), data.end());
       tls_messages.push_back({purpose, from, std::move(payload)});
-      return tls_send_result ? TlsSendResult::Sent : TlsSendResult::Failed;
+      return tls_send_result;
     }
   };
 }
@@ -908,6 +904,11 @@ TEST_CASE("NodeTLS rejects invalid frames without delivering their payload")
   {
     invalid = frame(f.alice.id(), ccf::forwarded_msg, forwarding_payload());
   }
+  SUBCASE("removed channel purpose")
+  {
+    invalid = frame(
+      f.alice.id(), static_cast<ccf::NodeMsgType>(0), consensus_payload());
+  }
   peer.send(invalid);
   CHECK(peer.closed());
   CHECK(f.received->snapshot().empty());
@@ -1209,12 +1210,12 @@ TEST_CASE("NodeTLS closes outgoing streams without replaying queued frames")
   }
 }
 
-TEST_CASE("NodeTransportBridge retains peer registration across reconnects")
+TEST_CASE("NodeTransport retains immutable TLS endpoints across reconnects")
 {
   auto tls = std::make_shared<ccf::NodeTLS>(
     "127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s);
-  const auto directory = std::filesystem::temp_directory_path() /
-    std::format("node_transport_bridge_{}_{}", getpid(), tls->port());
+  const std::filesystem::path directory =
+    std::format("node_transport_test_{}_{}", getpid(), tls->port());
 
   struct Cleanup
   {
@@ -1227,58 +1228,101 @@ TEST_CASE("NodeTransportBridge retains peer registration across reconnects")
   } cleanup{directory};
 
   asynchost::Ledger ledger(directory.string());
-  ccf::tasks::JobBoard job_board;
-  asynchost::LedgerSubsystem subsystem(ledger, 1024, job_board);
+  asynchost::LedgerSubsystem subsystem(ledger, 1024);
+  asynchost::NodeTransport transport(ledger, subsystem, tls);
   const ccf::NodeId tls_peer{std::string(64, '1')};
-  const ccf::NodeId legacy_peer{std::string(64, '2')};
-  using TlsSendResult = ccf::AbstractNodeTransport::TlsSendResult;
-  const auto selected =
-    [&](asynchost::NodeTransportBridge& bridge, const ccf::NodeId& peer) {
-      return bridge.send_tls(peer, ccf::consensus_msg, legacy_peer, {}, {}) !=
-        TlsSendResult::NotSelected;
-    };
-  SUBCASE("local TLS is disabled")
+  const ccf::NodeId no_endpoint_peer{std::string(64, '2')};
+  SUBCASE("registered endpoints cannot change even after close")
   {
-    asynchost::NodeTransportBridge bridge(ledger, subsystem, nullptr, nullptr);
-    bridge.associate_tls_address(tls_peer, "127.0.0.1:8082");
-    CHECK_FALSE(selected(bridge, tls_peer));
-  }
-  SUBCASE("registered choices cannot change")
-  {
-    asynchost::NodeTransportBridge bridge(ledger, subsystem, nullptr, tls);
-    bridge.associate_tls_address(tls_peer, "127.0.0.1:8082");
-    bridge.associate_tls_address(tls_peer, "127.0.0.1:8082");
-    CHECK(
-      bridge.send_tls(tls_peer, ccf::consensus_msg, legacy_peer, {}, {}) ==
-      TlsSendResult::Failed);
-    CHECK(selected(bridge, tls_peer));
-    bridge.close_tls(tls_peer);
-    CHECK(selected(bridge, tls_peer));
+    transport.associate_tls_address(tls_peer, "127.0.0.1:8082");
+    transport.associate_tls_address(tls_peer, "127.0.0.1:8082");
+    CHECK_FALSE(transport.send_tls(
+      tls_peer, ccf::consensus_msg, no_endpoint_peer, {}, {}));
+    transport.close_tls(tls_peer);
     CHECK_THROWS_AS(
-      bridge.associate_tls_address(tls_peer, std::nullopt), std::logic_error);
-    CHECK_THROWS_AS(
-      bridge.associate_tls_address(tls_peer, "127.0.0.1:9999"),
+      transport.associate_tls_address(tls_peer, std::nullopt),
       std::logic_error);
-    CHECK(selected(bridge, tls_peer));
-    bridge.associate_tls_address(legacy_peer, std::nullopt);
-    bridge.associate_tls_address(legacy_peer, std::nullopt);
-    CHECK_FALSE(selected(bridge, legacy_peer));
     CHECK_THROWS_AS(
-      bridge.associate_tls_address(legacy_peer, "127.0.0.1:8082"),
+      transport.associate_tls_address(tls_peer, "127.0.0.1:9999"),
       std::logic_error);
-    CHECK_FALSE(selected(bridge, legacy_peer));
+    CHECK_NOTHROW(transport.associate_tls_address(tls_peer, "127.0.0.1:8082"));
+    transport.associate_tls_address(no_endpoint_peer, std::nullopt);
+    transport.associate_tls_address(no_endpoint_peer, std::nullopt);
+    CHECK_FALSE(transport.send_tls(
+      no_endpoint_peer, ccf::consensus_msg, tls_peer, {}, {}));
+    CHECK_THROWS_AS(
+      transport.associate_tls_address(no_endpoint_peer, "127.0.0.1:8082"),
+      std::logic_error);
   }
   SUBCASE("lookup misses do not register a peer")
   {
-    asynchost::NodeTransportBridge bridge(ledger, subsystem, nullptr, tls);
-    CHECK_FALSE(selected(bridge, tls_peer));
-    bridge.associate_tls_address(tls_peer, "127.0.0.1:8082");
-    CHECK(selected(bridge, tls_peer));
-    CHECK_FALSE(selected(bridge, legacy_peer));
-    bridge.associate_tls_address(legacy_peer, std::nullopt);
+    CHECK_FALSE(transport.send_tls(
+      tls_peer, ccf::consensus_msg, no_endpoint_peer, {}, {}));
+    CHECK_NOTHROW(transport.associate_tls_address(tls_peer, "127.0.0.1:8082"));
+    CHECK_FALSE(transport.send_tls(
+      no_endpoint_peer, ccf::consensus_msg, tls_peer, {}, {}));
+    transport.associate_tls_address(no_endpoint_peer, std::nullopt);
     CHECK_THROWS_AS(
-      bridge.associate_tls_address(legacy_peer, "127.0.0.1:8082"),
+      transport.associate_tls_address(no_endpoint_peer, "127.0.0.1:8082"),
       std::logic_error);
+  }
+  SUBCASE("registered endpoint reconnects using the same metadata")
+  {
+    Fixture f;
+    transport.set_tls_identity(f.service.cert, f.alice.key, f.alice.cert);
+    const auto address = std::format("127.0.0.1:{}", f.node.port());
+    transport.associate_tls_address(f.bob.id(), address);
+    const auto consensus = consensus_payload();
+    const auto forwarding = forwarding_payload();
+    const auto send = [&](ccf::NodeMsgType purpose) {
+      if (purpose == ccf::consensus_msg)
+      {
+        return transport.send_tls(
+          f.bob.id(), purpose, f.alice.id(), {}, consensus);
+      }
+      const auto payload = std::span<const uint8_t>(forwarding);
+      return transport.send_tls(
+        f.bob.id(),
+        purpose,
+        f.alice.id(),
+        payload.first(sizeof(ccf::ForwardedCommandHeader_v3)),
+        payload.subspan(sizeof(ccf::ForwardedCommandHeader_v3)));
+    };
+    LoopRunner loop;
+    for (const auto purpose : {ccf::consensus_msg, ccf::forwarded_msg})
+    {
+      REQUIRE(send(purpose));
+    }
+    REQUIRE(f.received->wait(2));
+    transport.close_tls(f.bob.id());
+    CHECK_NOTHROW(transport.associate_tls_address(f.bob.id(), address));
+    CHECK_THROWS_AS(
+      transport.associate_tls_address(f.bob.id(), std::nullopt),
+      std::logic_error);
+    for (const auto purpose : {ccf::consensus_msg, ccf::forwarded_msg})
+    {
+      // Sends remain rejected until the old stream's asynchronous close ends.
+      const auto deadline = std::chrono::steady_clock::now() + 3s;
+      bool accepted = false;
+      do
+      {
+        accepted = send(purpose);
+        if (!accepted)
+        {
+          std::this_thread::yield();
+        }
+      } while (!accepted && std::chrono::steady_clock::now() < deadline);
+      REQUIRE(accepted);
+    }
+    REQUIRE(f.received->wait(4));
+    for (const auto& message : f.received->snapshot())
+    {
+      CHECK(message.from == f.alice.id());
+      CHECK(
+        message.payload ==
+        (message.purpose == ccf::consensus_msg ? consensus : forwarding));
+    }
+    transport.stop_tls();
   }
   SUBCASE("authenticated streams allow replies before metadata arrives")
   {
@@ -1287,12 +1331,13 @@ TEST_CASE("NodeTransportBridge retains peer registration across reconnects")
     Identity peer_identity;
     service.endorse(local);
     service.endorse(peer_identity);
-    tls->set_identity(service.cert, local.key, local.cert);
+    transport.set_tls_identity(service.cert, local.key, local.cert);
     auto received = std::make_shared<Receiver>();
-    tls->set_handler(received);
-    asynchost::NodeTransportBridge bridge(ledger, subsystem, nullptr, tls);
+    transport.set_inbound_handler(received);
     const auto peer_id = peer_identity.id(ccf::IdentityIdFormat::DIDKey);
-    CHECK_FALSE(selected(bridge, peer_id));
+    const auto payload = consensus_payload();
+    CHECK_FALSE(
+      transport.send_tls(peer_id, ccf::consensus_msg, local.id(), {}, payload));
     uv_run(uv_default_loop(), UV_RUN_NOWAIT);
     {
       LoopRunner loop;
@@ -1300,29 +1345,30 @@ TEST_CASE("NodeTransportBridge retains peer registration across reconnects")
       REQUIRE(peer.connect());
       peer.send(frame(peer_id, ccf::consensus_msg, consensus_payload()));
       REQUIRE(received->wait(1));
-      const auto payload = consensus_payload();
-      CHECK(
-        bridge.send_tls(peer_id, ccf::consensus_msg, local.id(), {}, payload) ==
-        TlsSendResult::Sent);
-      // Metadata from an older primary can select legacy after an
-      // authenticated stream has already allowed an unknown-peer reply.
-      bridge.associate_tls_address(peer_id, std::nullopt);
-      CHECK(
-        bridge.send_tls(peer_id, ccf::consensus_msg, local.id(), {}, payload) ==
-        TlsSendResult::NotSelected);
-      bridge.close_tls(peer_id);
+      const auto reply = frame(local.id(), ccf::consensus_msg, payload);
+      REQUIRE(transport.send_tls(
+        peer_id, ccf::consensus_msg, local.id(), {}, payload));
+      CHECK(peer.receive(reply.size()) == reply);
+      transport.associate_tls_address(peer_id, std::nullopt);
+      REQUIRE(transport.send_tls(
+        peer_id, ccf::consensus_msg, local.id(), {}, payload));
+      CHECK(peer.receive(reply.size()) == reply);
+      CHECK_FALSE(transport.send_tls(
+        peer_id, ccf::forwarded_msg, local.id(), {}, forwarding_payload()));
+      transport.close_tls(peer_id);
       CHECK(peer.closed());
     }
-    CHECK_FALSE(selected(bridge, peer_id));
+    CHECK_FALSE(
+      transport.send_tls(peer_id, ccf::consensus_msg, local.id(), {}, payload));
     CHECK_THROWS_AS(
-      bridge.associate_tls_address(peer_id, "127.0.0.1:8082"),
+      transport.associate_tls_address(peer_id, "127.0.0.1:8082"),
       std::logic_error);
   }
-  tls->stop();
+  transport.stop_tls();
   uv_run(uv_default_loop(), UV_RUN_NOWAIT);
 }
 
-TEST_CASE("NodeChannelBridge selects its backend without failure downgrade")
+TEST_CASE("NodeToNode sends consensus and forwarding exclusively over TLS")
 {
   Service service;
   Identity alice;
@@ -1330,50 +1376,54 @@ TEST_CASE("NodeChannelBridge selects its backend without failure downgrade")
   service.endorse(alice);
   service.endorse(bob);
   auto transport = std::make_shared<RecordingTransport>();
-  ccf::NodeChannelBridge channels(transport);
-  channels.set_message_limit(1000);
-  channels.initialize(alice.id(), service.cert, alice.key, alice.cert);
+  ccf::NodeToNode channels(transport);
+  SUBCASE("endorsement is available at initialization")
+  {
+    channels.initialize(alice.id(), service.cert, alice.key, alice.cert);
+  }
+  SUBCASE("endorsement arrives after initialization")
+  {
+    channels.initialize(alice.id(), service.cert, alice.key);
+    REQUIRE(transport->identities == 0);
+    channels.set_endorsed_node_cert(alice.cert);
+  }
   REQUIRE(transport->identities == 1);
   const auto consensus = consensus_payload();
-  const ccf::NodeId legacy_peer{std::string(64, '0')};
-  channels.send_authenticated(
-    legacy_peer, ccf::consensus_msg, consensus.data(), consensus.size());
-  REQUIRE(transport->legacy_messages > 0);
-  const auto legacy_count = transport->legacy_messages;
+  const ccf::NodeId unknown_peer{std::string(64, '0')};
+  CHECK_FALSE(channels.send_consensus_message(
+    unknown_peer, consensus.data(), consensus.size()));
+  CHECK(transport->tls_messages.empty());
   channels.associate_node_tls_address(bob.id(), "127.0.0.1:1");
-  CHECK(channels.send_authenticated(
-    bob.id(), ccf::consensus_msg, consensus.data(), consensus.size()));
-  const auto forwarding = forwarding_payload();
+  CHECK(channels.send_consensus_message(
+    bob.id(), consensus.data(), consensus.size()));
+  const ccf::ForwardedCommandHeader_v3 forwarding{19, 3};
   const std::vector<uint8_t> body{1, 2, 3};
   CHECK(
-    channels.send_encrypted(bob.id(), ccf::forwarded_msg, forwarding, body));
+    channels.send_encrypted(bob.id(), ccf::forwarded_msg, body, forwarding));
   REQUIRE(transport->tls_messages.size() == 2);
   CHECK(transport->tls_messages[0].from == alice.id());
   CHECK(transport->tls_messages[0].purpose == ccf::consensus_msg);
   CHECK(transport->tls_messages[0].payload == consensus);
-  auto expected = forwarding;
+  auto expected = bytes(forwarding);
   expected.insert(expected.end(), body.begin(), body.end());
+  CHECK(transport->tls_messages[1].from == alice.id());
+  CHECK(transport->tls_messages[1].purpose == ccf::forwarded_msg);
   CHECK(transport->tls_messages[1].payload == expected);
-  CHECK(transport->legacy_messages == legacy_count);
   transport->tls_send_result = false;
-  CHECK_FALSE(channels.send_authenticated(
-    bob.id(), ccf::consensus_msg, consensus.data(), consensus.size()));
+  CHECK_FALSE(channels.send_consensus_message(
+    bob.id(), consensus.data(), consensus.size()));
   CHECK_FALSE(
-    channels.send_encrypted(bob.id(), ccf::forwarded_msg, forwarding, body));
+    channels.send_encrypted(bob.id(), ccf::forwarded_msg, body, forwarding));
   CHECK(transport->tls_messages.size() == 4);
-  CHECK(transport->legacy_messages == legacy_count);
   transport->tls_send_result = true;
   channels.set_endorsed_node_cert(alice.cert);
   CHECK(transport->identities == 2);
-  channels.set_idle_timeout(1ms);
-  channels.tick(2ms);
-  CHECK(transport->legacy_closes == 1);
   CHECK(transport->tls_closes == 0);
   channels.close_channel(bob.id());
   CHECK(transport->tls_closes == 1);
   channels.associate_node_tls_address(bob.id(), "127.0.0.1:1");
-  channels.send_authenticated(
-    bob.id(), ccf::consensus_msg, consensus.data(), consensus.size());
+  CHECK(channels.send_consensus_message(
+    bob.id(), consensus.data(), consensus.size()));
   CHECK(transport->tls_messages.size() == 5);
 }
 

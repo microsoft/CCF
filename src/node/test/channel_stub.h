@@ -33,14 +33,6 @@ namespace ccf
       return true;
     }
 
-    template <class T>
-    std::pair<T, std::vector<uint8_t>> recv_encrypted(
-      const NodeId& from, const uint8_t* data, size_t size)
-    {
-      T msg;
-      return std::make_pair(msg, std::vector<uint8_t>(data, data + size));
-    }
-
     std::vector<uint8_t> get_pop_back()
     {
       auto back = sent_encrypted_messages.back();

@@ -1766,7 +1766,7 @@ def test_persistence_old_snapshot(network, args):
     new_node = network.create_node()
     # Use invalid node-to-node interface so that the new node is isolated and does
     # not receive any consensus updates.
-    new_node.n2n_interface = infra.interfaces.Interface(host="invalid", port=8000)
+    new_node.host.node_to_node_tls_interface.published_address = "invalid:8000"
     network.join_node(
         new_node,
         args.package,

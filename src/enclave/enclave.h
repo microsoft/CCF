@@ -259,17 +259,11 @@ namespace ccf
           NodeMsgType type,
           const NodeId& from,
           const uint8_t* data,
-          size_t size) { node->recv_node_inbound(type, from, data, size); },
-        [this](
-          NodeMsgType type,
-          const NodeId& from,
-          const uint8_t* data,
-          size_t size) {
-          node->recv_node_tls_inbound(type, from, data, size);
-        });
+          size_t size) { node->recv_node_inbound(type, from, data, size); });
       node_transport->set_inbound_handler(node_ingress);
 
-      rpcsessions->update_listening_interface_options(ccf_config_.network);
+      rpcsessions->update_listening_interface_options(
+        ccf_config_.network.node_info());
 
       // Idle RPC connections are closed after this period (nullopt = never).
       std::optional<std::chrono::milliseconds> rpc_idle_timeout;
@@ -354,8 +348,6 @@ namespace ccf
         result.rpc_addresses.assign(dumped.begin(), dumped.end());
       }
 
-      node->set_n2n_message_limit(ccf_config_.node_to_node_message_limit);
-
       historical_state_cache->set_soft_cache_limit(
         ccf_config_.historical_cache_soft_limit);
 
@@ -369,12 +361,6 @@ namespace ccf
       }
       network_identity_subsystem->start_with_config(
         ccf_config_.identity_history_fetch);
-
-      // If we haven't heard from a node for multiple elections, then cleanup
-      // their node-to-node channel
-      const auto idle_timeout =
-        std::chrono::milliseconds(ccf_config_.consensus.election_timeout) * 4;
-      node->set_n2n_idle_timeout(idle_timeout);
 
       LOG_TRACE_FMT(
         "Creating node with start_type {}", start_type_to_str(start_type));

@@ -58,6 +58,29 @@ namespace ccf
     bool operator==(const SealingRecoveryConfig&) const = default;
   };
 
+  struct NetworkConfig
+  {
+    NodeInfoNetwork::NodeToNodeInterface node_to_node_tls_interface;
+    NodeInfoNetwork::RpcInterfaces rpc_interfaces;
+
+    NodeInfoNetwork node_info() const
+    {
+      NodeInfoNetwork info;
+      // Retain the historical metadata field for ledger and API compatibility.
+      info.node_to_node_interface.bind_address =
+        node_to_node_tls_interface.bind_address;
+      info.node_to_node_interface.published_address =
+        node_to_node_tls_interface.published_address;
+      info.node_to_node_tls_interface = node_to_node_tls_interface;
+      info.rpc_interfaces = rpc_interfaces;
+      return info;
+    }
+  };
+
+  DECLARE_JSON_TYPE(NetworkConfig);
+  DECLARE_JSON_REQUIRED_FIELDS(
+    NetworkConfig, node_to_node_tls_interface, rpc_interfaces);
+
   struct CCFConfig
   {
     // One more worker than configured is started, in addition to the
@@ -87,7 +110,7 @@ namespace ccf
     ccf::ds::TimeString pending_node_timeout = {"1h"};
 
     ccf::consensus::Configuration consensus = {};
-    ccf::NodeInfoNetwork network;
+    NetworkConfig network;
 
     struct NodeCertificateInfo
     {

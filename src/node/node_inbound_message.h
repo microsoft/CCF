@@ -6,6 +6,7 @@
 #include "ccf/node_startup_state.h"
 #include "ds/internal_logger.h"
 #include "ds/state_machine.h"
+#include "node/node_to_node.h"
 #include "node/node_transport.h"
 #include "node/node_types.h"
 #include "tasks/basic_task.h"
@@ -35,14 +36,13 @@ namespace ccf
 
   // Dispatches an inbound node message to the appropriate handler. Callers
   // must check can_process_node_inbound_message() before calling this.
-  template <typename TForwarder, typename TChannels, typename TConsensus>
+  template <typename TForwarder, typename TConsensus>
   void recv_node_inbound_message(
     NodeMsgType msg_type,
     const NodeId& from,
     const uint8_t* payload_data,
     size_t payload_size,
     TForwarder* cmd_forwarder,
-    TChannels* n2n_channels,
     TConsensus* consensus)
   {
     switch (msg_type)
@@ -59,18 +59,6 @@ namespace ccf
         cmd_forwarder->recv_message(from, payload_data, payload_size);
         return;
       }
-      case channel_msg:
-      {
-        if (n2n_channels == nullptr)
-        {
-          LOG_FAIL_FMT(
-            "Ignoring channel node message: node-to-node channels not "
-            "initialised");
-          return;
-        }
-        n2n_channels->recv_channel_message(from, payload_data, payload_size);
-        return;
-      }
       case consensus_msg:
       {
         if (consensus == nullptr)
@@ -79,16 +67,14 @@ namespace ccf
             "Ignoring consensus node message: consensus not initialised");
           return;
         }
-        if (n2n_channels == nullptr)
-        {
-          LOG_FAIL_FMT(
-            "Ignoring consensus node message: node-to-node channels not "
-            "initialised");
-          return;
-        }
-        const auto [message, payload] = n2n_channels->recv_consensus_message(
-          from, payload_data, payload_size);
-        consensus->recv_message(from, message, payload);
+        const auto header_size =
+          NodeToNode::consensus_header_size(payload_data, payload_size);
+        const auto* header = payload_data;
+        serialized::skip(payload_data, payload_size, header_size);
+        consensus->recv_message(
+          from,
+          std::span(header, header_size),
+          std::span(payload_data, payload_size));
         return;
       }
       default:
@@ -113,45 +99,13 @@ namespace ccf
   private:
     std::shared_ptr<ccf::tasks::OrderedTasks> lane;
     Receiver receiver;
-    Receiver tls_receiver;
     std::atomic<bool> stopped = false;
 
   public:
-    NodeIngress(
-      ccf::tasks::JobBoard& job_board,
-      Receiver receiver_,
-      Receiver tls_receiver_ = {}) :
+    NodeIngress(ccf::tasks::JobBoard& job_board, Receiver receiver_) :
       lane(ccf::tasks::OrderedTasks::create(job_board, "Node ingress")),
-      receiver(std::move(receiver_)),
-      tls_receiver(std::move(tls_receiver_))
+      receiver(std::move(receiver_))
     {}
-
-    void recv_node_tls_inbound(
-      NodeMsgType type,
-      const NodeId& from,
-      std::vector<uint8_t>&& payload) override
-    {
-      if (stopped.load())
-      {
-        return;
-      }
-      if (!tls_receiver)
-      {
-        throw std::logic_error("TLS node receiver not installed");
-      }
-      lane->add_action(ccf::tasks::make_basic_action(
-        [this, type, from, payload = std::move(payload)]() {
-          try
-          {
-            tls_receiver(type, from, payload.data(), payload.size());
-          }
-          catch (const std::exception& e)
-          {
-            LOG_DEBUG_FMT("Ignoring TLS node message: {}", e.what());
-          }
-        },
-        "TLS node inbound"));
-    }
 
     // Thread-safe. The payload is owned by the queued action. Peer input is
     // untrusted: an exception while processing it drops that message only.

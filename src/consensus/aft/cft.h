@@ -2954,9 +2954,6 @@ namespace aft
           // needs the peer's address to reconnect after that channel closes.
           channels->associate_node_tls_address(
             node_info.first, node_info.second.tls_address);
-          channels->associate_node_address(
-            node_info.first, node_info.second.hostname, node_info.second.port);
-
           // A new node is sent only future entries initially. If it does not
           // have prior data, it will communicate that back to the leader.
           auto index = state->last_idx + 1;
