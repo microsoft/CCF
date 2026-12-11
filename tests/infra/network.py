@@ -224,6 +224,7 @@ class Network:
         "config_file",
         "ubsan_options",
         "previous_service_identity_file",
+        "previous_pq_service_identity_file",
         "snp_endorsements_servers",
         "llvm_profile_file",
         "node_to_node_message_limit",
@@ -2691,6 +2692,19 @@ class Network:
     def save_service_identity(self, args):
         path, identity = self.save_service_identity_to_file()
         args.previous_service_identity_file = path
+        # Recovering nodes verify the PQ receipt of their snapshot against the
+        # ML-DSA identity of the previous service, if it had one
+        pq_identity = self.get_pq_service_certificate()
+        if pq_identity is None:
+            args.previous_pq_service_identity_file = None
+        else:
+            args.previous_pq_service_identity_file = (
+                f"{os.path.splitext(path)[0]}_pq.pem"
+            )
+            with open(
+                args.previous_pq_service_identity_file, "w", encoding="utf-8"
+            ) as f:
+                f.write(pq_identity)
         return identity
 
     def identity(self, name=None):

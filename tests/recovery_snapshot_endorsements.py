@@ -9,6 +9,7 @@ import shutil
 import time
 
 import ccf.ledger
+import ccf.signatures
 import infra.e2e_args
 import infra.logging_app as app
 import infra.network
@@ -73,10 +74,15 @@ def _start_recovery_attempt(
     snapshots_dir,
     previous_service_identity_file,
     next_node_id,
+    previous_pq_service_identity_file=None,
 ):
     attempt_args = copy.deepcopy(args)
     attempt_args.label = label
     attempt_args.previous_service_identity_file = previous_service_identity_file
+    if previous_pq_service_identity_file is not None:
+        attempt_args.previous_pq_service_identity_file = (
+            previous_pq_service_identity_file
+        )
     attempt = infra.network.Network(
         attempt_args.nodes,
         attempt_args.binary_dir,
@@ -93,6 +99,47 @@ def _start_recovery_attempt(
         common_dir=base_network.common_dir,
     )
     return attempt
+
+
+def _recovery_stop_logs(
+    base_network,
+    args,
+    label,
+    ledger_dir,
+    committed_ledger_dirs,
+    snapshots_dir,
+    previous_service_identity_file,
+    previous_pq_service_identity_file,
+    next_node_id,
+):
+    attempt_args = copy.deepcopy(args)
+    attempt_args.label = label
+    attempt_args.previous_service_identity_file = previous_service_identity_file
+    attempt_args.previous_pq_service_identity_file = previous_pq_service_identity_file
+    attempt = infra.network.Network(
+        attempt_args.nodes,
+        attempt_args.binary_dir,
+        attempt_args.debug_nodes,
+        existing_network=base_network,
+        next_node_id=next_node_id,
+    )
+    attempt.ignore_errors_on_shutdown()
+    try:
+        try:
+            attempt.start_in_recovery(
+                attempt_args,
+                ledger_dir=ledger_dir,
+                committed_ledger_dirs=committed_ledger_dirs,
+                snapshots_dir=snapshots_dir,
+                common_dir=base_network.common_dir,
+            )
+        except Exception as e:
+            LOG.info(f"Recovery stopped as expected: {e}")
+        else:
+            raise AssertionError(f"Recovery {label} did not stop")
+        return _logs(attempt.nodes[0])
+    finally:
+        _stop_incomplete_recovery(attempt)
 
 
 def _copy_ledger_prefix(source_dirs, destination, first_excluded_seqno):
@@ -217,9 +264,14 @@ def run_recovery_snapshot_endorsements(args):
             ),
         )
 
-        # The final COSE_Sign1 array element is the signature byte string.
+        # Nodes authenticate a snapshot by its CLASSICAL receipt, whose final
+        # COSE_Sign1 array element is the signature byte string.
+        with ccf.ledger.Snapshot(source_snapshot_path) as source_snapshot:
+            source_receipts = source_snapshot.get_receipts()
+        classical_receipt = source_receipts[ccf.signatures.IdentityType.CLASSICAL]
+        classical_receipt_offset = source_snapshot_bytes.rindex(classical_receipt)
         invalid_signature = bytearray(source_snapshot_bytes)
-        invalid_signature[-1] ^= 1
+        invalid_signature[classical_receipt_offset + len(classical_receipt) - 1] ^= 1
         with open(
             os.path.join(
                 source_snapshots_dir,
@@ -228,6 +280,52 @@ def run_recovery_snapshot_endorsements(args):
             "wb",
         ) as snapshot_file:
             snapshot_file.write(invalid_signature)
+
+        # The PQ receipt is last in the file, and ends with its signature.
+        assert ccf.signatures.IdentityType.PQ in source_receipts
+        invalid_pq_signature = bytearray(source_snapshot_bytes)
+        invalid_pq_signature[-1] ^= 1
+        with open(
+            os.path.join(
+                source_snapshots_dir,
+                f"snapshot_{newest_seqno}_{newest_seqno + 3}.committed",
+            ),
+            "wb",
+        ) as snapshot_file:
+            snapshot_file.write(invalid_pq_signature)
+
+        # The receipts are a CBOR map which is not signed as a whole, so the PQ
+        # entry can be removed: a map of two entries, whose first key is 0
+        # (CLASSICAL), followed by its byte string.
+        receipts_offset = source_snapshot_bytes.rindex(
+            b"\xa2\x00", 0, classical_receipt_offset
+        )
+        assert classical_receipt_offset - receipts_offset <= 7
+        without_pq_receipt = (
+            source_snapshot_bytes[:receipts_offset]
+            + b"\xa1"
+            + source_snapshot_bytes[
+                receipts_offset + 1 : classical_receipt_offset + len(classical_receipt)
+            ]
+        )
+        without_pq_receipt_dir = os.path.join(
+            initial_network.common_dir, "snapshot_without_pq_receipt"
+        )
+        os.makedirs(without_pq_receipt_dir, exist_ok=True)
+        without_pq_receipt_path = os.path.join(without_pq_receipt_dir, snapshot_name)
+        with open(without_pq_receipt_path, "wb") as snapshot_file:
+            snapshot_file.write(without_pq_receipt)
+        with ccf.ledger.Snapshot(without_pq_receipt_path) as snapshot:
+            assert set(snapshot.get_receipts()) == {
+                ccf.signatures.IdentityType.CLASSICAL
+            }
+        shutil.copy(
+            without_pq_receipt_path,
+            os.path.join(
+                source_snapshots_dir,
+                f"snapshot_{newest_seqno}_{newest_seqno + 4}.committed",
+            ),
+        )
 
         # No recovery has occurred: the current service signs these snapshots
         # directly, so the join response carries an empty endorsement chain.
@@ -255,6 +353,9 @@ def run_recovery_snapshot_endorsements(args):
             first_recovery, first_args, f"{args.label}_identity_2"
         )
 
+        # The ML-DSA identity of the first recovered service, which a ledger
+        # truncated before the second one ends in
+        first_recovery_pq_identity_file = second_args.previous_pq_service_identity_file
         second_recovery.save_service_identity(second_args)
         target_identity_file = second_args.previous_service_identity_file
         primary, _ = second_recovery.find_primary()
@@ -292,11 +393,16 @@ def run_recovery_snapshot_endorsements(args):
                 f"{snapshot_name} at seqno {expected_seqno}"
             ) in logs
             assert "does not match receipt claim" in logs
+            assert "Snapshot has no PQ receipt" in logs
             assert f"{malformed_snapshot_name} cannot be verified" in logs
-            assert (
-                "Snapshot receipt signature verification failed under the "
-                "endorsed snapshot service identity"
-            ) in logs
+            for identity_type in ("CLASSICAL", "PQ"):
+                assert (
+                    f"{identity_type} snapshot receipt signature verification "
+                    "failed under the endorsed snapshot service identity"
+                ) in logs, identity_type
+                assert (
+                    f"recovery snapshot {identity_type} endorsement(s) in memory"
+                ) in logs, identity_type
             assert "but its file name claims" in logs
             _assert_node_snapshot_unchanged(
                 valid_primary, snapshot_name, snapshot_digest
@@ -324,7 +430,9 @@ def run_recovery_snapshot_endorsements(args):
                     snapshots_dir=snapshots_dir,
                 )
                 node.wait_for_node_to_join(timeout=args.ledger_recovery_timeout)
-                assert "using join response endorsements" in _logs(node)
+                logs = _logs(node)
+                assert "using join response endorsements" in logs
+                assert "PQ receipt signature is not verified" not in logs
 
             join(valid_attempt, join_snapshots_dir)
             join(valid_attempt, None)
@@ -391,6 +499,47 @@ def run_recovery_snapshot_endorsements(args):
             logs = _logs(invalid_joiner)
             assert "Failed to verify startup snapshot" in logs
             assert "Node has now joined the network" not in logs
+
+            # The join response tells the joiner that its snapshot was written
+            # by a service with a PQ identity
+            snapshot_seqno = infra.node.get_snapshot_seqnos(snapshot_name)[0]
+            for name, contents, error in (
+                (
+                    "invalid_pq_signature",
+                    invalid_pq_signature,
+                    "PQ snapshot receipt signature verification failed",
+                ),
+                (
+                    "without_pq_receipt",
+                    without_pq_receipt,
+                    f"Snapshot at {snapshot_seqno} has no PQ receipt",
+                ),
+            ):
+                rejected_snapshots_dir = os.path.join(
+                    valid_attempt.common_dir, f"join_snapshot_{name}"
+                )
+                os.makedirs(rejected_snapshots_dir)
+                with open(
+                    os.path.join(rejected_snapshots_dir, snapshot_name), "wb"
+                ) as f:
+                    f.write(contents)
+                rejected_joiner = valid_attempt.create_node()
+                valid_attempt.setup_join_node(
+                    rejected_joiner,
+                    args.package,
+                    args,
+                    recovery=True,
+                    copy_ledger=False,
+                    from_snapshot=True,
+                    snapshots_dir=rejected_snapshots_dir,
+                )
+                rejected_joiner.complete_join()
+                assert rejected_joiner.remote.check_done(
+                    timeout=args.ledger_recovery_timeout
+                ), name
+                logs = _logs(rejected_joiner)
+                assert f"Failed to verify startup snapshot: {error}" in logs, name
+                assert "Node has now joined the network" not in logs, name
         finally:
             _stop_incomplete_recovery(valid_attempt)
 
@@ -434,6 +583,7 @@ def run_recovery_snapshot_endorsements(args):
             source_snapshots_dir,
             target_identity_file,
             101,
+            previous_pq_service_identity_file=first_recovery_pq_identity_file,
         )
         try:
             fallback_primary, _ = fallback_attempt.find_primary()
@@ -446,6 +596,56 @@ def run_recovery_snapshot_endorsements(args):
             )
         finally:
             _stop_incomplete_recovery(fallback_attempt)
+
+        # The newest snapshot has a PQ receipt, which cannot be verified
+        # without the previous ML-DSA certificate. Recovery stops rather than
+        # falling back to the older snapshot, which has no PQ receipt.
+        missing_pq_snapshots_dir = os.path.join(
+            second_recovery.common_dir, "recovery_snapshot_missing_pq_certificate"
+        )
+        shutil.rmtree(missing_pq_snapshots_dir, ignore_errors=True)
+        os.makedirs(missing_pq_snapshots_dir)
+        shutil.copy(
+            os.path.join(committed_snapshots_dir, malformed_snapshot_name),
+            missing_pq_snapshots_dir,
+        )
+        shutil.copy(without_pq_receipt_path, missing_pq_snapshots_dir)
+        logs = _recovery_stop_logs(
+            second_recovery,
+            second_args,
+            f"{args.label}_missing_pq_certificate",
+            current_ledger_dir,
+            committed_ledger_dirs,
+            missing_pq_snapshots_dir,
+            target_identity_file,
+            None,
+            103,
+        )
+        seqno, _ = infra.node.get_snapshot_seqnos(malformed_snapshot_name)
+        assert (
+            f"The recovery snapshot at {seqno} has a PQ receipt, which "
+            "cannot be verified"
+        ) in logs
+        assert "Selected recovery snapshot" not in logs
+        assert "Setting startup snapshot seqno" not in logs
+
+        # The previous ML-DSA certificate must be that of the recovered
+        # service, even when no snapshot is verified with it
+        logs = _recovery_stop_logs(
+            second_recovery,
+            second_args,
+            f"{args.label}_other_pq_certificate",
+            current_ledger_dir,
+            committed_ledger_dirs,
+            None,
+            target_identity_file,
+            first_args.previous_pq_service_identity_file,
+            104,
+        )
+        assert (
+            "The recovered service does not have the ML-DSA identity of "
+            "command.recover.previous_pq_service_identity_file"
+        ) in logs
 
         LOG.success(
             "In-memory recovery snapshot endorsement validation and "

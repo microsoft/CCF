@@ -424,6 +424,10 @@
                     "type": ["string", "null"],
                     "default": null,
                     "description": "Path to a SCITT Transparent Statement over the attested host_data of the node"
+                  },
+                  "pq_service_certificate_file": {
+                    "type": "string",
+                    "description": "Path to the ML-DSA certificate (PEM) of the existing service to join. If set, the node only joins a service with that ML-DSA identity"
                   }
                 },
                 "required": ["target_rpc_address"],
@@ -462,6 +466,10 @@
                   "previous_service_identity_file": {
                     "type": "string",
                     "description": "Path to the previous service certificate (PEM) file"
+                  },
+                  "previous_pq_service_identity_file": {
+                    "type": "string",
+                    "description": "Path to the previous ML-DSA service certificate (PEM) file. Required to recover from a snapshot with a ``PQ`` receipt. When configured, a snapshot without that receipt is rejected unless authenticated ledger endorsements show that it predates the ML-DSA identity. Recovery stops if the recovered service does not have this ML-DSA identity"
                   }
                 },
                 "required": ["previous_service_identity_file"],

@@ -76,6 +76,7 @@ CLI_ARGUMENT_CONFIG_PATHS = {
     ),
     "reconfiguration_type": None,
     "previous_service_identity_file": None,
+    "previous_pq_service_identity_file": None,
     "config_file": None,
     "max_http_body_size": ("network.rpc_interfaces.*.http_configuration.max_body_size"),
     "max_http_header_size": (
@@ -653,6 +654,12 @@ def cli_args(
         help="Path to previous service identity file",
         type=str,
         default="",
+    )
+    parser.add_argument(
+        "--previous-pq-service-identity-file",
+        help="Path to previous ML-DSA service identity file",
+        type=str,
+        default=None,
     )
     parser.add_argument(
         "--config-file",

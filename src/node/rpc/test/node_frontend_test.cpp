@@ -141,6 +141,7 @@ TEST_CASE("Node configuration retains operator file paths")
         {"host_data_transparent_statement_path", "not-loaded/statement.cose"}}},
       {"recover",
        {{"previous_service_identity_file", "not-loaded/previous.pem"},
+        {"previous_pq_service_identity_file", "not-loaded/previous_pq.pem"},
         {"initial_service_certificate_validity_days", 13},
         {"service_mldsa_parameter_set", "ML-DSA-44"}}}}}};
 
@@ -199,6 +200,9 @@ TEST_CASE("Node configuration retains operator file paths")
   CHECK(
     config.command.recover.previous_service_identity_file ==
     "not-loaded/previous.pem");
+  CHECK(
+    config.command.recover.previous_pq_service_identity_file ==
+    "not-loaded/previous_pq.pem");
   CHECK(config.command.recover.initial_service_certificate_validity_days == 13);
   CHECK(
     config.command.recover.service_mldsa_parameter_set ==
@@ -506,6 +510,23 @@ TEST_CASE("Startup inputs are resolved by start type")
     CHECK_FALSE(inputs.genesis_info.has_value());
     CHECK(inputs.join_service_cert.empty());
     CHECK(inputs.previous_service_identity == bytes("previous identity"));
+    CHECK_FALSE(inputs.previous_pq_service_identity.has_value());
+
+    auto pq_config = config;
+    pq_config.command.recover.previous_pq_service_identity_file =
+      write_test_file(dir, "previous_pq_identity.pem", "previous PQ identity");
+    CHECK(
+      resolve(pq_config, StartType::Recover).previous_pq_service_identity ==
+      bytes("previous PQ identity"));
+    CHECK_FALSE(resolve(pq_config, StartType::Join)
+                  .previous_pq_service_identity.has_value());
+
+    pq_config.command.recover.previous_pq_service_identity_file = missing_file;
+    CHECK(
+      logic_error_message(
+        [&]() { resolve_startup_inputs(pq_config, StartType::Recover); }) ==
+      std::format(
+        "Could not read previous PQ service identity from {}", missing_file));
   }
 
   {
@@ -519,7 +540,20 @@ TEST_CASE("Startup inputs are resolved by start type")
     CHECK(inputs.service_data.is_null());
     CHECK_FALSE(inputs.genesis_info.has_value());
     CHECK(inputs.join_service_cert == bytes("service certificate"));
+    CHECK_FALSE(inputs.join_pq_service_cert.has_value());
     CHECK_FALSE(inputs.previous_service_identity.has_value());
+
+    join_config.command.join.pq_service_certificate_file =
+      write_test_file(dir, "pq_service_cert.pem", "PQ service certificate");
+    CHECK(
+      resolve(join_config, StartType::Join).join_pq_service_cert ==
+      bytes("PQ service certificate"));
+    join_config.command.join.pq_service_certificate_file = missing_file;
+    CHECK(
+      logic_error_message(
+        [&]() { resolve_startup_inputs(join_config, StartType::Join); }) ==
+      std::format(
+        "Could not read ML-DSA service certificate from {}", missing_file));
   }
 
   {
@@ -558,6 +592,86 @@ TEST_CASE("Startup inputs are resolved by start type")
           resolve_startup_inputs(no_node_data, type);
         }) == std::format("Could not read node data from {}", missing_file));
     }
+  }
+}
+
+TEST_CASE("A joined service signs with the keys of the operator's certificates")
+{
+  const auto matches = [](
+                         const NetworkIdentity& service,
+                         const ccf::crypto::Pem& cert,
+                         const std::optional<ccf::crypto::Pem>& pq_cert) {
+    return received_identity_matches_configured(
+      service,
+      cert.raw(),
+      pq_cert.has_value() ? std::make_optional(pq_cert->raw()) : std::nullopt);
+  };
+
+  const auto service = make_test_network_ident();
+  const auto other_service = make_test_network_ident();
+  REQUIRE(service->pq_cert.has_value());
+
+  {
+    INFO("The ML-DSA certificate is optional");
+    CHECK(matches(*service, service->cert, std::nullopt));
+    CHECK(matches(*service, service->cert, service->pq_cert));
+  }
+
+  {
+    INFO("Renewed certificates have the same keys");
+    const auto renewed_cert = service->renew_certificate(valid_from, 10);
+    const auto renewed_pq_cert = service->renew_pq_certificate(valid_from, 10);
+    REQUIRE(renewed_cert != service->cert);
+    REQUIRE(renewed_pq_cert.has_value());
+    REQUIRE(renewed_pq_cert != service->pq_cert);
+    CHECK(matches(*service, renewed_cert, renewed_pq_cert));
+
+    auto renewed_service = *service;
+    renewed_service.cert = renewed_cert;
+    renewed_service.pq_cert = renewed_pq_cert;
+    CHECK(matches(renewed_service, service->cert, service->pq_cert));
+  }
+
+  {
+    INFO("Either certificate of another service is a mismatch");
+    CHECK_FALSE(matches(*service, other_service->cert, std::nullopt));
+    CHECK_FALSE(matches(*service, other_service->cert, service->pq_cert));
+    CHECK_FALSE(matches(*service, service->cert, other_service->pq_cert));
+  }
+
+  {
+    INFO("An ML-DSA certificate requires an ML-DSA identity");
+    auto classical_service = *service;
+    classical_service.pq_priv_key.reset();
+    classical_service.pq_cert.reset();
+    CHECK(matches(classical_service, service->cert, std::nullopt));
+    CHECK_FALSE(matches(classical_service, service->cert, service->pq_cert));
+  }
+
+  {
+    INFO("A received certificate must be for the received key");
+    auto other_cert = *service;
+    other_cert.cert = other_service->cert;
+    CHECK_FALSE(matches(other_cert, service->cert, std::nullopt));
+    CHECK_FALSE(matches(other_cert, service->cert, service->pq_cert));
+
+    auto other_pq_cert = *service;
+    other_pq_cert.pq_cert = other_service->pq_cert;
+    CHECK_FALSE(matches(other_pq_cert, service->cert, std::nullopt));
+    CHECK_FALSE(matches(other_pq_cert, service->cert, service->pq_cert));
+  }
+
+  {
+    INFO("An ML-DSA key and its certificate are received together");
+    auto without_pq_cert = *service;
+    without_pq_cert.pq_cert.reset();
+    CHECK_FALSE(matches(without_pq_cert, service->cert, std::nullopt));
+    CHECK_FALSE(matches(without_pq_cert, service->cert, service->pq_cert));
+
+    auto without_pq_key = *service;
+    without_pq_key.pq_priv_key.reset();
+    CHECK_FALSE(matches(without_pq_key, service->cert, std::nullopt));
+    CHECK_FALSE(matches(without_pq_key, service->cert, service->pq_cert));
   }
 }
 
@@ -741,7 +855,8 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
     }
 
     std::optional<SnapshotVerificationInfo>
-    get_recovery_snapshot_verification_info() override
+    get_recovery_snapshot_verification_info(
+      std::optional<ccf::kv::Version> /*startup_seqno*/) override
     {
       return std::nullopt;
     }
@@ -1237,6 +1352,7 @@ TEST_CASE("Historical snapshot joins wait for identity history")
   public:
     FetchStatus status = FetchStatus::Retry;
     CoseEndorsementsChain chain;
+    std::optional<CoseEndorsementsChain> pq_chain = std::nullopt;
 
     TestIdentityHistory(const std::unique_ptr<NetworkIdentity>& identity) :
       NetworkIdentitySubsystem(nullptr, nullptr, identity, nullptr)
@@ -1251,6 +1367,12 @@ TEST_CASE("Historical snapshot joins wait for identity history")
       ccf::SeqNo) const override
     {
       return chain;
+    }
+
+    std::optional<CoseEndorsementsChain> get_cose_endorsements_chain_pq(
+      ccf::SeqNo) const override
+    {
+      return pq_chain;
     }
   };
 
@@ -1327,6 +1449,33 @@ TEST_CASE("Historical snapshot joins wait for identity history")
     CHECK(
       info.endorsements.front().endorsement.endorsement ==
       history->chain.front());
+    // The PQ endorsements do not reach back to the snapshot
+    CHECK_FALSE(info.pq_trust_anchor.has_value());
+
+    const auto pq_key = network.identity->get_pq_key_pair();
+    const auto previous_pq_key = ccf::crypto::make_mldsa_key_pair(
+      ccf::crypto::MLDSAParameterSet::ML_DSA_65);
+    history->pq_chain = {ccf::cose::sign_endorsement(
+      *pq_key, 0, "2.1", "2.9", {}, previous_pq_key->public_key_der())};
+    const auto with_pq = frontend_process(frontend, in, "join", caller);
+    REQUIRE(with_pq.status == HTTP_STATUS_OK);
+    const auto pq_out =
+      parse_response_body<JoinNetworkNodeToNode::Out>(with_pq);
+    const auto& pq_info = *pq_out.network_info->snapshot_verification_info;
+    CHECK(pq_info.pq_trust_anchor == network.identity->pq_cert);
+    REQUIRE(pq_info.pq_endorsements.size() == 1);
+    CHECK(
+      pq_info.pq_endorsements.front().endorsement.endorsement ==
+      history->pq_chain->front());
+    CHECK(
+      pq_info.pq_endorsements.front().endorsement.endorsing_key ==
+      pq_key->public_key_der());
+
+    // An endorsement which the PQ service key did not sign is not served
+    history->pq_chain = {ccf::cose::sign_endorsement(
+      *previous_pq_key, 0, "2.1", "2.9", {}, pq_key->public_key_der())};
+    CHECK(
+      frontend_process(frontend, in, "join", caller).status != HTTP_STATUS_OK);
   }
 
   SUBCASE("A current-identity snapshot needs no historical endorsements")
@@ -1337,7 +1486,10 @@ TEST_CASE("Historical snapshot joins wait for identity history")
     const auto out = parse_response_body<JoinNetworkNodeToNode::Out>(response);
     REQUIRE(out.network_info.has_value());
     REQUIRE(out.network_info->snapshot_verification_info.has_value());
-    CHECK(out.network_info->snapshot_verification_info->endorsements.empty());
+    const auto& info = *out.network_info->snapshot_verification_info;
+    CHECK(info.endorsements.empty());
+    CHECK(info.pq_trust_anchor == network.identity->pq_cert);
+    CHECK(info.pq_endorsements.empty());
   }
 
   SUBCASE("Public recovery does not wait for live identity history")

@@ -140,8 +140,13 @@ namespace ccf
       std::nullopt;
     // Join only
     std::vector<uint8_t> join_service_cert;
+    // Join only, and optional
+    std::optional<std::vector<uint8_t>> join_pq_service_cert = std::nullopt;
     // Recover only
     std::optional<std::vector<uint8_t>> previous_service_identity =
+      std::nullopt;
+    // Recover only, and optional
+    std::optional<std::vector<uint8_t>> previous_pq_service_identity =
       std::nullopt;
   };
 
@@ -182,6 +187,14 @@ namespace ccf
       {
         inputs.join_service_cert = read_startup_file(
           config.command.service_certificate_file, "service certificate");
+
+        const auto& pq_cert_file =
+          config.command.join.pq_service_certificate_file;
+        if (pq_cert_file.has_value())
+        {
+          inputs.join_pq_service_cert = read_startup_file(
+            pq_cert_file.value(), "ML-DSA service certificate");
+        }
         break;
       }
       case StartType::Recover:
@@ -199,6 +212,17 @@ namespace ccf
           "Reading previous service identity from {}", identity_file);
         inputs.previous_service_identity =
           read_startup_file(identity_file, "previous service identity");
+
+        const auto& pq_identity_file =
+          config.command.recover.previous_pq_service_identity_file;
+        if (pq_identity_file.has_value())
+        {
+          LOG_INFO_FMT(
+            "Reading previous PQ service identity from {}",
+            pq_identity_file.value());
+          inputs.previous_pq_service_identity = read_startup_file(
+            pq_identity_file.value(), "previous PQ service identity");
+        }
         break;
       }
       default:

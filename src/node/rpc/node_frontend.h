@@ -462,12 +462,49 @@ namespace ccf
       if (info.public_only)
       {
         info.snapshot_verification_info =
-          node_operation.get_recovery_snapshot_verification_info();
+          node_operation.get_recovery_snapshot_verification_info(
+            in.startup_seqno);
         return;
       }
 
       SnapshotVerificationInfo verification_info{
         .trust_anchor = network.identity->cert, .endorsements = {}};
+      const auto pq_key_pair = network.identity->get_pq_key_pair();
+      if (pq_key_pair != nullptr && network.identity->pq_cert.has_value())
+      {
+        verification_info.pq_trust_anchor = network.identity->pq_cert.value();
+      }
+
+      // The chain is newest first, starting with the endorsement signed by
+      // key
+      const auto collect =
+        [](ccf::CoseEndorsementsChain&& chain, std::vector<uint8_t> key) {
+          std::vector<CollectedCoseEndorsement> collected;
+          for (auto& raw : chain)
+          {
+            auto endorsed_key = verify_cose_endorsement_signature(raw, key);
+            const auto [from, to] =
+              ccf::crypto::extract_cose_endorsement_validity(raw);
+            const auto begin = ccf::TxID::from_str(from);
+            const auto end = ccf::TxID::from_str(to);
+            if (!begin.has_value() || !end.has_value())
+            {
+              throw std::logic_error("Invalid snapshot endorsement epoch");
+            }
+            collected.push_back(
+              {.write_version = ccf::kv::NoVersion,
+               .endorsement = {
+                 .endorsement = std::move(raw),
+                 .endorsing_key = std::move(key),
+                 .endorsement_epoch_begin = *begin,
+                 .endorsement_epoch_end = end,
+                 .previous_version = std::nullopt}});
+            key = std::move(endorsed_key);
+          }
+          std::ranges::reverse(collected);
+          return collected;
+        };
+
       const auto service = tx.ro(network.service)->get();
       if (
         in.startup_seqno.has_value() && in.startup_seqno.value() != 0 &&
@@ -505,29 +542,32 @@ namespace ccf
             in.startup_seqno.value());
           return;
         }
-        auto key = network.identity->get_key_pair()->public_key_der();
-        for (auto& raw : endorsements.value())
+        verification_info.endorsements = collect(
+          std::move(endorsements.value()),
+          network.identity->get_key_pair()->public_key_der());
+
+        if (verification_info.pq_trust_anchor.has_value())
         {
-          const auto endorsed_key = verify_cose_endorsement_signature(raw, key);
-          const auto [from, to] =
-            ccf::crypto::extract_cose_endorsement_validity(raw);
-          const auto begin = ccf::TxID::from_str(from);
-          const auto end = ccf::TxID::from_str(to);
-          if (!begin.has_value() || !end.has_value())
+          auto pq_endorsements =
+            identity_subsystem->get_cose_endorsements_chain_pq(
+              in.startup_seqno.value());
+          if (pq_endorsements.has_value())
           {
-            throw std::logic_error("Invalid snapshot endorsement epoch");
+            verification_info.pq_endorsements = collect(
+              std::move(pq_endorsements.value()),
+              pq_key_pair->public_key_der());
           }
-          verification_info.endorsements.push_back(
-            {.write_version = ccf::kv::NoVersion,
-             .endorsement = {
-               .endorsement = std::move(raw),
-               .endorsing_key = key,
-               .endorsement_epoch_begin = *begin,
-               .endorsement_epoch_end = end,
-               .previous_version = std::nullopt}});
-          key = endorsed_key;
+          else
+          {
+            // The service had no PQ identity at that seqno, or its
+            // endorsements were not all fetched
+            LOG_INFO_FMT(
+              "PQ snapshot endorsement chain does not cover joining node at "
+              "{}",
+              in.startup_seqno.value());
+            verification_info.pq_trust_anchor.reset();
+          }
         }
-        std::ranges::reverse(verification_info.endorsements);
       }
       info.snapshot_verification_info = std::move(verification_info);
     }

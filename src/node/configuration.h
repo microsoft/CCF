@@ -316,6 +316,9 @@ namespace ccf
         ccf::ds::SizeString fetch_snapshot_max_size = {"10GB"};
         std::optional<std::string> host_data_transparent_statement_path =
           std::nullopt;
+        // ML-DSA certificate of the service to join. If set, the service must
+        // have that ML-DSA identity.
+        std::optional<std::string> pq_service_certificate_file = std::nullopt;
 
         bool operator==(const Join&) const = default;
       };
@@ -328,6 +331,9 @@ namespace ccf
         ccf::crypto::MLDSAParameterSet service_mldsa_parameter_set =
           ccf::crypto::MLDSAParameterSet::ML_DSA_65;
         std::string previous_service_identity_file;
+        // Required to recover from a snapshot with a PQ receipt.
+        std::optional<std::string> previous_pq_service_identity_file =
+          std::nullopt;
         bool operator==(const Recover&) const = default;
       };
 
@@ -513,7 +519,8 @@ namespace ccf
     fetch_snapshot_max_attempts,
     fetch_snapshot_retry_interval,
     fetch_snapshot_max_size,
-    host_data_transparent_statement_path);
+    host_data_transparent_statement_path,
+    pq_service_certificate_file);
 
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(CCFConfig::Command::Recover);
   DECLARE_JSON_REQUIRED_FIELDS(CCFConfig::Command::Recover);
@@ -521,7 +528,8 @@ namespace ccf
     CCFConfig::Command::Recover,
     initial_service_certificate_validity_days,
     service_mldsa_parameter_set,
-    previous_service_identity_file);
+    previous_service_identity_file,
+    previous_pq_service_identity_file);
 
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(CCFConfig::Command);
   DECLARE_JSON_REQUIRED_FIELDS(CCFConfig::Command, type);

@@ -228,6 +228,12 @@ def test_forced_snapshot(network, args):
     snapshot_path = primary.wait_for_snapshot(hwm_pre_proposal + 1)
     with ccf.ledger.Snapshot(snapshot_path) as snapshot:
         assert snapshot.get_public_domain().get_seqno() > hwm_pre_proposal
+        # The snapshot carries a verified receipt of every service signing
+        # identity
+        expected_receipts = {ccf.signatures.IdentityType.CLASSICAL}
+        if network.get_pq_service_certificate() is not None:
+            expected_receipts.add(ccf.signatures.IdentityType.PQ)
+        assert set(snapshot.get_receipts()) == expected_receipts, snapshot_path
 
     # Do not issue another transaction after this call. The snapshot request
     # must make all preceding transactions available in a committed chunk even
@@ -3380,7 +3386,7 @@ def run_initial_uvm_descriptor_checks(const_args):
         )
         network.consortium.add_snp_uvm_endorsement(primary, did, feed, bumped_svn)
 
-        network_service_identity_file, _ = network.save_service_identity_to_file()
+        network.save_service_identity(args)
         snapshots_dir = network.get_committed_snapshots(primary)
         network.stop_all_nodes()
         LOG.info("Check that the a UVM descriptor is present")
@@ -3408,9 +3414,6 @@ def run_initial_uvm_descriptor_checks(const_args):
             existing_network=network,
         ) as recovered_network:
 
-            recovered_network_args.previous_service_identity_file = (
-                network_service_identity_file
-            )
             recovered_network.start_in_recovery(
                 recovered_network_args,
                 ledger_dir=current_ledger_dir,
@@ -3499,7 +3502,7 @@ def run_initial_tcb_version_checks(const_args):
             tcb_versions_before_recovery[cpuid]["hexstring"] == tcb_hex_before_recovery
         ), tcb_versions_before_recovery
 
-        network_service_identity_file, _ = network.save_service_identity_to_file()
+        network.save_service_identity(args)
         snapshots_dir = network.get_committed_snapshots(primary)
         network.stop_all_nodes()
 
@@ -3517,9 +3520,6 @@ def run_initial_tcb_version_checks(const_args):
         current_ledger_dir, committed_ledger_dirs = primary.get_ledger()
 
         recovered_network_args = copy.deepcopy(args)
-        recovered_network_args.previous_service_identity_file = (
-            network_service_identity_file
-        )
         recovered_network_args.label += "_recovery"
         with infra.network.network(
             recovered_network_args.nodes,

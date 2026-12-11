@@ -53,7 +53,8 @@ namespace ccf
         network_identity_subsystem) = 0;
     virtual ccf::kv::Version get_startup_snapshot_seqno() = 0;
     virtual std::optional<SnapshotVerificationInfo>
-    get_recovery_snapshot_verification_info() = 0;
+    get_recovery_snapshot_verification_info(
+      std::optional<ccf::kv::Version> startup_seqno) = 0;
     virtual SessionMetrics get_session_metrics() = 0;
     virtual ccf::crypto::Pem get_self_signed_certificate() = 0;
     virtual const ccf::COSESignaturesConfig& get_cose_signatures_config() = 0;

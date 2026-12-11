@@ -357,9 +357,8 @@ namespace ccf
       const std::vector<uint8_t>& tree,
       const std::shared_ptr<SnapshotSerialisation>& serialised)
     {
-      auto serialised_receipt = build_and_serialise_receipt(
+      auto serialised_receipt = build_and_serialise_receipts(
         cose_sigs,
-        IdentityType::CLASSICAL,
         tree,
         evidence_idx,
         serialised->write_set_digest,

@@ -54,6 +54,9 @@ To add a new node to an existing opening network, other nodes should be started 
 
 The joining node takes the certificate of the existing network to join via ``service_certificate_file`` configuration entry and initiates a TLS connection to the RPC interface of an existing node of the network as specified by ``join.target_rpc_address`` configuration entry.
 
+The joining node only joins a service with the identity of that certificate.
+If ``join.pq_service_certificate_file`` is also set, to the :doc:`ML-DSA service certificate </operations/certificates>` of the existing network, the joining node only joins a service with that ML-DSA identity.
+
 .. note:: The joining node verifies the target node's TLS certificate against the ``service_certificate_file`` (which is the only trust anchor used for this connection) and checks that it matches the ``join.target_rpc_address`` host. Operators must therefore ensure that the target node's certificate subject alternative names - derived from its RPC interface ``published_address`` values, or set explicitly via ``node_certificate.subject_alt_names`` - include the address used in ``join.target_rpc_address``.
 
 The join configuration option should be set in the :ref:`operations/configuration:``command.join``` section of the JSON configuration.

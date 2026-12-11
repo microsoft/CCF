@@ -83,7 +83,7 @@ namespace ccf::cose
 
   struct CcfCoseReceiptPhdr
   {
-    int alg{};
+    int64_t alg{};
     std::vector<uint8_t> kid;
     CwtClaims cwt{};
     CcfClaims ccf{};
