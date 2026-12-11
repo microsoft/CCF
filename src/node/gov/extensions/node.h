@@ -11,6 +11,7 @@ namespace ccf::js::extensions
    * Adds the following functions:
    *
    * - ccf.node.triggerLedgerRekey
+   * - ccf.node.activatePQServiceIdentity
    * - ccf.node.transitionServiceToOpen
    * - ccf.node.triggerRecoverySharesRefresh
    * - ccf.node.triggerLedgerChunk

@@ -346,13 +346,14 @@ namespace ccf
       fail_fetching(std::format("PQ endorsements chain: {}", err));
     }
 
-    // Starts the PQ chain when the current service has a PQ identity. The
-    // classical endorsement has already been matched to the current service,
-    // and the PQ one was written with it.
+    // Starts the PQ chain when the current service opened with a PQ identity.
+    // The classical endorsement has already been matched to the current
+    // service, and the PQ one was written with it. A PQ identity activated
+    // after the service opened has no endorsement, so no PQ chain.
     void start_pq_chain(const CurrentServiceIdentity& current)
     {
       const auto pq_key = network_identity->get_pq_key_pair();
-      if (pq_key == nullptr)
+      if (pq_key == nullptr || !current.pq_endorsement.has_value())
       {
         // Every node of a service with a PQ identity holds its PQ key
         if (current.pq_endorsement.has_value())

@@ -154,6 +154,12 @@ namespace ccf
       return true;
     }
 
+    void activate_pq_service_identity(
+      ccf::kv::Tx& tx, const std::string&, size_t) override
+    {
+      return;
+    }
+
     void trigger_recovery_shares_refresh(ccf::kv::Tx& tx) override
     {
       return;

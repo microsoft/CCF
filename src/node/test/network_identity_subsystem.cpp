@@ -1568,6 +1568,31 @@ TEST_CASE("No PQ chain for a service without a PQ identity")
   REQUIRE(sub->get_cose_endorsements_chain(100)->size() == 2);
 }
 
+TEST_CASE("No PQ chain for a PQ identity activated after the service opened")
+{
+  SubsystemFixture f;
+  ChainBuilder cb;
+  cb.add_self({2, 1}).add_next({2, 1}, {4, 200}).add_next({6, 201}, {8, 400});
+  f.use_identity_key(cb.current_key_pair());
+  wire_chain(f, cb);
+  // The node holds the activated PQ key, but no PQ endorsement was written
+  f.use_pq_identity_key(ccf::crypto::make_mldsa_key_pair(
+    ccf::crypto::MLDSAParameterSet::ML_DSA_44));
+
+  auto sub = f.make_subsystem();
+  f.scheduler->run_to_completion();
+  REQUIRE(sub->endorsements_fetching_status() == ccf::FetchStatus::Done);
+
+  for (const ccf::SeqNo seqno : {100, 300, 500})
+  {
+    CAPTURE(seqno);
+    REQUIRE_FALSE(sub->get_cose_endorsements_chain_pq(seqno).has_value());
+    REQUIRE(sub->get_trusted_identity_for_pq(seqno) == nullptr);
+  }
+  REQUIRE(sub->get_trusted_keys_pq().empty());
+  REQUIRE(sub->get_cose_endorsements_chain(100)->size() == 2);
+}
+
 TEST_CASE("A PQ endorsement outside the PQ chain fails fetching")
 {
   SubsystemFixture f;
@@ -1711,10 +1736,11 @@ TEST_CASE("An inconsistent PQ chain fails fetching")
   }
   SUBCASE("No PQ endorsement written when the current service opened")
   {
+    // As after a live activation, which cannot follow older PQ endorsements
     f.node_state->pq_topmost = std::nullopt;
     expected_error =
-      "no PQ endorsement was written with the classical endorsement for "
-      "6.201 - 8.400";
+      "a PQ endorsement was written with the classical endorsement for 2.1 - "
+      "4.200, but the current service has no PQ identity";
   }
   SUBCASE("PQ endorsement written when the current service opened, no PQ key")
   {

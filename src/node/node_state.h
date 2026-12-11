@@ -514,6 +514,11 @@ namespace ccf
     std::shared_ptr<ccf::kv::TxHistory> history;
     std::shared_ptr<ccf::kv::AbstractTxEncryptor> encryptor;
 
+    // ML-DSA service key held by a node which started a service with
+    // defer_pq_service_identity, until activate_pq_service_identity publishes
+    // it. Set only before the node starts, so read without a lock.
+    ccf::crypto::MLDSAKeyPairPtr deferred_pq_service_key = nullptr;
+
     ShareManager share_manager;
     std::shared_ptr<Snapshotter> snapshotter;
 
@@ -1806,12 +1811,25 @@ namespace ccf
             startup_time,
             config.command.start.initial_service_certificate_validity_days);
           check_pq_service_identity();
+          // The held key signs once its identity is published
+          const auto pq_service_key = network.identity->get_pq_key_pair();
+          if (config.command.start.defer_pq_service_identity)
+          {
+            LOG_INFO_FMT(
+              "Deferring the ML-DSA service identity until it is activated");
+            deferred_pq_service_key = pq_service_key;
+            OPENSSL_cleanse(
+              network.identity->pq_priv_key->data(),
+              network.identity->pq_priv_key->size());
+            network.identity->pq_priv_key.reset();
+            network.identity->set_pq_certificate(std::nullopt);
+          }
 
           network.ledger_secrets->init();
 
           history->set_service_signing_identity(
             network.identity->get_key_pair(),
-            network.identity->get_pq_key_pair(),
+            pq_service_key,
             config.command.start.cose_signatures);
 
           setup_consensus(false);
@@ -3295,6 +3313,62 @@ namespace ccf
       return true;
     }
 
+    // Additive live activation of the ML-DSA service identity, restricted to
+    // a single-node network: the only node holds the key, so it is the
+    // degenerate case of the unanimous acks the rollout protocol waits for.
+    void activate_pq_service_identity(
+      ccf::kv::Tx& tx,
+      const std::string& valid_from,
+      size_t validity_period_days) override
+    {
+      sm.expect(NodeStartupState::partOfNetwork);
+
+      const auto service_status = InternalTablesAccess::get_service_status(tx);
+      if (
+        !service_status.has_value() ||
+        service_status.value() != ServiceStatus::OPEN)
+      {
+        throw std::logic_error(
+          "Cannot activate a PQ service identity while the service is not "
+          "open");
+      }
+
+      const auto trusted_nodes = InternalTablesAccess::get_trusted_nodes(tx);
+      if (trusted_nodes.size() != 1 || !trusted_nodes.contains(self))
+      {
+        throw std::logic_error(std::format(
+          "Cannot activate a PQ service identity with {} trusted nodes: only "
+          "a single-node network is supported",
+          trusted_nodes.size()));
+      }
+      // Also covers configurations which are not yet committed
+      for (const auto& configuration : consensus->get_details().configs)
+      {
+        if (
+          configuration.nodes.size() != 1 ||
+          !configuration.nodes.contains(self))
+        {
+          throw std::logic_error(std::format(
+            "Cannot activate a PQ service identity with a consensus "
+            "configuration of {} nodes at {}: only a single-node network is "
+            "supported",
+            configuration.nodes.size(),
+            configuration.idx));
+        }
+      }
+
+      if (deferred_pq_service_key == nullptr)
+      {
+        throw std::logic_error(
+          "This node holds no deferred ML-DSA service key to activate");
+      }
+
+      InternalTablesAccess::activate_pq_service_identity(
+        tx,
+        network.identity->create_pq_certificate(
+          deferred_pq_service_key, valid_from, validity_period_days));
+    }
+
     [[nodiscard]] NodeId get_node_id() const
     {
       return self;
@@ -3895,6 +3969,29 @@ namespace ccf
 
       network.identity->set_certificate(w->cert);
       network.identity->set_pq_certificate(w->pq_cert);
+      if (
+        w->pq_cert.has_value() && deferred_pq_service_key != nullptr &&
+        !network.identity->pq_priv_key.has_value())
+      {
+        // The activation is committed, so the deferred key becomes the
+        // service's, which joiners receive and later services endorse
+        if (is_same_key(
+              signing_identity_from_cert(w->pq_cert.value()),
+              deferred_pq_service_key->public_key_der()))
+        {
+          LOG_INFO_FMT(
+            "PQ service identity activated at seqno {}", hook_version);
+          network.identity->pq_priv_key =
+            deferred_pq_service_key->private_key_pem();
+        }
+        else
+        {
+          LOG_FAIL_FMT(
+            "The PQ service identity committed at seqno {} is not the deferred "
+            "key held by this node",
+            hook_version);
+        }
+      }
       if (w->status == ServiceStatus::OPEN)
       {
         recovered_service_opening = RecoveredServiceOpening::Committed;

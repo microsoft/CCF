@@ -413,8 +413,13 @@ namespace ccf
       }
       const auto signing_identity = signing_identity_from_key(service_key);
 
-      // Every node holds a PQ identity for the service it creates.
-      if (!pq_service_cert.has_value())
+      // A service never loses its PQ identity. A new service has one unless
+      // it is deferred, to be published later by activate_pq_service_identity.
+      if (
+        !pq_service_cert.has_value() &&
+        ((prev_service_info.has_value() &&
+          prev_service_info->pq_cert.has_value()) ||
+         signing_identities->has(IdentityType::PQ)))
       {
         throw std::logic_error("An ML-DSA service certificate is required");
       }
@@ -488,6 +493,40 @@ namespace ccf
         .service_data = service_data,
         .current_service_create_txid = create_txid};
       service->put(service_info);
+    }
+
+    // Publishes the PQ identity of a service which has none, writing its
+    // certificate and signing identity in the same transaction. Signing
+    // follows from the next signature after this transaction.
+    static void activate_pq_service_identity(
+      ccf::kv::Tx& tx, const ccf::crypto::Pem& pq_service_cert)
+    {
+      auto* service = tx.rw<ccf::Service>(Tables::SERVICE);
+      auto service_info = service->get();
+      if (!service_info.has_value())
+      {
+        throw std::logic_error("No service to activate a PQ identity for");
+      }
+      // Checks both are absent, as they are written together
+      if (get_service_signing_identity(tx, IdentityType::PQ).has_value())
+      {
+        throw std::logic_error("The service already has a PQ identity");
+      }
+
+      const auto pq_signing_identity =
+        signing_identity_from_cert(pq_service_cert);
+      if (
+        ccf::crypto::COSEKey::from_der_cert(
+          ccf::crypto::cert_pem_to_der(pq_service_cert))
+          .mldsa_public_key() == nullptr)
+      {
+        throw std::logic_error("PQ service signing key must be an ML-DSA key");
+      }
+
+      tx.wo<SigningIdentities>(Tables::SIGNING_IDENTITIES)
+        ->put(IdentityType::PQ, pq_signing_identity);
+      service_info->pq_cert = pq_service_cert;
+      service->put(service_info.value());
     }
 
     static bool is_service_created(

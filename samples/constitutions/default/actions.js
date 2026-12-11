@@ -495,7 +495,9 @@ function setServiceCertificateValidityPeriod(validFrom, validityPeriodDays) {
   );
 }
 
-function setPQServiceCertificateValidityPeriod(validFrom, validityPeriodDays) {
+// The requested service certificate validity period, defaulting to and
+// bounded by the service maximum
+function checkedServiceCertificateValidityPeriodDays(validityPeriodDays) {
   const rawConfig =
     ccf.kv["public:ccf.gov.service.config"].get(getSingletonKvKey());
   if (rawConfig === undefined) {
@@ -516,6 +518,12 @@ function setPQServiceCertificateValidityPeriod(validFrom, validityPeriodDays) {
       `Validity period ${validityPeriodDays} (days) is not allowed: service max allowed is ${max_allowed_cert_validity_period_days} (days)`,
     );
   }
+  return validityPeriodDays ?? max_allowed_cert_validity_period_days;
+}
+
+function setPQServiceCertificateValidityPeriod(validFrom, validityPeriodDays) {
+  const validity_period_days =
+    checkedServiceCertificateValidityPeriodDays(validityPeriodDays);
 
   const serviceInfoTable = "public:ccf.gov.service.info";
   const rawServiceInfo = ccf.kv[serviceInfoTable].get(getSingletonKvKey());
@@ -528,10 +536,7 @@ function setPQServiceCertificateValidityPeriod(validFrom, validityPeriodDays) {
   }
 
   const renewed_pq_service_certificate =
-    ccf.network.generatePQNetworkCertificate(
-      validFrom,
-      validityPeriodDays ?? max_allowed_cert_validity_period_days,
-    );
+    ccf.network.generatePQNetworkCertificate(validFrom, validity_period_days);
   if (renewed_pq_service_certificate === undefined) {
     throw new Error("This node holds no ML-DSA service key");
   }
@@ -1805,6 +1810,35 @@ const actions = new Map([
         setPQServiceCertificateValidityPeriod(
           args.valid_from,
           args.validity_period_days,
+        );
+      },
+    ),
+  ],
+  [
+    "activate_pq_service_identity",
+    new Action(
+      function (args) {
+        checkType(args.valid_from, "string", "valid_from");
+        if (args.validity_period_days !== undefined) {
+          checkType(
+            args.validity_period_days,
+            "integer",
+            "validity_period_days",
+          );
+          checkBounds(
+            args.validity_period_days,
+            1,
+            null,
+            "validity_period_days",
+          );
+        }
+      },
+      function (args) {
+        ccf.node.activatePQServiceIdentity(
+          args.valid_from,
+          checkedServiceCertificateValidityPeriodDays(
+            args.validity_period_days,
+          ),
         );
       },
     ),

@@ -78,6 +78,66 @@ namespace ccf::js::extensions
       return ccf::js::core::constants::Undefined;
     }
 
+    JSValue js_node_activate_pq_service_identity(
+      JSContext* ctx,
+      [[maybe_unused]] JSValueConst this_val,
+      int argc,
+      JSValueConst* argv)
+    {
+      js::core::Context& jsctx =
+        *reinterpret_cast<js::core::Context*>(JS_GetContextOpaque(ctx));
+      if (argc != 2)
+      {
+        return JS_ThrowTypeError(
+          ctx, "Passed %d arguments but expected 2", argc);
+      }
+
+      auto* extension = jsctx.get_extension<NodeExtension>();
+      if (extension == nullptr)
+      {
+        return JS_ThrowInternalError(ctx, "Failed to get extension object");
+      }
+
+      auto* gov_effects = extension->gov_effects;
+      if (gov_effects == nullptr)
+      {
+        return JS_ThrowInternalError(
+          ctx, "Failed to get governance effects object");
+      }
+
+      auto* tx_ptr = extension->tx;
+      if (tx_ptr == nullptr)
+      {
+        return JS_ThrowInternalError(ctx, "Failed to get tx object");
+      }
+
+      auto valid_from = jsctx.to_str(argv[0]);
+      if (!valid_from)
+      {
+        return ccf::js::core::constants::Exception;
+      }
+
+      size_t validity_period_days = 0;
+      if (JS_ToIndex(ctx, &validity_period_days, argv[1]) < 0)
+      {
+        return ccf::js::core::constants::Exception;
+      }
+
+      try
+      {
+        gov_effects->activate_pq_service_identity(
+          *tx_ptr, *valid_from, validity_period_days);
+      }
+      catch (const std::exception& e)
+      {
+        GOV_FAIL_FMT("Failed to activate PQ service identity: {}", e.what());
+        return JS_ThrowInternalError(
+          ctx, "Failed to activate PQ service identity: %s", e.what());
+      }
+
+      return ccf::js::core::constants::Undefined;
+    }
+
     JSValue js_node_transition_service_to_open(
       JSContext* ctx,
       [[maybe_unused]] JSValueConst this_val,
@@ -358,6 +418,10 @@ namespace ccf::js::extensions
       "triggerLedgerRekey",
       ctx.new_c_function(
         js_node_trigger_ledger_rekey, "triggerLedgerRekey", 0)));
+    CCF_JS_CHECK_OR_THROW(node.set(
+      "activatePQServiceIdentity",
+      ctx.new_c_function(
+        js_node_activate_pq_service_identity, "activatePQServiceIdentity", 2)));
     CCF_JS_CHECK_OR_THROW(node.set(
       "transitionServiceToOpen",
       ctx.new_c_function(

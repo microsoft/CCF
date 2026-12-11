@@ -43,6 +43,9 @@
       },
       "initial_service_certificate_validity_days": {{ initial_service_cert_validity_days }},
       "service_subject_name": {{ service_subject_name|tojson }},
+      {% if defer_pq_service_identity %}
+      "defer_pq_service_identity": true,
+      {% endif %}
       "cose_signatures":
       {
         "issuer": {{ cose_signatures_issuer|tojson }},
