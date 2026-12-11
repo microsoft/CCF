@@ -284,10 +284,10 @@
                     "default": "ML-DSA-65",
                     "description": "ML-DSA parameter set of the ML-DSA service certificate."
                   },
-                  "defer_pq_service_identity": {
+                  "without_pq_service_identity": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Testing only. If true, the service is created without an ML-DSA identity, which this node holds and can later publish with the ``activate_pq_service_identity`` governance action while it is the only node in the network."
+                    "description": "Testing only. If true, the service starts without an ML-DSA identity, as services created before ML-DSA identities did. This node generates an ML-DSA key, which it can publish with the ``activate_pq_service_identity`` governance action while it is the only node in the network."
                   },
                   "cose_signatures": {
                     "type": "object",

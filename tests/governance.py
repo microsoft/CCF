@@ -641,7 +641,7 @@ def pq_service_identity_activation(args):
     with infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
-        network.start_and_open(args, defer_pq_service_identity=True)
+        network.start_and_open(args, without_pq_service_identity=True)
         primary, _ = network.find_primary()
         assert network.get_pq_service_certificate() is None
         check_gov_pq_service_certificate(network, args)

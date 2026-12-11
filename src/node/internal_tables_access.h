@@ -414,8 +414,8 @@ namespace ccf
       }
       const auto signing_identity = signing_identity_from_key(service_key);
 
-      // A service never loses its PQ identity. A new service has one unless
-      // it is deferred, to be published later by activate_pq_service_identity.
+      // A service never loses its PQ identity. A new service has one unless it
+      // starts without, to be published later by activate_pq_service_identity.
       if (
         !pq_service_cert.has_value() &&
         ((prev_service_info.has_value() &&
