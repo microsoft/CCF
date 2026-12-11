@@ -105,7 +105,8 @@ sequenceDiagram
 
 [`Tests/Scenarios.lean`](PqIdentity/Tests/Scenarios.lean) runs fixed scripted schedules via `#eval run` during module elaboration (imported by `PqIdentity.lean`) and fails elaboration if an assertion breaks.
 The scripts cover the happy path (including a post-activation join), a happy path where the original primary crashes and a follower holding the key activates, and a failure path where the primary crashes before any other node receives the key, so the service needs disaster recovery.
-To add a scenario, define an `IO Unit` helper and call it from `run` in `Tests/Scenarios.lean`.
+Each scenario is written in the verbs of [`Tests/ScenarioDsl.lean`](PqIdentity/Tests/ScenarioDsl.lean), with `beat`s that follow the diagram steps.
+To add a scenario, define a `Scenario Unit` and call `runScenario` on it from `run` in `Tests/Scenarios.lean`.
 
 Install Lean through [elan](https://lean-lang.org/install/), then run from `lean/pq-identity/`:
 

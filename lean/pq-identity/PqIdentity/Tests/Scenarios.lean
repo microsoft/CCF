@@ -1,230 +1,144 @@
 module
 
-meta import PqIdentity.Model
+meta import PqIdentity.Tests.ScenarioDsl
 
-public import PqIdentity.Model
+public import PqIdentity.Tests.ScenarioDsl
 
 public section
 
 /-!
 # Rollout scenarios
 
-Fixed scripted schedules executed via `#eval run` during module elaboration; any failed
-assertion fails the build. These check concrete behaviours (not universal theorems):
-- happy path: commitment, gossip, timeouts, activation, joint signing and serving;
-- the original primary crashes after the followers' timers expired, and a new primary
-  holding the key writes the activation;
-- failure path: the key never spreads, keyless followers shut down on timeout, and the
-  activation cannot commit, so the service needs disaster recovery.
+Each scenario is a fixed schedule; its `beat`s follow the README "Message flows" diagrams.
+`act` runs one model action, while `gossip`, `signAndCommit` and `elect` bundle several (see
+`ScenarioDsl`). `#eval run` executes them while this module elaborates,
+so a failed `expect` fails the build. They check concrete schedules, not universal theorems.
 -/
 
 namespace PqIdentity.Tests.Scenarios
 
 open PqIdentity.Model
-open PqIdentity.Model.Node (KeyExchangeGroup Lifecycle Message NodeState)
-open Consensus.Model.Node (Entry Input Role TransactionMetadata termAt)
+open PqIdentity.Tests.ScenarioDsl
 
-/-- Scripted helper steps (`del` delivers the newest matching envelope; `sync` and `votes`
-are bounded helper loops, not single protocol actions). -/
-private inductive Step where
-  | act (action : Action)
-  | input (node : NodeID) (input : Input)
-  | del (source target : NodeID)
-  | sync (primary follower : NodeID)
-  | votes (candidate : NodeID) (voters : List NodeID)
-
-private def latestDelivery (state : State) (source target : NodeID) : Option Action :=
-  (state.consensusNetwork.reverse.find?
-    fun envelope => envelope.source == source && envelope.target == target).map
-    fun envelope => .consensus (.deliver envelope)
-
-private def pending (state : State) (source target : NodeID) : Nat :=
-  state.consensusNetwork.countP
-    fun envelope => envelope.source == source && envelope.target == target
-
-private def isVote : Consensus.Model.Node.Message -> Bool
-  | .requestVoteRequest _ | .requestVoteResponse _ => true
-  | .requestPreVoteRequest _ | .requestPreVoteResponse _ => true
-  | _ => false
-
-private def batchEnd (log : List Entry) (previous : Nat) : Nat :=
-  let term := termAt log (previous + 1)
-  previous + ((log.drop previous).takeWhile (·.term == term)).length
-
-private def syncLoop (primary follower : NodeID) : Nat -> State -> Option State
-  | 0, _ => none
-  | fuel + 1, state => do
-      let leader <- nodeState state primary
-      let replica <- nodeState state follower
-      if leader.consensus.matchIndex follower == leader.consensus.log.length
-          && replica.consensus.commitIndex == leader.consensus.commitIndex then
-        some state
-      else
-        let endIndex :=
-          batchEnd leader.consensus.log (leader.consensus.sentIndex follower)
-        let state <- step state
-                      (.consensus (.local primary (.sendEntries follower endIndex)))
-        let responses := pending state follower primary
-        let deliverReq <- latestDelivery state primary follower
-        let state <- step state deliverReq
-        let state <-  if pending state follower primary > responses then do
-                        let deliverResp <- latestDelivery state follower primary
-                        step state deliverResp
-                      else
-                        some state
-        syncLoop primary follower fuel state
-
-private def votesLoop (candidate : NodeID) (voters : List NodeID)
-    : Nat -> State -> Option State
-  | 0, _ => none
-  | fuel + 1, state =>
-      let between (source target : NodeID) :=
-        (source == candidate && voters.contains target)
-        || (voters.contains source && target == candidate)
-      match state.consensusNetwork.find?
-              fun envelope =>
-                isVote envelope.payload && between envelope.source envelope.target with
-      | none => some state
-      | some envelope => do
-          let state <- step state (.consensus (.deliver envelope))
-          votesLoop candidate voters fuel state
-
-private def runStep (state : State) : Step -> Option State
-  | .act action => step state action
-  | .input node nodeInput => step state (.consensus (.local node nodeInput))
-  | .del source target => (latestDelivery state source target).bind (step state)
-  | .sync primary follower => syncLoop primary follower 10 state
-  | .votes candidate voters => votesLoop candidate voters 100 state
-
-private def check (condition : Bool) (message : String) : IO Unit :=
-  unless condition do throw (IO.userError message)
-
-private def runSteps (name : String) (state : State) (steps : List Step) : IO State :=
-  steps.zipIdx.foldlM
-    (fun state (s, index) =>
-      match runStep state s with
-      | some next => pure next
-      | none =>
-          throw
-            (IO.userError s!"{name}: step {index + 1} disabled or helper fuel exhausted"))
-    state
-
-private def assertDisabled (state : State) (action : Action) (message : String)
-    : IO Unit :=
-  check ((step state action).isNone) message
-
-private def role (state : State) (node : NodeID) : Option Role :=
-  (nodeState state node).map (·.consensus.role)
-
-private def threeNodeConfig : Config :=
+/-- Nodes 1-3 form the service, with 1 as primary; node 4 can join later. -/
+private def config : Config :=
   { initialConfiguration := {1, 2, 3}, nodes := [1, 2, 3, 4] }
 
-private def commitAll (primary : NodeID) (followers : List NodeID) : List Step :=
-  (followers ++ followers).map (.sync primary ·)
+/-- The ML-DSA key that node 1 generates in `commitKey`, as (generator, nonce). -/
+private def K : KeyId := (1, 0)
 
-private def bootstrap (followers : List NodeID) : List Step :=
-  .act (.sign 1) :: commitAll 1 followers
+private def isPrimary (node : NodeID) (state : State) : Bool :=
+  (nodeState state node).map (·.consensus.role) == some .primary
 
-private def appendExternal (primary : NodeID) (reqId : Nat)
-    (metadata : TransactionMetadata := {})
-    : Step :=
-  .input primary (.append [{ content := .transaction reqId metadata }])
+private def holdsK (node : NodeID) (state : State) : Bool := K ∈ nodeHeldKeys state node
 
-private def commitActions (primary : NodeID) (actions : List Step)
-    (followers : List NodeID)
-    : List Step :=
-  actions ++ .act (.sign primary) :: commitAll primary followers
+private def lifecycleIs (node : NodeID) (lifecycle : Node.Lifecycle) (state : State)
+    : Bool :=
+  nodeLifecycle state node == some lifecycle
 
-private def distribute (holder : NodeID) (targets : List NodeID) (key : KeyId)
-    : List Step :=
-  targets.flatMap
-    fun target =>
-      [.act (.pull target holder .hybrid), .act (.deliver ⟨holder, target, key, .hybrid⟩)]
+/-- `node` signs and serves under the joint identity, and has committed the activation. -/
+private def usesJointK (node : NodeID) (state : State) : Bool :=
+  nodeSigningIdentity state node == some (.joint K)
+  && nodeServingIdentity state node == some (.joint K)
+  && (committedView state node).phase == .active K
 
-/-- Commit the governance commitment on primary 1 and arm every node's timer. -/
-private def committedRollout (nodes : List NodeID) : List Step :=
-  bootstrap (nodes.erase 1)
-  ++ commitActions 1 [.act (.commitKey 1)] (nodes.erase 1)
-  ++ nodes.map (.act <| .startRolloutTimer ·)
+/-- Opening shared by every diagram: 1 commits the commitment and every node arms its timer. -/
+private def commitment : Scenario Unit := do
+  beat "1 signs and commits the genesis transaction"
+  signAndCommit 1 [2, 3]
+  beat "commitKey: 1 generates K in RAM and appends the commitment"
+  act (.commitKey 1)
+  expect "only 1 holds K" fun s => holdsK 1 s && !holdsK 2 s && !holdsK 3 s
+  beat "1 replicates the commitment until it is globally committed"
+  signAndCommit 1 [2, 3]
+  beat "commitment globally committed: every node arms its rollout timer"
+  for node in [1, 2, 3] do
+    act (.startRolloutTimer node)
 
-/-- `primary` writes the activation, signs under the joint identity, and commits it; then
-every node adopts the joint identity for signing and serving. -/
-private def activate (primary : NodeID) (nodes : List NodeID) : List Step :=
-  [
-    .act (.writeActivation primary),
-    .act (.updateSigningIdentity primary),
-    .act (.sign primary)
-  ]
-  ++ commitAll primary (nodes.erase primary)
-  ++ (nodes.erase primary).map (.act <| .updateSigningIdentity ·)
-  ++ nodes.map (.act <| .applyCommittedActivation ·)
+/-- Closing of a successful rollout. `writeActivation` is enabled only if `primary` holds K and
+its timer has expired. -/
+private def activate (primary : NodeID) (followers : List NodeID) : Scenario Unit := do
+  beat s!"{primary} writes the activation and signs under the joint identity"
+  act (.writeActivation primary)
+  act (.updateSigningIdentity primary)
+  signAndCommit primary followers
+  beat "activation in local log: followers sign under the joint identity"
+  for node in followers do
+    act (.updateSigningIdentity node)
+  beat "activation globally committed: every node serves under the joint identity"
+  for node in primary :: followers do
+    act (.applyCommittedActivation node)
+  expect "primary and followers must sign and serve under the joint identity"
+    fun s => (primary :: followers).all (usesJointK · s)
 
-private def campaign (candidate : NodeID) (voters : List NodeID) : List Step :=
-  [.input candidate (.timeout .election), .votes candidate voters]
+/-- README "Happy path" diagram. -/
+private def happyPath : Scenario Unit := do
+  commitment
+  expectDisabled "keys must not be sent over classical TLS" (.pull 2 1 .classical)
+  beat "aside: generic even-ReqID transactions still commit mid-rollout"
+  appTx 1 2
+  signAndCommit 1 [2, 3]
+  beat "gossip over attested hybrid TLS: 2 pulls K from 1, then 3 pulls K from 2"
+  gossip 1 2
+  gossip 2 3
+  beat "timers expire: every node holds K, so every node keeps running"
+  for node in [1, 2, 3] do
+    act (.rolloutTimeout node)
+  expect "key holders must keep running on timeout"
+    fun s => [1, 2, 3].all (lifecycleIs · .running s)
+  expectDisabled "a follower must not write the activation" (.writeActivation 2)
+  activate 1 [2, 3]
+  beat "aside: the service keeps committing under the joint identity"
+  appTx 1 4
+  signAndCommit 1 [2, 3]
+  expect "the service must keep committing under the joint identity"
+    fun s =>
+      (nodeState s 2).map (·.consensus.commitIndex)
+      == (nodeState s 1).map (·.consensus.commitIndex)
+  beat
+    "join: 1 adds 4 to the configuration; 4 joins from 1's snapshot at index 0 and receives K"
+  appTx 1 6 { configuration := some {1, 2, 3, 4} }
+  act (.join 4 1 .hybrid 0)
+  expect "a post-activation joiner must receive the key" (holdsK 4)
 
-private def allJoint (state : State) (nodes : List NodeID) (key : KeyId) : Bool :=
-  nodes.all
-    fun node =>
-      nodeSigningIdentity state node == some (.joint key)
-      && nodeServingIdentity state node == some (.joint key)
-      && (committedView state node).phase == .active key
+/-- Primary crash after gossip. Unlike `failureNeedsDR`, K reached 2 and 3 before 1 crashed;
+that alone decides whether the new primary can activate. -/
+private def primaryCrash : Scenario Unit := do
+  commitment
+  beat "gossip: 2 and 3 pull K from 1"
+  gossip 1 2
+  gossip 1 3
+  beat "2 and 3 time out holding K, so keep running with expired timers"
+  act (.rolloutTimeout 2)
+  act (.rolloutTimeout 3)
+  beat "1 crashes before writing the activation; 2 is elected"
+  act (.crash 1)
+  elect 2 [3]
+  expect "2 must become primary" (isPrimary 2)
+  expect "2 and 3 must still hold K" fun s => holdsK 2 s && holdsK 3 s
+  activate 2 [3]
 
-private def happyPath : IO Unit := do
-  let nodes := [1, 2, 3]
-  let state <- runSteps "happy/commit" (initialState threeNodeConfig)
-                (committedRollout nodes)
-  assertDisabled state (.pull 2 1 .classical) "keys must not be sent over classical TLS"
-  -- Generic even-`ReqID` transactions still commit mid-rollout.
-  let state <- runSteps "happy/app-tx" state (commitActions 1 [appendExternal 1 2] [2, 3])
-  let state <- runSteps "happy/gossip" state
-                (distribute 1 [2] (1, 0) ++ distribute 2 [3] (1, 0))
-  let state <- runSteps "happy/timeouts" state (nodes.map (.act <| .rolloutTimeout ·))
-  check (nodes.all (nodeLifecycle state · == some .running))
-    "key holders must keep running on timeout"
-  assertDisabled state (.writeActivation 2) "a follower must not write the activation"
-  let state <- runSteps "happy/activate" state (activate 1 nodes)
-  check (allJoint state nodes (1, 0))
-    "all nodes must sign and serve under the joint identity"
-  let state <- runSteps "happy/steady" state (commitActions 1 [appendExternal 1 4] [2, 3])
-  check
-    ((nodeState state 2).map (·.consensus.commitIndex)
-      == (nodeState state 1).map (·.consensus.commitIndex))
-    "the service must keep committing under the joint identity"
-  -- Node 4 joins after activation and receives the key with the snapshot.
-  let state <- runSteps "happy/join" state
-                [
-                  appendExternal 1 6 { configuration := some {1, 2, 3, 4} },
-                  .act (.join 4 1 .hybrid 0)
-                ]
-  check ((1, 0) ∈ nodeHeldKeys state 4) "a post-activation joiner must receive the key"
-
-private def primaryCrash : IO Unit := do
-  let state <- runSteps "crash/setup" (initialState threeNodeConfig)
-                (committedRollout [1, 2, 3]
-                  ++ distribute 1 [2, 3] (1, 0)
-                  ++ [.act (.rolloutTimeout 2), .act (.rolloutTimeout 3), .act (.crash 1)]
-                  ++ campaign 2 [3])
-  check (role state 2 == some .primary) "2 must become primary"
-  let state <- runSteps "crash/activate" state (activate 2 [2, 3])
-  check (allJoint state [2, 3] (1, 0))
-    "new primary 2 must activate with its expired timer; 2 and 3 use the joint identity"
-
-private def failureNeedsDR : IO Unit := do
-  -- Primary 1 generates the key and commits the commitment, then crashes before gossip.
-  let state <- runSteps "dr/setup" (initialState threeNodeConfig)
-                (committedRollout [1, 2, 3] ++ [.act (.crash 1)] ++ campaign 2 [3])
-  check (role state 2 == some .primary) "2 must become primary"
-  assertDisabled state (.pull 2 3 .hybrid) "no surviving node holds the key"
-  let state <- runSteps "dr/timeouts" state
-                [.act (.rolloutTimeout 2), .act (.rolloutTimeout 3)]
-  check
-    ([1, 2, 3].all (nodeLifecycle state · != some .running))
-    "with the only key holder gone, every node stops: the service needs DR"
+/-- README "DR path" diagram: 1 crashes before gossip, so K is lost with its RAM. -/
+private def failureNeedsDR : Scenario Unit := do
+  commitment
+  beat "1 crashes before gossip, losing K; 2 is elected"
+  act (.crash 1)
+  elect 2 [3]
+  expect "2 must become primary" (isPrimary 2)
+  beat "no node holds K, so neither survivor can pull it from the other"
+  expect "no node holds K" fun s => [1, 2, 3].all (!holdsK · s)
+  expectDisabled "3 holds no key to serve to 2" (.pull 2 3 .hybrid)
+  expectDisabled "2 holds no key to serve to 3" (.pull 3 2 .hybrid)
+  beat "2 and 3 time out without K and shut down"
+  act (.rolloutTimeout 2)
+  act (.rolloutTimeout 3)
+  expect "1 crashed and 2 and 3 shut down: no node runs, so the service needs DR"
+    fun s => lifecycleIs 1 .crashed s && [2, 3].all (lifecycleIs · .shutdown s)
 
 def run : IO Unit := do
-  happyPath
-  primaryCrash
-  failureNeedsDR
+  runScenario "happyPath" config happyPath
+  runScenario "primaryCrash" config primaryCrash
+  runScenario "failureNeedsDR" config failureNeedsDR
   IO.println "All rollout scenarios passed."
 
 #eval run
