@@ -2,8 +2,77 @@
 # Licensed under the Apache 2.0 License.
 
 import unittest
+from unittest.mock import mock_open, patch
 
-from lts_compatibility import can_run_release_natively, validate_compatibility_report
+import infra.interfaces
+import infra.node
+import infra.remote
+from lts_compatibility import (
+    can_run_release_natively,
+    validate_compatibility_report,
+)
+
+
+class NodeTransportCompatibilityTest(unittest.TestCase):
+    def test_released_transport_capabilities(self):
+        for version, legacy, tls in (
+            ("ccf-7.0.30", True, False),
+            ("ccf-7.0.31", False, True),
+            ("ccf-7.0.32", False, True),
+            ("ccf-8.0.0", False, True),
+            ("ccf-8.0.1", False, True),
+            (None, False, True),
+        ):
+            with self.subTest(version=version):
+                node = infra.node.Node(0, infra.interfaces.HostSpec(), version=version)
+                with patch("infra.remote.CCFRemote") as remote:
+                    node._setup(
+                        infra.remote.StartType.start,
+                        "logging",
+                        "workspace",
+                        "transport-compatibility",
+                        "common",
+                    )
+                self.assertEqual(node.uses_legacy_n2n, legacy)
+                self.assertEqual(
+                    "node_to_node_tls_interface" in remote.call_args.kwargs, tls
+                )
+                self.assertEqual(len(node.n2n_interfaces), 2 if legacy and tls else 1)
+
+    def test_resolves_only_selected_addresses(self):
+        node = infra.node.Node(0, infra.interfaces.HostSpec(), version="ccf-7.0.31")
+        node.remote = unittest.mock.Mock(
+            node_address_file="node_addresses.json", rpc_addresses_file=None
+        )
+        node.common_dir = "common"
+        with patch(
+            "builtins.open",
+            mock_open(
+                read_data='{"node_to_node_interface": "127.0.0.1:8000", '
+                '"node_to_node_tls_interface": "127.0.0.1:8001"}'
+            ),
+        ):
+            node._read_ports()
+        self.assertEqual(node.n2n_interface.port, 8001)
+
+    def test_rejects_missing_selected_address(self):
+        node = infra.node.Node(0, infra.interfaces.HostSpec())
+        with (
+            patch("builtins.open", mock_open(read_data="{}")),
+            self.assertRaises(KeyError),
+        ):
+            node._resolve_address("addresses.json", {"tls": node.n2n_interface})
+
+    def test_rejects_changed_selected_port(self):
+        node = infra.node.Node(0, infra.interfaces.HostSpec(), node_port=8001)
+        with (
+            patch(
+                "builtins.open",
+                mock_open(read_data='{"tls": "127.0.0.1:8002"}'),
+            ),
+            self.assertRaisesRegex(AssertionError, "Unexpected change in node port"),
+        ):
+            node._resolve_address("addresses.json", {"tls": node.n2n_interface})
 
 
 class CompatibilityReportTest(unittest.TestCase):
@@ -40,8 +109,11 @@ class CompatibilityReportTest(unittest.TestCase):
     def test_release_context_rejects_current_major_as_previous_lts(self):
         self.report["live compatibility"]["with previous LTS"] = "ccf-7.0.20"
         for branch in ("release/7.x", "ccf-7.0.20"):
-            with self.subTest(branch=branch), self.assertRaisesRegex(
-                AssertionError, "Expected previous LTS from major 6"
+            with (
+                self.subTest(branch=branch),
+                self.assertRaisesRegex(
+                    AssertionError, "Expected previous LTS from major 6"
+                ),
             ):
                 validate_compatibility_report(self.report, branch)
 

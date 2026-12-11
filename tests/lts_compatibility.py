@@ -88,7 +88,9 @@ def writes_cose_snapshot_receipts(version):
     )
 
 
-def validate_tls_upgrade(network, args, binary_dir, library_dir):
+def validate_tls_upgrade(
+    network, args, binary_dir, library_dir, version=None, node_container_image=None
+):
     """Repair metadata stripped by old primaries, then exercise TLS traffic."""
     primary, _ = network.find_primary()
     with primary.client() as client:
@@ -102,7 +104,14 @@ def validate_tls_upgrade(network, args, binary_dir, library_dir):
         LOG.info(
             f"Replacing {node.node_id}: its old primary did not preserve TLS metadata"
         )
-        replacement = create_and_join_node(network, args, binary_dir, library_dir, None)
+        replacement = create_and_join_node(
+            network,
+            args,
+            binary_dir,
+            library_dir,
+            version,
+            node_container_image=node_container_image,
+        )
         network.trust_node(replacement, args)
         network.retire_node(primary, node)
         if node == primary:
@@ -402,7 +411,9 @@ def create_and_join_node(
         if version is None
         else infra.interfaces.HostSpec()
     )
-    if args.node_to_node_tls and version is None:
+    if infra.node.CCFVersion(version) >= infra.node.CCFVersion(
+        infra.node.FIRST_RELEASE_WITH_N2N_TLS
+    ):
         for interface in host.rpc_interfaces.values():
             interface.redirections = None
     node = network.create_node(
@@ -480,9 +491,7 @@ def run_code_upgrade_from(
     with jwt_issuer.start_openid_server():
         txs = app.LoggingTxs(jwt_issuer=jwt_issuer)
         hosts = copy.deepcopy(args.nodes)
-        if from_version is not None:
-            for host in hosts:
-                host.node_to_node_tls_interface = None
+
         with infra.network.network(
             hosts,
             binary_directory=from_binary_dir,
@@ -499,14 +508,12 @@ def run_code_upgrade_from(
                 "ccf-4.0.0-rc1"
             ):
                 kwargs["reconfiguration_type"] = "OneTransaction"
-
             network.start_and_open(
                 args,
                 node_container_image=from_container_image,
                 service_subject_name=service_subject_name,
                 **kwargs,
             )
-
             old_nodes = network.get_joined_nodes()
             primary, _ = network.find_primary()
 
@@ -679,8 +686,17 @@ def run_code_upgrade_from(
                 expected_subject_name=service_subject_name,
                 node_container_image=to_container_image,
             )
-            if args.node_to_node_tls and to_version is None:
-                validate_tls_upgrade(network, args, to_binary_dir, to_library_dir)
+            if infra.node.CCFVersion(to_version) >= infra.node.CCFVersion(
+                infra.node.FIRST_RELEASE_WITH_N2N_TLS
+            ):
+                validate_tls_upgrade(
+                    network,
+                    args,
+                    to_binary_dir,
+                    to_library_dir,
+                    to_version,
+                    node_container_image=to_container_image,
+                )
             if not primary.major_version:
                 # test_new_service installs the new bundle only after every old
                 # node has left, so old nodes retain their version-matched app.

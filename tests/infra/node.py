@@ -33,6 +33,7 @@ import infra.remote
 BASE_NODE_CLIENT_HOST = "127.100.0.0"
 
 NODE_STARTUP_RETRY_COUNT = 5
+FIRST_RELEASE_WITH_N2N_TLS = "ccf-7.0.31"
 
 COMMITTED_PREFIX_FILE_SUFFIX = getattr(
     ccf.ledger,
@@ -142,6 +143,23 @@ class CCFVersion:
 
 
 class Node:
+    @property
+    def uses_legacy_n2n(self):
+        return CCFVersion(self.version) < CCFVersion(FIRST_RELEASE_WITH_N2N_TLS)
+
+    @property
+    def n2n_interface(self):
+        if self.uses_legacy_n2n:
+            return self._legacy_n2n_interface
+        return self.host.node_to_node_tls_interface
+
+    @property
+    def n2n_interfaces(self):
+        interfaces = [self.n2n_interface]
+        if self.uses_legacy_n2n and self.host.node_to_node_tls_interface is not None:
+            interfaces.append(self.host.node_to_node_tls_interface)
+        return interfaces
+
     def __init__(
         self,
         local_node_id,
@@ -218,12 +236,22 @@ class Node:
 
             # Default node address host to same host as main RPC interface
             if interface_name == infra.interfaces.PRIMARY_RPC_INTERFACE:
-                self.n2n_interface = infra.interfaces.Interface(
-                    host=rpc_interface.host, port=node_port
-                )
+                if self.uses_legacy_n2n:
+                    self._legacy_n2n_interface = infra.interfaces.Interface(
+                        host=rpc_interface.host, port=node_port
+                    )
+                if (
+                    not self.uses_legacy_n2n
+                    and self.host.node_to_node_tls_interface is None
+                ):
+                    self.host.node_to_node_tls_interface = (
+                        infra.interfaces.NodeToNodeInterface(host=rpc_interface.host)
+                    )
                 tls_interface = self.host.node_to_node_tls_interface
                 if tls_interface is not None and tls_interface.host == "localhost":
                     tls_interface.host = rpc_interface.host
+                if not self.uses_legacy_n2n and node_port:
+                    tls_interface.port = node_port
 
             # These helpers use the underscored ledger chunk endpoint, which is
             # only supported from 7.0.0-dev13 onwards.
@@ -353,6 +381,8 @@ class Node:
         self.host_data_transparent_statement_path = host_data_transparent_statement_path
         self.certificate_validity_days = kwargs.get("initial_node_cert_validity_days")
         self.election_timeout_ms = kwargs.get("election_timeout_ms")
+        if CCFVersion(self.version) < CCFVersion(FIRST_RELEASE_WITH_N2N_TLS):
+            self.host.node_to_node_tls_interface = None
         interface = self.host.node_to_node_tls_interface
         if interface is not None:
             kwargs["node_to_node_tls_interface"] = (
@@ -460,9 +490,9 @@ class Node:
         with open(address_file_path, "r", encoding="utf-8") as f:
             addresses = json.load(f)
 
-        for interface_name, resolved_address in addresses.items():
+        for interface_name, interface in interfaces.items():
+            resolved_address = addresses[interface_name]
             _, port = infra.interfaces.split_netloc(resolved_address)
-            interface = interfaces[interface_name]
             if interface.port != 0:
                 assert (
                     port == interface.port
@@ -475,9 +505,11 @@ class Node:
                 node_address_file = os.path.join(
                     self.common_dir, self.remote.node_address_file
                 )
-                node_interfaces = {
-                    infra.interfaces.NODE_TO_NODE_INTERFACE_NAME: self.n2n_interface
-                }
+                node_interfaces = {}
+                if self.uses_legacy_n2n:
+                    node_interfaces[infra.interfaces.NODE_TO_NODE_INTERFACE_NAME] = (
+                        self.n2n_interface
+                    )
                 tls_interface = self.host.node_to_node_tls_interface
                 if tls_interface is not None:
                     node_interfaces["node_to_node_tls_interface"] = tls_interface
