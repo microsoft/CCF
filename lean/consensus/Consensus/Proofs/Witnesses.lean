@@ -164,6 +164,45 @@ public theorem deadlock_free_after_bootstrap_witness
     committed_behaviour config
   exact ⟨ids config, state, behaviour.reachable present, node, nodeState, member, positive⟩
 
+/-- Every valid configuration reaches a bootstrapped state whose logged configurations
+only name nodes present in `state.nodes`. -/
+public theorem commit_liveness_after_bootstrap_witness
+    : forall (config : Consensus.Properties.ValidConfig),
+        exists (nodes : List NodeID) (state : Model.State),
+          (Model.transitionSystem config nodes).Reachable state
+          /\ Consensus.Properties.Bootstrapped state
+          /\ Consensus.Properties.AllConfigsInNodes state := by
+  intro config
+  obtain ⟨states, ⟨network, reachable⟩, leading, followers, _⟩ :=
+    replicate_set config (config.val.erase (primary config)) (CCF.Finset.Subset.refl _)
+  refine ⟨ids config, { nodes := table config states, network }, reachable, ?_, ?_⟩
+  · refine ⟨primary config, states (primary config),
+      table_member config states _ (primary_mem config), ?_⟩
+    rw [leading]
+    simp [leader, full_commit config _ (primary_mem config)]
+  · intro node local_ hmem c hcH m hmC
+    have hmemMap : node ∈ ids config /\ local_ = states node := by
+      simp only [table, List.mem_map] at hmem
+      obtain ⟨u, hu, heq⟩ := hmem
+      cases heq
+      exact ⟨hu, rfl⟩
+    obtain ⟨hnodeIds, rfl⟩ := hmemMap
+    have hnodeCfg : node ∈ config.val := by simpa [ids] using hnodeIds
+    have hlog : (states node).log = bootstrapLog config := by
+      by_cases hp : node = primary config
+      · subst hp; rw [leading]; rfl
+      · have hmemE : node ∈ config.val.erase (primary config) :=
+          (CCF.Finset.mem_erase).mpr ⟨hp, hnodeCfg⟩
+        obtain ⟨commit, hst, _⟩ := followers node hmemE
+        rw [hst]; rfl
+    rw [hlog] at hcH
+    simp [bootstrapLog, configurationHistory, EntryContent.metadata] at hcH
+    rw [hcH] at hmC
+    have hids : (table config states).map Prod.fst = ids config := by
+      simp [table, Function.comp_def]
+    rw [hids]
+    simpa [ids] using hmC
+
 public theorem committed_frontier_is_signature_witness
     : forall (config : Consensus.Properties.ValidConfig),
         exists
