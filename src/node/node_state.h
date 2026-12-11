@@ -779,18 +779,21 @@ namespace ccf
           scan = scan_recovery_snapshot_ledger_files(
             config.ledger, network.tables->get_encryptor(), snapshot_seqno);
         }
-        if (!pq_identity_introduced_after(
-              scan->pq_endorsements,
-              scan->pq_self_endorsement,
-              pq_identity_key,
-              snapshot_seqno))
+        const auto& pq_self_endorsement = scan->pq_self_endorsement;
+        if (
+          !pq_self_endorsement.has_value() ||
+          !pq_identity_introduced_after(
+            scan->pq_endorsements,
+            pq_self_endorsement,
+            pq_identity_key,
+            snapshot_seqno))
         {
           throw std::logic_error(
             "Snapshot has no PQ receipt, but the previous PQ service identity "
             "cannot be shown to have been introduced after it");
         }
         // Not needed by this snapshot, but joining nodes may hold later ones
-        pq_from = scan->pq_self_endorsement->endorsement_epoch_begin.seqno;
+        pq_from = pq_self_endorsement->endorsement_epoch_begin.seqno;
         endorsements.pq_endorsements = std::move(scan->pq_endorsements);
       }
       return receipts.claims_digest;

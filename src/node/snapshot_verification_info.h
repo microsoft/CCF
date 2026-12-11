@@ -19,6 +19,8 @@ namespace ccf
     // with a PQ identity which pq_endorsements reach back to: the snapshot
     // then has a PQ receipt, which the joining node requires.
     std::optional<ccf::crypto::Pem> pq_trust_anchor = std::nullopt;
+    // Initialised so that aggregate initialisers may omit it
+    // NOLINTNEXTLINE(readability-redundant-member-init)
     std::vector<CollectedCoseEndorsement> pq_endorsements = {};
 
     bool operator==(const SnapshotVerificationInfo&) const = default;
