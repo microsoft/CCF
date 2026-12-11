@@ -527,6 +527,57 @@ def run_recovery_snapshot_endorsements(args):
         finally:
             _stop_incomplete_recovery(fallback_attempt)
 
+        # The newest snapshot has a PQ receipt, which cannot be verified
+        # without the previous ML-DSA certificate. Recovery stops rather than
+        # falling back to the older snapshot, which has no PQ receipt.
+        missing_pq_snapshots_dir = os.path.join(
+            second_recovery.common_dir, "recovery_snapshot_missing_pq_certificate"
+        )
+        shutil.rmtree(missing_pq_snapshots_dir, ignore_errors=True)
+        os.makedirs(missing_pq_snapshots_dir)
+        shutil.copy(
+            os.path.join(committed_snapshots_dir, malformed_snapshot_name),
+            missing_pq_snapshots_dir,
+        )
+        shutil.copy(without_pq_receipt_path, missing_pq_snapshots_dir)
+        missing_pq_args = copy.deepcopy(second_args)
+        missing_pq_args.label = f"{args.label}_missing_pq_certificate"
+        missing_pq_args.previous_service_identity_file = target_identity_file
+        missing_pq_args.previous_pq_service_identity_file = None
+        missing_pq_attempt = infra.network.Network(
+            missing_pq_args.nodes,
+            missing_pq_args.binary_dir,
+            missing_pq_args.debug_nodes,
+            existing_network=second_recovery,
+            next_node_id=103,
+        )
+        missing_pq_attempt.ignore_errors_on_shutdown()
+        try:
+            try:
+                missing_pq_attempt.start_in_recovery(
+                    missing_pq_args,
+                    ledger_dir=current_ledger_dir,
+                    committed_ledger_dirs=committed_ledger_dirs,
+                    snapshots_dir=missing_pq_snapshots_dir,
+                    common_dir=second_recovery.common_dir,
+                )
+            except Exception as e:
+                LOG.info(f"Recovery stopped as expected: {e}")
+            else:
+                raise AssertionError(
+                    "Recovery started without the previous ML-DSA certificate"
+                )
+            logs = _logs(missing_pq_attempt.nodes[0])
+            seqno, _ = infra.node.get_snapshot_seqnos(malformed_snapshot_name)
+            assert (
+                f"The recovery snapshot at {seqno} has a PQ receipt, which "
+                "cannot be verified"
+            ) in logs
+            assert "Selected recovery snapshot" not in logs
+            assert "Setting startup snapshot seqno" not in logs
+        finally:
+            _stop_incomplete_recovery(missing_pq_attempt)
+
         LOG.success(
             "In-memory recovery snapshot endorsement validation and "
             "incomplete-suffix fallback succeeded"
