@@ -234,8 +234,8 @@ The ``CLASSICAL`` receipt is always present, and the ``PQ`` receipt is present w
 A node verifies the ``CLASSICAL`` receipt before it joins or recovers from the snapshot, and requires any ``PQ`` receipt to be a receipt of the same snapshot evidence under the same signed root.
 A joining node also verifies the ``PQ`` receipt, against the ML-DSA service identity and endorsements in the join response.
 The join response only includes them if the service which wrote the snapshot had that ML-DSA identity, and the joining node then rejects a snapshot without a ``PQ`` receipt (see :ref:`operations/ledger_snapshot:Join or Recover From Snapshot`).
-A recovering node verifies the ``PQ`` receipt against the previous ML-DSA service identity in ``command.recover.previous_pq_service_identity_file``, if that is configured, and accepts a snapshot without a ``PQ`` receipt.
-The signature of the ``PQ`` receipt is otherwise not verified.
+A recovering node requires ``command.recover.previous_pq_service_identity_file`` to verify a ``PQ`` receipt.
+When that identity is configured, a snapshot without a ``PQ`` receipt must provably predate the identity (see :doc:`/operations/recovery`).
 ``ccf.ledger.Snapshot`` in the Python package verifies every receipt against the service certificates recorded in the snapshot.
 These certificates are part of the snapshot and not an independent trust anchor, and the map itself is not signed: a verifier which requires ``PQ`` evidence must check that the ``PQ`` receipt is present, and establish trust in the service identity separately.
 Snapshots written by 7.x releases carry a single COSE receipt of the ``CLASSICAL`` identity rather than a map, and are still accepted; 7.x nodes and Python packages do not accept snapshots written by this release.

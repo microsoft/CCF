@@ -288,6 +288,40 @@ namespace ccf
     return std::nullopt;
   }
 
+  // Whether the service which introduced the PQ identity that pq_endorsements
+  // lead back to from pq_identity_key did so after seqno: it self-endorsed the
+  // oldest key which they endorse, or pq_identity_key itself without any.
+  // A snapshot at seqno then has no PQ receipt of that identity.
+  static bool pq_identity_introduced_after(
+    const std::vector<CollectedCoseEndorsement>& pq_endorsements,
+    const std::optional<ccf::CoseEndorsement>& pq_self_endorsement,
+    std::span<const uint8_t> pq_identity_key,
+    ccf::kv::Version seqno)
+  {
+    if (!pq_self_endorsement.has_value())
+    {
+      return false;
+    }
+    const auto from = pq_self_endorsement->endorsement_epoch_begin;
+    if (from.seqno <= seqno)
+    {
+      return false;
+    }
+    if (
+      !pq_endorsements.empty() &&
+      pq_endorsements.front().endorsement.endorsement_epoch_begin != from)
+    {
+      return false;
+    }
+    const auto key = validate_snapshot_endorsement_chain(
+      pq_endorsements, pq_identity_key, from.seqno);
+    validate_self_endorsement(
+      *pq_self_endorsement, from, key, [](std::span<const uint8_t> der) {
+        return ccf::crypto::Sha256Hash(der.data(), der.size()).hex_str();
+      });
+    return true;
+  }
+
   static std::vector<uint8_t> validate_recovery_snapshot_endorsement_chain(
     const std::vector<CollectedCoseEndorsement>& collected,
     std::span<const uint8_t> target_key,

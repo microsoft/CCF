@@ -273,6 +273,13 @@ def run_recovery_snapshot_endorsements(args):
             assert set(snapshot.get_receipts()) == {
                 ccf.signatures.IdentityType.CLASSICAL
             }
+        shutil.copy(
+            without_pq_receipt_path,
+            os.path.join(
+                source_snapshots_dir,
+                f"snapshot_{newest_seqno}_{newest_seqno + 4}.committed",
+            ),
+        )
 
         first_recovery, first_args = _recover_and_open(
             initial_network, args, f"{args.label}_identity_1"
@@ -318,6 +325,7 @@ def run_recovery_snapshot_endorsements(args):
                 f"{snapshot_name} at seqno {expected_seqno}"
             ) in logs
             assert "does not match receipt claim" in logs
+            assert "Snapshot has no PQ receipt" in logs
             assert f"{malformed_snapshot_name} cannot be verified" in logs
             for identity_type in ("CLASSICAL", "PQ"):
                 assert (

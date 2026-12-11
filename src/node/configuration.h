@@ -331,8 +331,7 @@ namespace ccf
         ccf::crypto::MLDSAParameterSet service_mldsa_parameter_set =
           ccf::crypto::MLDSAParameterSet::ML_DSA_65;
         std::string previous_service_identity_file;
-        // Certificate of the previous ML-DSA service identity. If unset, the
-        // PQ receipt of the recovery snapshot is not verified.
+        // Required to recover from a snapshot with a PQ receipt.
         std::optional<std::string> previous_pq_service_identity_file =
           std::nullopt;
         bool operator==(const Recover&) const = default;

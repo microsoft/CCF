@@ -626,6 +626,14 @@ namespace ccf
 #endif
     }
 
+    // A recovery snapshot of a service with a PQ identity cannot be verified
+    // without that identity, which stops the node rather than the snapshot
+    // being skipped for an older one
+    struct MissingPreviousPQServiceIdentity : public std::logic_error
+    {
+      using std::logic_error::logic_error;
+    };
+
     // Throws unless an operator-supplied certificate is an ML-DSA certificate
     static void check_mldsa_certificate(
       const std::vector<uint8_t>& cert, const std::string& description)
@@ -737,10 +745,11 @@ namespace ccf
       {
         if (receipts.pq_receipt.has_value())
         {
-          LOG_INFO_FMT(
-            "No previous PQ service identity is configured: the PQ receipt "
-            "signature of the recovery snapshot at {} is not verified",
-            snapshot_seqno);
+          throw MissingPreviousPQServiceIdentity(std::format(
+            "The recovery snapshot at {} has a PQ receipt, which cannot be "
+            "verified: command.recover.previous_pq_service_identity_file is "
+            "not set",
+            snapshot_seqno));
         }
         return receipts.claims_digest;
       }
@@ -758,15 +767,30 @@ namespace ccf
           endorsements.pq_endorsements.front()
             .endorsement.endorsement_epoch_begin.seqno;
       }
-      else if (scan.has_value())
+      else
       {
-        // Not needed by this snapshot, which a service without a PQ identity
-        // wrote, but joining nodes may hold later ones
-        pq_from = pq_snapshot_receipts_start(
-          scan->pq_endorsements,
-          scan->pq_self_endorsement,
-          ccf::crypto::public_key_der_from_cert(
-            ccf::crypto::cert_pem_to_der(pq_identity)));
+        // The receipts are not signed as a whole, so the PQ one can be
+        // removed: it is only absent from a snapshot written before the
+        // service had a PQ identity
+        const auto pq_identity_key = ccf::crypto::public_key_der_from_cert(
+          ccf::crypto::cert_pem_to_der(pq_identity));
+        if (!scan.has_value())
+        {
+          scan = scan_recovery_snapshot_ledger_files(
+            config.ledger, network.tables->get_encryptor(), snapshot_seqno);
+        }
+        if (!pq_identity_introduced_after(
+              scan->pq_endorsements,
+              scan->pq_self_endorsement,
+              pq_identity_key,
+              snapshot_seqno))
+        {
+          throw std::logic_error(
+            "Snapshot has no PQ receipt, but the previous PQ service identity "
+            "cannot be shown to have been introduced after it");
+        }
+        // Not needed by this snapshot, but joining nodes may hold later ones
+        pq_from = scan->pq_self_endorsement->endorsement_epoch_begin.seqno;
         endorsements.pq_endorsements = std::move(scan->pq_endorsements);
       }
       return receipts.claims_digest;
@@ -825,6 +849,10 @@ namespace ccf
               snapshot_path.string(),
               snapshot_seqno);
             return;
+          }
+          catch (const MissingPreviousPQServiceIdentity&)
+          {
+            throw;
           }
           catch (const std::exception& e)
           {

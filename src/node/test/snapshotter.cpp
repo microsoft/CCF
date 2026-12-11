@@ -2035,6 +2035,12 @@ TEST_CASE("Snapshot receipt")
                     .has_value());
     auto forged_self_endorsement = self_endorsement;
     forged_self_endorsement.endorsement_epoch_begin = {2, 20};
+    REQUIRE(ccf::pq_identity_introduced_after(
+      {}, self_endorsement, other_pq_key, 10));
+    REQUIRE_FALSE(ccf::pq_identity_introduced_after(
+      {}, self_endorsement, other_pq_key, 11));
+    REQUIRE_THROWS(ccf::pq_identity_introduced_after(
+      {}, forged_self_endorsement, other_pq_key, 12));
     REQUIRE_FALSE(
       ccf::pq_snapshot_receipts_start({}, forged_self_endorsement, other_pq_key)
         .has_value());
