@@ -7,14 +7,15 @@ public import CCF.Execution
 
 import Consensus.Proofs.Direct
 import Consensus.Proofs.Deadlock
+import Consensus.Proofs.Liveness.RunCommit
 import Consensus.Proofs.SafetyInvariant
 import Consensus.Proofs.Witnesses
 
 @[expose] public section
 
 /-!
-Safety theorems about the CCF consensus protocol model, each paired with a witness lemma
-exhibiting satisfaction of that theorem's preconditions.
+Safety and liveness theorems about the CCF consensus protocol model, each paired with a
+witness lemma exhibiting satisfaction of that theorem's preconditions.
 -/
 
 namespace Consensus.Properties
@@ -161,5 +162,38 @@ theorem deadlock_free_after_bootstrap_witness
           (Model.transitionSystem config nodes).Reachable state
           /\ Bootstrapped state := by
   exact Proofs.Witnesses.deadlock_free_after_bootstrap_witness
+
+/-- Once bootstrapping completes, from every reachable state whose logged configurations
+only name nodes present in `state.nodes`, and for every `reqId`, there is a finite run to
+a state where some node has committed a new non-signature transaction with `reqId` at an
+index strictly greater than every node's `commitIndex` in `state`. -/
+theorem commit_liveness_after_bootstrap
+    : forall (config : Finset NodeID) (nodes : List NodeID) (state : Model.State),
+        (Model.transitionSystem config nodes).Reachable state
+        -> Bootstrapped state
+        -> AllConfigsInNodes state
+        -> forall (reqId : ReqID),
+            exists (actions : List Model.Action) (final : Model.State) (leader
+                                                                        : NodeID) (leaderState
+                                                                                    : NodeState) (index term
+                                                                                                  : Nat),
+              CCF.Execution.Run (Model.transitionSystem config nodes) state actions final
+              /\ (leader, leaderState) ∈ final.nodes
+              /\ (forall u stU, (u, stU) ∈ state.nodes -> stU.commitIndex < index)
+              /\ index <= leaderState.commitIndex
+              /\ entryAt? leaderState.log index
+                  = some { term, content := .transaction reqId {} } := by
+  intro _ _ _ reach boot allIn reqId
+  exact Proofs.Liveness.commit_liveness_after_bootstrap reach boot allIn reqId
+
+/-- Witness: every valid configuration reaches a bootstrapped state whose logged
+configurations only name nodes in `state.nodes`. -/
+theorem commit_liveness_after_bootstrap_witness
+    : forall (config : ValidConfig),
+        exists (nodes : List NodeID) (state : Model.State),
+          (Model.transitionSystem config nodes).Reachable state
+          /\ Bootstrapped state
+          /\ AllConfigsInNodes state := by
+  exact Proofs.Witnesses.commit_liveness_after_bootstrap_witness
 
 end Consensus.Properties
