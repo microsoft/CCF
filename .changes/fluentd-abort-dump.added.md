@@ -1,0 +1,1 @@
+A node that aborts, including through `std::terminate`, now makes a best-effort attempt to hand the records still queued for each [`observability.fluentd`](doc/operations/configuration.rst#observability-export) collector to that collector's socket, and appends those the socket cannot accept to `<n>.err.msgpack` next to `output_files.pid_file`.

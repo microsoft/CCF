@@ -753,7 +753,9 @@ namespace ccf
             std::make_unique<ccf::tracing::FluentdLogger>());
         }
         ccf::tracing::FluentdSink::configure(
-          config.observability.fluentd, config.worker_threads + 3);
+          config.observability.fluentd,
+          config.worker_threads + 3,
+          std::filesystem::path(config.output_files.pid_file).parent_path());
         ccf::tracing::FluentdSink::bind_producer(config.worker_threads + 2);
       }
     }

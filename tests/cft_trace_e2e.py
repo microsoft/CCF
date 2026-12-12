@@ -12,11 +12,14 @@
    keeps committing after the collector is killed.
 6. Tag allow lists of literal prefixes include or exclude events at the node, verified
    with a local Forward collector without requiring Fluentd.
+7. A node that aborts writes its queued records to 1.err.msgpack when the
+   collector refuses connections.
 """
 
 import copy
 import json
 import pathlib
+import signal
 import socket
 import subprocess
 import time
@@ -24,6 +27,8 @@ import time
 import infra.e2e_args
 import infra.fluentd
 import infra.network
+
+import msgpack
 
 
 def exercise(args, name, endpoints, while_running=None, logs=None):
@@ -50,6 +55,23 @@ def exercise(args, name, endpoints, while_running=None, logs=None):
         return json.loads(
             (pathlib.Path(network.common_dir) / "0.config.json").read_text()
         )
+
+
+def abort(args, endpoint):
+    """Abort a node, returning the contents of its 1.err.msgpack."""
+    args = copy.deepcopy(args)
+    args.label += "_abort"
+    args.observability = {"fluentd": [endpoint]}
+    with infra.network.network(
+        infra.e2e_args.nodes(args, 1), args.binary_dir, args.debug_nodes, pdb=args.pdb
+    ) as network:
+        network.start_and_open(args)
+        primary, _ = network.find_primary()
+        remote = primary.remote.remote
+        remote._send_signal(signal.SIGABRT)
+        assert primary.remote.check_done(), "Node did not terminate after SIGABRT"
+        network.nodes.remove(primary)
+        return (pathlib.Path(remote.root) / "1.err.msgpack").read_bytes()
 
 
 def run(args):
@@ -195,6 +217,15 @@ def run(args):
         endpoint = {"host": "127.0.0.1", "port": str(port)}
         # A bound, non-listening port reliably refuses connections.
         exercise(args, "outage", [endpoint])
+        dump = abort(args, endpoint)
+    unpacker = msgpack.Unpacker(raw=False, unicode_errors="replace")
+    unpacker.feed(dump)
+    sequence = []
+    while unpacker.tell() < len(dump):
+        # Raises if the file ends with an incomplete record.
+        sequence.append(unpacker.unpack()[2]["m_ts"])
+    assert sequence
+    assert len(set(sequence)) == len(sequence), "Duplicate records in 1.err.msgpack"
     with infra.fluentd.Collector(1) as first, infra.fluentd.Collector(1) as second:
         exercise(
             args,

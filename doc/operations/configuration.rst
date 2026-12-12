@@ -165,6 +165,16 @@ Shutdown does not force a final interval report (though one falling due during d
 Both policies retain one in-flight record for bounded send retries after disconnect, dropping it if repeated sends after reconnecting fail so subsequent records are not blocked; delivery is not guaranteed and retries can produce duplicates.
 Shutdown attempts to drain all collectors for up to two seconds, then drops remaining records; blocked console output can delay shutdown.
 
+If the node aborts, it first makes a best-effort attempt to hand each collector's queued records to that collector's socket, without waiting for the socket.
+Records the socket cannot accept immediately, or all of them if the collector is not connected, are appended to ``<n>.err.msgpack`` in the directory of ``output_files.pid_file``, where ``<n>`` is the collector's position in the ``observability.fluentd`` array, counting from 1.
+Each file is a sequence of Forward messages, not necessarily in timestamp order, and can be replayed into a collector; if a write to the file fails, its last message can be incomplete.
+A collector whose exporter state stays in use for about 100 ms, such as by the aborting thread, is skipped, and its queued records are lost.
+The files are opened at node startup, created readable only by the node's user, and stay empty unless such an abort occurs; they are appended to across restarts, so collect and remove them after an abort, before restarting the node.
+Nodes whose PID files share a directory share these files, so give each node its own directory.
+If a file cannot be opened, the node logs the failure and starts without it, so on an abort the records that collector's socket cannot accept are lost.
+A node ending in ``std::terminate``, such as after an uncaught exception, logs the reason at fatal level and then aborts, so that record is handled like any other queued record.
+Other fatal signals, such as ``SIGSEGV`` and ``SIGKILL``, are not covered, and ``unbuffered-non-blocking`` collectors may already have dropped their queued records.
+
 
 IPv6 Addresses
 --------------
