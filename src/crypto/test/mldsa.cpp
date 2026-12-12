@@ -878,6 +878,74 @@ TEST_CASE("ML-DSA raw public keys")
   }
 }
 
+TEST_CASE("ML-DSA AKP JSON Web Keys")
+{
+  for (const auto& info : PARAMETER_SETS)
+  {
+    SUBCASE(info.name)
+    {
+      auto key = make_mldsa_key_pair(info.id);
+      const auto public_key = make_mldsa_public_key(key->public_key_der());
+      const auto jwk = public_key->public_key_jwk("my_kid");
+      const nlohmann::json j = jwk;
+      CHECK(j["kty"] == "AKP");
+      CHECK(j["alg"] == info.name);
+      CHECK(j["kid"] == "my_kid");
+      CHECK(j["pub"].get<std::string>().find('=') == std::string::npos);
+      CHECK(ccf::ds::raw_from_b64url(jwk.pub) == key->public_key_raw());
+
+      const auto imported = make_mldsa_public_key(j.get<JsonWebKeyAKPPublic>());
+      CHECK(imported->get_parameter_set() == info.id);
+      CHECK(imported->public_key_der() == key->public_key_der());
+      CHECK(imported->verify(message, key->sign(message)));
+
+      auto wrong_kty = jwk;
+      wrong_kty.kty = JsonWebKeyType::EC;
+      CHECK_THROWS_AS(
+        (void)make_mldsa_public_key(wrong_kty), std::invalid_argument);
+
+      auto wrong_alg = jwk;
+      wrong_alg.alg = info.id == MLDSAParameterSet::ML_DSA_44 ?
+        MLDSAParameterSet::ML_DSA_65 :
+        MLDSAParameterSet::ML_DSA_44;
+      CHECK_THROWS_AS(
+        (void)make_mldsa_public_key(wrong_alg), std::invalid_argument);
+
+      // Only the canonical unpadded base64url encoding is accepted, although
+      // the decoder accepts each of these
+      REQUIRE(jwk.pub.size() > 4);
+      std::vector<std::string> malformed = {
+        jwk.pub.substr(0, jwk.pub.size() - 4), // truncated
+        jwk.pub + "AAAA", // extended
+        "!" + jwk.pub.substr(1), // not base64url
+        "+" + jwk.pub.substr(1), // base64 alphabet
+        "/" + jwk.pub.substr(1),
+        " " + jwk.pub.substr(1), // whitespace
+        jwk.pub.substr(0, jwk.pub.size() - 1) + "=", // padding
+      };
+      if (jwk.pub.size() % 4 != 0)
+      {
+        malformed.push_back(jwk.pub + std::string(4 - jwk.pub.size() % 4, '='));
+
+        // Unused bits set in the last character
+        auto trailing_bits = jwk.pub;
+        trailing_bits.back() = static_cast<char>(trailing_bits.back() + 1);
+        CHECK(ccf::ds::raw_from_b64url(trailing_bits) == key->public_key_raw());
+        malformed.push_back(trailing_bits);
+      }
+      for (const auto& pub : malformed)
+      {
+        CAPTURE(pub);
+        auto bad = jwk;
+        bad.pub = pub;
+        CHECK_THROWS_AS(
+          (void)make_mldsa_public_key(bad), std::invalid_argument);
+      }
+      ERR_clear_error();
+    }
+  }
+}
+
 TEST_CASE("ML-DSA AKP COSE_Key")
 {
   using namespace tav::cbor;

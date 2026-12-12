@@ -647,7 +647,7 @@ def create_signed_statement(
 
 
 def pub_key_der_from_jwk(jwk: dict) -> bytes:
-    """Convert a JWK (EC public key) to DER-encoded SubjectPublicKeyInfo bytes."""
+    """Convert a JWK (EC or ML-DSA public key) to DER-encoded SubjectPublicKeyInfo bytes."""
     crv_map = {
         "P-256": ec.SECP256R1(),
         "P-384": ec.SECP384R1(),
@@ -657,6 +657,18 @@ def pub_key_der_from_jwk(jwk: dict) -> bytes:
     def _decode_b64url(s):
         pad_len = (-len(s)) % 4
         return base64.urlsafe_b64decode(s + ("=" * pad_len))
+
+    if jwk.get("kty") == "AKP":
+        akp_map = {
+            "ML-DSA-44": mldsa.MLDSA44PublicKey,
+            "ML-DSA-65": mldsa.MLDSA65PublicKey,
+            "ML-DSA-87": mldsa.MLDSA87PublicKey,
+        }
+        return (
+            akp_map[jwk["alg"]]
+            .from_public_bytes(_decode_b64url(jwk["pub"]))
+            .public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        )
 
     assert jwk.get("kty") == "EC", f"Expected EC key, got: {jwk.get('kty')}"
     curve = crv_map[jwk["crv"]]

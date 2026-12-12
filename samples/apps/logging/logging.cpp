@@ -2030,15 +2030,35 @@ namespace loggingapp
         return;
       }
 
-      auto keys = network_identity_subsystem->get_trusted_keys();
-      nlohmann::json jwks = nlohmann::json::object();
-      auto keys_array = nlohmann::json::array();
-      for (const auto& [seqno, key_ptr] : keys)
+      const auto identity_type = parse_identity_type_or_set_error(ctx);
+      if (!identity_type.has_value())
       {
-        const auto kid =
-          ccf::crypto::Sha256Hash(key_ptr->public_key_der()).hex_str();
-        keys_array.push_back(key_ptr->public_key_jwk(kid));
+        return;
       }
+
+      auto keys_array = nlohmann::json::array();
+      const auto add_keys = [&keys_array](const auto& keys) {
+        for (const auto& [seqno, key_ptr] : keys)
+        {
+          const auto kid =
+            ccf::crypto::Sha256Hash(key_ptr->public_key_der()).hex_str();
+          keys_array.push_back(key_ptr->public_key_jwk(kid));
+        }
+      };
+      switch (identity_type.value())
+      {
+        case ccf::IdentityType::CLASSICAL:
+        {
+          add_keys(network_identity_subsystem->get_trusted_keys());
+          break;
+        }
+        case ccf::IdentityType::PQ:
+        {
+          add_keys(network_identity_subsystem->get_trusted_keys_pq());
+          break;
+        }
+      }
+      nlohmann::json jwks = nlohmann::json::object();
       jwks["keys"] = keys_array;
 
       ctx.rpc_ctx->set_response_json(jwks, HTTP_STATUS_OK);
@@ -2260,7 +2280,7 @@ namespace loggingapp
         "recording messages at client-specified IDs. It demonstrates most of "
         "the features available to CCF apps.";
 
-      openapi_info.document_version = "2.8.7";
+      openapi_info.document_version = "2.8.8";
     };
 
     void init_handlers() override
@@ -2794,6 +2814,8 @@ namespace loggingapp
         get_trusted_keys,
         ccf::no_auth_required)
         .set_auto_schema<void, void>()
+        .add_query_parameter<ccf::IdentityType>(
+          ccf::IDENTITY_TYPE_QUERY_PARAM, ccf::endpoints::OptionalParameter)
         .set_redirection_strategy(ccf::endpoints::RedirectionStrategy::None)
         .install();
 

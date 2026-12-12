@@ -61,6 +61,7 @@ ML-DSA Signing Keys
 CCF supports ML-DSA (FIPS 204) keys; public keys are held in MLDSAPublicKey objects and private keys in MLDSAKeyPair objects.
 Signatures are pure ML-DSA over the message, with an optional context string of at most 255 bytes.
 Private keys are exported in plaintext, so callers are responsible for protecting the returned buffers.
+Public keys convert to and from RFC 9964 ``AKP`` JSON Web Keys (``ccf::crypto::JsonWebKeyAKPPublic``).
 
 .. doxygenclass:: ccf::crypto::MLDSAPublicKey
   :project: CCF

@@ -2,12 +2,15 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
+#include "ccf/crypto/jwk.h"
 #include "ccf/crypto/mldsa_parameter_set.h"
 #include "ccf/crypto/pem.h"
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace ccf::crypto
@@ -28,6 +31,10 @@ namespace ccf::crypto
 
     /// Export the FIPS 204 encoded public key.
     [[nodiscard]] virtual std::vector<uint8_t> public_key_raw() const = 0;
+
+    /// Export an RFC 9964 AKP JSON Web Key.
+    [[nodiscard]] virtual JsonWebKeyAKPPublic public_key_jwk(
+      const std::optional<std::string>& kid = std::nullopt) const = 0;
 
     /**
      * Verify a pure ML-DSA signature over the supplied message bytes.
@@ -74,4 +81,14 @@ namespace ccf::crypto
    */
   MLDSAPublicKeyPtr make_mldsa_public_key_from_raw(
     std::span<const uint8_t> raw_public_key, MLDSAParameterSet parameter_set);
+
+  /**
+   * Import an RFC 9964 AKP JSON Web Key, whose algorithm selects the
+   * parameter set.
+   * @throws std::invalid_argument if the key type is not AKP, the public key
+   * is not the canonical unpadded base64url encoding of a key of the
+   * parameter set's size, or the configured providers reject it
+   * @throws std::runtime_error for provider failures
+   */
+  MLDSAPublicKeyPtr make_mldsa_public_key(const JsonWebKeyAKPPublic& jwk);
 }
