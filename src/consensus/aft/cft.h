@@ -580,9 +580,44 @@ namespace aft
       return state->view_history.get_history_since(idx);
     }
 
+    bool has_signed_active_configs() const
+    {
+      const auto signed_idx = last_committable_index();
+      return std::any_of(
+        configurations.begin(),
+        configurations.end(),
+        [signed_idx](const Configuration& conf) {
+          return conf.idx <= signed_idx;
+        });
+    }
+
+    // Active-configuration peers eligible to vote in an election: only
+    // configurations covered by a signature participate in election quorums.
+    std::set<ccf::NodeId> other_nodes_in_signed_active_configs() const
+    {
+      std::set<ccf::NodeId> nodes;
+      const auto signed_idx = last_committable_index();
+
+      for (auto const& conf : configurations)
+      {
+        if (conf.idx <= signed_idx)
+        {
+          for (auto const& [node_id, _] : conf.nodes)
+          {
+            if (node_id != state->node_id)
+            {
+              nodes.insert(node_id);
+            }
+          }
+        }
+      }
+
+      return nodes;
+    }
+
     // Not to be confused with all_other_nodes, which includes retired completed
-    // nodes. Used to restrict sending vote requests, and when becoming a
-    // leader, to decide whether to advance commit.
+    // nodes. Used when becoming a leader to decide whether to advance commit,
+    // and on rollback to clean up all_other_nodes.
     std::set<ccf::NodeId> other_nodes_in_active_configs() const
     {
       std::set<ccf::NodeId> nodes;
@@ -2114,10 +2149,14 @@ namespace aft
     void reset_votes_for_me()
     {
       votes_for_me.clear();
+      const auto signed_idx = last_committable_index();
       for (auto const& conf : configurations)
       {
-        votes_for_me[conf.idx].quorum = get_quorum(conf.nodes.size());
-        votes_for_me[conf.idx].votes.clear();
+        if (conf.idx <= signed_idx)
+        {
+          votes_for_me[conf.idx].quorum = get_quorum(conf.nodes.size());
+          votes_for_me[conf.idx].votes.clear();
+        }
       }
     }
 
@@ -2164,10 +2203,11 @@ namespace aft
 
     void become_pre_vote_candidate()
     {
-      if (configurations.empty())
+      if (!has_signed_active_configs())
       {
         LOG_INFO_FMT(
-          "Not becoming pre-vote candidate {} due to lack of a configuration.",
+          "Not becoming pre-vote candidate {} due to lack of a signed "
+          "configuration.",
           state->node_id);
         return;
       }
@@ -2189,9 +2229,9 @@ namespace aft
 
       add_vote_for_me(state->node_id);
 
-      // Request votes only go to nodes in configurations, since only
+      // Request votes only go to nodes in signed configurations, since only
       // their votes can be tallied towards an election quorum.
-      for (auto const& node_id : other_nodes_in_active_configs())
+      for (auto const& node_id : other_nodes_in_signed_active_configs())
       {
         // ccfraft!RequestVote
         send_request_pre_vote(node_id);
@@ -2201,13 +2241,13 @@ namespace aft
     // ccfraft!Timeout
     void become_candidate()
     {
-      if (configurations.empty())
+      if (!has_signed_active_configs())
       {
         // ccfraft!Timeout:
         //  /\ \E c \in DOMAIN configurations[i] :
         //     /\ i \in configurations[i][c]
         LOG_INFO_FMT(
-          "Not becoming candidate {} due to lack of a configuration.",
+          "Not becoming candidate {} due to lack of a signed configuration.",
           state->node_id);
         return;
       }
@@ -2231,9 +2271,9 @@ namespace aft
 
       add_vote_for_me(state->node_id);
 
-      // Request votes only go to nodes in configurations, since only
+      // Request votes only go to nodes in signed configurations, since only
       // their votes can be tallied towards an election quorum.
-      for (auto const& node_id : other_nodes_in_active_configs())
+      for (auto const& node_id : other_nodes_in_signed_active_configs())
       {
         // ccfraft!RequestVote
         send_request_vote(node_id);
@@ -2448,31 +2488,36 @@ namespace aft
 
     void add_vote_for_me(const ccf::NodeId& from)
     {
-      if (configurations.empty())
+      if (votes_for_me.empty())
       {
         LOG_INFO_FMT(
-          "Not voting for myself {} due to lack of a configuration.",
+          "Not voting for myself {} due to lack of a signed configuration.",
           state->node_id);
         return;
       }
 
-      // Add vote for from node in each configuration where it is present
+      // Add vote for from node in each signed configuration where it is present
       for (auto const& conf : configurations)
       {
+        auto votes_it = votes_for_me.find(conf.idx);
+        if (votes_it == votes_for_me.end())
+        {
+          continue;
+        }
         auto const& nodes = conf.nodes;
         if (!nodes.contains(from))
         {
-          // from node is no longer in any active configuration.
+          // from node is no longer in this active configuration.
           continue;
         }
 
-        votes_for_me[conf.idx].votes.insert(from);
+        votes_it->second.votes.insert(from);
         CFT_DEBUG_FMT(
           "Node {} voted for {} in configuration {} with quorum {}",
           from,
           state->node_id,
           conf.idx,
-          votes_for_me[conf.idx].quorum);
+          votes_it->second.quorum);
       }
 
       // We need a quorum of votes in _all_ configurations
