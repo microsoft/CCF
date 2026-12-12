@@ -52,6 +52,8 @@ namespace ccf::crypto
       throw std::logic_error(
         "Cannot construct ECKeyPair_OpenSSL from non-EC key");
     }
+    // The encoding may carry a public key unrelated to the private key.
+    OpenSSL::check_key(key, true);
   }
 
   ECKeyPair_OpenSSL::ECKeyPair_OpenSSL(const JsonWebKeyECPrivate& jwk)
@@ -84,6 +86,8 @@ namespace ccf::crypto
       pctx, &parsed, EVP_PKEY_KEYPAIR, static_cast<OSSL_PARAM*>(params));
     key.reset(parsed);
     CHECK1(rc);
+    // The provider imports x, y and d without checking they belong together.
+    OpenSSL::check_key(key, true);
   }
 
   Pem ECKeyPair_OpenSSL::private_key_pem() const
