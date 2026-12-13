@@ -162,6 +162,8 @@ The following public C++ headers and compatibility APIs, deprecated in 7.x or ea
      - ``ccf::historical::CheckHistoricalTxStatus``, ``ccf::OpenIDJWKMetadata``, and ``ccf::JwtPublicSigningKeysMetadata``
    * - Unused SGX symbols ``ccf::pal::sgx_attestation_report_data_size``, ``ccf::pal::SgxAttestationReportData``, ``ccf::pal::schema_name(const SgxAttestationMeasurement*)``, ``ccf::pal::Platform::SGX``, and ``ccf::JwtIssuerKeyFilter``
      - None; Intel SGX is no longer supported. Use SNP or Virtual attestation types instead.
+   * - ``ccf::crypto::ECKeyPair::derive_shared_secret()``
+     - None; use OpenSSL ``EVP_PKEY_derive()`` directly if ECDH shared-secret derivation is needed.
 
 Removed Deprecated Python SDK Compatibility APIs
 ------------------------------------------------
