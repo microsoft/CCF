@@ -6,19 +6,23 @@
 #include "ccf/http_configuration.h"
 #include "ccf/http_query.h"
 #include "ds/internal_logger.h"
+#include "http/ccf_http_parser_ffi.h"
 #include "http/http_exceptions.h"
 #include "http_builder.h"
 #include "http_proc.h"
 
 #include <algorithm>
 #include <cctype>
+#include <exception>
 #include <format>
 #include <llhttp/llhttp.h>
 #include <map>
+#include <memory>
 #include <queue>
 #include <regex>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace http
 {
@@ -115,14 +119,6 @@ namespace http
   };
   using enum State;
 
-  static int on_msg_begin(llhttp_t* parser);
-  static int on_url(llhttp_t* parser, const char* at, size_t length);
-  static int on_header_field(llhttp_t* parser, const char* at, size_t length);
-  static int on_header_value(llhttp_t* parser, const char* at, size_t length);
-  static int on_headers_complete(llhttp_t* parser);
-  static int on_body(llhttp_t* parser, const char* at, size_t length);
-  static int on_msg_end(llhttp_t* parser);
-
   struct URL
   {
     std::string scheme;
@@ -171,68 +167,299 @@ namespace http
 
   class Parser
   {
+  private:
+    struct ParserDeleter
+    {
+      void operator()(CcfHttpParser* p) const noexcept
+      {
+        ccf_rs_http_parser_free(p);
+      }
+    };
+
+    static int cb_message_begin(void* user_data) noexcept
+    {
+      auto* p = static_cast<Parser*>(user_data);
+      try
+      {
+        p->new_message();
+        return 0;
+      }
+      catch (...)
+      {
+        p->pending_exception = std::current_exception();
+        return 1;
+      }
+    }
+
+    static int cb_request_head(
+      void* user_data,
+      uint8_t method,
+      const uint8_t* url,
+      size_t url_len) noexcept
+    {
+      auto* p = static_cast<Parser*>(user_data);
+      try
+      {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        p->on_request_head(
+          static_cast<llhttp_method>(method),
+          reinterpret_cast<const char*>(url),
+          url_len);
+        return 0;
+      }
+      catch (...)
+      {
+        p->pending_exception = std::current_exception();
+        return 1;
+      }
+    }
+
+    static int cb_response_head(void* user_data, uint16_t status_code) noexcept
+    {
+      auto* p = static_cast<Parser*>(user_data);
+      try
+      {
+        p->on_response_head(status_code);
+        return 0;
+      }
+      catch (...)
+      {
+        p->pending_exception = std::current_exception();
+        return 1;
+      }
+    }
+
+    static int cb_header(
+      void* user_data,
+      const uint8_t* name,
+      size_t name_len,
+      const uint8_t* value,
+      size_t value_len) noexcept
+    {
+      auto* p = static_cast<Parser*>(user_data);
+      try
+      {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        p->add_header(
+          reinterpret_cast<const char*>(name),
+          name_len,
+          reinterpret_cast<const char*>(value),
+          value_len);
+        return 0;
+      }
+      catch (...)
+      {
+        p->pending_exception = std::current_exception();
+        return 1;
+      }
+    }
+
+    static int cb_headers_complete(void* user_data) noexcept
+    {
+      auto* p = static_cast<Parser*>(user_data);
+      try
+      {
+        p->headers_complete();
+        return 0;
+      }
+      catch (...)
+      {
+        p->pending_exception = std::current_exception();
+        return 1;
+      }
+    }
+
+    static int cb_body(
+      void* user_data, const uint8_t* data, size_t length) noexcept
+    {
+      auto* p = static_cast<Parser*>(user_data);
+      try
+      {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        p->append_body(reinterpret_cast<const char*>(data), length);
+        return 0;
+      }
+      catch (...)
+      {
+        p->pending_exception = std::current_exception();
+        return 1;
+      }
+    }
+
+    static int cb_message_complete(void* user_data) noexcept
+    {
+      auto* p = static_cast<Parser*>(user_data);
+      try
+      {
+        p->end_message();
+        return 0;
+      }
+      catch (...)
+      {
+        p->pending_exception = std::current_exception();
+        return 1;
+      }
+    }
+
   public:
     virtual ~Parser() = default;
+    Parser(const Parser&) = delete;
+    Parser& operator=(const Parser&) = delete;
+    Parser(Parser&&) = delete;
+    Parser& operator=(Parser&&) = delete;
 
   protected:
-    llhttp_t parser;
-    llhttp_settings_t settings;
+    std::unique_ptr<CcfHttpParser, ParserDeleter> parser;
+    CcfHttpCallbacks callbacks{};
+    std::exception_ptr pending_exception;
     ccf::http::ParserConfiguration configuration;
     State state = DONE;
 
     std::vector<uint8_t> body_buf;
     ccf::http::HeaderMap headers;
 
-    std::pair<std::string, std::string> partial_parsed_header;
-
-    void complete_header()
+    void set_lenient_chunked_length(bool enabled)
     {
-      headers.emplace(partial_parsed_header);
-      partial_parsed_header.first.clear();
-      partial_parsed_header.second.clear();
+      ccf_rs_http_parser_set_lenient_chunked_length(parser.get(), enabled);
     }
 
     Parser(
-      llhttp_type_t type,
+      CcfHttpParserKind kind,
       ccf::http::ParserConfiguration config =
         ccf::http::ParserConfiguration{}) :
-      parser{},
-      settings{},
       configuration(std::move(config))
     {
-      llhttp_settings_init(&settings);
+      const CcfHttpParserConfig ffi_config{
+        .max_body_size =
+          configuration.max_body_size.value_or(ccf::http::default_max_body_size)
+            .count_bytes(),
+        .max_header_size = configuration.max_header_size
+                             .value_or(ccf::http::default_max_header_size)
+                             .count_bytes(),
+        .max_request_target_size =
+          configuration.max_request_target_size
+            .value_or(ccf::http::default_max_request_target_size)
+            .count_bytes(),
+        .max_headers_count = configuration.max_headers_count.value_or(
+          ccf::http::default_max_headers_count),
+      };
 
-      settings.on_message_begin = on_msg_begin;
-      settings.on_header_field = on_header_field;
-      settings.on_header_value = on_header_value;
-      settings.on_headers_complete = on_headers_complete;
-      settings.on_body = on_body;
-      settings.on_message_complete = on_msg_end;
+      parser.reset(ccf_rs_http_parser_new(kind, ffi_config));
+      if (!parser)
+      {
+        throw std::runtime_error("Failed to initialize Rust HTTP parser");
+      }
 
-      llhttp_init(&parser, type, &settings);
-      parser.data = this;
+      callbacks.user_data = this;
+      callbacks.on_message_begin = cb_message_begin;
+      callbacks.on_request_head = cb_request_head;
+      callbacks.on_response_head = cb_response_head;
+      callbacks.on_header = cb_header;
+      callbacks.on_headers_complete = cb_headers_complete;
+      callbacks.on_body = cb_body;
+      callbacks.on_message_complete = cb_message_complete;
     }
+
+    virtual void on_request_head(
+      [[maybe_unused]] llhttp_method method,
+      [[maybe_unused]] const char* url,
+      [[maybe_unused]] size_t url_len)
+    {}
+
+    virtual void on_response_head([[maybe_unused]] uint16_t status_code) {}
 
   public:
     void execute(const uint8_t* data, size_t size)
     {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      const auto* const data_char = reinterpret_cast<const char*>(data);
-      auto err_no = llhttp_execute(&parser, data_char, size);
+      pending_exception = nullptr;
+      const auto result =
+        ccf_rs_http_parser_execute(parser.get(), data, size, &callbacks);
 
-      if (err_no == HPE_PAUSED_UPGRADE)
+      if (pending_exception)
       {
-        // Assume Upgrade requests will be handled by caller inspecting headers,
-        // so we can instantly resume the parser.
-        llhttp_resume_after_upgrade(&parser);
+        std::rethrow_exception(std::exchange(pending_exception, nullptr));
       }
-      else if (err_no != HPE_OK)
+
+      switch (result.status)
       {
-        throw std::runtime_error(std::format(
-          "HTTP parsing failed ({}: {}) around byte {}",
-          llhttp_errno_name(err_no),
-          llhttp_get_error_reason(&parser),
-          llhttp_get_error_pos(&parser) - data_char));
+        case CCF_HTTP_OK:
+        {
+          return;
+        }
+
+        case CCF_HTTP_ERR_TARGET_TOO_LONG:
+        {
+          const auto max_target =
+            configuration.max_request_target_size
+              .value_or(ccf::http::default_max_request_target_size)
+              .count_bytes();
+          throw RequestTargetTooLongException(std::format(
+            "HTTP request target is too long (max size allowed: {})",
+            max_target));
+        }
+
+        case CCF_HTTP_ERR_HEADER_KEY_TOO_LARGE:
+        {
+          const auto max_header =
+            configuration.max_header_size
+              .value_or(ccf::http::default_max_header_size)
+              .count_bytes();
+          throw RequestHeaderTooLargeException(std::format(
+            "Header key is too large (max size allowed: {})", max_header));
+        }
+
+        case CCF_HTTP_ERR_HEADER_VALUE_TOO_LARGE:
+        {
+          const auto max_header =
+            configuration.max_header_size
+              .value_or(ccf::http::default_max_header_size)
+              .count_bytes();
+          throw RequestHeaderTooLargeException(std::format(
+            "Header value is too large (max size allowed: {})", max_header));
+        }
+
+        case CCF_HTTP_ERR_TOO_MANY_HEADERS:
+        {
+          const auto max_headers = configuration.max_headers_count.value_or(
+            ccf::http::default_max_headers_count);
+          throw RequestHeaderTooLargeException(std::format(
+            "Too many headers (max number allowed: {})", max_headers));
+        }
+
+        case CCF_HTTP_ERR_BODY_TOO_LARGE:
+        {
+          const auto max_body_size =
+            configuration.max_body_size
+              .value_or(ccf::http::default_max_body_size)
+              .count_bytes();
+          if (result.content_length > 0)
+          {
+            throw RequestPayloadTooLargeException(std::format(
+              "HTTP message body is too large (Content-Length: {}, max size "
+              "allowed: {})",
+              result.content_length,
+              max_body_size));
+          }
+          throw RequestPayloadTooLargeException(std::format(
+            "HTTP request body is too large (max size allowed: {})",
+            max_body_size));
+        }
+
+        case CCF_HTTP_ERR_CALLBACK_ABORT:
+        {
+          throw std::runtime_error("HTTP parser callback aborted");
+        }
+
+        case CCF_HTTP_ERR_PARSE:
+        default:
+        {
+          throw std::runtime_error(std::format(
+            "HTTP parsing failed ({}: {}) around byte {}",
+            result.error_code != nullptr ? result.error_code : "HPE_INTERNAL",
+            result.error_reason != nullptr ? result.error_reason :
+                                             "Unknown error",
+            result.error_pos));
+        }
       }
     }
 
@@ -290,120 +517,18 @@ namespace http
       }
     }
 
-    void header_field(const char* at, size_t length)
+    void add_header(
+      const char* name, size_t name_len, const char* value, size_t value_len)
     {
-      if (!partial_parsed_header.second.empty())
-      {
-        complete_header();
-      }
-
-      const auto max_headers_count = configuration.max_headers_count.value_or(
-        ccf::http::default_max_headers_count);
-      if (headers.size() >= max_headers_count)
-      {
-        throw RequestHeaderTooLargeException(std::format(
-          "Too many headers (max number allowed: {})", max_headers_count));
-      }
-
       // HTTP headers are stored lowercase as it is easier to verify HTTP
       // signatures later on
-      auto f = std::string(at, length);
-      ccf::nonstd::to_lower(f);
-      auto& partial_header_key = partial_parsed_header.first;
-      partial_header_key.append(f);
-
-      auto const& max_header_size = configuration.max_header_size.value_or(
-        ccf::http::default_max_header_size);
-      if (partial_header_key.size() > max_header_size)
-      {
-        throw RequestHeaderTooLargeException(std::format(
-          "Header key for '{}' is too large (max size allowed: {})",
-          partial_parsed_header.first,
-          max_header_size));
-      }
+      std::string key(name, name_len);
+      ccf::nonstd::to_lower(key);
+      headers.emplace(std::move(key), std::string(value, value_len));
     }
 
-    void header_value(const char* at, size_t length)
-    {
-      auto& partial_header_value = partial_parsed_header.second;
-      partial_header_value.append(at, length);
-      auto const& max_header_size = configuration.max_header_size.value_or(
-        ccf::http::default_max_header_size);
-      if (partial_header_value.size() > max_header_size)
-      {
-        throw RequestHeaderTooLargeException(std::format(
-          "Header value for '{}' is too large (max size allowed: {})",
-          partial_parsed_header.first,
-          max_header_size));
-      }
-    }
-
-    void headers_complete()
-    {
-      complete_header();
-
-      // If the Content-Length header advertises a body larger than the
-      // configured maximum, reject the message immediately rather than
-      // waiting until enough body chunks have been appended to exceed the
-      // limit (see append_body). For chunked bodies, Content-Length is ignored
-      // by llhttp and the accumulation check in append_body still applies.
-      auto const& max_body_size =
-        configuration.max_body_size.value_or(ccf::http::default_max_body_size);
-      if (
-        (parser.flags & F_CHUNKED) == 0 &&
-        (parser.flags & F_CONTENT_LENGTH) != 0 &&
-        parser.content_length > max_body_size)
-      {
-        throw RequestPayloadTooLargeException(std::format(
-          "HTTP message body is too large (Content-Length: {}, max size "
-          "allowed: {})",
-          parser.content_length,
-          max_body_size));
-      }
-    }
+    void headers_complete() {}
   };
-
-  static int on_msg_begin(llhttp_t* parser)
-  {
-    auto* p = reinterpret_cast<Parser*>(parser->data);
-    p->new_message();
-    return HPE_OK;
-  }
-
-  static int on_header_field(llhttp_t* parser, const char* at, size_t length)
-  {
-    auto* p = reinterpret_cast<Parser*>(parser->data);
-    p->header_field(at, length);
-    return HPE_OK;
-  }
-
-  static int on_header_value(llhttp_t* parser, const char* at, size_t length)
-  {
-    auto* p = reinterpret_cast<Parser*>(parser->data);
-    p->header_value(at, length);
-    return HPE_OK;
-  }
-
-  static int on_headers_complete(llhttp_t* parser)
-  {
-    auto* p = reinterpret_cast<Parser*>(parser->data);
-    p->headers_complete();
-    return HPE_OK;
-  }
-
-  static int on_body(llhttp_t* parser, const char* at, size_t length)
-  {
-    auto* p = reinterpret_cast<Parser*>(parser->data);
-    p->append_body(at, length);
-    return HPE_OK;
-  }
-
-  static int on_msg_end(llhttp_t* parser)
-  {
-    auto* p = reinterpret_cast<Parser*>(parser->data);
-    p->end_message();
-    return HPE_OK;
-  }
 
   // Request-specific
   class RequestParser : public Parser
@@ -411,8 +536,17 @@ namespace http
   private:
     RequestProcessor& proc;
 
+    llhttp_method method = HTTP_DELETE;
     std::string url;
     size_t max_request_target_size;
+
+  protected:
+    void on_request_head(
+      llhttp_method m, const char* target, size_t target_len) override
+    {
+      method = m;
+      append_url(target, target_len);
+    }
 
   public:
     ~RequestParser() override = default;
@@ -421,15 +555,13 @@ namespace http
       RequestProcessor& proc_,
       const ccf::http::ParserConfiguration& config =
         ccf::http::ParserConfiguration{}) :
-      Parser(HTTP_REQUEST, config),
+      Parser(CCF_HTTP_PARSER_REQUEST, config),
       proc(proc_),
       max_request_target_size(
         config.max_request_target_size
           .value_or(ccf::http::default_max_request_target_size)
           .count_bytes())
-    {
-      settings.on_url = on_url;
-    }
+    {}
 
     void append_url(const char* at, size_t length)
     {
@@ -447,6 +579,7 @@ namespace http
     void new_message() override
     {
       Parser::new_message();
+      method = HTTP_DELETE;
       url.clear();
     }
 
@@ -455,49 +588,47 @@ namespace http
       if (url.empty())
       {
         proc.handle_request(
-          llhttp_method(parser.method),
-          {},
-          std::move(headers),
-          std::move(body_buf));
+          method, {}, std::move(headers), std::move(body_buf));
       }
       else
       {
         proc.handle_request(
-          llhttp_method(parser.method),
-          url,
-          std::move(headers),
-          std::move(body_buf));
+          method, url, std::move(headers), std::move(body_buf));
       }
     }
   };
-
-  static int on_url(llhttp_t* parser, const char* at, size_t length)
-  {
-    auto* p = reinterpret_cast<RequestParser*>(parser->data);
-    p->append_url(at, length);
-    return HPE_OK;
-  }
 
   // Response-specific
   class ResponseParser : public Parser
   {
   private:
     ResponseProcessor& proc;
+    uint16_t status_code = 0;
+
+  protected:
+    void on_response_head(uint16_t status) override
+    {
+      status_code = status;
+    }
 
   public:
     ~ResponseParser() override = default;
 
     ResponseParser(ResponseProcessor& proc_) :
-      Parser(HTTP_RESPONSE, ccf::http::ParserConfiguration{}),
+      Parser(CCF_HTTP_PARSER_RESPONSE, ccf::http::ParserConfiguration{}),
       proc(proc_)
     {}
+
+    void new_message() override
+    {
+      Parser::new_message();
+      status_code = 0;
+    }
 
     void handle_completed_message() override
     {
       proc.handle_response(
-        ccf::http_status(parser.status_code),
-        std::move(headers),
-        std::move(body_buf));
+        ccf::http_status(status_code), std::move(headers), std::move(body_buf));
     }
   };
 }
