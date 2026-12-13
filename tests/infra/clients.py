@@ -10,9 +10,7 @@ import random
 import re
 import socket
 import ssl
-import struct
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.parse
@@ -326,15 +324,6 @@ class Response:
         )
 
 
-def human_readable_size(n):
-    suffixes = ("B", "KB", "MB", "GB")
-    i = 0
-    while n >= 1024 and i < len(suffixes) - 1:
-        n /= 1024.0
-        i += 1
-    return f"{n:,.2f} {suffixes[i]}"
-
-
 class CCFConnectionException(Exception):
     """
     Exception raised if a :py:class:`infra.clients.CCFClient` instance cannot successfully establish
@@ -356,13 +345,6 @@ def get_curve(ca_file):
     return (
         x509.load_pem_x509_certificate(ca_bytes, default_backend()).public_key().curve
     )
-
-
-def unpack_seqno_or_view(data):
-    (value,) = struct.unpack("<q", data)
-    if value == -sys.maxsize - 1:
-        return None
-    return value
 
 
 def cose_protected_headers_api_v1(request_path, created_at=None):
