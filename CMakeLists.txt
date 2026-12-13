@@ -98,15 +98,6 @@ if(VERBOSE_LOGGING)
   set(TEST_LOGGING_LEVEL "trace")
 endif()
 
-option(
-  USE_NULL_ENCRYPTOR
-  "Turn off encryption of ledger updates - debug only"
-  OFF
-)
-if(USE_NULL_ENCRYPTOR)
-  add_compile_definitions(USE_NULL_ENCRYPTOR)
-endif()
-
 option(SAN "Enable Address and Undefined Behavior Sanitizers" OFF)
 option(BUILD_END_TO_END_TESTS "Build end to end tests" ON)
 option(COVERAGE "Enable coverage mapping" OFF)

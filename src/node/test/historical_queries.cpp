@@ -2,8 +2,6 @@
 // Licensed under the Apache 2.0 License.
 
 #define OVERRIDE_MAX_HISTORY_LEN 4
-// Uncomment this to aid debugging
-// #define ENABLE_HISTORICAL_VERBOSE_LOGGING
 
 #include "node/historical_queries.h"
 
