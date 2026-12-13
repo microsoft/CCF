@@ -2,44 +2,40 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
+#include <cstddef>
+#include <cstdint>
 
-#ifdef __cplusplus
 extern "C"
 {
-#endif
+  struct CcfHttpParser;
 
-  typedef struct CcfHttpParser CcfHttpParser;
-
-  typedef enum CcfHttpParserKind
+  enum class CcfHttpParserKind : uint8_t
   {
-    CCF_HTTP_PARSER_REQUEST = 1,
-    CCF_HTTP_PARSER_RESPONSE = 2,
-  } CcfHttpParserKind;
+    Request = 1,
+    Response = 2,
+  };
 
-  typedef enum CcfHttpStatus
+  enum class CcfHttpStatus : uint8_t
   {
-    CCF_HTTP_OK = 0,
-    CCF_HTTP_ERR_PARSE = 1,
-    CCF_HTTP_ERR_TARGET_TOO_LONG = 2,
-    CCF_HTTP_ERR_HEADER_KEY_TOO_LARGE = 3,
-    CCF_HTTP_ERR_HEADER_VALUE_TOO_LARGE = 4,
-    CCF_HTTP_ERR_TOO_MANY_HEADERS = 5,
-    CCF_HTTP_ERR_BODY_TOO_LARGE = 6,
-    CCF_HTTP_ERR_CALLBACK_ABORT = 7,
-  } CcfHttpStatus;
+    Ok = 0,
+    ErrParse = 1,
+    ErrTargetTooLong = 2,
+    ErrHeaderKeyTooLarge = 3,
+    ErrHeaderValueTooLarge = 4,
+    ErrTooManyHeaders = 5,
+    ErrBodyTooLarge = 6,
+    ErrCallbackAbort = 7,
+  };
 
-  typedef struct CcfHttpParserConfig
+  struct CcfHttpParserConfig
   {
     uint64_t max_body_size;
     uint64_t max_header_size;
     uint64_t max_request_target_size;
     uint32_t max_headers_count;
-  } CcfHttpParserConfig;
+  };
 
-  typedef struct CcfHttpCallbacks
+  struct CcfHttpCallbacks
   {
     void* user_data;
     int (*on_message_begin)(void* user_data);
@@ -55,20 +51,20 @@ extern "C"
     int (*on_headers_complete)(void* user_data);
     int (*on_body)(void* user_data, const uint8_t* data, size_t len);
     int (*on_message_complete)(void* user_data);
-  } CcfHttpCallbacks;
+  };
 
-  typedef struct CcfHttpExecuteResult
+  struct CcfHttpExecuteResult
   {
     CcfHttpStatus status;
     // Static NUL-terminated ASCII strings; caller must not free them.
     const char* error_code;
     const char* error_reason;
     size_t error_pos;
-    // For CCF_HTTP_ERR_BODY_TOO_LARGE, holds advertised Content-Length if
+    // For CcfHttpStatus::ErrBodyTooLarge, holds advertised Content-Length if
     // rejected early at headers_complete, or 0 if rejected during body
     // accumulation.
     uint64_t content_length;
-  } CcfHttpExecuteResult;
+  };
 
   CcfHttpParser* ccf_rs_http_parser_new(
     CcfHttpParserKind kind, CcfHttpParserConfig config);
@@ -83,7 +79,4 @@ extern "C"
     const uint8_t* data,
     size_t len,
     const CcfHttpCallbacks* callbacks);
-
-#ifdef __cplusplus
 }
-#endif

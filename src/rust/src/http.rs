@@ -9,14 +9,14 @@ const STACK_HEADERS_CAP: usize = 64;
 const MAX_METHOD_LEN: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(C)]
+#[repr(u8)]
 pub enum CcfHttpParserKind {
     Request = 1,
     Response = 2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(C)]
+#[repr(u8)]
 pub enum CcfHttpStatus {
     Ok = 0,
     ErrParse = 1,
@@ -860,7 +860,22 @@ impl CcfHttpParser {
                     }
                     let after_method = &start_line[first_sp + 1..];
                     let target_len = match after_method.iter().position(|&b| b == b' ') {
-                        Some(second_sp) => second_sp,
+                        Some(second_sp) => {
+                            let ver_raw = &after_method[second_sp + 1..];
+                            let ver = if first_crlf.is_none() && ver_raw.last() == Some(&b'\r') {
+                                &ver_raw[..ver_raw.len() - 1]
+                            } else {
+                                ver_raw
+                            };
+                            if !b"HTTP/1.0".starts_with(ver) && !b"HTTP/1.1".starts_with(ver) {
+                                return Err(CcfHttpExecuteResult::parse_err(
+                                    c"HPE_INVALID_VERSION",
+                                    c"Invalid HTTP version",
+                                    base_offset + first_sp + 1 + second_sp + 1,
+                                ));
+                            }
+                            second_sp
+                        }
                         None => {
                             // Exclude a trailing '\r' that may be the start of "\r\n".
                             if first_crlf.is_none() && after_method.last() == Some(&b'\r') {
@@ -877,24 +892,25 @@ impl CcfHttpParser {
                             0,
                         ));
                     }
-                } else {
-                    let method_len = if start_line.last() == Some(&b'\r') {
-                        start_line.len() - 1
-                    } else {
-                        start_line.len()
-                    };
-                    if method_len > MAX_METHOD_LEN
-                        || start_line[..method_len].iter().any(|&b| !is_tchar(b))
-                    {
-                        return Err(CcfHttpExecuteResult::parse_err(
-                            c"HPE_INVALID_METHOD",
-                            c"Invalid HTTP method",
-                            base_offset,
-                        ));
-                    }
+                } else if first_crlf.is_some() || !is_known_method_prefix(start_line) {
+                    return Err(CcfHttpExecuteResult::parse_err(
+                        c"HPE_INVALID_METHOD",
+                        c"Invalid HTTP method",
+                        base_offset,
+                    ));
                 }
             }
             CcfHttpParserKind::Response => {
+                // Reject non-HTTP/1.x prefixes on partial status lines immediately.
+                let prefix_len = start_line.len().min(9);
+                let prefix = &start_line[..prefix_len];
+                if !b"HTTP/1.0 ".starts_with(prefix) && !b"HTTP/1.1 ".starts_with(prefix) {
+                    return Err(CcfHttpExecuteResult::parse_err(
+                        c"HPE_INVALID_CONSTANT",
+                        c"Invalid HTTP response status line",
+                        base_offset,
+                    ));
+                }
                 // Bound partial status line length against slowloris DoS.
                 let max_status_line = self.config.max_header_size.max(16 * 1024);
                 if (start_line.len() as u64) > max_status_line {
@@ -1658,6 +1674,60 @@ const fn is_field_vchar_or_ows(b: u8) -> bool {
     matches!(b, b'\t' | b' ' | 0x21..=0x7E | 0x80..=0xFF)
 }
 
+const KNOWN_METHOD_NAMES: &[&[u8]] = &[
+    b"DELETE",
+    b"GET",
+    b"HEAD",
+    b"POST",
+    b"PUT",
+    b"CONNECT",
+    b"OPTIONS",
+    b"TRACE",
+    b"COPY",
+    b"LOCK",
+    b"MKCOL",
+    b"MOVE",
+    b"PROPFIND",
+    b"PROPPATCH",
+    b"SEARCH",
+    b"UNLOCK",
+    b"BIND",
+    b"REBIND",
+    b"UNBIND",
+    b"ACL",
+    b"REPORT",
+    b"MKACTIVITY",
+    b"CHECKOUT",
+    b"MERGE",
+    b"M-SEARCH",
+    b"NOTIFY",
+    b"SUBSCRIBE",
+    b"UNSUBSCRIBE",
+    b"PATCH",
+    b"PURGE",
+    b"MKCALENDAR",
+    b"LINK",
+    b"UNLINK",
+    b"SOURCE",
+    b"PRI",
+    b"DESCRIBE",
+    b"ANNOUNCE",
+    b"SETUP",
+    b"PLAY",
+    b"PAUSE",
+    b"TEARDOWN",
+    b"GET_PARAMETER",
+    b"SET_PARAMETER",
+    b"REDIRECT",
+    b"RECORD",
+    b"FLUSH",
+    b"QUERY",
+];
+
+fn is_known_method_prefix(prefix: &[u8]) -> bool {
+    !prefix.is_empty() && KNOWN_METHOD_NAMES.iter().any(|m| m.starts_with(prefix))
+}
+
 /// Maps HTTP/RTSP method names to their `llhttp_method` numeric values
 /// (`HTTP_ALL_METHOD_MAP`).
 fn parse_method(bytes: &[u8]) -> Option<u8> {
@@ -2040,6 +2110,70 @@ mod tests {
             assert_eq!(sink.completed.len(), 1);
             assert_eq!(sink.completed[0].status, Some(status));
         }
+    }
+
+    #[test]
+    fn rejects_invalid_partial_start_lines_immediately() {
+        for b in 0u8..=255 {
+            if b.is_ascii_uppercase() || b == b'\r' || b == b'\n' {
+                continue;
+            }
+            let mut parser = CcfHttpParser::new(CcfHttpParserKind::Request, default_config());
+            let mut sink = TestSink::default();
+            let res = parser.execute(&[b], &mut sink);
+            assert_eq!(res.status, CcfHttpStatus::ErrParse, "byte={b:#x}");
+        }
+
+        for bad in [
+            &b"f"[..],
+            b"0",
+            b"!",
+            b"Z",
+            b"GEZ",
+            b"GET\r",
+            b"\r",
+            b"NOTAVERB",
+        ] {
+            let mut parser = CcfHttpParser::new(CcfHttpParserKind::Request, default_config());
+            let mut sink = TestSink::default();
+            let res = parser.execute(bad, &mut sink);
+            assert_eq!(res.status, CcfHttpStatus::ErrParse, "input={bad:?}");
+            assert_eq!(err_code_str(&res), "HPE_INVALID_METHOD", "input={bad:?}");
+        }
+
+        for bad_ver in [&b"GET / HTTX"[..], b"GET / HTTP/2", b"POST / HTTP/42.42"] {
+            let mut parser = CcfHttpParser::new(CcfHttpParserKind::Request, default_config());
+            let mut sink = TestSink::default();
+            let res = parser.execute(bad_ver, &mut sink);
+            assert_eq!(res.status, CcfHttpStatus::ErrParse, "input={bad_ver:?}");
+            assert_eq!(
+                err_code_str(&res),
+                "HPE_INVALID_VERSION",
+                "input={bad_ver:?}"
+            );
+        }
+
+        let good = b"GET /node/state HTTP/1.1\r\n\r\n";
+        for i in 0..good.len() - 1 {
+            for replacement in [0x00u8, 0x01u8, good[i].wrapping_add(128)] {
+                let mut corrupt = good.to_vec();
+                corrupt[i] = replacement;
+                let mut parser = CcfHttpParser::new(CcfHttpParserKind::Request, default_config());
+                let mut sink = TestSink::default();
+                let res = parser.execute(&corrupt, &mut sink);
+                assert_eq!(
+                    res.status,
+                    CcfHttpStatus::ErrParse,
+                    "i={i} replacement={replacement:#x} corrupt={corrupt:?}"
+                );
+            }
+        }
+
+        let mut resp_parser = CcfHttpParser::new(CcfHttpParserKind::Response, default_config());
+        let mut sink = TestSink::default();
+        let res = resp_parser.execute(b"x", &mut sink);
+        assert_eq!(res.status, CcfHttpStatus::ErrParse);
+        assert_eq!(err_code_str(&res), "HPE_INVALID_VERSION");
     }
 
     #[test]

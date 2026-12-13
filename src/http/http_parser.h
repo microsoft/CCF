@@ -382,12 +382,12 @@ namespace http
 
       switch (result.status)
       {
-        case CCF_HTTP_OK:
+        case CcfHttpStatus::Ok:
         {
           return;
         }
 
-        case CCF_HTTP_ERR_TARGET_TOO_LONG:
+        case CcfHttpStatus::ErrTargetTooLong:
         {
           const auto max_target =
             configuration.max_request_target_size
@@ -398,7 +398,7 @@ namespace http
             max_target));
         }
 
-        case CCF_HTTP_ERR_HEADER_KEY_TOO_LARGE:
+        case CcfHttpStatus::ErrHeaderKeyTooLarge:
         {
           const auto max_header =
             configuration.max_header_size
@@ -408,7 +408,7 @@ namespace http
             "Header key is too large (max size allowed: {})", max_header));
         }
 
-        case CCF_HTTP_ERR_HEADER_VALUE_TOO_LARGE:
+        case CcfHttpStatus::ErrHeaderValueTooLarge:
         {
           const auto max_header =
             configuration.max_header_size
@@ -418,7 +418,7 @@ namespace http
             "Header value is too large (max size allowed: {})", max_header));
         }
 
-        case CCF_HTTP_ERR_TOO_MANY_HEADERS:
+        case CcfHttpStatus::ErrTooManyHeaders:
         {
           const auto max_headers = configuration.max_headers_count.value_or(
             ccf::http::default_max_headers_count);
@@ -426,7 +426,7 @@ namespace http
             "Too many headers (max number allowed: {})", max_headers));
         }
 
-        case CCF_HTTP_ERR_BODY_TOO_LARGE:
+        case CcfHttpStatus::ErrBodyTooLarge:
         {
           const auto max_body_size =
             configuration.max_body_size
@@ -445,12 +445,12 @@ namespace http
             max_body_size));
         }
 
-        case CCF_HTTP_ERR_CALLBACK_ABORT:
+        case CcfHttpStatus::ErrCallbackAbort:
         {
           throw std::runtime_error("HTTP parser callback aborted");
         }
 
-        case CCF_HTTP_ERR_PARSE:
+        case CcfHttpStatus::ErrParse:
         default:
         {
           throw std::runtime_error(std::format(
@@ -555,7 +555,7 @@ namespace http
       RequestProcessor& proc_,
       const ccf::http::ParserConfiguration& config =
         ccf::http::ParserConfiguration{}) :
-      Parser(CCF_HTTP_PARSER_REQUEST, config),
+      Parser(CcfHttpParserKind::Request, config),
       proc(proc_),
       max_request_target_size(
         config.max_request_target_size
@@ -615,7 +615,7 @@ namespace http
     ~ResponseParser() override = default;
 
     ResponseParser(ResponseProcessor& proc_) :
-      Parser(CCF_HTTP_PARSER_RESPONSE, ccf::http::ParserConfiguration{}),
+      Parser(CcfHttpParserKind::Response, ccf::http::ParserConfiguration{}),
       proc(proc_)
     {}
 
