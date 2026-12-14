@@ -1,8 +1,10 @@
 module
 
 public import PqIdentity.Proofs.Invariants
+public import CCF.Execution
 
 import PqIdentity.Proofs.Recoverability
+import all Consensus.Proofs.Liveness.RunCommit
 
 @[expose] public section
 
@@ -240,6 +242,58 @@ theorem projected_reachable {config : Config} {state : State}
           (reachable_nodes_keys earlier).2 ran with same | ⟨action, taken⟩
       · exact same.symm ▸ ih
       · exact .step (action := action) ih taken
+
+/-- Project a finite PQ run to consensus, omitting steps that leave consensus unchanged. -/
+theorem projected_run {config : Config} {before after : State} {actions : List Action}
+    (reach : (transitionSystem config).Reachable before)
+    (run : CCF.Execution.Run (transitionSystem config) before actions after)
+    : ∃ projected,
+        CCF.Execution.Run
+          (Consensus.Model.transitionSystem config.initialConfiguration config.nodes)
+          before.toConsensusState projected after.toConsensusState := by
+  induction run using @CCF.Execution.Run.rec (transitionSystem config) with
+  | nil => exact ⟨[], .nil _⟩
+  | cons taken tail ih =>
+      have midReach := CCF.TransitionSystem.Reachable.step reach taken
+      obtain ⟨projected, suffix⟩ := ih midReach
+      rcases step_consensus (initCfg := config.initialConfiguration)
+          (reachable_nodes_keys reach).2 taken with same | ⟨action, stepped⟩
+      · exact ⟨projected, same ▸ suffix⟩
+      · exact ⟨action :: projected, .cons stepped suffix⟩
+
+/-- Consensus leader completeness also applies across PQ runs: a primary elected above
+the initial terms includes every initial committed log, even from a crashed node. -/
+theorem fresh_primary_extends_committed_log {config : Config} {before after : State}
+    {actions : List Action} {holder primary : NodeID} {hs ps : NodeState}
+    (reach : (transitionSystem config).Reachable before)
+    (run : CCF.Execution.Run (transitionSystem config) before actions after)
+    (held : nodeState before holder = some hs)
+    (elected : nodeState after primary = some ps) (role : ps.consensus.role = .primary)
+    (fresh
+      : ∀ node ns,
+          (node, ns) ∈ before.nodes → ns.consensus.currentTerm < ps.consensus.currentTerm)
+    : hs.consensus.committedLog <+: ps.consensus.log := by
+  obtain ⟨_, projected⟩ := projected_run reach run
+  have limit (log : List (NodeID × Consensus.Model.Node.NodeState)) (initial : Nat)
+      (init : initial < ps.consensus.currentTerm)
+      (terms : ∀ pair ∈ log, pair.2.currentTerm < ps.consensus.currentTerm) :
+      log.foldl (fun acc e => max acc e.2.currentTerm) initial < ps.consensus.currentTerm := by
+    induction log generalizing initial with
+    | nil => exact init
+    | cons h t ih =>
+        refine ih _ (Nat.max_lt.mpr ⟨init, terms h List.mem_cons_self⟩) ?_
+        intro pair member
+        exact terms pair (List.mem_cons_of_mem _ member)
+  have freshMax : Consensus.Proofs.Liveness.maxTermOfNodes before.toConsensusState.nodes <
+      ps.consensus.currentTerm := by
+    refine limit _ 0 (Nat.zero_lt_of_lt (fresh holder hs (nodeState_member held))) ?_
+    intro pair member
+    change pair ∈ before.nodes.map (fun e => (e.1, e.2.consensus)) at member
+    obtain ⟨⟨node, ns⟩, found, rfl⟩ := List.mem_map.mp member
+    exact fresh node ns found
+  exact Consensus.Proofs.Liveness.committedLog_prefix_of_fresh_leader
+    (projected_reachable reach) projected (List.mem_map_of_mem (nodeState_member elected))
+    role freshMax (List.mem_map_of_mem (nodeState_member held)) rfl
 
 private theorem consensus_lifecycle_frame {state : State} {target : NodeID}
     {before after : NodeState} {effects : Effects}

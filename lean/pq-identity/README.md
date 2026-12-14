@@ -13,13 +13,30 @@ An executable Lean model of the live ML-DSA service identity rollout proposed in
 5. **Retry:** the protocol never stops a node.
    If the key is lost before every member holds it, the rollout stalls until governance retries: a new commitment (another `.commitKey`) generates a new key and wipes the previous key's acks, and it is a no-op once the rollout is active.
 
-[`Properties.lean`](PqIdentity/Properties.lean) states safety and partial recoverability results for the abstract model, not cryptographic security or implementation correspondence.
-See the [checked custody, slot stability, and serving results](PqIdentity/Properties.lean) under Recoverability.
-The still-unproved end-to-end recoverability theorem starts from a reachable, bootstrapped state with no unknown nodes in logged configurations and a live majority in every active configuration (`QuorumLive`).
+[`Properties.lean`](PqIdentity/Properties.lean) states safety and recoverability results for the abstract model, not cryptographic security or implementation correspondence.
+
+## Recoverability
+
+See [`activation_recoverable`](PqIdentity/Properties.lean#L375) for the checked end-to-end theorem and [the property definitions](PqIdentity/Properties/Recoverability.lean) for its hypotheses.
+The proof constructs one finite recovery schedule, not a guarantee that every execution makes progress.
+It uses reachability and `QuorumLive` directly; it does not need to invoke `Bootstrapped` or `AllConfigsInNodes` separately.
 A node is live when it is running and its own log lets it stand for election; a running node whose own configuration entry was rolled back counts as failed, since it can veto candidates but never become primary (`learnerBlocksElection`).
-The [checked election run](PqIdentity/Properties.lean#L305) preserves `QuorumLive`, and [the final serving run](PqIdentity/Properties.lean#L322) covers the state where every active member has learned the committed activation.
-The replication and rollout schedule connecting those results remains open.
+
+The [fresh campaign](PqIdentity/Proofs/FreshCampaign.lean) uses check-quorum timeouts, higher-term pre-vote replies and elections to reset replication cursors, unless the primary can already proceed alone.
+The [reconfiguration run](PqIdentity/Proofs/Reconfiguration.lean) chooses a live node in the latest configuration and reduces membership to that node.
+If it is not the primary, it receives the signed configuration and wins an election before the old primary commits its own removal.
+The [quorum commit run](PqIdentity/Proofs/QuorumCommit.lean) needs only a voting majority in each active configuration.
+The [singleton rollout](PqIdentity/Proofs/SoloRollout.lean) keeps an existing activation or retries with a fresh key, then runs the [serving hook](PqIdentity/Properties.lean#L322).
+Shrinking to one node is a proof strategy, not an operational recommendation.
+
+An inherited activation can block replication to a keyless voter.
+The [commitment proof](PqIdentity/Proofs/ActivationCommitment.lean) tracks the sender's log and advertised commit frontier for queued batches and uses nonce freshness to rule out intervening retries.
+The [forward run](PqIdentity/Proofs/Forward.lean) starts by [backtracking](PqIdentity/Proofs/Backtracking.lean) to a common prefix.
+Before sending an activation to a keyless voter, it can [send a heartbeat and arrange a key pull](PqIdentity/Proofs/ActivationPull.lean), even if the voter has a longer divergent tail.
+
 The `inheritedActivationStall` scenario shows a new primary teaching a keyless voter the committed key with a batch that ends before activation, then committing after the voter pulls the key.
+The `electKnowledgeableAcker` scenario takes a different schedule from the same state: the surviving acknowledgers elect one of their own without the fresher joiner's vote, remove the crashed writer, and finish activation.
+The `ackerRetainsOlderConfig` scenario shows why knowing the key commitment alone does not determine the voter set: an acknowledger can still need a configuration the writer has already retired.
 The scenarios record the counterexamples that shaped the refusal rule, the active-membership pull check and the hypothesis.
 
 ## Source map

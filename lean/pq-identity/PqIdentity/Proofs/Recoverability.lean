@@ -112,7 +112,11 @@ theorem pull_installs_committed_key {config : Config} {state : State}
         CCF.Execution.Run (transitionSystem config) state
           [.pull recipient holder .hybrid, .deliver ⟨holder, recipient, key, .hybrid⟩]
           final
-        ∧ key ∈ nodeHeldKeys final recipient := by
+        ∧ key ∈ nodeHeldKeys final recipient
+        ∧ nodeState final recipient
+          = some { receiver with heldKeys := key :: receiver.heldKeys }
+        ∧ final.rolloutTxs = state.rolloutTxs
+        ∧ ∀ other, other ≠ recipient → nodeState final other = nodeState state other := by
   let message : Message := ⟨holder, recipient, key, .hybrid⟩
   let effects : Effects := { keyMessage := some message }
   let requested := state.applyNodeStep recipient receiver {}
@@ -146,8 +150,17 @@ theorem pull_installs_committed_key {config : Config} {state : State}
       some (sent.applyNodeStep recipient installed {}) := by
     simpa [step, Bind.bind, guard, pure, queued, message]
       using stepNode_enabled receiverStill install
-  refine ⟨_, .cons pulled (.cons delivered (.nil _)), ?_⟩
-  simp [nodeHeldKeys, nodeState_applyNodeStep_eq (effects := {}) receiverStill, installed]
+  refine ⟨
+    _,
+    .cons pulled (.cons delivered (.nil _)),
+    ?_,
+    nodeState_applyNodeStep_eq receiverStill,
+    (unchanged_rolloutTxs rfl).trans sentTxs,
+    ?_
+  ⟩
+  · simp [nodeHeldKeys, nodeState_applyNodeStep_eq (effects := {}) receiverStill, installed]
+  · intro other ne
+    rw [nodeState_applyNodeStep_ne ne, unchanged_lookup senderStill, unchanged_lookup receiverFound]
 
 section BoundedAppend
 
@@ -323,7 +336,7 @@ theorem matched_batch_then_pull {config : Config} {state : State}
   have receiverPhase : Node.rolloutKey (after.committedView mid.rolloutTxs).phase = some key := by
     rw [sameTxs, phase]
     rfl
-  obtain ⟨final, rest, installed⟩ := pull_installs_committed_key responder requester senderRunning
+  obtain ⟨final, rest, installed, _⟩ := pull_installs_committed_key responder requester senderRunning
     (afterEq ▸ receiverRunning) (sameTxs ▸ senderKey) receiverPhase held (afterEq ▸ missing)
     member (sameTxs ▸ attested)
   exact ⟨final, .cons delivered rest, installed⟩

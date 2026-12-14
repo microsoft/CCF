@@ -234,21 +234,26 @@ private theorem ordinary_phase {txs : List TxPayload} {log entries : List Entry}
           have even : isRolloutReqId req ≠ true := fun h => Nat.not_lt_zero _ (zero h)
           simpa only [List.foldl_cons, even, Bool.false_eq_true, ite_false] using ih tail table
 
-private theorem published_phase {txs : List TxPayload} {log : List Entry}
+private theorem published_tables {txs : List TxPayload} {log : List Entry}
     (backed : LogBacked txs.length log) (term : Nat) (payload : TxPayload)
-    : (viewOfLog (txs ++ [payload])
-        (log ++ [⟨term, .transaction (rolloutReqId txs.length) {}⟩])).phase
-      = (((tablesOfLog txs log).apply payload).getD (tablesOfLog txs log)).phase := by
+    : tablesOfLog (txs ++ [payload])
+        (log ++ [⟨term, .transaction (rolloutReqId txs.length) {}⟩])
+      = ((tablesOfLog txs log).apply payload).getD (tablesOfLog txs log) := by
   have old := congrArg ServiceView.toRolloutTables (backed_view_append backed [payload])
   change tablesOfLog (txs ++ [payload]) log = tablesOfLog txs log at old
-  change (tablesOfLog (txs ++ [payload])
-    (log ++ [⟨term, .transaction (rolloutReqId txs.length) {}⟩])).phase = _
   have lookup : (txs ++ [payload])[txs.length]? = some payload := by
     rw [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]
     rfl
   unfold tablesOfLog at old ⊢
   simp only [List.foldl_append, List.foldl_cons, List.foldl_nil, freshOdd, ite_true,
     freshSlot, lookup, Option.bind_some, old]
+
+private theorem published_phase {txs : List TxPayload} {log : List Entry}
+    (backed : LogBacked txs.length log) (term : Nat) (payload : TxPayload)
+    : (viewOfLog (txs ++ [payload])
+        (log ++ [⟨term, .transaction (rolloutReqId txs.length) {}⟩])).phase
+      = (((tablesOfLog txs log).apply payload).getD (tablesOfLog txs log)).phase :=
+  congrArg RolloutTables.phase (published_tables backed term payload)
 
 private theorem active_after_payload {table : RolloutTables} {payload : TxPayload}
     {key : KeyId} (active : ((table.apply payload).getD table).phase = .active key)

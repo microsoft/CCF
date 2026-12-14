@@ -386,6 +386,7 @@ private def SendOK (self : NodeID) (before : NodeState) (event : Event)
           /\ Not (after.role = .candidate)
           /\ ((before.role = .primary /\ after.currentTerm = before.currentTerm)
               \/ Wins self before event after)
+          /\ before.commitIndex <= request.primaryCommit
       | .appendEntriesResponse response =>
           response.success = true
           -> exists source request,
@@ -458,7 +459,7 @@ private def AEFrom (self : NodeID) (term commit : Nat) (log : List Entry)
       /\ request.prevLogIndex <= log.length
       /\ request.prevLogTerm = termAt log request.prevLogIndex
       /\ request.entries <+: log.drop request.prevLogIndex
-      /\ request.primaryCommit <= commit
+      /\ request.primaryCommit = commit
 
 end Consensus.Proofs.Safety
 
@@ -3524,27 +3525,29 @@ open Consensus.Proofs.Config Consensus.Proofs.Ledger
 open CCF
 open Model.Node
 
-private theorem AEFrom.extend {self : NodeID} {term commit commit' : Nat}
+private theorem AEFrom.extend {self : NodeID} {term commit : Nat}
     {log log' : List Entry} {envelope : Model.Envelope}
     (sent : AEFrom self term commit log envelope) (extends_ : log <+: log')
-    (le : commit <= commit')
-    : AEFrom self term commit' log' envelope := by
+    : AEFrom self term commit log' envelope := by
   obtain ⟨source, target, request, payload, term, prev, prevTerm, entries, primaryCommit⟩ := sent
   refine ⟨source, target, request, payload, term, Nat.le_trans prev extends_.length_le, ?_, ?_,
-    Nat.le_trans primaryCommit le⟩
+    primaryCommit⟩
   · rw [prevTerm, termAt_of_prefix extends_ prev]
   · obtain ⟨rest, rfl⟩ := extends_
     rw [List.drop_append_of_le_length prev]
     exact entries.trans (List.prefix_append _ _)
 
-private theorem AEFrom.ok {self : NodeID} {state : NodeState}
+private theorem AEFrom.ok {self : NodeID} {state : NodeState} {commit : Nat}
     {envelope : Model.Envelope}
-    (sent : AEFrom self state.currentTerm state.commitIndex state.log envelope)
+    (sent : AEFrom self state.currentTerm commit state.log envelope)
+    (advanced : commit <= state.commitIndex)
     : exists request,
         envelope.payload = .appendEntriesRequest request
-        /\ AEOk self envelope.target state request := by
+        /\ AEOk self envelope.target state request
+        /\ request.primaryCommit = commit := by
   obtain ⟨_, target, request, payload, term, prev, prevTerm, entries, primaryCommit⟩ := sent
-  exact ⟨request, payload, target, term, prev, prevTerm, entries, primaryCommit⟩
+  exact ⟨request, payload, ⟨target, term, prev, prevTerm, entries, primaryCommit ▸ advanced⟩,
+    primaryCommit⟩
 
 private theorem Advance.log {self : NodeID} {middle state : NodeState}
     (advance : Advance self middle state)
@@ -3676,7 +3679,7 @@ private theorem becomePrimary_sends (candidate : NodeState)
     have sentEq : leader.sentIndex peer = leader.log.length := by
       rw [advance.sentIndex, advance.log]
       simp [primaryState]
-    refine ⟨rfl, other, _, rfl, rfl, ?_, rfl, ?_, Nat.le.refl⟩ <;>
+    refine ⟨rfl, other, _, rfl, rfl, ?_, rfl, ?_, rfl⟩ <;>
       simp [makeAppendEntriesRequest, sentEq, messageEntries]
   · intro e member
     rcases List.mem_append.mp (by simpa using member) with old | new
@@ -3798,10 +3801,12 @@ private theorem campaign_summary {self : NodeID} {before candidate after : NodeS
       · refine ⟨source, ?_⟩
         rw [payload]
         exact termEq.symm
-      · obtain ⟨request, payload, ok⟩ := beat.ok
+      · obtain ⟨request, payload, ok, known⟩ := beat.ok Nat.le.refl
         refine ⟨beat.1, ?_⟩
         rw [payload]
-        exact ⟨ok, notCandidate, Or.inr elected⟩
+        refine ⟨ok, notCandidate, Or.inr elected, ?_⟩
+        rw [known, ← campaign.2.2.1]
+        exact advance.commit_le
       · refine ⟨source, ?_⟩
         rw [payload]
         exact ⟨termEq.symm, termEq ▸ lt, fun c => (notCandidate c).elim⟩
@@ -3994,7 +3999,8 @@ private theorem sendEntries_summary (state : NodeState) (destination : NodeID)
     rfl,
     ⟨other, rfl, Nat.le_trans le bound, rfl, ?_, Nat.le.refl⟩,
     by simp [leader],
-    Or.inl ⟨leader, rfl⟩
+    Or.inl ⟨leader, rfl⟩,
+    Nat.le.refl
   ⟩
   exact List.take_prefix _ _
 
@@ -4556,7 +4562,7 @@ private theorem BatchState.push {self : NodeID} {before state : NodeState}
   obtain ⟨⟨entries, sentIndex, rfl, terms⟩, beats⟩ := batch
   refine ⟨
     ⟨entries ++ [{ term := before.currentTerm, content }], sentIndex, by simp, ?_⟩,
-    fun e member => (beats e member).extend (List.prefix_append _ _) Nat.le.refl
+    fun e member => (beats e member).extend (List.prefix_append _ _)
   ⟩
   intro entry member
   rcases List.mem_append.mp member with old | new
@@ -4589,7 +4595,7 @@ private theorem appendEntry_batch (self : NodeID) (before : NodeState)
         subst member'
         have added := Finset.mem_sort.mp member
         have other : Not (peer = self) := (Finset.mem_erase.mp added).1
-        refine ⟨rfl, other, _, rfl, rfl, ?_, ?_, ?_, Nat.le.refl⟩ <;>
+        refine ⟨rfl, other, _, rfl, rfl, ?_, ?_, ?_, rfl⟩ <;>
           simp only [makeAppendEntriesRequest, ite_eq_left added, messageEntries] <;> simp
       · have batch : BatchState self before
             { before with
@@ -4621,7 +4627,7 @@ private theorem sendEntries_batch (self : NodeID) (before state : NodeState)
   · simp only [eq, List.mem_singleton] at new
     subst e
     have other : Not (destination = self) := (Finset.mem_erase.mp peer).1
-    exact ⟨rfl, other, _, rfl, rfl, Nat.le_trans le bound, rfl, List.take_prefix _ _, Nat.le.refl⟩
+    exact ⟨rfl, other, _, rfl, rfl, Nat.le_trans le bound, rfl, List.take_prefix _ _, rfl⟩
 
 private theorem appendBatch_summary (self : NodeID) (state : NodeState)
     (contents : List AppendEntryInput)
@@ -4667,12 +4673,12 @@ private theorem appendBatch_summary (self : NodeID) (state : NodeState)
     fun e member => ?_
   ⟩
   rcases List.mem_append.mp (by simpa using member) with old | new
-  · have from_ : AEFrom self after.currentTerm after.commitIndex after.log e :=
-      term ▸ (beats e old).extend (log ▸ List.prefix_refl _) commit
-    obtain ⟨request, payload, ok⟩ := from_.ok
+  · have from_ : AEFrom self after.currentTerm state.commitIndex after.log e :=
+      term ▸ (beats e old).extend (log ▸ List.prefix_refl _)
+    obtain ⟨request, payload, ok, known⟩ := from_.ok commit
     refine ⟨from_.1, ?_⟩
     rw [payload]
-    exact ⟨ok, by rcases role with r | r <;> simp [r], Or.inl ⟨leader, term⟩⟩
+    exact ⟨ok, by rcases role with r | r <;> simp [r], Or.inl ⟨leader, term⟩, known ▸ Nat.le.refl⟩
   · obtain ⟨source, payload⟩ := nominated e new
     refine ⟨source, ?_⟩
     rw [payload]
@@ -7579,7 +7585,7 @@ private theorem new_message {envelope : Model.Envelope} (new : envelope ∈ c.se
       simp only [h] at ok
       simp only [MessageOK, h]
       rw [sourceEq]
-      obtain ⟨aeok, notCandidate, origin⟩ := ok
+      obtain ⟨aeok, notCandidate, origin, _⟩ := ok
       refine ⟨after :: before :: rest, List.suffix_refl _, c.post,
         ⟨c.post_now, aeok.2.1.symm, notCandidate, ?_⟩, aeok⟩
       rw [aeok.2.1]

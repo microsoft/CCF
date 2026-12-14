@@ -10,6 +10,7 @@ import PqIdentity.Proofs.Election
 import PqIdentity.Proofs.Invariants
 import PqIdentity.Proofs.LiveQuorum
 import PqIdentity.Proofs.Projection
+import PqIdentity.Proofs.Reconfiguration
 import PqIdentity.Proofs.Recoverability
 import PqIdentity.Proofs.Replication
 import PqIdentity.Proofs.Steps
@@ -20,8 +21,7 @@ import PqIdentity.Proofs.Witnesses
 /-!
 Model properties over `Model.transitionSystem`: PQ keys only travel over attested hybrid
 channels, key provenance, signing and serving identity guards, truthful acks and unanimous
-activation, consensus projection, structural deadlock freedom, and steps toward
-recoverability.
+activation, consensus projection, structural deadlock freedom, and recoverability.
 
 These are properties of the abstract model, not cryptographic security or implementation
 correspondence.
@@ -281,7 +281,7 @@ theorem appendEntries_enabled_iff {txs : List TxPayload} {self source : NodeID}
 
 open Classical in
 /-- `QuorumLive` supplies an electable candidate and a signed quorum of live peers whose
-logs are no fresher than the candidate's. This does not yet construct an election run. -/
+logs are no fresher than the candidate's. -/
 theorem live_election_quorum {config : Config} {state : State}
     (reachable : (transitionSystem config).Reachable state) (quorum : QuorumLive state)
     : ∃ node ns,
@@ -318,7 +318,7 @@ theorem elect_live_primary {config : Config} {state : State}
   exact Proofs.elect_live_primary reachable quorum
 
 /-- Finish the rollout once a running node and its active members know the committed
-activation. This result does not construct the preceding replication run. -/
+activation. -/
 theorem finish_committed_activation {config : Config} {state : State} {key : KeyId}
     {p : NodeID} {ps : NodeState}
     (reachable : (transitionSystem config).Reachable state)
@@ -356,7 +356,35 @@ theorem activation_writer_committed_prefix {config : Config} {state next : State
               nodeState state member = some ms
               ∧ prefixLog <+: ms.consensus.committedLog
               ∧ Consensus.Model.Node.isSignatureAt prefixLog prefixLog.length = true
-              ∧ (viewOfLog state.rolloutTxs prefixLog).phase = .distributing key := by
+              ∧ (viewOfLog state.rolloutTxs prefixLog).phase = .distributing key
+              ∧ TxPayload.ack member key ∈ state.rolloutTxs
+              ∧ (ms.lifecycle ≠ .crashed → key ∈ ms.heldKeys) := by
   exact Proofs.activation_writer_committed_prefix reachable ran
+
+/-- An inherited activation identifies the same rollout key in the committed
+view, even before the activation itself commits. -/
+theorem activated_rollout_key {config : Config} {state : State} {node : NodeID}
+    {ns : NodeState} {key : KeyId} (reachable : (transitionSystem config).Reachable state)
+    (found : nodeState state node = some ns)
+    (active : (ns.speculativeView state.rolloutTxs).phase = .active key)
+    : Node.rolloutKey (ns.committedView state.rolloutTxs).phase = some key := by
+  exact Proofs.activated_rollout_key reachable found active
+
+/-- A finite recovery schedule exists, allowing governance to reconfigure the
+service and retry an unfinished rollout. This is not a fairness guarantee. -/
+theorem activation_recoverable {config : Config} {state : State}
+    (reachable : (transitionSystem config).Reachable state)
+    (_bootstrapped : Bootstrapped state) (_allIn : AllConfigsInNodes state)
+    (quorum : QuorumLive state)
+    : ∃ actions final p ps key,
+        CCF.Execution.Run (transitionSystem config) state actions final
+        ∧ nodeState final p = some ps
+        ∧ ps.lifecycle = .running
+        ∧ (committedView final p).phase = .active key
+        ∧ ∀ node ∈ ps.consensus.activeMembers,
+            nodeLifecycle final node = some .running
+            ∧ key ∈ nodeHeldKeys final node
+            ∧ nodeServingIdentity final node = some (.joint key) := by
+  exact Proofs.activation_recoverable reachable quorum
 
 end PqIdentity.Properties

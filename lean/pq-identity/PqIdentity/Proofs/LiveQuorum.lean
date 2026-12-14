@@ -63,6 +63,40 @@ private theorem greatest_rank {entries : List (NodeID × NodeState)}
           grind
 
 /-- Every live voter considers the freshest live candidate's log sufficiently up to date. -/
+theorem freshest_live_candidate_where {config : Config} {state : State}
+    (reach : (transitionSystem config).Reachable state)
+    {select : NodeID → Prop} (existsLive : ∃ node, Live state node ∧ select node)
+    : ∃ node ns,
+        nodeState state node = some ns
+        ∧ Live state node
+        ∧ select node
+        ∧ ∀ voter vs,
+            Live state voter
+            → select voter
+            → nodeState state voter = some vs
+            → voteLogUpToDate vs.consensus (makeRequestVoteRequest ns.consensus) := by
+  classical
+  let candidates := state.nodes.filter fun (n, ns) =>
+    decide (Live state n ∧ select n ∧ nodeState state n = some ns)
+  have candidate (n : NodeID) (ns : NodeState) (live : Live state n)
+      (chosen : select n)
+      (found : nodeState state n = some ns) : (n, ns) ∈ candidates := by
+    simp [candidates, nodeState_member found, live, chosen, found]
+  obtain ⟨n, live, chosen⟩ := existsLive
+  have ⟨ns, found, _⟩ := live
+  have nonempty : candidates ≠ [] := List.ne_nil_of_mem (candidate n ns live chosen found)
+  obtain ⟨⟨p, ps⟩, pIn, greatest⟩ := greatest_rank nonempty
+  have valid : Live state p ∧ select p ∧ nodeState state p = some ps := by
+    simpa [candidates] using (List.mem_filter.mp pIn).2
+  refine ⟨p, ps, valid.2.2, valid.1, valid.2.1, fun v vs liveV chosenV foundV => ?_⟩
+  have rank := greatest (v, vs) (candidate v vs liveV chosenV foundV)
+  have index : lastCommittableIndex vs.consensus = maxCommittableIndex vs.consensus.log :=
+    Nat.max_eq_right (commit_le_signature (commit_frontier reach foundV))
+  simpa only [electionRank, lastCommittableTerm, index, maxCommittableTerm,
+    makeRequestVoteRequest, voteLogUpToDate]
+    using rank
+
+open Consensus.Model.Node hiding NodeID NodeState in
 theorem freshest_live_candidate {config : Config} {state : State}
     (reach : (transitionSystem config).Reachable state)
     (existsLive : ∃ node, Live state node)
@@ -73,25 +107,10 @@ theorem freshest_live_candidate {config : Config} {state : State}
             Live state voter
             → nodeState state voter = some vs
             → voteLogUpToDate vs.consensus (makeRequestVoteRequest ns.consensus) := by
-  classical
-  let candidates := state.nodes.filter fun (n, ns) =>
-    decide (Live state n ∧ nodeState state n = some ns)
-  have candidate (n : NodeID) (ns : NodeState) (live : Live state n)
-      (found : nodeState state n = some ns) : (n, ns) ∈ candidates := by
-    simp [candidates, nodeState_member found, live, found]
-  obtain ⟨n, live⟩ := existsLive
-  have ⟨ns, found, _⟩ := live
-  have nonempty : candidates ≠ [] := List.ne_nil_of_mem (candidate n ns live found)
-  obtain ⟨⟨p, ps⟩, pIn, greatest⟩ := greatest_rank nonempty
-  have valid : Live state p ∧ nodeState state p = some ps := by
-    simpa [candidates] using (List.mem_filter.mp pIn).2
-  refine ⟨p, ps, valid.2, valid.1, fun v vs liveV foundV => ?_⟩
-  have rank := greatest (v, vs) (candidate v vs liveV foundV)
-  have index : lastCommittableIndex vs.consensus = maxCommittableIndex vs.consensus.log :=
-    Nat.max_eq_right (commit_le_signature (commit_frontier reach foundV))
-  simpa only [electionRank, lastCommittableTerm, index, maxCommittableTerm,
-    makeRequestVoteRequest, voteLogUpToDate]
-    using rank
+  obtain ⟨node, ns, found, live, _, fresh⟩ :=
+    freshest_live_candidate_where (select := fun _ => True) reach
+      (existsLive.imp fun _ live => ⟨live, trivial⟩)
+  exact ⟨node, ns, found, live, fun voter vs hv => fresh voter vs hv trivial⟩
 
 open Consensus.Model.Node hiding NodeID NodeState in
 private theorem live_has_signed_configuration {config : Config} {state : State}

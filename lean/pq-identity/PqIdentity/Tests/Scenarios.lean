@@ -137,6 +137,29 @@ private def primaryCrash : Scenario Unit := do
   expect "2 must become primary" (isPrimary 2)
   activate K 2 [3]
 
+/-- Knowing the commitment does not imply knowing a subsequent configuration has
+committed. The primary can learn that from an ack for the replication batch first. -/
+private def ackerRetainsOlderConfig : Scenario Unit := do
+  commitment
+  gossip 1 2
+  ackAll 1 [1, 2]
+  appTx 1 2 { configuration := some {1, 2} }
+  act (.sign 1)
+  let endIndex := ((nodeState (← get).state 1).map (·.consensus.log.length)).getD 0
+  act (.consensus (.local 1 (.sendEntries 2 endIndex)))
+  deliverLatest 1 2
+  deliverLatest 2 1
+  expect
+    "the writer has committed the removal, but the live acker still needs the old config"
+    fun s =>
+      let oldConfig := fun c : Consensus.Model.Node.Configuration => c.nodes == {1, 2, 3}
+      (nodeState s 1).any (fun ns => ns.consensus.commitIndex == endIndex)
+      && (committedView s 2).phase == .distributing K
+      && (nodeState s 1).any (fun ns => !ns.consensus.activeConfigurations.any oldConfig)
+      && (nodeState s 2).any
+          (fun ns => ns.consensus.signedActiveConfigurations.any oldConfig)
+  activate K 1 [2]
+
 /-- README "Retry path" diagram: 1 crashes before gossip, so K is lost with its RAM and the
 rollout stalls until governance retries. -/
 private def stallThenRetry : Scenario Unit := do
@@ -448,7 +471,7 @@ private def learnerBlocksElection (replacement : CCF.Finset NodeID) : Scenario U
 
 /-- The new primary needs a keyless voter from a divergent branch. A bounded batch
 can teach the commitment without requiring that voter to accept activation first. -/
-private def inheritedActivationStall : Scenario Unit := do
+private def inheritedActivationStall (preferAcker : Bool := false) : Scenario Unit := do
   beat "4 inherits a signed configuration on a branch that does not commit"
   signAndCommit 1 [2, 3]
   let genesis := commitIndexOf 1 (← get).state
@@ -477,6 +500,34 @@ private def inheritedActivationStall : Scenario Unit := do
   act (.sign 2)
   replicate 2 5
   act (.crash 2)
+  expect "the surviving ackers know K2, although 5 has a fresher signed log"
+    fun s =>
+      match nodeState s 5 with
+      | none => false
+      | some five =>
+          [1, 3].all
+            fun n =>
+              liveIn s n
+              && holds K2 n s
+              && (committedView s n).phase == .distributing K2
+              && (nodeState s n).any
+                  fun ns =>
+                    ns.consensus.signedActiveConfigurations.any
+                      (fun c => c.nodes == {1, 2, 3})
+                    && !decide
+                          (Consensus.Model.Node.voteLogUpToDate five.consensus
+                            (Consensus.Model.Node.makeRequestVoteRequest ns.consensus))
+  if preferAcker then
+    beat "1 and 3 can elect an acker without asking the fresher 5 or the keyless 4"
+    elect 1 [3]
+    expect "1 is primary and already knows the distributing commitment"
+      fun s => isPrimary 1 s && (committedView s 1).phase == .distributing K2
+    beat "the known-key quorum commits removal of the crashed writer and activates K2"
+    appTx 1 8 { configuration := some {1, 3} }
+    signAndCommit 1 [3]
+    ackAll 1 [1, 3]
+    activate K2 1 [3]
+    return
   beat "5 inherits the signed activation and needs 4 to commit its log"
   elect 5 [1, 3, 4]
   expect "the state is bootstrapped and every logged configuration names known nodes"
@@ -550,6 +601,7 @@ def run : IO Unit := do
   runScenario "happyPath" config happyPath
   runScenario "reconfigurationDuringRollout" config reconfigurationDuringRollout
   runScenario "primaryCrash" config primaryCrash
+  runScenario "ackerRetainsOlderConfig" config ackerRetainsOlderConfig
   runScenario "stallThenRetry" config stallThenRetry
   runScenario "rollbackReAdd" config rollbackReAdd
   runScenario "strandedEmptyJoiner" singletonConfig strandedEmptyJoiner
@@ -557,7 +609,9 @@ def run : IO Unit := do
   runScenario "learnerBlocksElection" config (learnerBlocksElection {4})
   runScenario "learnerBlocksElectionFull" config (learnerBlocksElection {1, 2, 3, 4})
   runScenario "inheritedActivationStall" { config with nodes := [1, 2, 3, 4, 5] }
-    inheritedActivationStall
+    (inheritedActivationStall false)
+  runScenario "electKnowledgeableAcker" { config with nodes := [1, 2, 3, 4, 5] }
+    (inheritedActivationStall true)
   IO.println "All rollout scenarios passed."
 
 #eval run

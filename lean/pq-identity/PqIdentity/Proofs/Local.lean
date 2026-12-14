@@ -220,6 +220,14 @@ structure LocalFrame {txs : List TxPayload} {self : NodeID} {before : NodeState}
   ackSource
     : ∀ node key,
         effects.rolloutTx = some (.ack node key) -> ∃ req, input = .recordAck node key req
+  activationSource
+    : ∀ key,
+        effects.rolloutTx = some (.activation key) -> ∃ req, input = .writeActivation req
+  nonce
+    : before.keyNonce ≤ after.keyNonce
+      ∧ ∀ key generator,
+          effects.rolloutTx = some (.commitment key generator)
+          → key = (self, before.keyNonce) ∧ before.keyNonce < after.keyNonce
   newServing
     : ∀ key,
         before.servingIdentity ≠ .joint key

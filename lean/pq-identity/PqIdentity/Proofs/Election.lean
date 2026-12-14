@@ -460,6 +460,7 @@ private def VoterFrame (p : NodeID) (term : Nat) (before after : State) : Prop :
           nodeState before v = some bs
           → nodeState after v = some as
           → as.consensus.currentTerm ≤ max bs.consensus.currentTerm term
+            ∧ (as.consensus = bs.consensus ∨ as.consensus.isNewFollower = true)
 
 private theorem VoterFrame.trans {p : NodeID} {term : Nat} {before middle after : State}
     (first : VoterFrame p term before middle) (second : VoterFrame p term middle after)
@@ -471,9 +472,9 @@ private theorem VoterFrame.trans {p : NodeID} {term : Nat} {before middle after 
   cases m : nodeState middle v with
   | none => simp [b, m] at ledgerFirst
   | some ms =>
-      have lower := termFirst bs ms b m
-      have upper := termSecond ms as m a
-      omega
+      obtain ⟨lower, firstCase⟩ := termFirst bs ms b m
+      obtain ⟨upper, secondCase⟩ := termSecond ms as m a
+      exact ⟨by omega, by grind⟩
 
 private theorem exchange_frame {state next : State} {p v : NodeID}
     {before after : NodeState} {term : Nat}
@@ -481,15 +482,16 @@ private theorem exchange_frame {state next : State} {p v : NodeID}
     (others : ∀ n, n ≠ p → n ≠ v → nodeState next n = nodeState state n)
     (ledger : ledgerView before = ledgerView after)
     (termBound : after.consensus.currentTerm ≤ max before.consensus.currentTerm term)
+    (reset : after.consensus = before.consensus ∨ after.consensus.isNewFollower = true)
     : VoterFrame p term state next := by
   intro n other
   by_cases same : n = v
   · subst n
-    simpa [found, updated] using And.intro ledger termBound
+    simpa [found, updated] using And.intro ledger (And.intro termBound reset)
   · rw [others n other same]
     refine ⟨rfl, fun bs as b a => ?_⟩
     cases Option.some.inj (b.symm.trans a)
-    exact Nat.le_max_left ..
+    exact ⟨Nat.le_max_left .., .inl rfl⟩
 
 private theorem keep_request {p v n : NodeID} {req resp : Message}
     (notP : n ≠ p) (notV : n ≠ v)
@@ -549,16 +551,21 @@ private theorem run_preVotes {config : Config} {state : State} {p : NodeID}
         (signed_peer_eligible member) notSolo
       dsimp only at count
       have notP := (CCF.Finset.mem_erase.mp member).1
+      have reset : updatedV.consensus = vs.consensus ∨ updatedV.consensus.isNewFollower = true := by
+        dsimp only [updatedV, updateTerm]
+        split
+        · exact .inr rfl
+        · exact .inl rfl
       by_cases enough :
         hasQuorum granted.signedActiveConfigurations granted.preVotesGranted
       · rw [ite_eq_left_iff.mpr (fun bad => absurd enough bad)] at count
         obtain ⟨next, run, nextP, nextV, others, _, out⟩ :=
           deliver_exchange (config := config) notP.symm found foundV queued grant count
-        exact ⟨_, next, run, nextP, exchange_frame foundV nextV others ledgerV boundV, out⟩
+        exact ⟨_, next, run, nextP, exchange_frame foundV nextV others ledgerV boundV reset, out⟩
       · rw [ite_eq_right_iff.mpr (fun q => absurd q enough)] at count
         obtain ⟨middle, run, midP, midV, others, keep, _⟩ :=
           deliver_exchange (config := config) notP.symm found foundV queued grant count
-        have firstFrame := exchange_frame foundV midV others ledgerV boundV
+        have firstFrame := exchange_frame foundV midV others ledgerV boundV reset
         let ms : NodeState := { ps with consensus := granted }
         have readyRest : ∀ n ∈ rest,
             n ∈ ms.consensus.signedActiveMembers.erase p
@@ -640,11 +647,11 @@ private theorem run_votes {config : Config} {state : State} {p : NodeID} {ps : N
         obtain ⟨next, run, nextP, nextV, others, _, _⟩ :=
           deliver_exchange (config := config) notP.symm found foundV queued grant count
         exact ⟨_, next, granted.votesGranted, run, nextP,
-          exchange_frame foundV nextV others ledgerV boundV⟩
+          exchange_frame foundV nextV others ledgerV boundV (.inr rfl)⟩
       · rw [ite_eq_right_iff.mpr (fun q => absurd q enough)] at count
         obtain ⟨middle, run, midP, midV, others, keep, _⟩ :=
           deliver_exchange (config := config) notP.symm found foundV queued grant count
-        have firstFrame := exchange_frame foundV midV others ledgerV boundV
+        have firstFrame := exchange_frame foundV midV others ledgerV boundV (.inr rfl)
         let ms : NodeState := { ps with consensus := granted }
         have readyRest : ∀ n ∈ rest,
             n ∈ ms.consensus.signedActiveMembers.erase p
@@ -699,7 +706,7 @@ private theorem voterView {p n : NodeID} {term : Nat} {before after : State}
   cases a : nodeState after n with
   | none => simp [found, a] at ledger
   | some as =>
-      refine ⟨as, rfl, ?_, bound bs as found a⟩
+      refine ⟨as, rfl, ?_, (bound bs as found a).1⟩
       simpa only [found, a, Option.map_some, Option.some.injEq] using ledger.symm
 
 private theorem elect_round {config : Config} {state : State} {p : NodeID}
@@ -807,7 +814,7 @@ private theorem elect_round {config : Config} {state : State} {p : NodeID}
     rw [nodeState_applyNodeStep_ne ne]
     refine ⟨rfl, fun bs as b a => ?_⟩
     cases Option.some.inj (b.symm.trans a)
-    exact Nat.le_max_left ..
+    exact ⟨Nat.le_max_left .., .inl rfl⟩
   apply initialFrame.trans
   apply VoterFrame.trans (middle := middle) ?_ voteFrame
   intro v ne
@@ -818,7 +825,8 @@ private theorem elect_round {config : Config} {state : State} {p : NodeID}
       have h
           : as.consensus.currentTerm
             ≤ max bs.consensus.currentTerm ps.consensus.currentTerm :=
-        bound bs as b a
+        (bound bs as b a).1
+      refine ⟨?_, (bound bs as b a).2⟩
       change as.consensus.currentTerm ≤ max bs.consensus.currentTerm (ps.consensus.currentTerm + 1)
       omega
   ⟩
@@ -892,7 +900,7 @@ private theorem elect_solo {config : Config} {state : State} {p : NodeID} {ps : 
   rw [eq]
   refine ⟨rfl, fun bs as b a => ?_⟩
   cases Option.some.inj (b.symm.trans a)
-  exact Nat.le_max_left ..
+  exact ⟨Nat.le_max_left .., .inl rfl⟩
 
 private theorem raise_term {config : Config} {state : State} {p : NodeID} {ps : NodeState}
     {target : Nat} {voters : CCF.Finset NodeID}
@@ -910,6 +918,7 @@ private theorem raise_term {config : Config} {state : State} {p : NodeID} {ps : 
         CCF.Execution.Run (transitionSystem config) state actions next
         ∧ nodeState next p = some ns
         ∧ ledgerView ns = ledgerView ps
+        ∧ ps.consensus.currentTerm ≤ ns.consensus.currentTerm
         ∧ canStartElection ns.consensus p
         ∧ (∀ n, n ≠ p → nodeState next n = nodeState state n)
         ∧ ∀ v ∈ voters.erase p,
@@ -918,7 +927,7 @@ private theorem raise_term {config : Config} {state : State} {p : NodeID} {ps : 
               → vs.consensus.currentTerm ≤ ns.consensus.currentTerm := by
   by_cases ready : ∀ v ∈ voters.erase p, ∀ vs, nodeState state v = some vs →
       vs.consensus.currentTerm ≤ ps.consensus.currentTerm
-  · exact ⟨[], state, ps, .nil _, found, rfl, can, fun _ _ => rfl, ready⟩
+  · exact ⟨[], state, ps, .nil _, found, rfl, Nat.le_refl _, can, fun _ _ => rfl, ready⟩
   have higherV : ∃ v ∈ voters.erase p, ∃ vs, nodeState state v = some vs
       ∧ ps.consensus.currentTerm < vs.consensus.currentTerm := by
     classical
@@ -939,9 +948,10 @@ private theorem raise_term {config : Config} {state : State} {p : NodeID} {ps : 
     have distinct := (CCF.Finset.mem_erase.mp signed).1
     exact ⟨signed, vs, (other v distinct).trans foundV, runningV, bound⟩
   have can' : canStartElection ns.consensus p := ⟨.inl rfl, can.2⟩
-  obtain ⟨tail, next, ps', ran, lookup, ledger, canFinal, same, final⟩ :=
+  obtain ⟨tail, next, ps', ran, lookup, ledger, monotone, canFinal, same, final⟩ :=
     raise_term (target := target) (voters := voters) foundP running can' notSolo readyNext
   exact ⟨_, next, ps', Consensus.Proofs.Liveness.Run.trans bump ran, lookup, ledger,
+    Nat.le_trans (Nat.le_of_lt higher) monotone,
     canFinal, fun n ne => (same n ne).trans (other n ne), final⟩
 termination_by target - ps.consensus.currentTerm
 decreasing_by simp only [becomeAwareOfNewTerm]; omega
@@ -1106,15 +1116,20 @@ private theorem vote_fresh_congr {a b : ConsensusNode}
     log, commit]
 
 open Classical in
-/-- Elect a chosen freshest live candidate, retaining its local commit frontier.
-This allows a tied candidate that already knows a commitment to take over. -/
-theorem elect_selected_live_primary {config : Config} {state : State}
+/-- Elect a selected live candidate using a quorum of live voters. Freshness
+outside the requested scope (which includes the selected voters) is not required. -/
+private theorem elect_with_frame {config : Config} {state : State}
     {p : NodeID} {ps : NodeState}
     (reach : (transitionSystem config).Reachable state) (quorum : QuorumLive state)
     (found : nodeState state p = some ps) (live : Live state p)
+    {voters : CCF.Finset NodeID} {scope : NodeID → Prop}
+    (voterQuorum : hasQuorum ps.consensus.signedActiveConfigurations voters)
+    (eligible
+      : ∀ v ∈ voters, v ∈ ps.consensus.signedActiveMembers ∧ Live state v ∧ scope v)
     (fresh
       : ∀ v vs,
-          Live state v
+          scope v
+          → Live state v
           → nodeState state v = some vs
           → voteLogUpToDate vs.consensus (makeRequestVoteRequest ps.consensus))
     : ∃ actions final fs,
@@ -1124,8 +1139,16 @@ theorem elect_selected_live_primary {config : Config} {state : State}
         ∧ fs.consensus.commitIndex = ps.consensus.commitIndex
         ∧ Live final p
         ∧ QuorumLive final
+        ∧ (ps.consensus.role ≠ .primary
+            → ps.consensus.currentTerm < fs.consensus.currentTerm
+              ∧ fs.consensus.log <+: ps.consensus.log
+              ∧ (∀ q,
+                  fs.consensus.sentIndex q = fs.consensus.log.length
+                  ∧ fs.consensus.matchIndex q = 0)
+              ∧ VoterFrame p fs.consensus.currentTerm state final)
         ∧ ∀ v vs,
-            Live final v
+            scope v
+            → Live final v
             → nodeState final v = some vs
             → voteLogUpToDate vs.consensus (makeRequestVoteRequest fs.consensus) := by
   have mem : MembershipView ps p := by
@@ -1134,28 +1157,40 @@ theorem elect_selected_live_primary {config : Config} {state : State}
     exact mem
   have can := live_can_campaign reach found live
   rcases can with already | can
-  · exact ⟨[], state, ps, .nil _, found, already, rfl, live, quorum, fresh⟩
-  let voters := ps.consensus.signedActiveMembers.filter (Live state)
-  have voterQuorum : hasQuorum ps.consensus.signedActiveConfigurations voters :=
-    live_signed_quorum reach quorum found live
-  have finish (final : State) (actions : List Action) (base : NodeState) (term : Nat)
+  · exact ⟨[], state, ps, .nil _, found, already, rfl, live, quorum,
+      fun ne => (ne already).elim, fresh⟩
+  have finish (final : State) (actions : List Action) (base : NodeState)
+      (growth : ps.consensus.currentTerm < base.consensus.currentTerm)
       (run : CCF.Execution.Run (transitionSystem config) state actions final)
       (same : ledgerView base = ledgerView ps)
       (foundFinal : nodeState final p =
         some { base with consensus := primaryState base.consensus })
-      (other : VoterFrame p term state final) : ∃ actions final fs,
+      (other : VoterFrame p base.consensus.currentTerm state final) : ∃ actions final fs,
         CCF.Execution.Run (transitionSystem config) state actions final
         ∧ nodeState final p = some fs ∧ fs.consensus.role = .primary
         ∧ fs.consensus.commitIndex = ps.consensus.commitIndex
         ∧ Live final p ∧ QuorumLive final
-        ∧ ∀ v vs, Live final v → nodeState final v = some vs →
+        ∧ (ps.consensus.role ≠ .primary →
+            ps.consensus.currentTerm < fs.consensus.currentTerm ∧
+            fs.consensus.log <+: ps.consensus.log ∧
+            (∀ q, fs.consensus.sentIndex q = fs.consensus.log.length ∧
+              fs.consensus.matchIndex q = 0) ∧
+            VoterFrame p fs.consensus.currentTerm state final)
+        ∧ ∀ v vs, scope v → Live final v → nodeState final v = some vs →
             voteLogUpToDate vs.consensus (makeRequestVoteRequest fs.consensus) := by
     have reachFinal := Consensus.Proofs.Liveness.Run.reachable reach run
     obtain ⟨quorumFinal, pLive, backwards⟩ :=
       campaign_preserves reach reachFinal found mem same foundFinal other quorum
     refine ⟨actions, final, _, run, foundFinal, rfl, congrArg (fun x => x.2.2.1) same,
-      pLive, quorumFinal, ?_⟩
-    intro v vs vLive vFound
+      pLive, quorumFinal, fun _ => ⟨growth, ?_, fun _ => ⟨rfl, rfl⟩, other⟩, ?_⟩
+    · have log : base.consensus.log = ps.consensus.log := congrArg (fun x => x.2.1) same
+      change (primaryState base.consensus).log <+: ps.consensus.log
+      rw [← log]
+      unfold primaryState
+      split
+      · exact List.take_prefix ..
+      · exact List.prefix_refl _
+    intro v vs inScope vLive vFound
     by_cases self : v = p
     · subst v
       cases Option.some.inj (vFound.symm.trans foundFinal)
@@ -1171,12 +1206,13 @@ theorem elect_selected_live_primary {config : Config} {state : State}
         simpa [Consensus.Proofs.Direct.CommitFrontier, baseLog, ci]
           using commit_frontier reach found
       have fields := Consensus.Proofs.Liveness.primaryState_makeRV_eq frontier
-      have up := (vote_fresh_congr baseLog ci earlier.consensus).mpr (fresh v earlier live look)
+      have up :=
+        (vote_fresh_congr baseLog ci earlier.consensus).mpr (fresh v earlier inScope live look)
       simpa only [voteLogUpToDate, fields.1, fields.2, ← log self] using up
   by_cases solo : hasQuorum ps.consensus.signedActiveConfigurations {p}
   · obtain ⟨actions, final, run, endP, others⟩ := elect_solo reach found mem.1 can solo
     exact finish final actions { ps with consensus := candidate p ps.consensus }
-      _ run rfl endP others
+      (Nat.lt_succ_self _) run rfl endP others
   · let target := state.nodes.foldl (fun t entry => max t entry.2.consensus.currentTerm) 0
     have bound (ls : List (NodeID × NodeState)) (term : Nat) (v : NodeID) (vs : NodeState)
         (member : (v, vs) ∈ ls) :
@@ -1197,12 +1233,11 @@ theorem elect_selected_live_primary {config : Config} {state : State}
           ∧ vs.consensus.currentTerm ≤ target := by
       intro v member
       obtain ⟨ne, voter⟩ := CCF.Finset.mem_erase.mp member
-      have memberLive := (CCF.Finset.mem_filter.mp voter).2
-      have signed := (CCF.Finset.mem_filter.mp voter).1
+      obtain ⟨signed, memberLive, _⟩ := eligible v voter
       obtain ⟨vs, lookup, running, _⟩ := memberLive
       exact ⟨CCF.Finset.mem_erase.mpr ⟨ne, signed⟩, vs, lookup, running,
         bound _ _ _ _ (nodeState_member lookup)⟩
-    obtain ⟨bumpActions, mid, ms, bumpRun, midP, same, midCan, unchanged, current⟩ :=
+    obtain ⟨bumpActions, mid, ms, bumpRun, midP, same, growth, midCan, unchanged, current⟩ :=
       raise_term (config := config) (voters := voters) found mem.1 can solo peers
     have log : ms.consensus.log = ps.consensus.log := congrArg (fun x => x.2.1) same
     have commit : ms.consensus.commitIndex = ps.consensus.commitIndex :=
@@ -1221,8 +1256,8 @@ theorem elect_selected_live_primary {config : Config} {state : State}
           ∧ voteLogUpToDate vs.consensus (makeRequestVoteRequest ms.consensus) := by
       intro v member
       obtain ⟨ne, voter⟩ := CCF.Finset.mem_erase.mp member
-      have memberLive := (CCF.Finset.mem_filter.mp voter).2
-      have signed := (CCF.Finset.mem_filter.mp voter).1
+      obtain ⟨signed, memberLive, inScope⟩ := eligible v voter
+      have alive := memberLive
       obtain ⟨vs, lookup, running, _⟩ := memberLive
       have midV := (unchanged v ne).trans lookup
       have signed' : v ∈ ms.consensus.signedActiveMembers := by
@@ -1230,7 +1265,7 @@ theorem elect_selected_live_primary {config : Config} {state : State}
           using signed
       exact ⟨CCF.Finset.mem_erase.mpr ⟨ne, signed'⟩, vs, midV, running,
         current v member vs midV, (vote_fresh_congr log commit vs.consensus).mpr
-          (fresh v vs ((CCF.Finset.mem_filter.mp voter).2) lookup)⟩
+          (fresh v vs inScope alive lookup)⟩
     have msRunning : ms.lifecycle = .running := (congrArg Prod.fst same).trans mem.1
     obtain ⟨actions, final, votes, run, finalP, others⟩ :=
       elect_round (Consensus.Proofs.Liveness.Run.reachable reach bumpRun)
@@ -1240,10 +1275,73 @@ theorem elect_selected_live_primary {config : Config} {state : State}
       rw [unchanged v ne]
       refine ⟨rfl, fun bs as b a => ?_⟩
       cases Option.some.inj (b.symm.trans a)
-      exact Nat.le_max_left ..
-    exact finish final _ { ms with consensus := { candidate p ms.consensus with
-      votesGranted := votes } } _ (Consensus.Proofs.Liveness.Run.trans bumpRun run)
-      same finalP (initial.trans others)
+      exact ⟨Nat.le_max_left .., .inl rfl⟩
+    exact finish final _
+      { ms with consensus := { candidate p ms.consensus with votesGranted := votes } }
+      (Nat.lt_succ_of_le growth) (Consensus.Proofs.Liveness.Run.trans bumpRun run) same
+      finalP (initial.trans others)
+
+open Classical in
+/-- Elect a selected live candidate using only the specified voting quorum. -/
+theorem elect_live_primary_with_voters {config : Config} {state : State}
+    {p : NodeID} {ps : NodeState}
+    (reach : (transitionSystem config).Reachable state) (quorum : QuorumLive state)
+    (found : nodeState state p = some ps) (live : Live state p)
+    {voters : CCF.Finset NodeID} {scope : NodeID → Prop}
+    (voterQuorum : hasQuorum ps.consensus.signedActiveConfigurations voters)
+    (eligible
+      : ∀ v ∈ voters, v ∈ ps.consensus.signedActiveMembers ∧ Live state v ∧ scope v)
+    (fresh
+      : ∀ v vs,
+          scope v
+          → Live state v
+          → nodeState state v = some vs
+          → voteLogUpToDate vs.consensus (makeRequestVoteRequest ps.consensus))
+    : ∃ actions final fs,
+        CCF.Execution.Run (transitionSystem config) state actions final
+        ∧ nodeState final p = some fs
+        ∧ fs.consensus.role = .primary
+        ∧ fs.consensus.commitIndex = ps.consensus.commitIndex
+        ∧ Live final p
+        ∧ QuorumLive final
+        ∧ ∀ v vs,
+            scope v
+            → Live final v
+            → nodeState final v = some vs
+            → voteLogUpToDate vs.consensus (makeRequestVoteRequest fs.consensus) := by
+  obtain ⟨actions, final, fs, run, atP, role, ci, alive, majority, _, newest⟩ :=
+    elect_with_frame reach quorum found live voterQuorum eligible fresh
+  exact ⟨actions, final, fs, run, atP, role, ci, alive, majority, newest⟩
+
+open Classical in
+/-- Elect a selected candidate with a freshest live log, keeping its commit index. -/
+theorem elect_selected_live_primary {config : Config} {state : State}
+    {p : NodeID} {ps : NodeState}
+    (reach : (transitionSystem config).Reachable state) (quorum : QuorumLive state)
+    (found : nodeState state p = some ps) (live : Live state p)
+    (fresh
+      : ∀ v vs,
+          Live state v
+          → nodeState state v = some vs
+          → voteLogUpToDate vs.consensus (makeRequestVoteRequest ps.consensus))
+    : ∃ actions final fs,
+        CCF.Execution.Run (transitionSystem config) state actions final
+        ∧ nodeState final p = some fs
+        ∧ fs.consensus.role = .primary
+        ∧ fs.consensus.commitIndex = ps.consensus.commitIndex
+        ∧ Live final p
+        ∧ QuorumLive final
+        ∧ ∀ v vs,
+            Live final v
+            → nodeState final v = some vs
+            → voteLogUpToDate vs.consensus (makeRequestVoteRequest fs.consensus) := by
+  obtain ⟨actions, final, fs, trace, atFinal, role, commit, pLive, liveQuorum, freshest⟩ :=
+    elect_live_primary_with_voters (scope := fun _ => True) reach quorum found live
+      (live_signed_quorum reach quorum found live)
+      (fun _ mem => ⟨(CCF.Finset.mem_filter.mp mem).1, (CCF.Finset.mem_filter.mp mem).2, trivial⟩)
+      (fun v vs _ => fresh v vs)
+  exact ⟨actions, final, fs, trace, atFinal, role, commit, pLive, liveQuorum,
+    fun v vs => freshest v vs trivial⟩
 
 /-- Elect the freshest live candidate by delivering only live voters' traffic. The
 leader retains the freshest signed frontier, and no active configuration loses its
