@@ -194,43 +194,118 @@ namespace ccf
     return cose::encode_merkle_proof(proof);
   }
 
-  struct SigningIdState
+  // Local writes can run ahead of pending signatures. Keep the signing
+  // identities at each change so each signature sees its own ledger prefix.
+  // Map writes and rollback are serialised by the store. Readers take an
+  // immutable snapshot and compare only canonical COSE_Key bytes.
+  class SigningIdState
   {
-    bool can_sign = false;
-    bool sign_pq = false;
-  };
+    // A malformed entry must not be mistaken for an absent identity.
+    using Published = std::map<IdentityType, std::optional<Identity>>;
+    using Versions = std::map<ccf::kv::Version, Published>;
+    std::atomic<std::shared_ptr<const Versions>> versions =
+      std::make_shared<const Versions>();
+    Identities held;
 
-  inline SigningIdState get_signing_id_state(
-    ccf::kv::ReadOnlyTx& tx,
-    const ccf::crypto::ECKeyPair& service_kp,
-    const ccf::crypto::MLDSAKeyPairPtr& pq_service_kp)
-  {
-    try
+  public:
+    // Set once before signing, possibly after replay of an older service.
+    void set_held_keys(
+      const ccf::crypto::ECKeyPair& classical,
+      const ccf::crypto::MLDSAKeyPairPtr& pq)
     {
-      auto* ids = tx.ro<SigningIdentities>(Tables::SIGNING_IDENTITIES);
-      // Older ledgers have no CLASSICAL entry and use the service certificate.
-      const auto classical = ids->get(IdentityType::CLASSICAL);
-      if (classical && !is_same_key(*classical, service_kp.public_key_der()))
+      const auto identity = [](const auto& key) {
+        return signing_identity_from_key(
+          ccf::crypto::COSEKey::from_der_public_key(key.public_key_der()));
+      };
+      held.emplace(IdentityType::CLASSICAL, identity(classical));
+      if (pq)
       {
-        LOG_FAIL_FMT("Missing key for the published CLASSICAL identity");
+        held.emplace(IdentityType::PQ, identity(*pq));
+      }
+    }
+
+    void write(
+      ccf::kv::Version version,
+      const ccf::kv::untyped::Write& writes,
+      ccf::kv::Version compacted)
+    {
+      const auto current = versions.load();
+      // Retain the last compacted state as the earliest rollback target.
+      auto first = current->upper_bound(compacted);
+      if (first != current->begin())
+      {
+        --first;
+      }
+      auto next = std::make_shared<Versions>(first, current->end());
+      auto published = next->empty() ? Published{} : next->rbegin()->second;
+      for (const auto type : {IdentityType::CLASSICAL, IdentityType::PQ})
+      {
+        const auto it =
+          writes.find(SigningIdentities::KeySerialiser::to_serialised(type));
+        if (it == writes.end())
+        {
+          continue;
+        }
+        if (!it->second)
+        {
+          published.erase(type);
+          continue;
+        }
+        try
+        {
+          const auto id =
+            SigningIdentities::ValueSerialiser::from_serialised(*it->second);
+          published[type] =
+            signing_identity_from_key(cose_key_from_identity(id));
+        }
+        catch (const std::exception& e)
+        {
+          LOG_FAIL_FMT(
+            "Malformed {} signing identity at {}: {}", type, version, e.what());
+          published[type] = std::nullopt;
+        }
+      }
+      next->insert_or_assign(version, std::move(published));
+      versions.store(std::move(next));
+    }
+
+    void rollback(ccf::kv::Version version)
+    {
+      const auto current = versions.load();
+      const auto end = current->upper_bound(version);
+      if (end != current->end())
+      {
+        versions.store(std::make_shared<const Versions>(current->begin(), end));
+      }
+    }
+
+    struct Match
+    {
+      bool can_sign = true;
+      bool sign_pq = false;
+    };
+
+    [[nodiscard]] Match at(ccf::kv::Version version) const
+    {
+      const auto current = versions.load();
+      auto it = current->upper_bound(version);
+      if (it == current->begin())
+      {
         return {};
       }
-      const auto pq = ids->get(IdentityType::PQ);
-      if (
-        pq &&
-        (!pq_service_kp || !is_same_key(*pq, pq_service_kp->public_key_der())))
+      const auto& published = (--it)->second;
+      for (const auto& [type, identity] : published)
       {
-        LOG_FAIL_FMT("Missing key for the published PQ identity");
-        return {};
+        const auto key = held.find(type);
+        if (key == held.end() || identity != key->second)
+        {
+          LOG_FAIL_FMT("Missing key for the published {} identity", type);
+          return {.can_sign = false};
+        }
       }
-      return {.can_sign = true, .sign_pq = pq.has_value()};
+      return {.sign_pq = published.contains(IdentityType::PQ)};
     }
-    catch (const std::exception& e)
-    {
-      LOG_FAIL_FMT("Cannot read signing identities: {}", e.what());
-      return {};
-    }
-  }
+  };
 
   template <class T>
   class MerkleTreeHistoryPendingTx : public ccf::kv::PendingTx
@@ -242,6 +317,7 @@ namespace ccf
     ccf::crypto::ECKeyPair& node_kp;
     ccf::crypto::ECKeyPair_OpenSSL& service_kp;
     ccf::crypto::MLDSAKeyPairPtr pq_service_kp;
+    std::shared_ptr<const SigningIdState> signing_ids;
     std::shared_ptr<const ccf::crypto::Pem> endorsed_cert;
     const ccf::COSESignaturesConfig& cose_signatures_config;
     const ccf::LedgerSignMode ledger_sign_mode;
@@ -255,6 +331,7 @@ namespace ccf
       ccf::crypto::ECKeyPair& node_kp_,
       ccf::crypto::ECKeyPair_OpenSSL& service_kp_,
       ccf::crypto::MLDSAKeyPairPtr pq_service_kp_,
+      std::shared_ptr<const SigningIdState> signing_ids_,
       std::shared_ptr<const ccf::crypto::Pem> endorsed_cert_,
       const ccf::COSESignaturesConfig& cose_signatures_config_,
       ccf::LedgerSignMode ledger_sign_mode_) :
@@ -265,6 +342,7 @@ namespace ccf
       node_kp(node_kp_),
       service_kp(service_kp_),
       pq_service_kp(std::move(pq_service_kp_)),
+      signing_ids(std::move(signing_ids_)),
       endorsed_cert(std::move(endorsed_cert_)),
       cose_signatures_config(cose_signatures_config_),
       ledger_sign_mode(ledger_sign_mode_)
@@ -273,16 +351,8 @@ namespace ccf
     ccf::kv::PendingTxInfo call() override
     {
       auto sig = store.create_reserved_tx(txid);
-      const auto [previous, root, view] =
-        history.get_replicated_state_txid_and_root();
-      // Store::commit drains a contiguous batch in order. The root includes
-      // earlier entries in this batch, while the latest KV may also include
-      // later writes. Reserved transactions cannot read, so pin a separate
-      // read to the same prefix as the root.
-      auto read = store.create_tx();
-      read.set_read_txid(previous, view);
-      const auto signing =
-        get_signing_id_state(read, service_kp, pq_service_kp);
+      const auto root = history.get_replicated_state_root();
+      const auto signing = signing_ids->at(txid.seqno - 1);
       if (!signing.can_sign)
       {
         // A reserved version must be filled even if a write since preflight
@@ -518,6 +588,8 @@ namespace ccf
     };
 
     std::optional<ServiceSigningIdentity> signing_identity = std::nullopt;
+    const std::shared_ptr<SigningIdState> signing_ids =
+      std::make_shared<SigningIdState>();
 
   public:
     HashedTxHistory(
@@ -533,6 +605,15 @@ namespace ccf
       sig_tx_interval(sig_tx_interval_),
       sig_ms_interval(sig_ms_interval_)
     {
+      store.set_map_hook(
+        Tables::SIGNING_IDENTITIES,
+        [ids = signing_ids, &store = store](
+          ccf::kv::Version version,
+          const ccf::kv::untyped::Write& writes) -> ccf::kv::ConsensusHookPtr {
+          ids->write(version, writes, store.compacted_version());
+          return nullptr;
+        });
+
       if (signature_timer)
       {
         start_signature_emit_timer();
@@ -559,6 +640,7 @@ namespace ccf
           nlohmann::json(pq_service_kp_->get_parameter_set()).dump();
       }
 
+      signing_ids->set_held_keys(*service_kp_, pq_service_kp_);
       signing_identity.emplace(ServiceSigningIdentity{
         service_kp_,
         pq_service_kp_,
@@ -806,6 +888,7 @@ namespace ccf
       term_of_last_version = tx_id.view;
       term_of_next_version = term_of_next_version_;
       replicated_state_tree.retract(tx_id.seqno);
+      signing_ids->rollback(tx_id.seqno);
       log_hash(replicated_state_tree.get_root(), ROLLBACK);
     }
 
@@ -866,12 +949,7 @@ namespace ccf
       }
 
       // Refuse before reserving a version, which must then be committed.
-      auto read = store.create_read_only_tx();
-      if (!get_signing_id_state(
-             read,
-             *signing_identity->service_kp,
-             signing_identity->pq_service_kp)
-             .can_sign)
+      if (!signing_ids->at(store.current_version()).can_sign)
       {
         return;
       }
@@ -898,6 +976,7 @@ namespace ccf
           node_kp,
           *signing_identity->service_kp,
           signing_identity->pq_service_kp,
+          signing_ids,
           std::move(endorsed_cert_),
           signing_identity->cose_signatures_config,
           signing_identity->ledger_sign_mode),

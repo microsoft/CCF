@@ -1820,6 +1820,7 @@ TEST_CASE("Historical receipts preserve the transaction view across signatures")
           *state.node_kp,
           *state.service_kp,
           nullptr,
+          std::make_shared<const ccf::SigningIdState>(),
           cert,
           history->get_cose_signatures_config(),
           signing_mode),
