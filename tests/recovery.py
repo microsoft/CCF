@@ -2580,6 +2580,122 @@ def run_recovery_with_incomplete_ledger(args):
         return network
 
 
+def run_recovery_with_different_signed_tails(args):
+    """Independent DR attempts close the same open chunk at their own signed cutoffs."""
+    with infra.network.network(
+        args.nodes,
+        args.binary_dir,
+        args.debug_nodes,
+        pdb=args.pdb,
+        txs=app.LoggingTxs("user0"),
+    ) as network:
+        network.start_and_open(args)
+        primary, _ = network.find_primary()
+        network.create_and_wait_for_ledger_chunk(primary)
+        before_election = network.txs.issue(network)
+        network.save_service_identity(args)
+
+        primary.stop()
+        network.wait_for_new_primary(primary)
+        after_election = network.txs.issue(network)
+        assert before_election.view < after_election.view
+        new_primary, _ = network.find_primary()
+        new_primary.stop()
+        current_dir, committed_dirs = new_primary.get_ledger()
+
+    (tail,) = ccf.ledger.Ledger([current_dir], committed_only=False)
+    chunk_start, _ = tail.get_seqnos()
+    assert not tail.is_complete() and chunk_start <= before_election.seqno
+
+    entries = []
+    short_cutoff = long_cutoff = None
+    for tx in tail:
+        txid = tx.get_txid()
+        entries.append((txid.seqno, tx.get_raw_tx()))
+        signature = ccf.signatures.parse_raw_signature_from_tx(
+            tx.get_public_domain().get_tables()
+        )
+        if signature is None:
+            continue
+        if txid.view == before_election.view and txid.seqno > before_election.seqno:
+            short_cutoff = (txid, signature.root)
+        if txid.view == after_election.view and txid.seqno > after_election.seqno:
+            long_cutoff = (txid, signature.root)
+            break
+
+    assert short_cutoff is not None, "Missing signature after the pre-election write"
+    assert long_cutoff is not None, "Missing signature after the post-election write"
+    assert short_cutoff[0].seqno < long_cutoff[0].seqno
+
+    # Give each recovery the same committed history and a different prefix of
+    # the open chunk. Neither input has a completed file at the cutoff.
+    with tempfile.TemporaryDirectory(dir=args.workspace) as fixtures:
+        for variant, (cutoff, signed_root) in (
+            ("short", short_cutoff),
+            ("long", long_cutoff),
+        ):
+            recovery_args = copy.deepcopy(args)
+            recovery_args.label = f"{args.label}_{variant}"
+            common_dir = os.path.join(fixtures, f"{variant}_common")
+            shutil.copytree(network.common_dir, common_dir)
+            ledger_dir = os.path.join(fixtures, f"{variant}_ledger")
+            infra.utils.write_ledger_chunk(
+                ledger_dir, entries, cutoff.seqno, complete=False
+            )
+            with infra.network.network(
+                infra.e2e_args.min_nodes(recovery_args, f=0),
+                recovery_args.binary_dir,
+                recovery_args.debug_nodes,
+                pdb=recovery_args.pdb,
+            ) as recovered:
+                recovered.start_in_recovery(
+                    recovery_args,
+                    ledger_dir=ledger_dir,
+                    committed_ledger_dirs=committed_dirs,
+                    common_dir=common_dir,
+                )
+                recovered.recover(recovery_args)
+                node, _ = recovered.find_primary()
+                with node.client() as c:
+                    response = c.get("/node/network")
+                    assert response.status_code == http.HTTPStatus.OK, response
+                    create_txid = ccf.tx_id.TxID.from_str(
+                        response.body.json()["current_service_create_txid"]
+                    )
+                assert create_txid.seqno == cutoff.seqno + 1, (cutoff, create_txid)
+
+                node.stop()
+                ledger = ccf.ledger.Ledger(
+                    node.remote.ledger_paths(), committed_only=False
+                )
+                (closed_tail,) = [
+                    chunk for chunk in ledger if chunk.get_seqnos()[0] == chunk_start
+                ]
+                assert closed_tail.is_committed(), closed_tail.filename()
+                assert closed_tail.get_seqnos() == (chunk_start, cutoff.seqno)
+                assert [tx.get_raw_tx() for tx in closed_tail] == [
+                    raw for seqno, raw in entries if seqno <= cutoff.seqno
+                ]
+
+                creation = ledger.get_transaction(create_txid.seqno)
+                assert creation.get_txid() == create_txid
+                tables = creation.get_public_domain().get_tables()
+                root_table = tables[
+                    "public:ccf.internal.previous_service_last_signed_root"
+                ]
+                recovered_root = root_table[
+                    ccf.signatures.WELL_KNOWN_SINGLETON_TABLE_KEY
+                ]
+                assert json.loads(recovered_root) == signed_root.hex()
+                LOG.info(
+                    "{} recovery closed {} at {} and started at {}",
+                    variant,
+                    closed_tail.filename(),
+                    cutoff,
+                    create_txid,
+                )
+
+
 def run_recovery_with_stale_incomplete_ledger(args):
     txs = app.LoggingTxs("user0")
     recovered_networks = []
@@ -3856,6 +3972,15 @@ checked. Note that the key for each logging message is unique (per table).
         nodes=infra.e2e_args.min_nodes(cr.args, f=1),
         ledger_chunk_bytes="50KB",
         snapshot_tx_interval=10000,
+    )
+
+    cr.add(
+        "recovery_with_different_signed_tails",
+        run_recovery_with_different_signed_tails,
+        package="samples/apps/logging/logging",
+        nodes=infra.e2e_args.min_nodes(cr.args, f=1),
+        ledger_chunk_bytes="1GB",
+        snapshot_tx_interval=1000000,
     )
 
     cr.add(
