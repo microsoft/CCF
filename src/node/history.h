@@ -25,7 +25,6 @@
 #include "tasks/basic_task.h"
 #include "tasks/task_system.h"
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <deque>
@@ -195,140 +194,42 @@ namespace ccf
     return cose::encode_merkle_proof(proof);
   }
 
-  // The service signing identities published before each signature
-  // transaction, which the primary must hold the private key of to sign it, as
-  // backups require a signature by each of them. A signature transaction cannot
-  // read the KV, so this records each write to the SigningIdentities table, fed
-  // by a map hook and truncated on rollback. Then an identity published in a
-  // live service, or the rollback of that write, changes the keys signatures
-  // need at the right point in the ledger.
-  //
-  // Writers are serialised without a lock here: the map hook runs under the
-  // SigningIdentities map lock, and the store does not commit transactions
-  // while it rolls back. Readers see an immutable snapshot.
-  class SigningIdState
+  struct SigningIdState
   {
-  public:
-    // std::nullopt for an identity which does not deserialise
-    using Published = std::map<IdentityType, std::optional<Identity>>;
-    // The public key of each private key this node holds, by type
-    using HeldKeys = std::map<IdentityType, std::vector<uint8_t>>;
-
-  private:
-    using Writes = std::vector<std::pair<ccf::kv::Version, Published>>;
-    std::atomic<std::shared_ptr<const Writes>> writes =
-      std::make_shared<const Writes>();
-
-  public:
-    void write(ccf::kv::Version version, const ccf::kv::untyped::Write& write)
-    {
-      // Untyped, as governance may write keys and values which do not
-      // deserialise, and a throwing hook would fail the commit
-      auto next =
-        std::make_shared<Writes>(*writes.load(std::memory_order_acquire));
-      auto published = next->empty() ? Published{} : next->back().second;
-      for (const auto& [key, value] : write)
-      {
-        try
-        {
-          const auto identity_type =
-            SigningIdentities::KeySerialiser::from_serialised(key);
-          if (!value.has_value())
-          {
-            published.erase(identity_type);
-            continue;
-          }
-          try
-          {
-            published[identity_type] =
-              SigningIdentities::ValueSerialiser::from_serialised(
-                value.value());
-          }
-          catch (const std::exception& e)
-          {
-            LOG_FAIL_FMT(
-              "Malformed {} signing identity at {}: {}",
-              identity_type,
-              version,
-              e.what());
-            published[identity_type] = std::nullopt;
-          }
-        }
-        catch (const std::exception& e)
-        {
-          LOG_FAIL_FMT("Unknown signing identity at {}: {}", version, e.what());
-        }
-      }
-      next->emplace_back(version, std::move(published));
-      writes.store(std::move(next), std::memory_order_release);
-    }
-
-    void rollback(ccf::kv::Version version)
-    {
-      const auto current = writes.load(std::memory_order_acquire);
-      const auto it = std::ranges::find_if(
-        *current, [version](const auto& w) { return w.first > version; });
-      if (it != current->end())
-      {
-        writes.store(
-          std::make_shared<const Writes>(current->begin(), it),
-          std::memory_order_release);
-      }
-    }
-
-    // The identities published before a signature transaction at version
-    [[nodiscard]] Published published_before(ccf::kv::Version version) const
-    {
-      const auto current = writes.load(std::memory_order_acquire);
-      const auto latest = std::ranges::find_if(
-        current->rbegin(), current->rend(), [version](const auto& w) {
-          return w.first < version;
-        });
-      return latest == current->rend() ? Published{} : latest->second;
-    }
-
-    // The published identities which no held key matches, so this node
-    // cannot sign for. Matched by public key, as recovery replays the previous
-    // service's identities before the create transaction publishes the new
-    // ones.
-    [[nodiscard]] static std::vector<IdentityType> unheld(
-      const Published& published, const HeldKeys& held)
-    {
-      std::vector<IdentityType> missing;
-      for (const auto& [identity_type, identity] : published)
-      {
-        const auto key = held.find(identity_type);
-        bool matches = false;
-        try
-        {
-          matches = identity.has_value() && key != held.end() &&
-            is_same_key(identity.value(), key->second);
-        }
-        catch (const std::exception& e)
-        {
-          LOG_FAIL_FMT(
-            "Unusable {} signing identity: {}", identity_type, e.what());
-        }
-        if (!matches)
-        {
-          missing.push_back(identity_type);
-        }
-      }
-      return missing;
-    }
+    bool can_sign = false;
+    bool sign_pq = false;
   };
 
-  inline SigningIdState::HeldKeys held_keys(
-    ccf::crypto::ECKeyPair_OpenSSL& service_kp,
+  inline SigningIdState get_signing_id_state(
+    ccf::kv::ReadOnlyTx& tx,
+    const ccf::crypto::ECKeyPair& service_kp,
     const ccf::crypto::MLDSAKeyPairPtr& pq_service_kp)
   {
-    SigningIdState::HeldKeys held{
-      {IdentityType::CLASSICAL, service_kp.public_key_der()}};
-    if (pq_service_kp != nullptr)
+    try
     {
-      held.emplace(IdentityType::PQ, pq_service_kp->public_key_der());
+      auto* ids = tx.ro<SigningIdentities>(Tables::SIGNING_IDENTITIES);
+      // Older ledgers have no CLASSICAL entry and use the service certificate.
+      const auto classical = ids->get(IdentityType::CLASSICAL);
+      if (classical && !is_same_key(*classical, service_kp.public_key_der()))
+      {
+        LOG_FAIL_FMT("Missing key for the published CLASSICAL identity");
+        return {};
+      }
+      const auto pq = ids->get(IdentityType::PQ);
+      if (
+        pq &&
+        (!pq_service_kp || !is_same_key(*pq, pq_service_kp->public_key_der())))
+      {
+        LOG_FAIL_FMT("Missing key for the published PQ identity");
+        return {};
+      }
+      return {.can_sign = true, .sign_pq = pq.has_value()};
     }
-    return held;
+    catch (const std::exception& e)
+    {
+      LOG_FAIL_FMT("Cannot read signing identities: {}", e.what());
+      return {};
+    }
   }
 
   template <class T>
@@ -341,7 +242,6 @@ namespace ccf
     ccf::crypto::ECKeyPair& node_kp;
     ccf::crypto::ECKeyPair_OpenSSL& service_kp;
     ccf::crypto::MLDSAKeyPairPtr pq_service_kp;
-    std::shared_ptr<const SigningIdState> signing_id_state;
     std::shared_ptr<const ccf::crypto::Pem> endorsed_cert;
     const ccf::COSESignaturesConfig& cose_signatures_config;
     const ccf::LedgerSignMode ledger_sign_mode;
@@ -355,7 +255,6 @@ namespace ccf
       ccf::crypto::ECKeyPair& node_kp_,
       ccf::crypto::ECKeyPair_OpenSSL& service_kp_,
       ccf::crypto::MLDSAKeyPairPtr pq_service_kp_,
-      std::shared_ptr<const SigningIdState> signing_id_state_,
       std::shared_ptr<const ccf::crypto::Pem> endorsed_cert_,
       const ccf::COSESignaturesConfig& cose_signatures_config_,
       ccf::LedgerSignMode ledger_sign_mode_) :
@@ -366,7 +265,6 @@ namespace ccf
       node_kp(node_kp_),
       service_kp(service_kp_),
       pq_service_kp(std::move(pq_service_kp_)),
-      signing_id_state(std::move(signing_id_state_)),
       endorsed_cert(std::move(endorsed_cert_)),
       cose_signatures_config(cose_signatures_config_),
       ledger_sign_mode(ledger_sign_mode_)
@@ -374,25 +272,23 @@ namespace ccf
 
     ccf::kv::PendingTxInfo call() override
     {
-      // Every transaction before this one has run its map hooks by now, so
-      // this sees exactly the identities published before it.
-      const auto published = signing_id_state->published_before(txid.seqno);
-      const auto unheld =
-        SigningIdState::unheld(published, held_keys(service_kp, pq_service_kp));
-      if (!unheld.empty())
-      {
-        // emit_signature() refuses to sign in this case, so only a write
-        // between its check and here gets here. Backups reject this signature
-        // for its missing signature, as they would one by the wrong key.
-        LOG_FAIL_FMT(
-          "Signing at {} without a key for the published {} service "
-          "identity",
-          txid.to_str(),
-          unheld.front());
-      }
-
       auto sig = store.create_reserved_tx(txid);
-      ccf::crypto::Sha256Hash root = history.get_replicated_state_root();
+      const auto [previous, root, view] =
+        history.get_replicated_state_txid_and_root();
+      // Store::commit drains a contiguous batch in order. The root includes
+      // earlier entries in this batch, while the latest KV may also include
+      // later writes. Reserved transactions cannot read, so pin a separate
+      // read to the same prefix as the root.
+      auto read = store.create_tx();
+      read.set_read_txid(previous, view);
+      const auto signing =
+        get_signing_id_state(read, service_kp, pq_service_kp);
+      if (!signing.can_sign)
+      {
+        // A reserved version must be filled even if a write since preflight
+        // has made the signature unverifiable.
+        LOG_FAIL_FMT("Signing at {} without all published keys", txid.to_str());
+      }
 
       std::vector<uint8_t> root_hash{
         root.h.data(), root.h.data() + root.h.size()};
@@ -437,12 +333,8 @@ namespace ccf
           root_hash);
       };
 
-      // CLASSICAL is signed even when unpublished, as backups fall back to
-      // the service certificate
       cose_signatures->put(ccf::IdentityType::CLASSICAL, sign(service_kp));
-      if (
-        published.contains(ccf::IdentityType::PQ) &&
-        !std::ranges::contains(unheld, ccf::IdentityType::PQ))
+      if (signing.sign_pq)
       {
         cose_signatures->put(ccf::IdentityType::PQ, sign(*pq_service_kp));
       }
@@ -627,10 +519,6 @@ namespace ccf
 
     std::optional<ServiceSigningIdentity> signing_identity = std::nullopt;
 
-    // Shared with the map hook and pending signatures, which may outlive this
-    const std::shared_ptr<SigningIdState> signing_id_state =
-      std::make_shared<SigningIdState>();
-
   public:
     HashedTxHistory(
       ccf::kv::Store& store_,
@@ -645,15 +533,6 @@ namespace ccf
       sig_tx_interval(sig_tx_interval_),
       sig_ms_interval(sig_ms_interval_)
     {
-      store.set_map_hook(
-        ccf::Tables::SIGNING_IDENTITIES,
-        [signing_id_state = signing_id_state](
-          ccf::kv::Version version,
-          const ccf::kv::untyped::Write& write) -> ccf::kv::ConsensusHookPtr {
-          signing_id_state->write(version, write);
-          return nullptr;
-        });
-
       if (signature_timer)
       {
         start_signature_emit_timer();
@@ -927,7 +806,6 @@ namespace ccf
       term_of_last_version = tx_id.view;
       term_of_next_version = term_of_next_version_;
       replicated_state_tree.retract(tx_id.seqno);
-      signing_id_state->rollback(tx_id.seqno);
       log_hash(replicated_state_tree.get_root(), ROLLBACK);
     }
 
@@ -987,20 +865,14 @@ namespace ccf
           std::format("No service key has been set yet to sign"));
       }
 
-      // A node without the key of each published identity cannot sign. This
-      // is checked before reserving a version, which must then be committed.
-      // It sees every map hook run before this node became primary, so call()
-      // can only find otherwise because of this node's own writes.
-      const auto unheld = SigningIdState::unheld(
-        signing_id_state->published_before(store.current_version() + 1),
-        held_keys(
-          *signing_identity->service_kp, signing_identity->pq_service_kp));
-      if (!unheld.empty())
+      // Refuse before reserving a version, which must then be committed.
+      auto read = store.create_read_only_tx();
+      if (!get_signing_id_state(
+             read,
+             *signing_identity->service_kp,
+             signing_identity->pq_service_kp)
+             .can_sign)
       {
-        LOG_FAIL_FMT(
-          "Not signing: this node does not hold the key of the published {} "
-          "service identity",
-          unheld.front());
         return;
       }
 
@@ -1026,7 +898,6 @@ namespace ccf
           node_kp,
           *signing_identity->service_kp,
           signing_identity->pq_service_kp,
-          signing_id_state,
           std::move(endorsed_cert_),
           signing_identity->cose_signatures_config,
           signing_identity->ledger_sign_mode),
