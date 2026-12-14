@@ -207,6 +207,19 @@ namespace ccf
       std::make_shared<const Versions>();
     Identities held;
 
+    [[nodiscard]] std::shared_ptr<Versions> compacted_copy(
+      ccf::kv::Version compacted) const
+    {
+      const auto current = versions.load();
+      // Retain the last compacted state as the earliest rollback target.
+      auto first = current->upper_bound(compacted);
+      if (first != current->begin())
+      {
+        --first;
+      }
+      return std::make_shared<Versions>(first, current->end());
+    }
+
   public:
     // Set once before signing, possibly after replay of an older service.
     void set_held_key(IdentityType type, const auto& key)
@@ -222,14 +235,7 @@ namespace ccf
       const ccf::kv::untyped::Write& writes,
       ccf::kv::Version compacted)
     {
-      const auto current = versions.load();
-      // Retain the last compacted state as the earliest rollback target.
-      auto first = current->upper_bound(compacted);
-      if (first != current->begin())
-      {
-        --first;
-      }
-      auto next = std::make_shared<Versions>(first, current->end());
+      auto next = compacted_copy(compacted);
       auto published = next->empty() ? Published{} : next->rbegin()->second;
       for (const auto type : {IdentityType::CLASSICAL, IdentityType::PQ})
       {
