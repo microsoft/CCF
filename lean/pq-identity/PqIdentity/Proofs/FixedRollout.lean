@@ -7,13 +7,13 @@ import all PqIdentity.Proofs.FixedReplication
 import all PqIdentity.Proofs.ActivationCustody
 import all PqIdentity.Proofs.ActivationCommitment
 import all PqIdentity.Proofs.Reconfiguration
-import all PqIdentity.Proofs.SoloRollout
+import all PqIdentity.Proofs.PrimarySteps
 import all PqIdentity.Proofs.Election
 import all PqIdentity.Proofs.Recoverability
 import all PqIdentity.Proofs.Replication
 import PqIdentity.Proofs.Projection
 import PqIdentity.Proofs.Steps
-import all Consensus.Proofs.Liveness.RunCommit
+import all PqIdentity.Proofs.Consensus.Replication
 import CCF.Proofs.Finset
 
 @[expose] public section
@@ -96,7 +96,7 @@ private theorem publish_fixed {config : Config} {state : State} {c : Configurati
   have other : ∀ n, n ≠ p → nodeState next n = nodeState state n :=
     fun _ ne => nodeState_applyNodeStep_ne ne
   have hist : configurationHistory ns.consensus.log = configurationHistory ps.consensus.log :=
-    Liveness.configurationHistory_append_no_cfg _ _ (by simp [EntryContent.metadata])
+    Recovery.configurationHistory_append_no_cfg _ _ (by simp [EntryContent.metadata])
   have store : next.rolloutTxs = state.rolloutTxs ++ [payload] := rfl
   refine ⟨next, ns, enabled, ⟨⟨hit, plan.running, plan.role,
     plan.cfg.extend hist (Nat.le_refl _), plan.member⟩, no_pending_tx plan.clean _ _, ?_⟩,
@@ -461,5 +461,35 @@ theorem activation_recoverable_without_reconfiguration {config : Config} {state 
         Nat.min_eq_left (commit_frontier (run.reachable reach) hit).1]
       exact Nat.le_refl _)
   exact cfgCommitted.last
+
+/-- After reconfiguration, use the fixed-membership proof with one member. -/
+theorem activation_recoverable {config : Config} {state : State}
+    (reach : (transitionSystem config).Reachable state) (quorum : QuorumLive state)
+    : ∃ actions final p ps key,
+        CCF.Execution.Run (transitionSystem config) state actions final
+        ∧ nodeState final p = some ps
+        ∧ ps.lifecycle = .running
+        ∧ (committedView final p).phase = .active key
+        ∧ ∀ node ∈ ps.consensus.activeMembers,
+            nodeLifecycle final node = some .running
+            ∧ key ∈ nodeHeldKeys final node
+            ∧ nodeServingIdentity final node = some (.joint key) := by
+  obtain ⟨_, next, p, first, stable, live⟩ := reach_singleton reach quorum
+  have allLive : ∀ n ∈ ({p} : CCF.Finset NodeID), Live next n := by
+    intro n mem
+    rw [CCF.Finset.mem_singleton.mp mem]
+    exact live
+  obtain ⟨_, final, key, tail, _, ⟨_, c, nodes, cfg⟩, ready⟩ :=
+    activation_recoverable_without_reconfiguration (Recovery.Run.reachable reach first) stable allLive
+  have self := CCF.Finset.mem_singleton.mpr (rfl : p = p)
+  obtain ⟨fs, found, active, committed⟩ := cfg p self
+  obtain ⟨running, _, phase, _⟩ := ready p self
+  rw [nodeLifecycle, found] at running
+  refine ⟨_, final, p, fs, key, Recovery.Run.trans first tail, found,
+    Option.some.inj running, phase, ?_⟩
+  rw [AtConfig.members (c := c) (cs := fs.consensus) ⟨active, committed⟩, nodes]
+  intro n mem
+  obtain ⟨alive, _, _, held, serving⟩ := ready n mem
+  exact ⟨alive, held, serving⟩
 
 end PqIdentity.Proofs

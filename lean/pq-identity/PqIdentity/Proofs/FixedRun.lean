@@ -3,7 +3,7 @@ module
 public import PqIdentity.Properties.Recoverability
 public import CCF.Execution
 
-import Consensus.Proofs.Liveness.Invariants
+import PqIdentity.Proofs.Consensus.Bounds
 
 @[expose] public section
 
@@ -35,14 +35,14 @@ theorem cons {action : Action} (first : step s action = some m)
 theorem trans (first : FixedRun config s xs m) (rest : FixedRun config m ys t)
     : FixedRun config s (xs ++ ys) t :=
   ⟨
-    Consensus.Proofs.Liveness.Run.trans first.run rest.run,
+    Recovery.Run.trans first.run rest.run,
     fun a mem => (List.mem_append.mp mem).elim (first.allowed a) (rest.allowed a)
   ⟩
 
 theorem reachable (reach : (transitionSystem config).Reachable s)
     (trace : FixedRun config s xs t)
     : (transitionSystem config).Reachable t :=
-  Consensus.Proofs.Liveness.Run.reachable reach trace.run
+  Recovery.Run.reachable reach trace.run
 
 end FixedRun
 end PqIdentity.Proofs

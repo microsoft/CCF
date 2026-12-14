@@ -2722,13 +2722,6 @@ private theorem termAt_pos_of_reachable {config : Finset NodeID} {nodes : List N
   rw [← ht1]
   exact Safety.termAt_mono hsorted hkPos hkLe
 
-private def BacktrackAction (p q : NodeID) : Model.Action → Prop
-  | .local n (.sendEntries peer _) => n = p ∧ peer = q
-  | .deliver env =>
-      (env.target = p ∨ env.target = q)
-      ∧ ∀ request, env.payload = .appendEntriesRequest request → request.entries = []
-  | _ => False
-
 /-- Backtrack `p.sentIndex q` via empty heartbeats + NACKs until `appendEntryMatchesLog` holds at `k = p.sentIndex q`,
 preserving `q.commitIndex <= k <= p.log.length`, `q.currentTerm = T`, `q.isNewFollower = true`,
 and leaving `p.log`, `p.commitIndex`, `p.matchIndex`, `q.log`, `q.commitIndex`, and all other nodes unchanged! -/
@@ -2750,7 +2743,6 @@ private theorem backtrack_peer {config : Finset NodeID} {nodes : List NodeID}
         -> stQ.committedLog <+: stP.log
         -> exists actions mid stP' stQ',
             Run (Model.transitionSystem config nodes) state actions mid
-            /\ (forall action, action ∈ actions -> BacktrackAction p q action)
             /\ (p, stP') ∈ mid.nodes
             /\ (q, stQ') ∈ mid.nodes
             /\ (forall u stU,
@@ -2773,7 +2765,7 @@ private theorem backtrack_peer {config : Finset NodeID} {nodes : List NodeID}
       intro state stP stQ reach hpMem hqMem hrole hnotRet hqAct hsi hmi ⟨hciLe, hkLe⟩ hqTerm hcommPre
       by_cases hmatch : appendEntryMatchesLog stQ (makeAppendEntriesRequest stP q k)
       · refine ⟨[], state, stP, stQ, Run.nil (system := Model.transitionSystem config nodes) state,
-          by simp, hpMem, hqMem, fun _ _ _ _ => Iff.rfl, ?_, rfl, rfl, hqTerm, hsi.symm ▸ hciLe, hsi.symm ▸ hkLe, ?_⟩
+          hpMem, hqMem, fun _ _ _ _ => Iff.rfl, ?_, rfl, rfl, hqTerm, hsi.symm ▸ hciLe, hsi.symm ▸ hkLe, ?_⟩
         · have hupd : CCF.Function.update stP.sentIndex q (stP.sentIndex q) = stP.sentIndex := by
             funext x; unfold CCF.Function.update; split <;> simp_all
           cases stP; dsimp only; congr; exact hupd.symm
@@ -3029,20 +3021,14 @@ private theorem backtrack_peer {config : Finset NodeID} {nodes : List NodeID}
         have hqMem3 : (q, stQ2) ∈ s3.nodes := mem_replaceNode_other hqp hqMem2
         have hsi3 : stP3.sentIndex q = k' := by simp [stP3, CCF.Function.update]
         have hmi3 : stP3.matchIndex q = 0 := hmi
-        obtain ⟨acts4, mid, stP', stQ', hrun4, allowed, hpM, hqM, hoth4, hstP'Eq, hlogQ', hciQ', hqTerm', hciLe', hkLe', hmatch'⟩ :=
+        obtain ⟨acts4, mid, stP', stQ', hrun4, hpM, hqM, hoth4, hstP'Eq, hlogQ', hciQ', hqTerm', hciLe', hkLe', hmatch'⟩ :=
           ih k' hltK s3 stP3 stQ2 hreach3 hpMem3 hqMem3 hrole hnotRet hqAct hsi3 hmi3
             ⟨hstQ2Fields.2.2.1.symm ▸ hciLeK', Nat.le_trans (Nat.le_of_lt hltK) hkLe⟩
             (Or.inr ⟨hstQ2Fields.1, hstQ2Fields.2.2.2⟩)
             (by unfold NodeState.committedLog; rw [hstQ2Fields.2.1, hstQ2Fields.2.2.1]; exact hcommPre)
         refine ⟨[.local p (.sendEntries q k), .deliver envReq, .deliver envResp] ++ acts4, mid, stP', stQ',
-          Run.trans hrun3 hrun4, ?_, hpM, hqM, ?_, ?_, hlogQ'.trans hstQ2Fields.2.1, hciQ'.trans hstQ2Fields.2.2.1,
+          Run.trans hrun3 hrun4, hpM, hqM, ?_, ?_, hlogQ'.trans hstQ2Fields.2.1, hciQ'.trans hstQ2Fields.2.2.1,
           hqTerm', hciLe', hkLe', hmatch'⟩
-        · intro action member
-          rcases List.mem_append.mp member with first | rest
-          · simp only [List.mem_cons, List.not_mem_nil, or_false] at first
-            rcases first with rfl | rfl | rfl <;>
-              simp [BacktrackAction, envReq, envResp, req, makeAppendEntriesRequest, hsi, hmsgEmpty]
-          · exact allowed action rest
         · intro u stU hup huq
           rw [hoth4 u stU hup huq]
           constructor
@@ -3773,7 +3759,7 @@ private theorem replicate_peers_list {config : Finset NodeID} {nodes : List Node
       obtain ⟨hqAct, hsiLe, hmi0, stQ, hqMem, hqTerm, hciLeSi, hcommPre, hqTermsLt⟩ := hall q List.mem_cons_self
       have hqp : q ≠ p := (Finset.mem_erase.mp hqAct).1
       -- Step 1: backtrack `q` until `appendEntryMatchesLog` holds at `k = stP1.sentIndex q`
-      obtain ⟨a1, s1, stP1, stQ1, hr1, _, hpM1, hqM1, hoth1, hstP1Eq, hlogQ1, hciQ1, hqTerm1, hciLe1, hkLe1, hmatch1⟩ :=
+      obtain ⟨a1, s1, stP1, stQ1, hr1, hpM1, hqM1, hoth1, hstP1Eq, hlogQ1, hciQ1, hqTerm1, hciLe1, hkLe1, hmatch1⟩ :=
         backtrack_peer hqp (stP.sentIndex q) state stP stQ reach hpMem hqMem hrole hnotRet hqAct rfl hmi0
           ⟨hciLeSi, hsiLe⟩ hqTerm hcommPre
       have hreach1 := Run.reachable reach hr1

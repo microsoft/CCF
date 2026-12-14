@@ -8,8 +8,8 @@ import all PqIdentity.Proofs.LiveQuorum
 import PqIdentity.Proofs.Projection
 import PqIdentity.Proofs.Steps
 import CCF.Proofs.Finset
-import all Consensus.Proofs.Liveness.RunCommit
-import all Consensus.Proofs.Liveness.ViableLeader
+import all PqIdentity.Proofs.Consensus.Replication
+import all PqIdentity.Proofs.Consensus.Membership
 import all Consensus.Proofs.Direct
 import all Init.Control.State
 
@@ -98,7 +98,7 @@ private theorem begin_preVote {txs : List TxPayload} {self : NodeID} {before : N
     change (if hasQuorum after.signedActiveConfigurations after.preVotesGranted then _ else _
       : NodeEffect ConsensusNode).run {} = _
     rw [ite_eq_right_iff.mpr (fun enough => absurd enough notEnough)]
-    have sent := Consensus.Proofs.Liveness.broadcastToOthers_run self after
+    have sent := Recovery.broadcastToOthers_run self after
       msg {}
     simp only [bind, StateT.bind, StateT.run, pure, StateT.pure] at sent ⊢
     exact congrArg (fun o => Option.bind o fun x => some (after, x.2)) sent
@@ -145,7 +145,7 @@ private theorem accept_preVote {txs : List TxPayload} {self peer : NodeID}
       rw [Consensus.Model.Node.step, localReceive, localCount,
         ite_eq_left_iff.mpr (fun bad => absurd quorum bad)]
       have notSolo' : ¬hasQuorum granted.signedActiveConfigurations {self} := notSolo
-      have entered := Consensus.Proofs.Liveness.becomeCandidate_run_no_solo notSolo'
+      have entered := Recovery.becomeCandidate_run_no_solo notSolo'
         (self := self) {}
       simpa [candidate, out, broadcast] using entered
     exact consensus_result running (by simp) ran
@@ -207,7 +207,7 @@ private theorem accept_vote {txs : List TxPayload} {self peer : NodeID}
         → isSignatureAt (primaryState granted).log i = true
         → termAt (primaryState granted).log i ≠ (primaryState granted).currentTerm := noSignature
     obtain ⟨output, promoted⟩ :=
-      Consensus.Proofs.Liveness.becomePrimary_run_of_no_term_sig (self := self) noSignature' {}
+      Recovery.becomePrimary_run_of_no_term_sig (self := self) noSignature' {}
     refine ⟨output, ?_⟩
     rw [ite_eq_left_iff.mpr (fun bad => absurd quorum bad)]
     have ran : (Consensus.Model.Node.step (Capabilities.record self) self before.consensus
@@ -275,8 +275,7 @@ private theorem delivery_keeps_packet {state : State}
     (queued : other ∈ state.consensusNetwork) (distinct : other ≠ env)
     : other ∈ (afterDelivery state env after effects).consensusNetwork :=
   List.mem_append_left _
-    (Consensus.Proofs.Liveness.mem_removeOne_of_beq_false
-      (by simpa using distinct) queued)
+    (Recovery.mem_removeOne_of_beq_false (by simpa using distinct) queued)
 
 private theorem deliver_exchange {config : Config} {state : State} {p v : NodeID}
     {candidateBefore voterBefore candidateAfter voterAfter : NodeState}
@@ -343,9 +342,9 @@ private theorem signed_peer_eligible {self peer : NodeID} {state : ConsensusNode
     : peer ∈ eligiblePeers state self := by
   obtain ⟨distinct, signed⟩ := CCF.Finset.mem_erase.mp member
   obtain ⟨cfg, inside, peerIn⟩ :=
-    Consensus.Proofs.Liveness.mem_configurationMembers_iff.mp signed
+    Recovery.mem_configurationMembers_iff.mp signed
   have active : peer ∈ state.activeMembers :=
-    Consensus.Proofs.Liveness.mem_configurationMembers_iff.mpr
+    Recovery.mem_configurationMembers_iff.mpr
       ⟨cfg, (List.mem_filter.mp inside).1, peerIn⟩
   exact CCF.Finset.mem_erase.mpr ⟨distinct, CCF.Finset.mem_union.mpr (.inl active)⟩
 
@@ -757,7 +756,7 @@ private theorem elect_round {config : Config} {state : State} {p : NodeID}
       ⟨v, CCF.Finset.mem_sort.mpr signed, rfl⟩), vs,
       (nodeState_applyNodeStep_ne ne).trans vsFound, vsRunning, vsTerm, vsFresh⟩
   have distinct := CCF.Finset.nodup_of_sorted (voters.erase p).sorted
-  have enough := Consensus.Proofs.Liveness.hasQuorum_mono (all_votes (p := p)) quorum
+  have enough := Recovery.hasQuorum_mono (all_votes (p := p)) quorum
   obtain ⟨preActions, middle, preRun, midP, frame, outgoing⟩ :=
     run_preVotes (config := config) firstP running rfl notSolo notSolo enough distinct preReady
   let cs := candidate p ps.consensus
@@ -786,12 +785,12 @@ private theorem elect_round {config : Config} {state : State} {p : NodeID}
       by rwa [show voteLogUpToDate as.consensus (makeRequestVoteRequest cs)
         ↔ voteLogUpToDate vs.consensus (makeRequestVoteRequest ps.consensus) from by
           simp only [voteLogUpToDate, log]; rfl]⟩
-  have terms := Consensus.Proofs.Liveness.terms_lt_succ_of_reachable
+  have terms := Recovery.terms_lt_succ_of_reachable
     (projected_reachable reach) (List.mem_map.mpr ⟨(p, ps), nodeState_member found, rfl⟩)
   have noSignature : ∀ i, cs.commitIndex < i → i ≤ (primaryState cs).log.length
       → isSignatureAt (primaryState cs).log i = true
       → termAt (primaryState cs).log i ≠ cs.currentTerm := by
-    apply Consensus.Proofs.Liveness.no_term_sig_of_gt_all (state := primaryState cs)
+    apply Recovery.no_term_sig_of_gt_all (state := primaryState cs)
     intro e mem
     apply terms e
     unfold primaryState at mem
@@ -845,11 +844,11 @@ private theorem elect_solo {config : Config} {state : State} {p : NodeID} {ps : 
   let pre := preCandidate p ps.consensus
   let cs := candidate p ps.consensus
   let new := primaryState cs
-  have terms := Consensus.Proofs.Liveness.terms_lt_succ_of_reachable
+  have terms := Recovery.terms_lt_succ_of_reachable
     (projected_reachable reach) (List.mem_map.mpr ⟨(p, ps), nodeState_member found, rfl⟩)
   have noSig : ∀ i, new.commitIndex < i → i ≤ new.log.length → isSignatureAt new.log i = true
       → termAt new.log i ≠ new.currentTerm := by
-    apply Consensus.Proofs.Liveness.no_term_sig_of_gt_all (state := new)
+    apply Recovery.no_term_sig_of_gt_all (state := new)
     intro e mem
     apply terms e
     change e ∈ (primaryState cs).log at mem
@@ -858,7 +857,7 @@ private theorem elect_solo {config : Config} {state : State} {p : NodeID} {ps : 
     · exact List.mem_of_mem_take mem
     · exact mem
   obtain ⟨outs, promoted⟩ :=
-    Consensus.Proofs.Liveness.becomePrimary_run_of_no_term_sig (self := p) noSig {}
+    Recovery.becomePrimary_run_of_no_term_sig (self := p) noSig {}
   let msg := Message.requestVoteRequest (makeRequestVoteRequest cs)
   let output := outs ++ broadcast p cs msg
   have ran : (Consensus.Model.Node.act (Capabilities.record p) p ps.consensus
@@ -881,7 +880,7 @@ private theorem elect_solo {config : Config} {state : State} {p : NodeID} {ps : 
         broadcastToOthers (Capabilities.record p) p cs msg
         pure elected) : NodeEffect ConsensusNode).run {} = _
     rw [ite_eq_left_iff.mpr (fun bad => absurd elected bad)]
-    have sent := Consensus.Proofs.Liveness.broadcastToOthers_run p cs msg { outgoing := outs }
+    have sent := Recovery.broadcastToOthers_run p cs msg { outgoing := outs }
     simp only [bind, StateT.bind, StateT.run, pure, StateT.pure] at promoted sent ⊢
     simp only [List.nil_append] at promoted
     have first : (becomePrimary (Capabilities.record p) p cs) {} =
@@ -1029,11 +1028,11 @@ private theorem campaign_preserves {config : Config} {state final : State} {p : 
   have frontier : Consensus.Proofs.Direct.CommitFrontier base.consensus := by
     have original := commit_frontier reach found
     simpa [Consensus.Proofs.Direct.CommitFrontier, csLog, csCommit] using original
-  have preserve := Consensus.Proofs.Liveness.primaryState_preserves_signedActive frontier
-  have ret := Consensus.Proofs.Liveness.primaryState_retComp frontier
+  have preserve := Recovery.primaryState_preserves_signedActive frontier
+  have ret := Recovery.primaryState_retComp frontier
   have projected : (p, old.consensus) ∈ state.toConsensusState.nodes :=
     List.mem_map.mpr ⟨(p, old), nodeState_member found, rfl⟩
-  have notRetired := Consensus.Proofs.Liveness.retiredCommittedIndex_none_of_not_retired
+  have notRetired := Recovery.retiredCommittedIndex_none_of_not_retired
     (projected_reachable reach) projected oldLive.2.2
   have baseLive := (view_congr baseSame p).2.mpr oldLive
   have newLive : MembershipView new p := by
@@ -1042,7 +1041,7 @@ private theorem campaign_preserves {config : Config} {state final : State} {p : 
         p ∈ (primaryState base.consensus).retirementCompletedNodes
       rw [preserve.2.1, ret]
       exact baseLive.2.1
-    · exact Consensus.Proofs.Liveness.primaryState_not_retired_of_none
+    · exact Recovery.primaryState_not_retired_of_none
         (csRetire.trans notRetired)
   have liveFinal : Live final p := ⟨new, primaryFound, newLive⟩
   have backwards : ∀ v vs, Live final v → nodeState final v = some vs →
@@ -1078,7 +1077,7 @@ private theorem campaign_preserves {config : Config} {state final : State} {p : 
     split at member
     · have bound : base.consensus.commitIndex ≤ lastCommittableIndex base.consensus :=
         Nat.le_max_left ..
-      have h := Consensus.Proofs.Liveness.activeConfigurations_filter_eq_take
+      have h := Recovery.activeConfigurations_filter_eq_take
         base.consensus.log bound
       change c ∈ activeConfigurations (base.consensus.log.take
         (lastCommittableIndex base.consensus)) base.consensus.commitIndex at member
@@ -1205,7 +1204,7 @@ private theorem elect_with_frame {config : Config} {state : State}
       have frontier : Consensus.Proofs.Direct.CommitFrontier base.consensus := by
         simpa [Consensus.Proofs.Direct.CommitFrontier, baseLog, ci]
           using commit_frontier reach found
-      have fields := Consensus.Proofs.Liveness.primaryState_makeRV_eq frontier
+      have fields := Recovery.primaryState_makeRV_eq frontier
       have up :=
         (vote_fresh_congr baseLog ci earlier.consensus).mpr (fresh v earlier inScope live look)
       simpa only [voteLogUpToDate, fields.1, fields.2, ← log self] using up

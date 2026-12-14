@@ -2,7 +2,7 @@ module
 
 public import PqIdentity.Model
 
-import Consensus.Proofs.Liveness.Invariants
+import PqIdentity.Proofs.Consensus.Bounds
 import CCF.Proofs.Finset
 
 @[expose] public section
@@ -293,7 +293,7 @@ private theorem trusted_mem_active {txs : List TxPayload} {ns : NodeState} {node
         have le := List.length_filter_le (·.index ≤ ns.consensus.commitIndex) history
         have pos := List.length_pos_iff.mpr nonempty
         omega
-      apply Consensus.Proofs.Liveness.mem_configurationMembers_iff.mpr
+      apply Recovery.mem_configurationMembers_iff.mpr
       refine ⟨configuration, List.mem_of_getLast? ?_, ?_⟩
       · change (history.drop
           ((history.filter (·.index ≤ ns.consensus.commitIndex)).length - 1)).getLast? =

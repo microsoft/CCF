@@ -1,21 +1,12 @@
 module
 
 public import PqIdentity.Model
-public import Consensus.Properties.Bootstrap
 
 @[expose] public section
 
 namespace PqIdentity.Properties
 
 open Model
-
-/-- Some node has committed a signature. -/
-abbrev Bootstrapped (state : State) : Prop :=
-  Consensus.Properties.Bootstrapped state.toConsensusState
-
-/-- Every logged configuration names only nodes present in the model. -/
-abbrev AllConfigsInNodes (state : State) : Prop :=
-  Consensus.Properties.AllConfigsInNodes state.toConsensusState
 
 /-- A node is live when it is running and its own log lets it stand for election
 (`Consensus.Model.Node.canStartElection`, minus the role).

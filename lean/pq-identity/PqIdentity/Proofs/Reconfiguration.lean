@@ -11,14 +11,14 @@ import all PqIdentity.Proofs.LiveQuorum
 import PqIdentity.Proofs.Projection
 import all PqIdentity.Proofs.QuorumCommit
 import PqIdentity.Proofs.Replication
-import all PqIdentity.Proofs.SoloRollout
+import all PqIdentity.Proofs.PrimarySteps
 import PqIdentity.Proofs.Steps
 import all Consensus.Proofs.Deadlock
 import all Consensus.Proofs.Direct
-import all Consensus.Proofs.Liveness.Invariants
-import all Consensus.Proofs.Liveness.RunCommit
-import all Consensus.Proofs.Liveness.RetireConfirm
-import all Consensus.Proofs.Liveness.ViableLeader
+import all PqIdentity.Proofs.Consensus.Bounds
+import all PqIdentity.Proofs.Consensus.Replication
+import all PqIdentity.Proofs.Consensus.Retirement
+import all PqIdentity.Proofs.Consensus.Membership
 import all Consensus.Proofs.SafetyInvariant
 import CCF.Proofs.Finset
 
@@ -51,11 +51,11 @@ private theorem active_unlatched {config : Config} {state : State} {p : NodeID}
   obtain ⟨_, execution⟩ := Safety.exec_of_reachable (projected_reachable reach)
   have loc := Direct.NodeInvariant.reachable Deadlock.Local.loc_invariant
     (projected_reachable reach) p ps.consensus projected
-  have logOk := Liveness.logOK_of_exec execution (List.suffix_refl _) projected
-  have retOk := (Liveness.retireStateOK_of_exec execution).1 _ p ps.consensus List.mem_cons_self projected
+  have logOk := Recovery.logOK_of_exec execution (List.suffix_refl _) projected
+  have retOk := (Recovery.retireStateOK_of_exec execution).1 _ p ps.consensus List.mem_cons_self projected
   intro retired
-  exact Liveness.not_in_activeMembers_of_retireConfirm (st := ps.consensus) logOk retOk
-    (Liveness.retiredCommittedNodes_mono (List.take_prefix _ _)
+  exact Recovery.not_in_activeMembers_of_retireConfirm (st := ps.consensus) logOk retOk
+    (Recovery.retiredCommittedNodes_mono (List.take_prefix _ _)
       (loc.1 (Deadlock.Local.latch_of_retired retired))) member
 
 private def Peers (state : State) (p : NodeID) (cs : CS) : Prop :=
@@ -130,7 +130,7 @@ private theorem Plan.ordinary {state next : State} {p q : NodeID} {ps ns : NodeS
     : Plan next p q ns voters := by
   have history : configurationHistory ns.consensus.log = configurationHistory ps.consensus.log := by
     rw [eq]
-    exact Liveness.configurationHistory_append_no_cfg _ _ (by simpa using ordinary)
+    exact Recovery.configurationHistory_append_no_cfg _ _ (by simpa using ordinary)
   apply plan.extend atP running others [entry] eq
   · unfold Consensus.Model.Node.NodeState.activeConfigurations activeConfigurations
     rw [history]
@@ -140,6 +140,17 @@ private theorem Plan.ordinary {state next : State} {p q : NodeID} {ps ns : NodeS
   · unfold latest; rw [history]; exact plan.trusted
 
 open Classical in
+private theorem live_member {state : State} {p : NodeID} {ps : NodeState}
+    (quorum : QuorumLive state) (found : nodeState state p = some ps)
+    {c : Configuration} (active : c ∈ ps.consensus.activeConfigurations)
+    : ∃ q, q ∈ c.nodes ∧ Live state q := by
+  have majority := quorum.2 p ps (nodeState_member found) c active
+  have pos : 0 < (c.nodes.filter (Live state)).card := by
+    change c.nodes.card < 2 * (c.nodes.filter (Live state)).card at majority
+    omega
+  obtain ⟨q, member⟩ := List.exists_mem_of_length_pos pos
+  exact ⟨q, CCF.Finset.mem_filter.mp (show q ∈ c.nodes.filter (Live state) from member)⟩
+
 private theorem choose_target {config : Config} {state : State} {p : NodeID}
     {ps : NodeState} (reach : (transitionSystem config).Reachable state)
     (found : nodeState state p = some ps) (live : Live state p)
@@ -148,14 +159,8 @@ private theorem choose_target {config : Config} {state : State} {p : NodeID}
   obtain ⟨cfg, mem⟩ := List.exists_mem_of_ne_nil _ (live_has_signed_configuration reach found live)
   have hist := (Safety.activeConfigurations_sublist _ _).mem (List.mem_filter.mp mem).1
   have ne := List.ne_nil_of_mem hist
-  let last := (configurationHistory ps.consensus.log).getLast ne
-  have majority := quorum.2 p ps (nodeState_member found) last (last_config ne)
-  have pos : 0 < (last.nodes.filter (Live state)).card := by
-    change last.nodes.card < 2 * (last.nodes.filter (Live state)).card at majority
-    omega
-  obtain ⟨q, member⟩ := List.exists_mem_of_length_pos pos
-  obtain ⟨inLast, alive⟩ := CCF.Finset.mem_filter.mp (show q ∈ last.nodes.filter (Live state) from member)
-  exact ⟨q, by rw [latest, Deadlock.Configs.latest_eq ne]; exact inLast, alive⟩
+  rw [latest, Deadlock.Configs.latest_eq ne]
+  exact live_member quorum found (last_config ne)
 
 open Classical in
 private theorem make_plan {config : Config} {state : State} {p q : NodeID}
@@ -168,11 +173,11 @@ private theorem make_plan {config : Config} {state : State} {p q : NodeID}
   obtain ⟨before, lookup, running, _, retired⟩ := live
   have eq := Option.some.inj (lookup.symm.trans found)
   subst before
-  have latch := Liveness.retiredCommittedIndex_none_of_not_retired (projected_reachable reach)
+  have latch := Recovery.retiredCommittedIndex_none_of_not_retired (projected_reachable reach)
     (List.mem_map.mpr ⟨(p, ps), nodeState_member found, rfl⟩) retired
   refine ⟨voters, found, running, role, latch, peers, ?_, ?_,
     CCF.Finset.mem_filter.mpr ⟨active_latest trusted, alive⟩, trusted⟩
-  · obtain ⟨cfg, mem, _⟩ := Liveness.mem_configurationMembers_iff.mp
+  · obtain ⟨cfg, mem, _⟩ := Recovery.mem_configurationMembers_iff.mp
       (active_latest (cs := ps.consensus) trusted)
     refine ⟨List.ne_nil_of_mem mem, List.all_eq_true.mpr ?_⟩
     intro c member
@@ -181,7 +186,7 @@ private theorem make_plan {config : Config} {state : State} {p q : NodeID}
       intro n
       simp only [voters, CCF.Finset.mem_inter, CCF.Finset.mem_filter]
       exact ⟨fun h => ⟨h.2, h.1.2⟩,
-        fun h => ⟨⟨Liveness.mem_configurationMembers_iff.mpr ⟨c, member, h.1⟩, h.2⟩, h.1⟩⟩
+        fun h => ⟨⟨Recovery.mem_configurationMembers_iff.mpr ⟨c, member, h.1⟩, h.2⟩, h.1⟩⟩
     simp only [decide_eq_true_eq, hasConfigurationMajority, inter]
     simpa only [Nat.mul_comm 2] using quorum.2 p ps (nodeState_member found) c member
   · intro n mem
@@ -244,7 +249,7 @@ private theorem shrink {config : Config} {state : State} {p q : NodeID} {ps : No
     rw [ite_eq_left enabled]
     simp [bind, StateT.bind, StateT.run, pure, StateT.pure] at append ⊢
     rw [append]
-    exact Liveness.advanceCommit_noop_of_no_term_sig safe {}
+    exact Recovery.advanceCommit_noop_of_no_term_sig safe {}
   have ran : step state action = some next :=
     stepNode_enabled (input := .consensus (.internal (.append [{ content := entry.content }])))
       plan.found (consensus_result (txs := state.rolloutTxs) plan.running rfl raw)
@@ -322,7 +327,7 @@ private theorem attest {config : Config} {state : State} {p q : NodeID} {ps : No
   have atP : nodeState next p = some ns := nodeState_applyNodeStep_eq plan.found
   let entry : Entry := ⟨ps.consensus.currentTerm, .transaction id {}⟩
   have history : configurationHistory ns.consensus.log = configurationHistory ps.consensus.log :=
-    Liveness.configurationHistory_append_no_cfg _ _ (by simp [EntryContent.metadata])
+    Recovery.configurationHistory_append_no_cfg _ _ (by simp [EntryContent.metadata])
   refine ⟨
     next,
     ns,
@@ -344,43 +349,46 @@ private theorem attest {config : Config} {state : State} {p q : NodeID} {ps : No
   exact decide_eq_true (show n ∈ members from active)
 
 private def SoloReached (state : State) (p : NodeID) : Prop :=
-  ∃ ps,
-    nodeState state p = some ps
-    ∧ ps.lifecycle = .running
-    ∧ ps.consensus.role = .primary
-    ∧ ¬ps.consensus.isRetiredCommitted p
-    ∧ ps.consensus.activeMembers ⊆ {p}
-    ∧ p ∈ latest ps.consensus
+  StableConfiguration state {p} ∧ Live state p
 
 private theorem solo_of_commit {config : Config} {state : State} {p : NodeID}
     {ps : NodeState} (reach : (transitionSystem config).Reachable state)
     (found : nodeState state p = some ps) (running : ps.lifecycle = .running)
-    (role : ps.consensus.role = .primary ∨ ps.consensus.isRetiredCommitted p)
     (full : ps.consensus.commitIndex = ps.consensus.log.length)
     (single : latest ps.consensus = {p})
     : SoloReached state p := by
   have trusted : p ∈ latest ps.consensus := by rw [single]; exact CCF.Finset.mem_singleton.mpr rfl
   have notRetired := active_unlatched reach found (active_latest trusted)
-  refine ⟨ps, found, running, role.resolve_right notRetired, notRetired, ?_, trusted⟩
   have ne : configurationHistory ps.consensus.log ≠ [] := by
     intro eq
     simp [latest, latestConfigurationMembers, eq] at trusted
   have all : ((configurationHistory ps.consensus.log).filter fun c =>
       decide (c.index ≤ ps.consensus.commitIndex)) = configurationHistory ps.consensus.log :=
     List.filter_eq_self.mpr fun c mem => decide_eq_true (full.symm ▸ (Deadlock.Configs.index_bounds mem).2)
-  intro n mem
-  obtain ⟨c, active, member⟩ := Liveness.mem_configurationMembers_iff.mp mem
-  unfold Consensus.Model.Node.NodeState.activeConfigurations activeConfigurations at active
-  dsimp only at active
   have last {xs : List Configuration} (h : xs ≠ []) :
       xs.drop (xs.length - 1) = [xs.getLast h] := by
     calc
       _ = (xs.dropLast ++ [xs.getLast h]).drop xs.dropLast.length := by
         rw [List.dropLast_concat_getLast h, List.length_dropLast]
       _ = _ := List.drop_left
-  rw [all, last ne] at active
-  rw [← single, latest, Deadlock.Configs.latest_eq ne, ← List.mem_singleton.mp active]
-  exact member
+  let c := (configurationHistory ps.consensus.log).getLast ne
+  have nodes : c.nodes = {p} := (Deadlock.Configs.latest_eq ne).symm.trans single
+  have active : ps.consensus.activeConfigurations = [c] := by
+    unfold Consensus.Model.Node.NodeState.activeConfigurations activeConfigurations
+    dsimp only
+    rw [all, last ne]
+  have committed : c.index ≤ ps.consensus.commitIndex := by
+    rw [full]
+    exact (Deadlock.Configs.index_bounds (List.getLast_mem ne)).2
+  refine ⟨⟨⟨p, CCF.Finset.mem_singleton.mpr rfl⟩, c, nodes, ?_⟩,
+    ps, found, running, .inl ?_, notRetired⟩
+  · intro n h
+    rw [CCF.Finset.mem_singleton.mp h]
+    exact ⟨ps, found, active, committed⟩
+  · apply Recovery.mem_configurationMembers_iff.mpr
+    exact ⟨c, List.mem_filter.mpr ⟨by rw [active]; exact List.mem_cons_self,
+      decide_eq_true (Nat.le_trans committed (commit_le_signature (commit_frontier reach found)))⟩,
+      by rw [nodes]; exact CCF.Finset.mem_singleton.mpr rfl⟩
 
 private structure Signed (state : State) (p q : NodeID) (ps : NodeState)
     (voters : CCF.Finset NodeID)
@@ -436,7 +444,7 @@ private theorem perform_sign {config : Config} {state : State} {p : NodeID}
     (Deadlock.Total.advanceCommit p ext {})
   have raw : (Consensus.Model.Node.step (CCF.Capabilities.record p) p base
       (.internal (.append [{ content := .signature }]))).run {} = some (cs, output) := by
-    have entry := Liveness.appendEntry_sig_run p base logNe {}
+    have entry := Recovery.appendEntry_sig_run p base logNe {}
     have enabled : base.role = .primary ∧ ¬base.isRetiredCommitted p ∧
         ([{ content := .signature }] : List AppendEntryInput) ≠ [] :=
       ⟨role, notRetired, List.cons_ne_nil _ _⟩
@@ -474,7 +482,7 @@ private theorem perform_sign {config : Config} {state : State} {p : NodeID}
     only,
     ?_
   ⟩
-  rcases Liveness.highestCommittableIndex_eq_or_len (self := p) only with stable | full
+  rcases tail_commit_cases (self := p) only with stable | full
   · unfold advanceCommit at advance
     rw [stable] at advance
     simp [StateT.run, pure, StateT.pure] at advance
@@ -505,7 +513,7 @@ private theorem sign_plan {config : Config} {state : State} {p q : NodeID}
   let sig : Entry := ⟨base.currentTerm, .signature⟩
   let ext := { base with log := base.log ++ [sig] }
   have hist : configurationHistory ext.log = configurationHistory base.log :=
-    Liveness.configurationHistory_append_no_cfg _ _ (by simp [sig, EntryContent.metadata])
+    Recovery.configurationHistory_append_no_cfg _ _ (by simp [sig, EntryContent.metadata])
   have alone : latest ext = {q} := by rw [latest, hist]; exact single
   have ne : configurationHistory base.log ≠ [] := by
     intro eq
@@ -564,14 +572,7 @@ private theorem sign_plan {config : Config} {state : State} {p q : NodeID}
         omega
       · exact (Nat.ne_of_lt ahead full).elim
     subst q
-    have status : ns.consensus.role = .primary ∨ ns.consensus.isRetiredCommitted p := by
-      rw [eq]
-      unfold Consensus.Model.Node.NodeState.recordCommit
-      dsimp only
-      split
-      · rename_i h; exact .inr h.2
-      · exact .inl plan.role
-    refine .inl (solo_of_commit (Liveness.Run.reachable reach whole) nextP running status ?_ ?_)
+    refine .inl (solo_of_commit (Recovery.Run.reachable reach whole) nextP running ?_ ?_)
     · change ns.consensus.commitIndex = ns.consensus.log.length
       rw [eq, Consensus.Proofs.Ledger.NodeState.recordCommit_log,
         Consensus.Proofs.Ledger.NodeState.recordCommit_commitIndex]
@@ -602,9 +603,9 @@ private theorem commit_self {config : Config} {state : State} {p : NodeID}
     rw [isSignatureAt, s.last]; rfl
   have term : termAt ps.consensus.log ps.consensus.log.length = ps.consensus.currentTerm := by
     rw [termAt, s.last]; rfl
-  obtain ⟨actions, final, fp, run, found, live, log, ci, status, _⟩ :=
+  obtain ⟨actions, final, fp, run, found, live, log, ci, _, _⟩ :=
     commit_with_live_quorum reach s.found s.running s.role s.notRetired s.ahead signed term s.only
-      s.stable (Liveness.hasQuorum_inter_members s.quorum) CCF.Finset.inter_subset_right
+      s.stable (Recovery.hasQuorum_inter_members s.quorum) CCF.Finset.inter_subset_right
       (fun n mem => by
         obtain ⟨ne, voter⟩ := CCF.Finset.mem_erase.mp mem
         obtain ⟨inside, active⟩ := CCF.Finset.mem_inter.mp voter
@@ -616,8 +617,8 @@ private theorem commit_self {config : Config} {state : State} {p : NodeID}
     final,
     run,
     solo_of_commit
-      (Liveness.Run.reachable reach run)
-      found live status
+      (Recovery.Run.reachable reach run)
+      found live
       (by rw [log]; exact ci)
       (by rw [latest, log]; exact s.single)
   ⟩
@@ -677,7 +678,7 @@ private theorem deliver_handoff {config : Config} {state : State} {p q : NodeID}
   have projected : (q, nq.consensus) ∈ next.toConsensusState.nodes :=
     List.mem_map.mpr ⟨(q, nq), nodeState_member nextQ, rfl⟩
   have equal : nq.consensus.currentTerm = ps.consensus.currentTerm := by
-    have bound := Liveness.terms_lt_succ_of_reachable (projected_reachable nextReach) projected
+    have bound := Recovery.terms_lt_succ_of_reachable (projected_reachable nextReach) projected
     have last := s.last
     rw [entryAt?, ite_eq_right (Nat.ne_of_gt (Nat.zero_lt_of_lt s.ahead))] at last
     rw [log] at bound
@@ -689,11 +690,11 @@ private theorem deliver_handoff {config : Config} {state : State} {p q : NodeID}
       (List.mem_map.mpr ⟨(p, np), nodeState_member nextP, rfl⟩) leader
       (by rw [update]; exact s.role) (by rw [update]; exact equal))
   have quorum : hasQuorum nq.consensus.activeConfigurations voters := by
-    obtain ⟨c, mem, _⟩ := Liveness.mem_configurationMembers_iff.mp active
+    obtain ⟨c, mem, _⟩ := Recovery.mem_configurationMembers_iff.mp active
     refine ⟨List.ne_nil_of_mem mem, List.all_eq_true.mpr ?_⟩
     intro cfg inside
     apply List.all_eq_true.mp s.quorum.2
-    exact (active_configs_shrink (congrArg configurationHistory log) ci).mem inside
+    exact (Recovery.active_configs_shrink (congrArg configurationHistory log) ci).mem inside
   refine ⟨
     _,
     next,
@@ -768,7 +769,7 @@ private theorem elect_successor {config : Config} {state : State} {q : NodeID}
     have majority : hasQuorum qs.consensus.signedActiveConfigurations voters := by
       rw [handoff.signed]; exact handoff.quorum
     refine elect_round reach handoff.found handoff.live handoff.can one
-      (Liveness.hasQuorum_inter_members majority) ?_
+      (Recovery.hasQuorum_inter_members majority) ?_
     intro n mem
     obtain ⟨ne, voter⟩ := CCF.Finset.mem_erase.mp mem
     obtain ⟨inside, member⟩ := CCF.Finset.mem_inter.mp voter
@@ -792,12 +793,12 @@ private theorem elect_successor {config : Config} {state : State} {q : NodeID}
   have leader : ns.consensus.currentTerm = qs.consensus.currentTerm + 1 := rfl
   have quorum : hasQuorum ns.consensus.activeConfigurations voters := by
     rw [Consensus.Model.Node.NodeState.activeConfigurations, log]; exact handoff.quorum
-  have latch := Liveness.retiredCommittedIndex_none_of_not_retired (projected_reachable reach)
+  have latch := Recovery.retiredCommittedIndex_none_of_not_retired (projected_reachable reach)
     (List.mem_map.mpr ⟨(q, qs), nodeState_member handoff.found, rfl⟩) handoff.can.2.2
-  have old := Liveness.terms_lt_succ_of_reachable (projected_reachable reach)
+  have old := Recovery.terms_lt_succ_of_reachable (projected_reachable reach)
     (List.mem_map.mpr ⟨(q, qs), nodeState_member handoff.found, rfl⟩)
   have clean : NoPending ns.consensus := by
-    apply Liveness.no_term_sig_of_gt_all
+    apply Recovery.no_term_sig_of_gt_all
     rw [log, leader]
     exact old
   refine ⟨
@@ -840,7 +841,7 @@ private theorem elect_successor {config : Config} {state : State} {q : NodeID}
       · exact (Nat.lt_or_eq_of_le (show vs.consensus.currentTerm ≤ qs.consensus.currentTerm + 1
           by omega)).imp_right (fun eq => ⟨eq, fresh⟩)
     · rw [← ledgerEq, leader]
-      have terms := Liveness.terms_lt_succ_of_reachable (projected_reachable reach)
+      have terms := Recovery.terms_lt_succ_of_reachable (projected_reachable reach)
         (List.mem_map.mpr ⟨(n, before), nodeState_member prior, rfl⟩)
       exact fun e mem => Nat.lt_of_lt_of_le (terms e mem) (Nat.succ_le_succ bound)
   · intro n voter
@@ -860,10 +861,12 @@ private theorem sign_reconfiguration {config : Config} {state : State} {p q : No
   obtain ⟨mid, ms, write, updated, safe, alone, attested⟩ := attest reach plan clean single
   have first : CCF.Execution.Run (transitionSystem config) state
       [.setAttestationPolicy p ps.consensus.activeMembers] mid := .cons write (.nil _)
-  obtain ⟨actions, next, run, result⟩ := sign_plan (Liveness.Run.reachable reach first) updated
+  obtain ⟨actions, next, run, result⟩ := sign_plan (Recovery.Run.reachable reach first) updated
     safe alone attested
-  exact ⟨_, next, Liveness.Run.trans first run, result⟩
+  exact ⟨_, next, Recovery.Run.trans first run, result⟩
 
+/-- Choose a live member of the latest configuration and, if necessary, transfer
+leadership to it before committing the removal of the other members. -/
 private theorem reach_singleton {config : Config} {state : State}
     (reach : (transitionSystem config).Reachable state) (quorum : QuorumLive state)
     : ∃ actions next q,
@@ -871,7 +874,7 @@ private theorem reach_singleton {config : Config} {state : State}
         ∧ SoloReached next q := by
   obtain ⟨actions, elected, p, ps, election, atP, leader, majority, live, ready⟩ :=
     elect_replication_primary reach quorum
-  have electedReach := Liveness.Run.reachable reach election
+  have electedReach := Recovery.Run.reachable reach election
   obtain ⟨q, trusted, alive⟩ := choose_target electedReach atP live majority
   rcases ready with solo | ⟨prior, peers⟩
   · have self : q = p := by
@@ -881,52 +884,48 @@ private theorem reach_singleton {config : Config} {state : State}
     obtain ⟨before, hit, running, _, notRetired⟩ := live
     have eq := Option.some.inj (hit.symm.trans atP)
     subst before
-    refine ⟨_, elected, p, election, ps, atP, running, leader, notRetired, ?_, trusted⟩
-    intro n mem
-    apply CCF.Finset.mem_singleton.mpr
-    exact Decidable.byContradiction fun ne => solo ⟨n, CCF.Finset.mem_erase.mpr ⟨ne, mem⟩⟩
+    have only : ps.consensus.activeMembers ⊆ {p} := by
+      intro n mem
+      apply CCF.Finset.mem_singleton.mpr
+      exact Decidable.byContradiction fun ne => solo ⟨n, CCF.Finset.mem_erase.mpr ⟨ne, mem⟩⟩
+    have latch := Recovery.retiredCommittedIndex_none_of_not_retired
+      (projected_reachable electedReach)
+      (List.mem_map.mpr ⟨(p, ps), nodeState_member atP, rfl⟩) notRetired
+    have populated : ∀ c ∈ ps.consensus.activeConfigurations, c.nodes.Nonempty := by
+      intro c mem
+      obtain ⟨n, member, _⟩ := live_member majority atP mem
+      exact ⟨n, member⟩
+    obtain ⟨_, final, fs, run, hit, single, full, _⟩ :=
+      sign_solo electedReach atP ⟨running, leader, latch, only, trusted⟩ populated
+    refine ⟨_, final, p, Recovery.Run.trans election run.run,
+      solo_of_commit (run.reachable electedReach) hit single.running full ?_⟩
+    apply CCF.Finset.ext
+    intro n
+    exact ⟨fun mem => single.active (active_latest mem),
+      fun mem => (CCF.Finset.mem_singleton.mp mem).symm ▸ single.trusted⟩
   obtain ⟨voters, plan⟩ := make_plan electedReach atP leader live majority peers trusted alive
-  have clean : NoPending ps.consensus := Liveness.no_term_sig_of_gt_all prior
+  have clean : NoPending ps.consensus := Recovery.no_term_sig_of_gt_all prior
   obtain ⟨_, staged, ss, change, pending, safe, alone⟩ := shrink electedReach plan clean
   obtain ⟨_, signed, signRun, result⟩ :=
-    sign_reconfiguration (Liveness.Run.reachable electedReach change) pending safe alone
-  have start := Liveness.Run.trans election (Liveness.Run.trans change signRun)
-  have signedReach := Liveness.Run.reachable reach start
+    sign_reconfiguration (Recovery.Run.reachable electedReach change) pending safe alone
+  have start := Recovery.Run.trans election (Recovery.Run.trans change signRun)
+  have signedReach := Recovery.Run.reachable reach start
   rcases result with done | ⟨ns, stagedPlan⟩
   · exact ⟨_, signed, q, start, done⟩
   by_cases same : q = p
   · subst q
     obtain ⟨_, final, run, done⟩ := commit_self signedReach stagedPlan
-    exact ⟨_, final, p, Liveness.Run.trans start run, done⟩
+    exact ⟨_, final, p, Recovery.Run.trans start run, done⟩
   obtain ⟨_, copied, qs, send, handoff⟩ := deliver_handoff signedReach stagedPlan same
-  have copiedReach := Liveness.Run.reachable signedReach send
+  have copiedReach := Recovery.Run.reachable signedReach send
   obtain ⟨_, newTerm, ms, transfer, successor, latestQ, cleanQ⟩ := elect_successor copiedReach handoff
   obtain ⟨_, last, finalSign, result⟩ :=
-    sign_reconfiguration (Liveness.Run.reachable copiedReach transfer) successor cleanQ latestQ
-  have prefixRun := Liveness.Run.trans start (Liveness.Run.trans send (Liveness.Run.trans transfer finalSign))
+    sign_reconfiguration (Recovery.Run.reachable copiedReach transfer) successor cleanQ latestQ
+  have prefixRun := Recovery.Run.trans start (Recovery.Run.trans send (Recovery.Run.trans transfer finalSign))
   rcases result with done | ⟨_, needsVotes⟩
   · exact ⟨_, last, q, prefixRun, done⟩
   obtain ⟨_, final, finish, done⟩ :=
-    commit_self (Liveness.Run.reachable reach prefixRun) needsVotes
-  exact ⟨_, final, q, Liveness.Run.trans prefixRun finish, done⟩
-
-/-- Recover by choosing a live node in the latest configuration and shrinking
-to it. If necessary, transfer leadership before committing the removal. -/
-theorem activation_recoverable {config : Config} {state : State}
-    (reach : (transitionSystem config).Reachable state) (quorum : QuorumLive state)
-    : ∃ actions final p ps key,
-        CCF.Execution.Run (transitionSystem config) state actions final
-        ∧ nodeState final p = some ps
-        ∧ ps.lifecycle = .running
-        ∧ (committedView final p).phase = .active key
-        ∧ ∀ node ∈ ps.consensus.activeMembers,
-            nodeLifecycle final node = some .running
-            ∧ key ∈ nodeHeldKeys final node
-            ∧ nodeServingIdentity final node = some (.joint key) := by
-  obtain ⟨_, next, p, first, ps, found, running, role, retired, only, trusted⟩ :=
-    reach_singleton reach quorum
-  obtain ⟨_, final, fs, key, tail, result⟩ := solo_activation_recoverable
-    (Liveness.Run.reachable reach first) found running role retired only trusted
-  exact ⟨_, final, p, fs, key, Liveness.Run.trans first tail, result⟩
+    commit_self (Recovery.Run.reachable reach prefixRun) needsVotes
+  exact ⟨_, final, q, Recovery.Run.trans prefixRun finish, done⟩
 
 end PqIdentity.Proofs

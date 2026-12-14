@@ -12,7 +12,7 @@ import all Consensus.Proofs.Direct
 import PqIdentity.Proofs.Backtracking
 import all PqIdentity.Proofs.Election
 import PqIdentity.Proofs.Projection
-import all Consensus.Proofs.Liveness.RunCommit
+import all PqIdentity.Proofs.Consensus.Replication
 import all Consensus.Proofs.SafetyInvariant
 import CCF.Proofs.Finset
 
@@ -153,7 +153,7 @@ private theorem next_entry {config : Config} {state : State} {p q : NodeID}
   let clipped := match firstTermConflictIndex base request with
     | none => base
     | some i => { base with log := base.log.take (i - 1), isNewFollower := false }
-  have conflict := Liveness.firstTermConflictIndex_singleton (st := base) singleton
+  have conflict := Recovery.firstTermConflictIndex_singleton (st := base) singleton
   have pass : ¬(request.prevLogIndex < base.commitIndex ∨
       ((firstTermConflictIndex base request).isSome ∧ !base.isNewFollower)) := by
     rintro (bad | ⟨bad, stale⟩)

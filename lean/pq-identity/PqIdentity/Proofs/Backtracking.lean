@@ -7,7 +7,7 @@ public import CCF.Execution
 import PqIdentity.Proofs.ActivationCustody
 import all PqIdentity.Proofs.Election
 import all PqIdentity.Proofs.Projection
-import all Consensus.Proofs.Liveness.RunCommit
+import all PqIdentity.Proofs.Consensus.Replication
 import all Consensus.Proofs.SafetyInvariant
 
 @[expose] public section
@@ -95,7 +95,7 @@ private theorem lift_empty_delivery {config : Config} {state : State}
 
 private theorem probe_frame {state next : State} {p q : NodeID}
     {a : Consensus.Model.Action}
-    (allowed : Liveness.BacktrackAction p q a)
+    (allowed : Recovery.BacktrackAction p q a)
     (ran : step state (.consensus a) = some next)
     : next.rolloutTxs = state.rolloutTxs
       ∧ ∀ n, n ≠ p → n ≠ q → nodeState next n = nodeState state n := by
@@ -105,7 +105,7 @@ private theorem probe_frame {state next : State} {p q : NodeID}
       simp only [Node.step] at taken
       obtain ⟨_, _, _, _, rfl⟩ := localConsensus_eq_some (consensus_eq_some taken).2
       refine ⟨unchanged_rolloutTxs rfl, ?_⟩
-      cases input <;> simp only [Liveness.BacktrackAction] at allowed <;> try contradiction
+      cases input <;> simp only [Recovery.BacktrackAction] at allowed <;> try contradiction
       exact fun _ ne _ => nodeState_applyNodeStep_ne (allowed.1 ▸ ne)
   | deliver env =>
       simp only [step, Bind.bind, Option.bind_eq_some_iff, guard, pure, failure] at ran
@@ -131,7 +131,7 @@ private theorem lift_backtrack {config : Config} {state : State} {p q : NodeID}
           (Consensus.Model.transitionSystem config.initialConfiguration config.nodes)
           before actions after)
     (projected : state.toConsensusState = before)
-    (allowed : ∀ a ∈ actions, Liveness.BacktrackAction p q a)
+    (allowed : ∀ a ∈ actions, Recovery.BacktrackAction p q a)
     : ∃ next,
         CCF.Execution.Run (transitionSystem config) state (actions.map .consensus) next
         ∧ next.toConsensusState = after
@@ -150,7 +150,7 @@ private theorem lift_backtrack {config : Config} {state : State} {p q : NodeID}
           ∀ n, nodeLifecycle next n = nodeLifecycle state n := by
         cases action with
         | «local» node input =>
-            cases input <;> simp only [Liveness.BacktrackAction] at permission <;> try contradiction
+            cases input <;> simp only [Recovery.BacktrackAction] at permission <;> try contradiction
             exact lift_external_consensus_step (config := config) (permission.1 ▸ primary)
               rfl taken
         | deliver env =>
@@ -228,12 +228,12 @@ theorem backtrack_live_peer {config : Config} {state : State} {p q : NodeID}
     List.mem_map_of_mem (nodeState_member peer)
   obtain ⟨actions, last, cp, cq, trace, allowed, pm, qm, _, update, log, ci,
     term', low, high, matched⟩ :=
-    Liveness.backtrack_peer (CCF.Finset.mem_erase.mp member).1 _ _ _ _
+    Recovery.backtrack_peer (CCF.Finset.mem_erase.mp member).1 _ _ _ _
       (projected_reachable reach) hp hq role retired member rfl reset ⟨lo, hi⟩ term extendsPeer
   have lifeP : nodeLifecycle state p = some .running := by simp [nodeLifecycle, primary, running]
   have lifeQ : nodeLifecycle state q = some .running := by simp [nodeLifecycle, peer, alive]
   obtain ⟨final, run, projected, life, store, others⟩ := lift_backtrack reach lifeP lifeQ trace rfl allowed
-  have reachable := Liveness.Run.reachable reach run
+  have reachable := Recovery.Run.reachable reach run
   rw [← projected] at pm qm
   obtain ⟨fp, atP, rfl⟩ := projected_lookup reachable pm
   obtain ⟨fq, atQ, rfl⟩ := projected_lookup reachable qm
@@ -263,7 +263,7 @@ theorem backtrack_live_peer {config : Config} {state : State} {p q : NodeID}
     cases x with
     | deliver => trivial
     | «local» n input =>
-        cases input <;> simp only [Liveness.BacktrackAction] at ok <;> first | contradiction | trivial
+        cases input <;> simp only [Recovery.BacktrackAction] at ok <;> first | contradiction | trivial
   · simpa [nodeLifecycle, atP] using (life p).trans lifeP
   · simpa [nodeLifecycle, atQ] using (life q).trans lifeQ
   let _ : Consensus.Proofs.Config.InitialConfiguration := ⟨config.initialConfiguration⟩

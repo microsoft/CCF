@@ -8,7 +8,7 @@ import PqIdentity.Proofs.ActivationCommitment
 import PqIdentity.Proofs.ActivationCustody
 import all PqIdentity.Proofs.Election
 import all PqIdentity.Proofs.Recoverability
-import all Consensus.Proofs.Liveness.RetireConfirm
+import all PqIdentity.Proofs.Consensus.Retirement
 import all Consensus.Proofs.SafetyInvariant
 import CCF.Proofs.Finset
 
@@ -249,7 +249,7 @@ theorem heartbeat_then_pull {config : Config} {state : State} {p q : NodeID}
     rw [List.prefix_iff_eq_take.mp partLog]
     exact (List.take_prefix_take_left before).trans common
   have learnt : part.length ≤ after.consensus.commitIndex :=
-    Nat.le_trans (Consensus.Proofs.Liveness.maxCommittableIndexUpTo_ge_of_sig
+    Nat.le_trans (Recovery.maxCommittableIndexUpTo_ge_of_sig
       (Nat.le_min.mpr ⟨Nat.le_trans pref.length_le (List.length_take_le _ _), before⟩)
       (fun _ => Consensus.Proofs.Ledger.isSignatureAt_of_prefix partQ sig)) lower
   have receiverKey : Node.rolloutKey (after.committedView mid.rolloutTxs).phase = some key := by

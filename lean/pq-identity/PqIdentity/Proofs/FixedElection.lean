@@ -6,11 +6,11 @@ import all PqIdentity.Proofs.Election
 import all PqIdentity.Proofs.LiveQuorum
 import all PqIdentity.Proofs.FreshCampaign
 import all PqIdentity.Proofs.Reconfiguration
-import all PqIdentity.Proofs.SoloRollout
+import all PqIdentity.Proofs.PrimarySteps
 import PqIdentity.Proofs.Projection
 import PqIdentity.Proofs.Steps
-import all Consensus.Proofs.Liveness.RunCommit
-import all Consensus.Proofs.Liveness.RetireConfirm
+import all PqIdentity.Proofs.Consensus.Replication
+import all PqIdentity.Proofs.Consensus.Retirement
 import all Consensus.Proofs.Deadlock
 import all Consensus.Proofs.SafetyInvariant
 import CCF.Proofs.Finset
@@ -34,7 +34,7 @@ private theorem AtConfig.members {c : Configuration} {cs : FixedCS} (h : AtConfi
     : cs.activeMembers = c.nodes := by
   apply CCF.Finset.ext
   intro n
-  rw [Consensus.Model.Node.NodeState.activeMembers, h.active, Liveness.mem_configurationMembers_iff]
+  rw [Consensus.Model.Node.NodeState.activeMembers, h.active, Recovery.mem_configurationMembers_iff]
   simp
 
 private theorem AtConfig.last {c : Configuration} {cs : FixedCS} (h : AtConfig c cs)
@@ -50,7 +50,7 @@ private theorem AtConfig.extend {c : Configuration} {a b : FixedCS} (h : AtConfi
     (hist : configurationHistory b.log = configurationHistory a.log)
     (grow : a.commitIndex ≤ b.commitIndex)
     : AtConfig c b := by
-  have sub := active_configs_shrink (a := a) (b := b) hist grow
+  have sub := Recovery.active_configs_shrink (a := a) (b := b) hist grow
   rw [h.active] at sub
   have ne : configurationHistory b.log ≠ [] := by
     rw [hist]
@@ -67,7 +67,7 @@ private theorem AtConfig.truncate {c : Configuration} {a b : FixedCS} (h : AtCon
     (bound : b.commitIndex ≤ b.log.length)
     : AtConfig c b := by
   refine ⟨?_, ci.symm ▸ h.committed⟩
-  have eq := Liveness.activeConfigurations_filter_eq_take a.log (ci ▸ bound : a.commitIndex ≤ b.log.length)
+  have eq := Recovery.activeConfigurations_filter_eq_take a.log (ci ▸ bound : a.commitIndex ≤ b.log.length)
   rw [← List.prefix_iff_eq_take.mp pref] at eq
   change b.activeConfigurations = _
   unfold Consensus.Model.Node.NodeState.activeConfigurations
@@ -157,7 +157,7 @@ private theorem fixed_round {config : Config} {state : State} {c : Configuration
   obtain ⟨_, next, ns, run, atP, role, ci, runs, _, details, newest'⟩ :=
     elect_with_frame (scope := fun n => n ∈ c.nodes) (voters := c.nodes) midReach hit
       (alive p member) (signed.symm ▸ full_quorum member)
-      (fun v mem => ⟨Liveness.mem_configurationMembers_iff.mpr
+      (fun v mem => ⟨Recovery.mem_configurationMembers_iff.mpr
         ⟨c, by rw [signed]; exact List.mem_cons_self, mem⟩, alive v mem, mem⟩) newest
   obtain ⟨growth, pref, reset, frame⟩ := details follower
   have before : VoterFrame p ns.consensus.currentTerm state mid := by
@@ -263,12 +263,12 @@ private theorem prepare_fixed {config : Config} {state : State} {c : Configurati
   subst old
   by_cases peers : (c.nodes.erase p).Nonempty
   · obtain ⟨_, final, fs, run, ⟨atP, fc, allLive, _⟩, role, above, pref, reset, frame⟩ :=
-      fixed_above (Liveness.maxTermOfNodes state.toConsensusState.nodes) reach member
+      fixed_above (Recovery.maxTermOfNodes state.toConsensusState.nodes) reach member
         ⟨found, cfg, live, fun v vs inC lv => fresh v vs lv inC⟩ peers
     obtain ⟨older, ready⟩ := campaign_cursors reach run.run found atP role above pref reset frame
     obtain ⟨self, hit, running, _⟩ := allLive p member
     refine ⟨_, final, p, fs, run, ⟨⟨atP, (Option.some.inj (hit.symm.trans atP)) ▸ running, role, fc, member⟩,
-      Liveness.no_term_sig_of_gt_all older, ?_⟩⟩
+      Recovery.no_term_sig_of_gt_all older, ?_⟩⟩
     intro q hq
     obtain ⟨ne, inC⟩ := CCF.Finset.mem_erase.mp hq
     obtain ⟨qs, atQ, runs, _⟩ := allLive q inC
@@ -280,7 +280,7 @@ private theorem prepare_fixed {config : Config} {state : State} {c : Configurati
   obtain ⟨_, mid, ms, start, atP, role, ci, runs, _, details, _⟩ :=
     elect_with_frame (scope := fun n => n ∈ c.nodes) (voters := c.nodes) reach found alive
       (signed.symm ▸ full_quorum member)
-      (fun v h => ⟨Liveness.mem_configurationMembers_iff.mpr
+      (fun v h => ⟨Recovery.mem_configurationMembers_iff.mpr
         ⟨c, by rw [signed]; exact List.mem_cons_self, h⟩, live v h, h⟩)
       (fun v vs inC lv => fresh v vs lv inC)
   have solo (cs : FixedCS) (h : AtConfig c cs) : cs.activeMembers ⊆ {p} := by
@@ -293,12 +293,15 @@ private theorem prepare_fixed {config : Config} {state : State} {c : Configurati
       (run : FixedRun config state actions t) (lead : FixedLeader c p t ns) :
       ∃ actions final p ps, FixedRun config state actions final ∧ Prepared c p final ps := by
     have projected := projected_reachable (run.reachable reach)
-    have latch := Liveness.retiredCommittedIndex_none_of_not_retired projected
+    have latch := Recovery.retiredCommittedIndex_none_of_not_retired projected
       (List.mem_map.mpr ⟨(p, ns), nodeState_member lead.found, rfl⟩)
       (lead.retired (run.reachable reach))
-    obtain ⟨_, final, fs, post, last, single, full, _, ⟨hist, grow⟩, _⟩ :=
+    obtain ⟨_, final, fs, post, last, single, full, hist, grow⟩ :=
       sign_solo (run.reachable reach) lead.found ⟨lead.running, lead.role, latch, solo _ lead.cfg,
-        by change p ∈ latest ns.consensus; rw [lead.cfg.last]; exact member⟩
+        by change p ∈ latest ns.consensus; rw [lead.cfg.last]; exact member⟩ (by
+        intro other mem
+        rw [lead.cfg.active] at mem
+        exact (List.mem_singleton.mp mem).symm ▸ (show c.nodes.Nonempty from ⟨p, member⟩))
     exact ⟨_, final, p, fs, run.trans post, ⟨⟨last, single.running, single.role,
       lead.cfg.extend hist grow, member⟩, clean_full full, fun q h => (peers ⟨q, h⟩).elim⟩⟩
   by_cases primary : ps.consensus.role = .primary

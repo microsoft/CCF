@@ -8,7 +8,7 @@ import all PqIdentity.Proofs.LiveQuorum
 import PqIdentity.Proofs.Projection
 import PqIdentity.Proofs.Steps
 import CCF.Proofs.Finset
-import all Consensus.Proofs.Liveness.RunCommit
+import all PqIdentity.Proofs.Consensus.Replication
 import all Consensus.Proofs.Direct
 
 @[expose] public section
@@ -70,8 +70,8 @@ private theorem step_down {config : Config} {state : State} {p : NodeID} {ps : N
   refine ⟨next, ns, stepped, now, by simp [ns, cs], rfl, rfl, ?_, alive, ?_, outside⟩
   · refine ⟨⟨p, alive⟩, ?_⟩
     intro n vs inNodes c mem
-    have nextReach := Liveness.Run.reachable reach
-      (Liveness.Run.single (a := Action.consensus (.local p (.timeout .checkQuorum))) stepped)
+    have nextReach := Recovery.Run.reachable reach
+      (Recovery.Run.single (a := Action.consensus (.local p (.timeout .checkQuorum))) stepped)
     have atN := found_of_member nextReach inNodes
     change c.nodes.card < 2 * (c.nodes.filter (Live next)).card
     rw [liveEq]
@@ -123,7 +123,7 @@ private theorem campaign_above {config : Config} {state : State} {p : NodeID}
       step_down reach quorum found role live fresh peers
     have first : CCF.Execution.Run (transitionSystem config) state
         [.consensus (.local p (.timeout .checkQuorum))] mid := .cons timeout (.nil _)
-    have midReach := Liveness.Run.reachable reach first
+    have midReach := Recovery.Run.reachable reach first
     obtain ⟨actions, next, ns, run, atP, leader, _, running, preserve, details, stillFresh⟩ :=
       elect_with_frame (scope := fun _ => True) midReach midP alive
         (live_signed_quorum midReach majority midP alive)
@@ -133,7 +133,7 @@ private theorem campaign_above {config : Config} {state : State} {p : NodeID}
     rw [log] at shorter
     rw [term] at increase
     have voters := preserve majority
-    have prefixRun := Liveness.Run.trans first run.run
+    have prefixRun := Recovery.Run.trans first run.run
     have before : VoterFrame p ns.consensus.currentTerm state mid := by
       intro v ne
       rw [untouched v ne]
@@ -144,9 +144,9 @@ private theorem campaign_above {config : Config} {state : State} {p : NodeID}
     by_cases enough : target < ns.consensus.currentTerm
     · exact ⟨_, next, ns, prefixRun, atP, leader, voters, running, .inr ⟨enough, shorter, cursors, joined⟩⟩
     obtain ⟨tail, final, fs, done, lastP, primary, liveQ, liveP, outcome⟩ :=
-      campaign_above target (Liveness.Run.reachable reach prefixRun) voters atP leader running
+      campaign_above target (Recovery.Run.reachable reach prefixRun) voters atP leader running
         (fun n vs => stillFresh n vs trivial)
-    refine ⟨_, final, fs, Liveness.Run.trans prefixRun done, lastP, primary, liveQ, liveP, ?_⟩
+    refine ⟨_, final, fs, Recovery.Run.trans prefixRun done, lastP, primary, liveQ, liveP, ?_⟩
     rcases outcome with solo | ⟨above, prefixLog, reset, rest⟩
     · exact .inl solo
     · exact .inr ⟨above, prefixLog.trans shorter, reset, (widen_frame joined (by omega)).trans rest⟩
@@ -161,7 +161,7 @@ private theorem campaign_cursors {config : Config} {mid final : State} {p : Node
     (atP : nodeState mid p = some mp) (found : nodeState final p = some ps)
     (role : ps.consensus.role = .primary)
     (above
-      : Liveness.maxTermOfNodes mid.toConsensusState.nodes < ps.consensus.currentTerm)
+      : Recovery.maxTermOfNodes mid.toConsensusState.nodes < ps.consensus.currentTerm)
     (shorter : ps.consensus.log <+: mp.consensus.log)
     (cursors
       : ∀ q,
@@ -182,11 +182,11 @@ private theorem campaign_cursors {config : Config} {mid final : State} {p : Node
             ∧ ∀ e ∈ qs.consensus.log, e.term < ps.consensus.currentTerm := by
   have fresh (n : NodeID) (ns : NodeState) (mem : (n, ns) ∈ mid.nodes) :
       ns.consensus.currentTerm < ps.consensus.currentTerm :=
-    Nat.lt_of_le_of_lt (Liveness.currentTerm_le_maxTermOfNodes
+    Nat.lt_of_le_of_lt (Recovery.currentTerm_le_maxTermOfNodes
       (ns := mid.toConsensusState.nodes) (u := n) (List.mem_map_of_mem mem)) above
   have entries (n : NodeID) (ns : NodeState) (mem : (n, ns) ∈ mid.nodes) :
       ∀ e ∈ ns.consensus.log, e.term < ps.consensus.currentTerm := by
-    have bound := Liveness.terms_lt_succ_of_reachable (projected_reachable midReach)
+    have bound := Recovery.terms_lt_succ_of_reachable (projected_reachable midReach)
       (List.mem_map.mpr ⟨(n, ns), mem, rfl⟩)
     exact fun e h => Nat.lt_of_lt_of_le (bound e h) (fresh n ns mem)
   refine ⟨fun e h => entries p mp (nodeState_member atP) e (shorter.mem h), ?_⟩
@@ -201,7 +201,7 @@ private theorem campaign_cursors {config : Config} {mid final : State} {p : Node
   unfold Consensus.Model.Node.NodeState.committedLog at pref
   rw [log, commit] at pref
   have size := pref.length_le
-  rw [List.length_take, Nat.min_eq_left (commit_frontier (Liveness.Run.reachable midReach run) peer).1] at size
+  rw [List.length_take, Nat.min_eq_left (commit_frontier (Recovery.Run.reachable midReach run) peer).1] at size
   obtain ⟨sent, zero⟩ := cursors q
   rw [sent]
   refine ⟨zero, size, Nat.le_refl _, ?_, pref, ?_⟩
@@ -239,11 +239,11 @@ theorem elect_replication_primary {config : Config} {state : State}
                       ∧ ∀ e ∈ qs.consensus.log, e.term < ps.consensus.currentTerm)) := by
   obtain ⟨start, mid, p, mp, first, atP, primary, alive, majority, newest⟩ :=
     elect_live_primary reach quorum
-  let target := Liveness.maxTermOfNodes mid.toConsensusState.nodes
-  have midReach := Liveness.Run.reachable reach first
+  let target := Recovery.maxTermOfNodes mid.toConsensusState.nodes
+  have midReach := Recovery.Run.reachable reach first
   obtain ⟨tail, final, ps, run, found, role, liveQ, liveP, result⟩ :=
     campaign_above target midReach majority atP primary alive newest
-  refine ⟨_, final, p, ps, Liveness.Run.trans first run, found, role, liveQ, liveP, ?_⟩
+  refine ⟨_, final, p, ps, Recovery.Run.trans first run, found, role, liveQ, liveP, ?_⟩
   rcases result with solo | ⟨above, shorter, cursors, frame⟩
   · exact .inl solo
   exact .inr (campaign_cursors midReach run atP found role above shorter cursors frame)

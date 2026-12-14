@@ -6,7 +6,7 @@ public import CCF.Execution
 import PqIdentity.Proofs.Forward
 import all PqIdentity.Proofs.Election
 import all Consensus.Proofs.Deadlock
-import all Consensus.Proofs.Liveness.RunCommit
+import all PqIdentity.Proofs.Consensus.Replication
 import all Consensus.Proofs.SafetyInvariant
 import CCF.Proofs.Finset
 
@@ -71,6 +71,12 @@ private theorem tail_commit_eq {leader : Leader} {p : NodeID} (only : OnlyTail l
   rw [all]
   rfl
 
+private theorem tail_commit_cases {state : Leader} {self : NodeID} (only : OnlyTail state)
+    : highestCommittableIndex state self = state.commitIndex
+      ∨ highestCommittableIndex state self = state.log.length := by
+  rw [tail_commit_eq only]
+  split <;> simp
+
 private theorem quorum_commits {leader : Leader} {p : NodeID} {voters : CCF.Finset NodeID}
     (uncommitted : leader.commitIndex < leader.log.length)
     (signed : isSignatureAt leader.log leader.log.length = true)
@@ -84,7 +90,7 @@ private theorem quorum_commits {leader : Leader} {p : NodeID} {voters : CCF.Fins
   rw [tail_commit_eq only]
   apply ite_eq_left
   refine ⟨uncommitted, signed, current, ?_⟩
-  exact Liveness.hasQuorum_mono
+  exact Recovery.hasQuorum_mono
     (fun q mem => CCF.Finset.mem_filter.mpr (replicated q mem)) quorum
 
 private def matchedTail (leader : Leader) (q : NodeID) : Leader :=
@@ -150,7 +156,7 @@ private theorem deliver_tail {state : State} {p q : NodeID} {ps : NodeState}
       ((after.commitIndex = leader.log.length ∧
         (after.role = .primary ∨ after.isRetiredCommitted p)) ∨
         (after = updated ∧ highestCommittableIndex after p = after.commitIndex)) := by
-    rcases Liveness.highestCommittableIndex_eq_or_len (state := updated) (self := p) only with
+    rcases tail_commit_cases (state := updated) (self := p) only with
       same | full
     · unfold advanceCommit at advance
       rw [same] at advance
@@ -265,7 +271,7 @@ private theorem replicate_support {config : Config} {state : State} {p : NodeID}
         deliver_tail midP live mpRole mpMember ahead uniqueSig ack
       have run' : CCF.Execution.Run (transitionSystem config) state
           (actions ++ [.consensus (.deliver env)]) next :=
-        Liveness.Run.trans run.run (Liveness.Run.single delivered)
+        Recovery.Run.trans run.run (Recovery.Run.single delivered)
       have same (n : NodeID) (ne : n ≠ p) (other : n ≠ q) :
           nodeState next n = nodeState state n := (unchanged n ne).trans (untouched n ne other)
       rcases result with ⟨committed, status⟩ | ⟨response, fixed⟩
@@ -297,7 +303,7 @@ private theorem replicate_support {config : Config} {state : State} {p : NodeID}
         · simpa [matchedTail, CCF.Function.update, eq] using covered
       obtain ⟨tail, final, fp, finish, found, liveF, last, committed, status, payloads, others⟩ :=
         ih
-          (Liveness.Run.reachable reach run')
+          (Recovery.Run.reachable reach run')
           atP liveP
           (by rw [response]; exact mpRole)
           (by rw [response, update]; exact retired)
@@ -313,7 +319,7 @@ private theorem replicate_support {config : Config} {state : State} {p : NodeID}
         _,
         final,
         fp,
-        Liveness.Run.trans run' finish,
+        Recovery.Run.trans run' finish,
         found,
         liveF,
         last,

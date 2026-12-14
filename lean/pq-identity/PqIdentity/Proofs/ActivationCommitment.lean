@@ -5,15 +5,11 @@ public import PqIdentity.Properties.Recoverability
 public import CCF.Execution
 
 import all PqIdentity.Proofs.ActivationCustody
-import PqIdentity.Proofs.Election
-import PqIdentity.Proofs.LiveQuorum
 import all PqIdentity.Proofs.Projection
 import all PqIdentity.Proofs.Local
 import CCF.Proofs.Finset
 import all Consensus.Proofs.Direct
-import all Consensus.Proofs.Liveness.RetireConfirm
-import all Consensus.Proofs.Liveness.RunCommit
-import all Consensus.Proofs.Liveness.ViableLeader
+import all PqIdentity.Proofs.Consensus.Retirement
 import all Consensus.Proofs.SafetyInvariant
 
 @[expose] public section
@@ -21,10 +17,8 @@ import all Consensus.Proofs.SafetyInvariant
 namespace PqIdentity.Proofs
 
 open Model
-open Properties (Live QuorumLive)
 open Model.Node (Effects Input NodeState)
-open Consensus.Model.Node (
-  Entry hasQuorum isSignatureAt makeRequestVoteRequest termAt updateTerm voteLogUpToDate)
+open Consensus.Model.Node (Entry isSignatureAt termAt updateTerm)
 
 private theorem find_ack_payload {state next : State} {actor node : NodeID}
     {key : KeyId} {input : Input} {effects : Effects}
@@ -244,137 +238,6 @@ private theorem run_payloads_extend {config : Config} {before after : State}
   | nil => exact List.prefix_refl _
   | cons took _ ih => exact (rollout_payloads_append_only took).trans ih
 
-/-- A knowledgeable acker can be elected with a live quorum that accepts its signed
-frontier, regardless of fresher nodes outside that quorum. No commit is needed in
-the new term for the elected acker to retain the distributing prefix. -/
-theorem elect_knowledgeable_acker {config : Config} {state : State}
-    {key : KeyId} {node : NodeID} {ns : NodeState} {voters : CCF.Finset NodeID}
-    (reach : (transitionSystem config).Reachable state) (quorum : QuorumLive state)
-    (ack : TxPayload.ack node key ∈ state.rolloutTxs)
-    (found : nodeState state node = some ns) (live : Live state node)
-    (votes : hasQuorum ns.consensus.signedActiveConfigurations voters)
-    (eligible : ∀ v ∈ voters, v ∈ ns.consensus.signedActiveMembers ∧ Live state v)
-    (fresh
-      : ∀ v ∈ voters,
-          ∀ vs,
-            nodeState state v = some vs
-            → voteLogUpToDate vs.consensus (makeRequestVoteRequest ns.consensus))
-    : ∃ actions final fs prefixLog,
-        CCF.Execution.Run (transitionSystem config) state actions final
-        ∧ nodeState final node = some fs
-        ∧ fs.consensus.role = .primary
-        ∧ Live final node
-        ∧ QuorumLive final
-        ∧ key ∈ fs.heldKeys
-        ∧ prefixLog <+: fs.consensus.committedLog
-        ∧ isSignatureAt prefixLog prefixLog.length = true
-        ∧ (viewOfLog final.rolloutTxs prefixLog).phase = .distributing key := by
-  obtain ⟨actions, final, fs, run, finalFound, role, _, liveFinal, quorumFinal, _⟩ :=
-    elect_live_primary_with_voters (scope := fun v => v ∈ voters) reach quorum found live votes
-      (fun v mem => ⟨(eligible v mem).1, (eligible v mem).2, mem⟩)
-      (fun v vs mem _ => fresh v mem vs)
-  have reachFinal := Consensus.Proofs.Liveness.Run.reachable reach run
-  have ackFinal := (run_payloads_extend run).mem ack
-  obtain ⟨holder, log, foundHolder, committed, signed, phase⟩ :=
-    ack_committed_prefix reachFinal ackFinal
-  cases Option.some.inj (foundHolder.symm.trans finalFound)
-  have running : fs.lifecycle = .running := by
-    obtain ⟨liveState, liveFound, running, _⟩ := liveFinal
-    cases Option.some.inj (liveFound.symm.trans finalFound)
-    exact running
-  exact ⟨
-    actions,
-    final,
-    fs,
-    log,
-    run,
-    finalFound,
-    role,
-    liveFinal,
-    quorumFinal,
-    ack_key_retained reachFinal ackFinal finalFound (by simp [running]),
-    committed,
-    signed,
-    phase
-  ⟩
-
-/-- If the freshest acknowledger's signed configurations have live quorums made
-of acknowledgers, elect it without comparing its frontier against other voters. -/
-theorem elect_freshest_acker_with_ack_quorum {config : Config} {state : State}
-    {key : KeyId} (reach : (transitionSystem config).Reachable state)
-    (quorum : QuorumLive state)
-    (someAcker : ∃ n, Live state n ∧ TxPayload.ack n key ∈ state.rolloutTxs)
-    (quorums
-      : ∀ n ns,
-          Live state n
-          → TxPayload.ack n key ∈ state.rolloutTxs
-          → nodeState state n = some ns
-          → ∃ voters : CCF.Finset NodeID,
-              hasQuorum ns.consensus.signedActiveConfigurations voters
-              ∧ ∀ v ∈ voters,
-                  v ∈ ns.consensus.signedActiveMembers
-                  ∧ Live state v
-                  ∧ TxPayload.ack v key ∈ state.rolloutTxs)
-    : ∃ node actions final fs prefixLog,
-        CCF.Execution.Run (transitionSystem config) state actions final
-        ∧ nodeState final node = some fs
-        ∧ fs.consensus.role = .primary
-        ∧ Live final node
-        ∧ QuorumLive final
-        ∧ key ∈ fs.heldKeys
-        ∧ prefixLog <+: fs.consensus.committedLog
-        ∧ isSignatureAt prefixLog prefixLog.length = true
-        ∧ (viewOfLog final.rolloutTxs prefixLog).phase = .distributing key := by
-  obtain ⟨n, ns, found, live, ack, fresh⟩ := freshest_live_candidate_where reach someAcker
-  obtain ⟨_, votes, eligible⟩ := quorums n ns live ack found
-  obtain ⟨actions, final, fs, log, result⟩ :=
-    elect_knowledgeable_acker reach quorum ack found live votes
-      (fun v mem => ⟨(eligible v mem).1, (eligible v mem).2.1⟩)
-      (fun v mem vs => fresh v vs (eligible v mem).2.1 (eligible v mem).2.2)
-  exact ⟨n, actions, final, fs, log, result⟩
-
-/-- Every fresh-term primary inherits the signed commitment that backed an earlier ack.
-If it commits a signature in its own term, its advertised commit frontier covers that
-commitment. Leader completeness alone does not give that last conclusion. -/
-theorem fresh_primary_has_ack_commitment {config : Config} {before after : State}
-    {actions : List Action} {holder primary : NodeID} {ps : NodeState} {key : KeyId}
-    (reach : (transitionSystem config).Reachable before)
-    (run : CCF.Execution.Run (transitionSystem config) before actions after)
-    (ack : TxPayload.ack holder key ∈ before.rolloutTxs)
-    (elected : nodeState after primary = some ps) (role : ps.consensus.role = .primary)
-    (fresh
-      : ∀ node ns,
-          (node, ns) ∈ before.nodes → ns.consensus.currentTerm < ps.consensus.currentTerm)
-    : ∃ log,
-        log <+: ps.consensus.log
-        ∧ isSignatureAt log log.length = true
-        ∧ (viewOfLog after.rolloutTxs log).phase = .distributing key
-        ∧ (termAt ps.consensus.log ps.consensus.commitIndex = ps.consensus.currentTerm
-            → log <+: ps.consensus.committedLog) := by
-  obtain ⟨hs, log, found, committed, signed, phase⟩ := ack_committed_prefix reach ack
-  have inherits := committed.trans
-    (fresh_primary_extends_committed_log reach run found elected role fresh)
-  have inOld := committed.trans (List.take_prefix hs.consensus.commitIndex hs.consensus.log)
-  obtain ⟨suffix, txs⟩ := run_payloads_extend run
-  have stable := (reachable_rollout_slot_stability reach suffix).1 holder hs found log.length
-  rw [← List.prefix_iff_eq_take.mp inOld] at stable
-  refine ⟨log, inherits, signed, by rw [← txs, stable, phase], ?_⟩
-  intro current
-  let _ : Consensus.Proofs.Config.InitialConfiguration := ⟨config.initialConfiguration⟩
-  obtain ⟨_, _, inv⟩ := Consensus.Proofs.Safety.inv_of_reachable (projected_reachable reach)
-  have earlier := inv.terms holder hs.consensus (projected_member found)
-  have older (entry : Entry) (mem : entry ∈ log) : entry.term ≤ hs.consensus.currentTerm :=
-    earlier entry (inOld.mem mem)
-  have covers : log.length ≤ ps.consensus.commitIndex := by
-    by_cases inPrefix : ps.consensus.commitIndex ≤ log.length
-    · have eq := Consensus.Proofs.Safety.termAt_of_prefix inherits inPrefix
-      have le := Consensus.Proofs.Safety.termAt_le_of_mem older ps.consensus.commitIndex
-      have lt := fresh holder hs (nodeState_member found)
-      omega
-    · omega
-  rw [List.prefix_iff_eq_take.mp inherits]
-  exact List.take_prefix_take_left covers
-
 private theorem folded_ack_payload {txs : List TxPayload} {log : List Entry}
     {key : KeyId} {node : NodeID}
     (phase : (viewOfLog txs log).phase = .distributing key)
@@ -451,135 +314,6 @@ theorem activation_writer_committed_prefix {config : Config} {state next : State
   obtain ⟨ms, prefixLog, found, pref, sig, phase⟩ := ack_committed_prefix reach ack
   exact ⟨ms, prefixLog, found, pref, sig, phase, ack, ack_key_retained reach ack found⟩
 
-/-- On every later branch, live members of the activation writer's original active
-configurations retain both the key and a signed distributing prefix. -/
-theorem live_activation_ackers {config : Config} {state next later : State}
-    {writer : NodeID} {actions : List Action}
-    (reach : (transitionSystem config).Reachable state)
-    (wrote : step state (.writeActivation writer) = some next)
-    (run : CCF.Execution.Run (transitionSystem config) next actions later)
-    : ∃ key ns,
-        nodeState state writer = some ns
-        ∧ next.rolloutTxs = state.rolloutTxs ++ [.activation key]
-        ∧ ∀ member ∈ ns.consensus.activeMembers,
-            Live later member
-            → ∃ ms prefixLog,
-                nodeState later member = some ms
-                ∧ key ∈ ms.heldKeys
-                ∧ prefixLog <+: ms.consensus.committedLog
-                ∧ isSignatureAt prefixLog prefixLog.length = true
-                ∧ (viewOfLog later.rolloutTxs prefixLog).phase = .distributing key := by
-  obtain ⟨key, ns, _, writerFound, _, _, _, payloads, acknowledged⟩ :=
-    activation_writer_committed_prefix reach wrote
-  have nextReach : (transitionSystem config).Reachable next :=
-    .step (action := .writeActivation writer) reach wrote
-  have laterReach := Consensus.Proofs.Liveness.Run.reachable nextReach run
-  have payloadPrefix :=
-    (rollout_payloads_append_only (action := .writeActivation writer) wrote).trans
-      (run_payloads_extend run)
-  refine ⟨key, ns, writerFound, payloads, ?_⟩
-  intro member belongs live
-  obtain ⟨_, _, _, _, _, _, ack, _⟩ := acknowledged member belongs
-  have ackLater := payloadPrefix.mem ack
-  obtain ⟨ms, log, found, committed, signed, phase⟩ :=
-    ack_committed_prefix laterReach ackLater
-  obtain ⟨liveState, liveFound, running, _⟩ := live
-  cases Option.some.inj (found.symm.trans liveFound)
-  exact ⟨
-    ms,
-    log,
-    found,
-    ack_key_retained laterReach ackLater found (by simp [running]),
-    committed,
-    signed,
-    phase
-  ⟩
-
-open Classical in
-/-- Any configuration that the writer required and that is still active has a
-strict majority of live key holders under `QuorumLive`. -/
-theorem live_activation_ackers_majority {config : Config} {state next later : State}
-    {writer : NodeID} {actions : List Action}
-    (reach : (transitionSystem config).Reachable state)
-    (wrote : step state (.writeActivation writer) = some next)
-    (run : CCF.Execution.Run (transitionSystem config) next actions later)
-    (quorum : QuorumLive later)
-    : ∃ key ns,
-        nodeState state writer = some ns
-        ∧ next.rolloutTxs = state.rolloutTxs ++ [.activation key]
-        ∧ ∀ c ∈ ns.consensus.activeConfigurations,
-            (∃ n ms, (n, ms) ∈ later.nodes ∧ c ∈ ms.consensus.activeConfigurations)
-            → c.nodes.card
-              < 2
-                * (c.nodes.filter
-                    fun n => Live later n ∧ key ∈ nodeHeldKeys later n).card := by
-  obtain ⟨key, ns, found, payloads, ackers⟩ := live_activation_ackers reach wrote run
-  refine ⟨key, ns, found, payloads, ?_⟩
-  intro c original ⟨node, ms, laterMember, laterActive⟩
-  refine Nat.lt_of_lt_of_le (quorum.2 node ms laterMember c laterActive)
-    (Nat.mul_le_mul_left 2 (CCF.Finset.card_le_card ?_))
-  intro n liveInConfig
-  obtain ⟨inConfig, live⟩ := CCF.Finset.mem_filter.mp liveInConfig
-  have originallyActive : n ∈ ns.consensus.activeMembers :=
-    Consensus.Proofs.Liveness.mem_configurationMembers_iff.mpr ⟨c, original, inConfig⟩
-  obtain ⟨holder, _, holderFound, held, _⟩ := ackers n originallyActive live
-  exact CCF.Finset.mem_filter.mpr
-    ⟨inConfig, live, by simpa [nodeHeldKeys, holderFound] using held⟩
-
-/-- On the activation writer's branch, catching up to the writer's old commit
-frontier removes any older configurations from the candidate's obligations.
-Configurations appended after the writer's log are not covered by its acks. -/
-theorem shared_activation_configs_were_acked
-    {writer candidate : Consensus.Model.Node.NodeState}
-    (same : candidate.log.take writer.log.length = writer.log)
-    (caughtUp : writer.commitIndex ≤ candidate.commitIndex)
-    (within : candidate.commitIndex ≤ writer.log.length)
-    {c : Consensus.Model.Node.Configuration} (active : c ∈ candidate.activeConfigurations)
-    (beforeActivation : c.index ≤ writer.log.length)
-    : c ∈ writer.activeConfigurations := by
-  have current := Consensus.Proofs.Liveness.activeConfigurations_filter_eq_take
-    candidate.log within
-  have filtered : c ∈ (candidate.activeConfigurations.filter
-      fun cfg => decide (cfg.index ≤ writer.log.length)) :=
-    List.mem_filter.mpr ⟨active, by simp [beforeActivation]⟩
-  have inShared : c ∈ Consensus.Model.Node.activeConfigurations writer.log candidate.commitIndex :=
-    same ▸ current ▸ filtered
-  let history := Consensus.Model.Node.configurationHistory writer.log
-  have count (xs : List Consensus.Model.Node.Configuration) :
-      (xs.filter fun cfg => decide (cfg.index ≤ writer.commitIndex)).length ≤
-      (xs.filter fun cfg => decide (cfg.index ≤ candidate.commitIndex)).length := by
-    induction xs with
-    | nil => simp
-    | cons hd tl ih =>
-        have implies := fun (h : hd.index ≤ writer.commitIndex) => Nat.le_trans h caughtUp
-        by_cases a : hd.index ≤ writer.commitIndex <;>
-          by_cases b : hd.index ≤ candidate.commitIndex <;> simp [a, b] <;> omega
-  exact (List.drop_sublist_drop_left history (Nat.sub_le_sub_right (count history) 1)).mem
-    inShared
-
-/-- An inheriting primary whose commit frontier lags the writer's still tracks the
-writer's active configurations, so it has not lost contact with the ackers. -/
-theorem old_activation_configs_still_active
-    {writer candidate : Consensus.Model.Node.NodeState}
-    (same : candidate.log.take writer.log.length = writer.log)
-    (behind : candidate.commitIndex ≤ writer.commitIndex)
-    (within : writer.commitIndex ≤ writer.log.length)
-    {c : Consensus.Model.Node.Configuration} (active : c ∈ writer.activeConfigurations)
-    (index : c.index ≤ writer.log.length)
-    : c ∈ candidate.activeConfigurations := by
-  have onPrefix := shared_activation_configs_were_acked
-    (writer := { writer with commitIndex := candidate.commitIndex }) (candidate := writer)
-    (by simp) behind within active index
-  have filtered := Consensus.Proofs.Liveness.activeConfigurations_filter_eq_take
-    candidate.log (Nat.le_trans behind within)
-  have inFiltered : c ∈ candidate.activeConfigurations.filter
-      (fun cfg => decide (cfg.index ≤ writer.log.length)) := by
-    change c ∈ List.filter (fun cfg => decide (cfg.index ≤ writer.log.length))
-      (Consensus.Model.Node.activeConfigurations candidate.log candidate.commitIndex)
-    rw [filtered, same]
-    exact onPrefix
-  exact (List.mem_filter.mp inFiltered).1
-
 /-- A log-changing delivery commits any signed prefix of the resulting log covered
 by the sender's advertised commit frontier. The changed log ends within the batch,
 which need not include a signature covering activation. -/
@@ -641,7 +375,7 @@ theorem changed_log_adopts_signed_prefix {txs : List TxPayload} {self source : N
         exact (by simpa only [Consensus.Proofs.Safety.acceptLog, conflict, empty,
           List.append_nil] using logEq : cs.log = observed.log).trans oldLog
   have coveredBatch := Nat.le_min.mpr ⟨covered, Nat.le_trans pref.length_le commit.2⟩
-  have bound := Consensus.Proofs.Liveness.maxCommittableIndexUpTo_ge_of_sig
+  have bound := Recovery.maxCommittableIndexUpTo_ge_of_sig
     (log := cs.log) coveredBatch
     (fun _ => Consensus.Proofs.Ledger.isSignatureAt_of_prefix pref signed)
   have prefEq := List.prefix_iff_eq_take.mp pref
@@ -649,25 +383,6 @@ theorem changed_log_adopts_signed_prefix {txs : List TxPayload} {self source : N
   change log <+: cs.log.take cs.commitIndex
   rw [prefEq]
   exact List.take_prefix_take_left (by omega)
-
-/-- For a batch generated at a known committed frontier, the commitment transfer
-does not depend on the sender first committing a signature in the new term. -/
-theorem changed_log_adopts_generated_commitment {txs : List TxPayload}
-    {self source : NodeID} {sender before after : NodeState} {effects : Effects}
-    {log : List Entry} {endIndex : Nat} (known : log <+: sender.consensus.committedLog)
-    (signed : isSignatureAt log log.length = true)
-    (ran
-      : Node.consensus txs self before
-          (.receive source
-            (.appendEntriesRequest
-              (Consensus.Model.Node.makeAppendEntriesRequest sender.consensus self
-                endIndex)))
-        = some (after, effects))
-    (changed : after.consensus.log ≠ before.consensus.log)
-    (pref : log <+: after.consensus.log)
-    : log <+: after.consensus.committedLog := by
-  exact changed_log_adopts_signed_prefix ran changed pref signed
-    (Nat.le_trans known.length_le (List.length_take_le _ _))
 
 open Consensus.Proofs
 
@@ -838,7 +553,7 @@ private theorem Batch.later {config : Config} {state next : State} {action : Act
     n,
     ns,
     reach,
-    Consensus.Proofs.Liveness.Run.trans run (.cons ran (.nil _)),
+    Recovery.Run.trans run (.cons ran (.nil _)),
     found,
     prev,
     term,
@@ -862,7 +577,7 @@ private theorem Batch.accept {config : Config} {state : State} {node : NodeID}
   let _ : Consensus.Proofs.Config.InitialConfiguration := ⟨config.initialConfiguration⟩
   obtain ⟨_, projected⟩ := projected_run reach run
   obtain ⟨rest, exec⟩ := Safety.exec_of_reachable (projected_reachable reach)
-  obtain ⟨history, suffix, final⟩ := Consensus.Proofs.Liveness.exec_of_run projected exec
+  obtain ⟨history, suffix, final⟩ := Recovery.exec_of_run projected exec
   have good := Safety.good_of_exec final
   have aligned : ∀ j, 0 < j → j ≤ before.consensus.log.length →
       j ≤ ns.consensus.log.length → termAt before.consensus.log j = termAt ns.consensus.log j →

@@ -4,10 +4,10 @@ public import PqIdentity.Properties.Recoverability
 
 import PqIdentity.Proofs.Projection
 import CCF.Proofs.Finset
-import Consensus.Proofs.Liveness.Invariants
+import PqIdentity.Proofs.Consensus.Bounds
 import all Consensus.Proofs.Deadlock
-import all Consensus.Proofs.Liveness.RetireConfirm
-import all Consensus.Proofs.Liveness.ViableLeader
+import all PqIdentity.Proofs.Consensus.Retirement
+import all PqIdentity.Proofs.Consensus.Membership
 import all Consensus.Proofs.SafetyInvariant
 import all Consensus.Proofs.Direct
 
@@ -120,14 +120,14 @@ private theorem live_has_signed_configuration {config : Config} {state : State}
   obtain ⟨ls, look, _, member | retired, _⟩ := live
   all_goals have same : ls = ns := Option.some.inj (look.symm.trans found)
   · subst ls
-    obtain ⟨cfg, inside, _⟩ := Consensus.Proofs.Liveness.mem_configurationMembers_iff.mp member
+    obtain ⟨cfg, inside, _⟩ := Recovery.mem_configurationMembers_iff.mp member
     exact List.ne_nil_of_mem inside
   · subst ls
     let cs := ns.consensus
     let history := configurationHistory cs.committedLog
     have earlier : n ∈ configurationMembers history :=
       (CCF.Finset.mem_sdiff.mp (CCF.Finset.mem_sdiff.mp retired).1).1
-    obtain ⟨cfg, inside, _⟩ := Consensus.Proofs.Liveness.mem_configurationMembers_iff.mp earlier
+    obtain ⟨cfg, inside, _⟩ := Recovery.mem_configurationMembers_iff.mp earlier
     have historyNonempty := List.ne_nil_of_mem inside
     let last := history.getLast historyNonempty
     have frontier := commit_frontier reach found
@@ -156,7 +156,7 @@ theorem live_signed_quorum {config : Config} {state : State} {node : NodeID}
   have active := (List.mem_filter.mp member).1
   have majority := quorum.2 node ns (nodeState_member found) cfg active
   have members : cfg.nodes ⊆ ns.consensus.signedActiveMembers := fun _ h =>
-    Consensus.Proofs.Liveness.mem_configurationMembers_iff.mpr ⟨cfg, member, h⟩
+    Recovery.mem_configurationMembers_iff.mpr ⟨cfg, member, h⟩
   have voters :
       (ns.consensus.signedActiveMembers.filter (Live state)) ∩ cfg.nodes
         = cfg.nodes.filter (Live state) := by
@@ -193,11 +193,11 @@ theorem live_can_campaign {config : Config} {state : State} {n : NodeID} {ns : N
     rcases loc.2 none with confirmed | tooEarly
     · let follower := { ns.consensus with role := .follower }
       have can : canStartElection follower n := ⟨Or.inl rfl, member, notRetired⟩
-      have logOk := Consensus.Proofs.Liveness.logOK_of_exec execution
+      have logOk := Recovery.logOK_of_exec execution
         (List.suffix_refl _) projected
-      have retOk := (Consensus.Proofs.Liveness.retireStateOK_of_exec execution).1
+      have retOk := (Recovery.retireStateOK_of_exec execution).1
         _ n ns.consensus List.mem_cons_self projected
-      exact Consensus.Proofs.Liveness.not_retConf_of_canStartElection (state := follower)
+      exact Recovery.not_retConf_of_canStartElection (state := follower)
         logOk retOk can (loc.1 confirmed)
     · have nonempty : ns.consensus.log ≠ [] := by
         intro empty

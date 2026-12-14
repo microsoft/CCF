@@ -11,7 +11,6 @@ import PqIdentity.Proofs.FixedRollout
 import PqIdentity.Proofs.Invariants
 import PqIdentity.Proofs.LiveQuorum
 import PqIdentity.Proofs.Projection
-import PqIdentity.Proofs.Reconfiguration
 import PqIdentity.Proofs.Recoverability
 import PqIdentity.Proofs.Replication
 import PqIdentity.Proofs.Steps
@@ -200,17 +199,6 @@ theorem consensus_projection_witness
         ∧ (nodeState state 2).map (·.consensus.commitIndex) = some 2 := by
   exact Proofs.Witnesses.consensus_projection_witness
 
-/-- Structural totality (not rollout progress): `.crash` on a configured node is always
-enabled. -/
-theorem deadlock_free : ∀ config : Config, (transitionSystem config).DeadlockFree := by
-  exact Proofs.deadlock_free
-
-/-- Witness: a reachable state exists. -/
-theorem deadlock_free_witness
-    : ∃ (config : Config) (behaviour : Behaviour config) (state : State),
-        state ∈ behaviour := by
-  exact Proofs.Witnesses.deadlock_free_witness
-
 /-! ## Recoverability -/
 
 /-- A running node holds the key activated in its speculative log, even before activation
@@ -221,6 +209,16 @@ theorem running_holds_activated_key {config : Config} {state : State} {node : No
     (active : (speculativeView state node).phase = .active key)
     : key ∈ nodeHeldKeys state node := by
   exact Proofs.running_holds_activated_key reachable running active
+
+/-- Witness: the primary already holds the activated key before its activation commits. -/
+theorem running_holds_activated_key_witness
+    : ∃ (config : Config) (state : State) (node : NodeID) (key : KeyId),
+        (transitionSystem config).Reachable state
+        ∧ nodeLifecycle state node = some .running
+        ∧ (speculativeView state node).phase = .active key
+        ∧ (committedView state node).phase = .distributing key
+        ∧ key ∈ nodeHeldKeys state node := by
+  exact Proofs.Witnesses.running_holds_activated_key_witness
 
 /-- Once a running node learns that activation committed, it either already serves the
 joint identity or can switch to it in one local step. -/
@@ -233,16 +231,6 @@ theorem committed_activation_can_serve {config : Config} {state : State} {node :
           step state (.applyCommittedActivation node) = some next
           ∧ nodeServingIdentity next node = some (.joint key) := by
   exact Proofs.committed_activation_can_serve reachable running active
-
-/-- Witness: the primary already holds the activated key before its activation commits. -/
-theorem running_holds_activated_key_witness
-    : ∃ (config : Config) (state : State) (node : NodeID) (key : KeyId),
-        (transitionSystem config).Reachable state
-        ∧ nodeLifecycle state node = some .running
-        ∧ (speculativeView state node).phase = .active key
-        ∧ (committedView state node).phase = .distributing key
-        ∧ key ∈ nodeHeldKeys state node := by
-  exact Proofs.Witnesses.running_holds_activated_key_witness
 
 /-- A transition can publish new payloads but cannot change existing slots. -/
 theorem rollout_payloads_append_only {state next : State} {action : Action}
@@ -375,7 +363,6 @@ theorem activated_rollout_key {config : Config} {state : State} {node : NodeID}
 service and retry an unfinished rollout. This is not a fairness guarantee. -/
 theorem activation_recoverable {config : Config} {state : State}
     (reachable : (transitionSystem config).Reachable state)
-    (_bootstrapped : Bootstrapped state) (_allIn : AllConfigsInNodes state)
     (quorum : QuorumLive state)
     : ∃ actions final p ps key,
         CCF.Execution.Run (transitionSystem config) state actions final
@@ -388,16 +375,13 @@ theorem activation_recoverable {config : Config} {state : State}
             ∧ nodeServingIdentity final node = some (.joint key) := by
   exact Proofs.activation_recoverable reachable quorum
 
-/-- With a stable committed configuration of live, attested members, a finite
-schedule can commit activation and serve the same joint identity on every
-original member without issuing a configuration transaction. -/
+/-- With a stable committed configuration of live members, a finite schedule
+can refresh attestation, commit activation and serve the same joint identity
+on every original member without issuing a configuration transaction. -/
 theorem activation_recoverable_without_reconfiguration {config : Config} {state : State}
     {members : CCF.Finset NodeID} (reachable : (transitionSystem config).Reachable state)
     (stable : StableConfiguration state members)
     (live : ∀ node ∈ members, Live state node)
-    (_attested
-      : ∀ node ∈ members,
-        ∀ peer ∈ members, (committedView state node).validAttestation peer = true)
     : ∃ actions final key,
         CCF.Execution.Run (transitionSystem config) state actions final
         ∧ (∀ action ∈ actions, NoReconfiguration action)
@@ -425,5 +409,18 @@ theorem activation_recoverable_without_reconfiguration_witness
         ∧ (speculativeView state 2).phase = .idle
         ∧ nodeHeldKeys state 2 = [] := by
   exact Proofs.Witnesses.activation_recoverable_without_reconfiguration_witness
+
+/-! ## Structural deadlock freedom -/
+
+/-- Structural totality (not rollout progress): `.crash` on a configured node is always
+enabled. -/
+theorem deadlock_free : ∀ config : Config, (transitionSystem config).DeadlockFree := by
+  exact Proofs.deadlock_free
+
+/-- Witness: a reachable state exists. -/
+theorem deadlock_free_witness
+    : ∃ (config : Config) (behaviour : Behaviour config) (state : State),
+        state ∈ behaviour := by
+  exact Proofs.Witnesses.deadlock_free_witness
 
 end PqIdentity.Properties

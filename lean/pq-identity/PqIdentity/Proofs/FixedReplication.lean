@@ -6,12 +6,12 @@ import all PqIdentity.Proofs.FixedElection
 import all PqIdentity.Proofs.Forward
 import all PqIdentity.Proofs.QuorumCommit
 import all PqIdentity.Proofs.Reconfiguration
-import all PqIdentity.Proofs.SoloRollout
+import all PqIdentity.Proofs.PrimarySteps
 import all PqIdentity.Proofs.ActivationPull
 import all PqIdentity.Proofs.Election
 import all PqIdentity.Proofs.LiveQuorum
 import PqIdentity.Proofs.Steps
-import all Consensus.Proofs.Liveness.RunCommit
+import all PqIdentity.Proofs.Consensus.Replication
 import all Consensus.Proofs.SafetyInvariant
 import CCF.Proofs.Finset
 
@@ -88,7 +88,7 @@ private theorem begin_round {config : Config} {state : State} {p : NodeID}
   let sig : Entry := ⟨ps.consensus.currentTerm, .signature⟩
   let ext := { ps.consensus with log := ps.consensus.log ++ [sig] }
   have cfg : AtConfig c ext := plan.cfg.extend
-    (Liveness.configurationHistory_append_no_cfg _ _ (by simp [sig, EntryContent.metadata])) (Nat.le_refl _)
+    (Recovery.configurationHistory_append_no_cfg _ _ (by simp [sig, EntryContent.metadata])) (Nat.le_refl _)
   have fields : ns.consensus.log = ext.log ∧ ns.consensus.currentTerm = ext.currentTerm ∧
       ns.consensus.sentIndex = ext.sentIndex ∧ ns.consensus.matchIndex = ext.matchIndex ∧
       AtConfig c ns.consensus ∧ ns.consensus.role = .primary ∧
@@ -394,7 +394,7 @@ private theorem announce_one {config : Config} {state : State} {p q : NodeID}
     rw [sent] at upper
     refine Nat.le_antisymm upper (Nat.le_trans ?_ lower)
     rw [log]
-    exact Liveness.maxCommittableIndexUpTo_ge_of_sig
+    exact Recovery.maxCommittableIndexUpTo_ge_of_sig
       (by simp [r, makeAppendEntriesRequest, full, sent]) (fun _ => signed)
   · simp [next, afterDelivery, mid, output, State.applyNodeStep, State.updateNode, noTx]
   intro n ne

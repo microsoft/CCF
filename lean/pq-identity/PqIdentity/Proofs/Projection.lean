@@ -4,7 +4,7 @@ public import PqIdentity.Proofs.Invariants
 public import CCF.Execution
 
 import PqIdentity.Proofs.Recoverability
-import all Consensus.Proofs.Liveness.RunCommit
+import all PqIdentity.Proofs.Consensus.Replication
 
 @[expose] public section
 
@@ -284,14 +284,14 @@ theorem fresh_primary_extends_committed_log {config : Config} {before after : St
         refine ih _ (Nat.max_lt.mpr ⟨init, terms h List.mem_cons_self⟩) ?_
         intro pair member
         exact terms pair (List.mem_cons_of_mem _ member)
-  have freshMax : Consensus.Proofs.Liveness.maxTermOfNodes before.toConsensusState.nodes <
+  have freshMax : Recovery.maxTermOfNodes before.toConsensusState.nodes <
       ps.consensus.currentTerm := by
     refine limit _ 0 (Nat.zero_lt_of_lt (fresh holder hs (nodeState_member held))) ?_
     intro pair member
     change pair ∈ before.nodes.map (fun e => (e.1, e.2.consensus)) at member
     obtain ⟨⟨node, ns⟩, found, rfl⟩ := List.mem_map.mp member
     exact fresh node ns found
-  exact Consensus.Proofs.Liveness.committedLog_prefix_of_fresh_leader
+  exact Recovery.committedLog_prefix_of_fresh_leader
     (projected_reachable reach) projected (List.mem_map_of_mem (nodeState_member elected))
     role freshMax (List.mem_map_of_mem (nodeState_member held)) rfl
 
@@ -450,21 +450,6 @@ theorem lift_consensus_delivery {config : Config} {state : State}
         consensus_lifecycle_frame (state := pending) found rfl
       ⟩
 
-/-- Election deliveries are independent of the rollout phase. -/
-theorem lift_non_append_delivery {config : Config} {state : State}
-    {env : Consensus.Model.Envelope} {after : Consensus.Model.State}
-    (running : nodeLifecycle state env.target = some .running)
-    (notAppend : ∀ request, env.payload ≠ .appendEntriesRequest request)
-    (ran
-      : Consensus.Model.networkStep config.initialConfiguration state.toConsensusState
-          (.deliver env)
-        = some after)
-    : ∃ next,
-        step state (.consensus (.deliver env)) = some next
-        ∧ next.toConsensusState = after
-        ∧ ∀ node, nodeLifecycle next node = nodeLifecycle state node :=
-  lift_consensus_delivery running (fun req _ h _ => (notAppend req h).elim) ran
-
 private theorem run_nil_eq {system : CCF.TransitionSystem} {before after : system.State}
     (ran : CCF.Execution.Run system before [] after)
     : before = after := by
@@ -479,56 +464,6 @@ private theorem run_cons_inv {system : CCF.TransitionSystem} {before after : sys
         ∧ CCF.Execution.Run system middle rest after := by
   cases ran with
   | cons taken tail => exact ⟨_, taken, tail⟩
-
-/-- Replay a consensus run with only running targets, external inputs and non-AppendEntries
-deliveries. In particular, election traffic needs no key or attestation checks. -/
-theorem lift_external_consensus_run {config : Config} {state : State}
-    {actions : List Consensus.Model.Action} {before after : Consensus.Model.State}
-    (ran
-      : CCF.Execution.Run
-          (Consensus.Model.transitionSystem config.initialConfiguration config.nodes)
-          before actions after)
-    (projected : state.toConsensusState = before)
-    (allowed
-      : ∀ action ∈ actions,
-          match action with
-          | .local node input =>
-              nodeLifecycle state node = some .running
-              ∧ Node.isExternalConsensusInput input = true
-          | .deliver env =>
-              nodeLifecycle state env.target = some .running
-              ∧ ∀ request, env.payload ≠ .appendEntriesRequest request)
-    : ∃ next,
-        CCF.Execution.Run (transitionSystem config) state (actions.map .consensus) next
-        ∧ next.toConsensusState = after := by
-  induction actions generalizing state before with
-  | nil => exact ⟨state, .nil _, projected.trans (run_nil_eq ran)⟩
-  | cons action rest ih =>
-      obtain ⟨middle, taken, tail⟩ := run_cons_inv ran
-      rw [← projected] at taken
-      have permission := allowed action List.mem_cons_self
-      have lifted : ∃ intermediate, step state (.consensus action) = some intermediate
-          ∧ intermediate.toConsensusState = middle
-          ∧ ∀ node, nodeLifecycle intermediate node = nodeLifecycle state node := by
-        cases action with
-        | «local» node input =>
-            exact lift_external_consensus_step (config := config) permission.1 permission.2 taken
-        | deliver env =>
-            exact lift_non_append_delivery (config := config) permission.1 permission.2 taken
-      obtain ⟨intermediate, lifted, projection, preserved⟩ := lifted
-      have permissionRest : ∀ a ∈ rest,
-          match a with
-          | .local node input =>
-              nodeLifecycle intermediate node = some .running
-              ∧ Node.isExternalConsensusInput input = true
-          | .deliver env =>
-              nodeLifecycle intermediate env.target = some .running
-              ∧ ∀ request, env.payload ≠ .appendEntriesRequest request := by
-        intro a member
-        have h := allowed a (List.mem_cons_of_mem _ member)
-        cases a <;> simpa only [preserved] using h
-      obtain ⟨next, replayed, final⟩ := ih tail projection permissionRest
-      exact ⟨next, .cons lifted replayed, final⟩
 
 private noncomputable def countSteps (P : Nat -> Prop) : Nat -> Nat
   | 0 => 0
