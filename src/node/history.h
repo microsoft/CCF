@@ -207,11 +207,14 @@ namespace ccf
       std::make_shared<const Versions>();
     Identities held;
 
+    // Rollback cannot go below compacted. Keep the last write at or before
+    // that boundary (if any) and every later write, so lookups at or above
+    // it are unchanged. Prune only in write(), not in history compaction,
+    // which could race with the map hook when publishing the new snapshot.
     [[nodiscard]] std::shared_ptr<Versions> compacted_copy(
       ccf::kv::Version compacted) const
     {
       const auto current = versions.load();
-      // Retain the last compacted state as the earliest rollback target.
       auto first = current->upper_bound(compacted);
       if (first != current->begin())
       {
@@ -237,31 +240,29 @@ namespace ccf
     {
       auto next = compacted_copy(compacted);
       auto published = next->empty() ? Published{} : next->rbegin()->second;
-      for (const auto type : {IdentityType::CLASSICAL, IdentityType::PQ})
+      for (const auto& [key, value] : writes)
       {
-        const auto it =
-          writes.find(SigningIdentities::KeySerialiser::to_serialised(type));
-        if (it == writes.end())
-        {
-          continue;
-        }
-        if (!it->second)
-        {
-          published.erase(type);
-          continue;
-        }
         try
         {
+          const auto type =
+            SigningIdentities::KeySerialiser::from_serialised(key);
+          if (!value)
+          {
+            published.erase(type);
+            continue;
+          }
+
+          // Do not keep the previous key if its replacement is malformed.
+          auto& identity = published[type];
+          identity.reset();
           const auto id =
-            SigningIdentities::ValueSerialiser::from_serialised(*it->second);
-          published[type] =
-            signing_identity_from_key(cose_key_from_identity(id));
+            SigningIdentities::ValueSerialiser::from_serialised(*value);
+          identity = signing_identity_from_key(cose_key_from_identity(id));
         }
         catch (const std::exception& e)
         {
           LOG_FAIL_FMT(
-            "Malformed {} signing identity at {}: {}", type, version, e.what());
-          published[type] = std::nullopt;
+            "Malformed signing identity at {}: {}", version, e.what());
         }
       }
       next->insert_or_assign(version, std::move(published));
