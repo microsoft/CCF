@@ -849,7 +849,8 @@ TEST_CASE("Signing resumes when the active PQ key arrives after startup")
   REQUIRE(f.primary_store.current_version() == version);
 
   f.primary_history->set_pq_service_signing_key(key);
-  f.primary_history->set_pq_service_signing_key(key);
+  f.primary_history->set_pq_service_signing_key(
+    ccf::crypto::make_mldsa_key_pair(key->private_key_pem()));
   REQUIRE_THROWS_AS(
     f.primary_history->set_pq_service_signing_key(
       ccf::crypto::make_mldsa_key_pair(

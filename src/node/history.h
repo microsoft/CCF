@@ -203,11 +203,13 @@ namespace ccf
         ccf::crypto::COSEKey::from_der_public_key(key.public_key_der()));
     }
 
-    const Identities classical;
-    std::once_flag install_pq;
-    std::atomic<bool> has_pq = false;
-    Identities both;
-    ccf::crypto::MLDSAKeyPairPtr pq_service_kp;
+    struct Held
+    {
+      Identities identities;
+      ccf::crypto::MLDSAKeyPairPtr pq_key;
+    };
+
+    std::atomic<std::shared_ptr<const Held>> keys;
 
   public:
     const std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> service_kp;
@@ -218,7 +220,8 @@ namespace ccf
       std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> key,
       const ccf::COSESignaturesConfig& config,
       ccf::LedgerSignMode mode) :
-      classical{{IdentityType::CLASSICAL, public_identity(*key)}},
+      keys(std::make_shared<const Held>(
+        Identities{{IdentityType::CLASSICAL, public_identity(*key)}}, nullptr)),
       service_kp(std::move(key)),
       cose_signatures_config(config),
       ledger_sign_mode(mode)
@@ -230,32 +233,28 @@ namespace ccf
       {
         throw std::logic_error("Missing ML-DSA service signing key");
       }
+      auto current = keys.load();
       const auto id = public_identity(*key);
-      std::call_once(install_pq, [&]() {
-        both = classical;
-        both.emplace(IdentityType::PQ, id);
-        pq_service_kp = key;
-        has_pq.store(true, std::memory_order_release);
-      });
-      if (both.at(IdentityType::PQ) != id)
+      if (!current->pq_key)
+      {
+        auto next = std::make_shared<Held>(*current);
+        next->identities.emplace(IdentityType::PQ, id);
+        next->pq_key = key;
+        if (keys.compare_exchange_strong(current, std::move(next)))
+        {
+          return;
+        }
+      }
+      // A previous delivery or a concurrent installer must agree.
+      if (current->identities.at(IdentityType::PQ) != id)
       {
         throw std::logic_error("Cannot replace the ML-DSA service signing key");
       }
     }
 
-    // Both sets are immutable once visible, including to pending signatures.
-    const Identities& held() const
+    std::shared_ptr<const Held> held() const
     {
-      return has_pq.load(std::memory_order_acquire) ? both : classical;
-    }
-
-    const ccf::crypto::MLDSAKeyPair& pq_key() const
-    {
-      if (!has_pq.load(std::memory_order_acquire))
-      {
-        throw std::logic_error("No ML-DSA service signing key");
-      }
-      return *pq_service_kp;
+      return keys.load();
     }
   };
 
@@ -409,8 +408,8 @@ namespace ccf
     {
       auto sig = store.create_reserved_tx(txid);
       const auto root = history.get_replicated_state_root();
-      const auto active =
-        signing_ids->at(txid.seqno - 1, signing_identity.held());
+      const auto held = signing_identity.held();
+      const auto active = signing_ids->at(txid.seqno - 1, held->identities);
       if (!active)
       {
         // A reserved version must be filled even if a write since preflight
@@ -466,8 +465,7 @@ namespace ccf
         ccf::IdentityType::CLASSICAL, sign(*signing_identity.service_kp));
       if (active && active->contains(ccf::IdentityType::PQ))
       {
-        cose_signatures->put(
-          ccf::IdentityType::PQ, sign(signing_identity.pq_key()));
+        cose_signatures->put(ccf::IdentityType::PQ, sign(*held->pq_key));
       }
 
       auto* serialised_tree = sig.template wo<ccf::SerialisedMerkleTree>(
@@ -1002,7 +1000,8 @@ namespace ccf
       }
 
       // Refuse before reserving a version, which must then be committed.
-      if (!signing_ids->at(store.current_version(), signing_identity->held()))
+      if (!signing_ids->at(
+            store.current_version(), signing_identity->held()->identities))
       {
         return;
       }
