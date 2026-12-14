@@ -242,27 +242,33 @@ namespace ccf
       auto published = next->empty() ? Published{} : next->rbegin()->second;
       for (const auto& [key, value] : writes)
       {
+        IdentityType type;
         try
         {
-          const auto type =
-            SigningIdentities::KeySerialiser::from_serialised(key);
-          if (!value)
-          {
-            published.erase(type);
-            continue;
-          }
-
-          // Do not keep the previous key if its replacement is malformed.
-          auto& identity = published[type];
-          identity.reset();
-          const auto id =
-            SigningIdentities::ValueSerialiser::from_serialised(*value);
-          identity = signing_identity_from_key(cose_key_from_identity(id));
+          type = SigningIdentities::KeySerialiser::from_serialised(key);
         }
         catch (const std::exception& e)
         {
           LOG_FAIL_FMT(
-            "Malformed signing identity at {}: {}", version, e.what());
+            "Invalid signing identity type at {}: {}", version, e.what());
+          continue;
+        }
+        if (!value)
+        {
+          published.erase(type);
+          continue;
+        }
+        try
+        {
+          const auto id =
+            SigningIdentities::ValueSerialiser::from_serialised(*value);
+          published[type] =
+            signing_identity_from_key(cose_key_from_identity(id));
+        }
+        catch (const std::exception&)
+        {
+          // Report the error only if a signature needs this identity.
+          published[type] = std::nullopt;
         }
       }
       next->insert_or_assign(version, std::move(published));
@@ -296,10 +302,20 @@ namespace ccf
       const auto& published = (--it)->second;
       for (const auto& [type, identity] : published)
       {
-        const auto key = held.find(type);
-        if (key == held.end() || identity != key->second)
+        if (!identity)
         {
-          LOG_FAIL_FMT("Missing key for the published {} identity", type);
+          LOG_FAIL_FMT(
+            "Cannot sign ledger: published {} signing identity is malformed",
+            type);
+          return {.can_sign = false};
+        }
+        const auto key = held.find(type);
+        if (key == held.end() || *identity != key->second)
+        {
+          LOG_FAIL_FMT(
+            "Cannot sign ledger: node does not hold the published {} signing "
+            "key",
+            type);
           return {.can_sign = false};
         }
       }
