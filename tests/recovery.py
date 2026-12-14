@@ -2590,58 +2590,81 @@ def run_recovery_with_different_signed_tails(args):
         txs=app.LoggingTxs("user0"),
     ) as network:
         network.start_and_open(args)
-        primary, _ = network.find_primary()
+        primary, backups = network.find_nodes()
         network.create_and_wait_for_ledger_chunk(primary)
-        before_election = network.txs.issue(network)
+
+        before_stop = network.txs.issue(network)
+        network.wait_for_all_nodes_to_commit(tx_id=before_stop)
         network.save_service_identity(args)
 
-        primary.stop()
-        network.wait_for_new_primary(primary)
-        after_election = network.txs.issue(network)
-        assert before_election.view < after_election.view
-        new_primary, _ = network.find_primary()
-        new_primary.stop()
-        current_dir, committed_dirs = new_primary.get_ledger()
+        # Freeze one backup's open tail at an earlier signed seqno while the
+        # remaining quorum keeps committing into the same open chunk.
+        lagging_backup = backups[0]
+        lagging_backup.stop()
 
-    (tail,) = ccf.ledger.Ledger([current_dir], committed_only=False)
-    chunk_start, _ = tail.get_seqnos()
-    assert not tail.is_complete() and chunk_start <= before_election.seqno
+        after_stop = network.txs.issue(network)
+        network.wait_for_all_nodes_to_commit(tx_id=after_stop)
+        assert after_stop.seqno > before_stop.seqno
 
-    entries = []
-    short_cutoff = long_cutoff = None
-    for tx in tail:
-        txid = tx.get_txid()
-        entries.append((txid.seqno, tx.get_raw_tx()))
-        signature = ccf.signatures.parse_raw_signature_from_tx(
-            tx.get_public_domain().get_tables()
-        )
-        if signature is None:
-            continue
-        if txid.view == before_election.view and txid.seqno > before_election.seqno:
-            short_cutoff = (txid, signature.root)
-        if txid.view == after_election.view and txid.seqno > after_election.seqno:
-            long_cutoff = (txid, signature.root)
-            break
+    short_current_dir, short_committed_dirs = lagging_backup.get_ledger()
+    long_current_dir, long_committed_dirs = primary.get_ledger()
 
-    assert short_cutoff is not None, "Missing signature after the pre-election write"
-    assert long_cutoff is not None, "Missing signature after the post-election write"
-    assert short_cutoff[0].seqno < long_cutoff[0].seqno
+    def inspect_open_tail(current_dir):
+        (tail,) = ccf.ledger.Ledger([current_dir], committed_only=False)
+        chunk_start, _ = tail.get_seqnos()
+        assert not tail.is_complete(), tail.filename()
+        entries = []
+        last_signed = None
+        for tx in tail:
+            txid = tx.get_txid()
+            entries.append((txid.seqno, tx.get_raw_tx()))
+            signature = ccf.signatures.parse_raw_signature_from_tx(
+                tx.get_public_domain().get_tables()
+            )
+            if signature is not None:
+                last_signed = (txid, signature.root)
+        assert last_signed is not None, f"Missing signature in {tail.filename()}"
+        return chunk_start, entries, last_signed
 
-    # Give each recovery the same committed history and a different prefix of
-    # the open chunk. Neither input has a completed file at the cutoff.
+    short_start, short_entries, short_cutoff = inspect_open_tail(short_current_dir)
+    long_start, long_entries, long_cutoff = inspect_open_tail(long_current_dir)
+
+    assert short_start == long_start
+    chunk_start = short_start
+    assert (
+        chunk_start
+        <= before_stop.seqno
+        < short_cutoff[0].seqno
+        < after_stop.seqno
+        < long_cutoff[0].seqno
+    )
+    assert [raw for seqno, raw in short_entries if seqno <= short_cutoff[0].seqno] == [
+        raw for seqno, raw in long_entries if seqno <= short_cutoff[0].seqno
+    ]
+
+    # Recover independently from each node's untouched organic ledger.
+    closed_ranges = {}
     with tempfile.TemporaryDirectory(dir=args.workspace) as fixtures:
-        for variant, (cutoff, signed_root) in (
-            ("short", short_cutoff),
-            ("long", long_cutoff),
+        for variant, current_dir, committed_dirs, entries, (cutoff, signed_root) in (
+            (
+                "short",
+                short_current_dir,
+                short_committed_dirs,
+                short_entries,
+                short_cutoff,
+            ),
+            (
+                "long",
+                long_current_dir,
+                long_committed_dirs,
+                long_entries,
+                long_cutoff,
+            ),
         ):
             recovery_args = copy.deepcopy(args)
             recovery_args.label = f"{args.label}_{variant}"
             common_dir = os.path.join(fixtures, f"{variant}_common")
             shutil.copytree(network.common_dir, common_dir)
-            ledger_dir = os.path.join(fixtures, f"{variant}_ledger")
-            infra.utils.write_ledger_chunk(
-                ledger_dir, entries, cutoff.seqno, complete=False
-            )
             with infra.network.network(
                 infra.e2e_args.min_nodes(recovery_args, f=0),
                 recovery_args.binary_dir,
@@ -2650,7 +2673,7 @@ def run_recovery_with_different_signed_tails(args):
             ) as recovered:
                 recovered.start_in_recovery(
                     recovery_args,
-                    ledger_dir=ledger_dir,
+                    ledger_dir=current_dir,
                     committed_ledger_dirs=committed_dirs,
                     common_dir=common_dir,
                 )
@@ -2676,6 +2699,7 @@ def run_recovery_with_different_signed_tails(args):
                 assert [tx.get_raw_tx() for tx in closed_tail] == [
                     raw for seqno, raw in entries if seqno <= cutoff.seqno
                 ]
+                closed_ranges[variant] = closed_tail.get_seqnos()
 
                 creation = ledger.get_transaction(create_txid.seqno)
                 assert creation.get_txid() == create_txid
@@ -2694,6 +2718,9 @@ def run_recovery_with_different_signed_tails(args):
                     cutoff,
                     create_txid,
                 )
+
+    assert closed_ranges["short"][0] == closed_ranges["long"][0] == chunk_start
+    assert closed_ranges["short"][1] < closed_ranges["long"][1]
 
 
 def run_recovery_with_stale_incomplete_ledger(args):
