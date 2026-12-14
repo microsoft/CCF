@@ -135,7 +135,6 @@ namespace ccf::pal
           report_data, endorsement_cb, endorsements_servers);
         return;
       }
-      case (ccf::pal::Platform::SGX):
       case (ccf::pal::Platform::Unknown):
       default:
       {

@@ -104,12 +104,6 @@ namespace ccf::pal
   using SgxAttestationMeasurement =
     AttestationMeasurement<sgx_attestation_measurement_size>;
 
-  inline std::string schema_name(
-    [[maybe_unused]] const SgxAttestationMeasurement* sgx_measurement_type)
-  {
-    return "SgxAttestationMeasurement";
-  }
-
   // SNP
   static constexpr size_t snp_attestation_measurement_size = 48;
   using SnpAttestationMeasurement =

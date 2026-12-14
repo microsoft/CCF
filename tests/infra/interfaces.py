@@ -335,7 +335,9 @@ class HostSpec:
             ),
         }
     )
-    node_to_node_tls_interface: NodeToNodeInterface | None = None
+    node_to_node_tls_interface: NodeToNodeInterface | None = field(
+        default_factory=NodeToNodeInterface
+    )
 
     def get_primary_interface(self):
         return self.rpc_interfaces[PRIMARY_RPC_INTERFACE]
@@ -344,10 +346,6 @@ class HostSpec:
         return self.rpc_interfaces[FILE_SERVING_RPC_INTERFACE]
 
     def with_args(self, args):
-        if getattr(args, "node_to_node_tls", False):
-            self.node_to_node_tls_interface = NodeToNodeInterface(
-                host=self.get_primary_interface().host
-            )
         for interface in self.rpc_interfaces.values():
             interface.apply_args(args)
         return self

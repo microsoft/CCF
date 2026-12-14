@@ -46,6 +46,7 @@
 #include <functional>
 #include <limits>
 #include <mutex>
+#include <openssl/objects.h>
 #include <optional>
 #include <span>
 #include <sys/mman.h>
@@ -480,6 +481,27 @@ TEST_CASE("Verifier reports certificate properties")
   CHECK(issuer_verifier->is_self_signed());
   CHECK_FALSE(endorsed_verifier->is_self_signed());
 
+  // The issuer is named by the certificates which its key signed
+  CHECK(endorsed_verifier->issuer_der() == issuer_verifier->subject_der());
+  CHECK(endorsed_verifier->is_signed_by(issuer->public_key_pem()));
+  CHECK(issuer_verifier->is_signed_by(issuer->public_key_pem()));
+  CHECK_FALSE(
+    endorsed_verifier->is_signed_by(make_ec_key_pair()->public_key_pem()));
+  CHECK_FALSE(
+    endorsed_verifier->is_signed_by(endorsed_verifier->public_key_pem()));
+
+  // A mismatch removes its own error only, and success leaves no mark behind
+  ERR_clear_error();
+  ERR_raise(ERR_LIB_EVP, EVP_R_BAD_DECRYPT);
+  const auto earlier_error = ERR_peek_last_error();
+  CHECK(endorsed_verifier->is_signed_by(issuer->public_key_pem()));
+  CHECK_FALSE(
+    endorsed_verifier->is_signed_by(make_ec_key_pair()->public_key_pem()));
+  CHECK(ERR_peek_last_error() == earlier_error);
+  CHECK(ERR_get_error() == earlier_error);
+  CHECK(ERR_peek_error() == 0);
+  CHECK(ERR_pop_to_mark() == 0);
+
   // RDNs are separated by ", "
   CHECK(issuer_verifier->subject() == "CN=issuer");
   CHECK(get_subject_name(issuer_cert) == "CN=issuer");
@@ -611,6 +633,103 @@ TEST_CASE("Private PEM imports enforce key family")
       make_rsa_key_pair(pem),
       "Cannot construct RSAKeyPair_OpenSSL from non-RSA key",
       std::logic_error);
+  }
+}
+
+static std::vector<uint8_t> der_tlv(
+  uint8_t tag, const std::vector<uint8_t>& content)
+{
+  std::vector<uint8_t> out = {tag};
+  const auto size = content.size();
+  REQUIRE(size <= 0xffff);
+  if (size > 0xff)
+  {
+    out.insert(
+      out.end(),
+      {0x82, static_cast<uint8_t>(size >> 8), static_cast<uint8_t>(size)});
+  }
+  else if (size > 0x7f)
+  {
+    out.insert(out.end(), {0x81, static_cast<uint8_t>(size)});
+  }
+  else
+  {
+    out.push_back(static_cast<uint8_t>(size));
+  }
+  out.insert(out.end(), content.begin(), content.end());
+  return out;
+}
+
+// PEM-encodes a SEC1 ECPrivateKey holding the private scalar of one key pair
+// and the public point of another. The structure is assembled by hand as some
+// providers refuse to construct such a key.
+static Pem ec_private_pem_from_parts(
+  const ECKeyPairPtr& private_source, const ECKeyPairPtr& public_source)
+{
+  const auto nid =
+    ECPublicKey_OpenSSL::get_openssl_group_id(private_source->get_curve_id());
+  const auto* curve = OBJ_nid2obj(nid);
+  REQUIRE(curve != nullptr);
+  const auto curve_size = i2d_ASN1_OBJECT(curve, nullptr);
+  REQUIRE(curve_size > 0);
+  std::vector<uint8_t> curve_der(curve_size);
+  auto* cursor = curve_der.data();
+  REQUIRE(i2d_ASN1_OBJECT(curve, &cursor) == curve_size);
+
+  // BIT STRING content starts with its count of unused bits.
+  std::vector<uint8_t> point = {0};
+  const auto raw_point = public_source->public_key_raw();
+  point.insert(point.end(), raw_point.begin(), raw_point.end());
+
+  std::vector<uint8_t> body = {0x02, 0x01, 0x01};
+  for (const auto& element :
+       {der_tlv(
+          0x04, ccf::ds::raw_from_b64url(private_source->private_key_jwk().d)),
+        der_tlv(0xa0, curve_der),
+        der_tlv(0xa1, der_tlv(0x03, point))})
+  {
+    body.insert(body.end(), element.begin(), element.end());
+  }
+  return pem_from_der("EC PRIVATE KEY", der_tlv(0x30, body));
+}
+
+TEST_CASE("EC private key imports reject inconsistent key pairs")
+{
+  for (const auto curve :
+       {CurveID::SECP256R1, CurveID::SECP384R1, CurveID::SECP521R1})
+  {
+    CAPTURE(curve);
+    const auto kp = make_ec_key_pair(curve);
+    const auto other = make_ec_key_pair(curve);
+    const auto public_der = kp->public_key_der();
+
+    CHECK(
+      make_ec_key_pair(kp->private_key_pem())->public_key_der() == public_der);
+    CHECK(
+      make_ec_key_pair(kp->private_key_jwk())->public_key_der() == public_der);
+
+    // The control shows the encoding is otherwise importable, so that the
+    // rejection below is of the mismatch alone.
+    CHECK(
+      make_ec_key_pair(ec_private_pem_from_parts(kp, kp))->public_key_der() ==
+      public_der);
+    CHECK_THROWS_WITH_AS(
+      make_ec_key_pair(ec_private_pem_from_parts(kp, other)),
+      doctest::Contains("Key failed pairwise check"),
+      std::invalid_argument);
+
+    // Some providers already refuse to import mismatched JWK components, so
+    // the exception reported depends on which check rejects them.
+    auto jwk = kp->private_key_jwk();
+    const auto other_jwk = other->private_key_jwk();
+    jwk.x = other_jwk.x;
+    jwk.y = other_jwk.y;
+    CHECK_THROWS(make_ec_key_pair(jwk));
+
+    // A scalar from another key is equally inconsistent.
+    jwk = kp->private_key_jwk();
+    jwk.d = other_jwk.d;
+    CHECK_THROWS(make_ec_key_pair(jwk));
   }
 }
 

@@ -6,8 +6,6 @@
 #include "ccf/ds/json.h"
 #include "ccf/ds/logger_level.h"
 
-static constexpr auto node_to_node_interface_name = "node_to_node_interface";
-
 namespace ccf
 {
   DECLARE_JSON_ENUM(

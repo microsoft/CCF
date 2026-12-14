@@ -6,12 +6,16 @@
 #include "ccf/crypto/curve.h"
 #include "ccf/crypto/mldsa_key_pair.h"
 #include "ccf/crypto/verifier.h"
+#include "ccf/ds/locking.h"
+#include "ccf/ds/thread_safety.h"
 #include "crypto/certs.h"
 #include "crypto/openssl/ec_key_pair.h"
 
 #include <openssl/crypto.h>
 #include <optional>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace ccf
@@ -23,7 +27,88 @@ namespace ccf
     std::optional<ccf::crypto::Pem> pq_priv_key = std::nullopt;
     std::optional<ccf::crypto::Pem> pq_cert = std::nullopt;
 
-    bool operator==(const NetworkIdentity& other) const = default;
+  private:
+    // The certificates are replaced when a write to the service table
+    // commits, while requests on other threads read them. Once the identity
+    // is shared between threads they are accessed through locked_certs() or
+    // locked_certs_mut(). The same lock protects the PQ key at activation.
+    mutable ccf::ds::Mutex certs_lock;
+
+    // Renewal reads the subject of the current certificate, without holding
+    // the lock while the new certificate is signed
+    [[nodiscard]] std::vector<uint8_t> subject_der() const
+    {
+      const ccf::crypto::Pem current = locked_certs().cert;
+      return ccf::crypto::make_verifier(current)->subject_der();
+    }
+
+    [[nodiscard]] auto copy_certs_and_pq_key() const
+    {
+      const auto certs = locked_certs();
+      return std::make_tuple(certs.cert, certs.pq_cert, pq_priv_key);
+    }
+
+  public:
+    /// Holds the lock of the certificates of an identity for as long as it
+    /// lives. References taken from it must not outlive it, and the identity
+    /// must not be locked again while it lives, including by another call in
+    /// the same expression.
+    template <typename Cert, typename PQCert>
+    class CCF_SCOPED_CAPABILITY LockedCerts
+    {
+    private:
+      ccf::ds::Mutex& lock;
+
+    public:
+      Cert& cert;
+      PQCert& pq_cert;
+
+      LockedCerts(ccf::ds::Mutex& lock_, Cert& cert_, PQCert& pq_cert_)
+        CCF_ACQUIRE(lock_) :
+        lock(lock_),
+        cert(cert_),
+        pq_cert(pq_cert_)
+      {
+        lock.lock();
+      }
+
+      ~LockedCerts() CCF_RELEASE()
+      {
+        lock.unlock();
+      }
+
+      LockedCerts(const LockedCerts&) = delete;
+      LockedCerts& operator=(const LockedCerts&) = delete;
+    };
+
+    using ConstLockedCerts = LockedCerts<
+      const ccf::crypto::Pem,
+      const std::optional<ccf::crypto::Pem>>;
+    using MutLockedCerts =
+      LockedCerts<ccf::crypto::Pem, std::optional<ccf::crypto::Pem>>;
+
+    /// The certificates, locked for reading
+    [[nodiscard]] ConstLockedCerts locked_certs() const CCF_ACQUIRE(certs_lock)
+    {
+      return {certs_lock, cert, pq_cert};
+    }
+
+    /// The certificates, locked for replacing them
+    [[nodiscard]] MutLockedCerts locked_certs_mut() CCF_ACQUIRE(certs_lock)
+    {
+      return {certs_lock, cert, pq_cert};
+    }
+
+    bool operator==(const NetworkIdentity& other) const
+    {
+      if (this == &other)
+      {
+        return true;
+      }
+      std::scoped_lock guard(certs_lock, other.certs_lock);
+      return priv_key == other.priv_key && pq_priv_key == other.pq_priv_key &&
+        cert == other.cert && pq_cert == other.pq_cert;
+    }
 
     NetworkIdentity(
       const std::string& subject_name,
@@ -73,7 +158,22 @@ namespace ccf
         subject_name_der, pq_parameter_set, valid_from, validity_period_days);
     }
 
-    NetworkIdentity(const NetworkIdentity& other) = default;
+    NetworkIdentity(const NetworkIdentity& other) : priv_key(other.priv_key)
+    {
+      std::tie(cert, pq_cert, pq_priv_key) = other.copy_certs_and_pq_key();
+    }
+
+    NetworkIdentity& operator=(const NetworkIdentity& other)
+    {
+      if (this != &other)
+      {
+        priv_key = other.priv_key;
+        auto snapshot = other.copy_certs_and_pq_key();
+        auto certs = locked_certs_mut();
+        std::tie(certs.cert, certs.pq_cert, pq_priv_key) = std::move(snapshot);
+      }
+      return *this;
+    }
 
     NetworkIdentity() = default;
 
@@ -91,7 +191,7 @@ namespace ccf
     {
       return ccf::crypto::create_self_signed_cert(
         get_key_pair(),
-        ccf::crypto::make_verifier(cert)->subject_der(),
+        subject_der(),
         {} /* SAN */,
         valid_from,
         validity_period_days);
@@ -109,7 +209,7 @@ namespace ccf
       }
       return ccf::crypto::create_self_signed_cert(
         key_pair,
-        ccf::crypto::make_verifier(cert)->subject_der(),
+        subject_der(),
         {} /* SAN */,
         valid_from,
         validity_period_days);
@@ -117,12 +217,12 @@ namespace ccf
 
     void set_certificate(const ccf::crypto::Pem& new_cert)
     {
-      cert = new_cert;
+      locked_certs_mut().cert = new_cert;
     }
 
     void set_pq_certificate(const std::optional<ccf::crypto::Pem>& new_pq_cert)
     {
-      pq_cert = new_pq_cert;
+      locked_certs_mut().pq_cert = new_pq_cert;
     }
 
     std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> get_key_pair()
@@ -133,6 +233,7 @@ namespace ccf
     /// The ML-DSA service key, or nullptr for a classical-only service.
     [[nodiscard]] ccf::crypto::MLDSAKeyPairPtr get_pq_key_pair() const
     {
+      std::scoped_lock guard(certs_lock);
       if (!pq_priv_key.has_value())
       {
         return nullptr;

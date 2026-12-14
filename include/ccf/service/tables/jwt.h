@@ -12,13 +12,6 @@
 
 namespace ccf
 {
-  enum class JwtIssuerKeyFilter : uint8_t
-  {
-    All
-  };
-
-  DECLARE_JSON_ENUM(JwtIssuerKeyFilter, {{JwtIssuerKeyFilter::All, "all"}});
-
   struct JwtIssuerMetadata
   {
     /// Optional CA bundle name used for authentication when auto-refreshing

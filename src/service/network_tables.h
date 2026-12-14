@@ -4,7 +4,6 @@
 
 #include "ccf/service/signed_req.h"
 #include "ccf/service/tables/cert_bundles.h"
-#include "ccf/service/tables/code_id.h"
 #include "ccf/service/tables/constitution.h"
 #include "ccf/service/tables/gov.h"
 #include "ccf/service/tables/host_data.h"
@@ -72,7 +71,6 @@ namespace ccf
     //
     // Node tables
     //
-    const CodeIDs node_code_ids = {Tables::NODE_CODE_IDS};
     const Nodes nodes = {Tables::NODES};
     const NodeEndorsedCertificates node_endorsed_certificates = {
       Tables::NODE_ENDORSED_CERTIFICATES};

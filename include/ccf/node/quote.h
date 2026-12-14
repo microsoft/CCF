@@ -31,9 +31,7 @@ namespace ccf
   class AttestationProvider
   {
   public:
-    /// In SGX case, extracts the MRENCLAVE from an OE quote. This fails on
-    /// quotes with expired collateral, so it is recommended to cache code IDs
-    /// once they have been successfully extracted.
+    /// Extracts the attestation measurement from a quote.
     static std::optional<pal::PlatformAttestationMeasurement> get_measurement(
       const QuoteInfo& quote_info);
 

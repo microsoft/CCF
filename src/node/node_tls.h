@@ -309,7 +309,7 @@ namespace ccf
           }
           if (handler != nullptr)
           {
-            handler->recv_node_tls_inbound(
+            handler->recv_node_inbound(
               purpose, from, std::vector<uint8_t>(data, data + size));
           }
           consumed += sizeof(uint32_t) + frame_size;
