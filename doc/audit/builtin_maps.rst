@@ -294,7 +294,11 @@ Service identity and status.
 Public keys for verifying service COSE signatures, published as ``COSE_KEY`` values in the same transaction as the certificates in ``service.info`` when a service is created or recovered.
 ``CLASSICAL`` holds the EC public key of ``service.info.cert``; ``PQ`` holds the ML-DSA public key of ``service.info.pq_cert`` as an RFC 9964 AKP key, and is present exactly when that certificate is.
 A service created before this table existed has no ``CLASSICAL`` entry until its next recovery, so ``CLASSICAL`` falls back to the key of ``service.info.cert``, and older entries may hold DER certificates or public keys.
-``PQ`` never falls back: an incomplete or mismatched pair is rejected, a PQ identity is only introduced by a recovery, and a service holding one only accepts nodes with ML-DSA support.
+``PQ`` never falls back: an incomplete or mismatched pair is rejected, and a service holding a PQ identity only accepts nodes with ML-DSA support.
+
+For testing only, a single-node service started with ``command.start.without_pq_service_identity`` can add the ``PQ`` entry with the ``activate_pq_service_identity`` proposal.
+It writes the public key, service certificate and PQ self-endorsement in one transaction.
+Signatures covering that transaction include ML-DSA, but the network identity remains classical and no further nodes can join.
 
 **Key** Identity type as a little-endian 64-bit unsigned integer.
 
@@ -670,8 +674,10 @@ When a service opens, it signs with the key of each identity type an endorsement
 
 **Key** Identity type as a little-endian 64-bit unsigned integer.
 ``CLASSICAL`` (0) is written by every service.
-``PQ`` (1) is written by a service with an ML-DSA identity, in the same transaction.
+``PQ`` (1) is written in the same transaction if the service opens with an ML-DSA identity.
 It endorses the previous ``PQ`` endorsing key over the same epochs, and with the same previous Merkle root, as ``CLASSICAL``, or its own key if the previous service had no ML-DSA identity.
+The testing-only activation proposal instead writes a PQ self-endorsement after opening, without rewriting ``CLASSICAL``.
+Recovery does not continue this experimental PQ chain.
 
 **Value**
 
