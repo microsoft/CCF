@@ -207,8 +207,8 @@ namespace ccf
       std::make_shared<const Versions>();
     Identities held;
 
-    // Rollback to `compacted` still needs the last write at or before it.
-    // Only the map hook prunes, since history compaction can run concurrently.
+    // Rollback can only happen up to `compacted`. Prune all entries below
+    // this but keep the last one.
     [[nodiscard]] std::shared_ptr<Versions> compacted_copy(
       ccf::kv::Version compacted) const
     {
