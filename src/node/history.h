@@ -209,19 +209,12 @@ namespace ccf
 
   public:
     // Set once before signing, possibly after replay of an older service.
-    void set_held_keys(
-      const ccf::crypto::ECKeyPair& classical,
-      const ccf::crypto::MLDSAKeyPairPtr& pq)
+    void set_held_key(IdentityType type, const auto& key)
     {
-      const auto identity = [](const auto& key) {
-        return signing_identity_from_key(
-          ccf::crypto::COSEKey::from_der_public_key(key.public_key_der()));
-      };
-      held.emplace(IdentityType::CLASSICAL, identity(classical));
-      if (pq)
-      {
-        held.emplace(IdentityType::PQ, identity(*pq));
-      }
+      held.insert_or_assign(
+        type,
+        signing_identity_from_key(
+          ccf::crypto::COSEKey::from_der_public_key(key.public_key_der())));
     }
 
     void write(
@@ -633,14 +626,15 @@ namespace ccf
 
       const auto ledger_sign_mode_ = ccf::get_ledger_sign_mode();
 
+      signing_ids->set_held_key(IdentityType::CLASSICAL, *service_kp_);
       std::string pq_key_description = "none";
       if (pq_service_kp_ != nullptr)
       {
+        signing_ids->set_held_key(IdentityType::PQ, *pq_service_kp_);
         pq_key_description =
           nlohmann::json(pq_service_kp_->get_parameter_set()).dump();
       }
 
-      signing_ids->set_held_keys(*service_kp_, pq_service_kp_);
       signing_identity.emplace(ServiceSigningIdentity{
         service_kp_,
         pq_service_kp_,
