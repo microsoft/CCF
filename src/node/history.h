@@ -283,19 +283,16 @@ namespace ccf
       }
     }
 
-    struct Match
+    // An empty map means nothing is published. nullptr means we cannot sign.
+    [[nodiscard]] std::shared_ptr<const Published> at(
+      ccf::kv::Version version) const
     {
-      bool can_sign = true;
-      bool sign_pq = false;
-    };
-
-    [[nodiscard]] Match at(ccf::kv::Version version) const
-    {
-      const auto current = versions.load();
+      auto current = versions.load();
       auto it = current->upper_bound(version);
       if (it == current->begin())
       {
-        return {};
+        static const auto empty = std::make_shared<const Published>();
+        return empty;
       }
       const auto& published = (--it)->second;
       for (const auto& [type, identity] : published)
@@ -305,7 +302,7 @@ namespace ccf
           LOG_FAIL_FMT(
             "Cannot sign ledger: published {} signing identity is malformed",
             type);
-          return {.can_sign = false};
+          return nullptr;
         }
         const auto key = held.find(type);
         if (key == held.end() || *identity != key->second)
@@ -314,10 +311,11 @@ namespace ccf
             "Cannot sign ledger: node does not hold the published {} signing "
             "key",
             type);
-          return {.can_sign = false};
+          return nullptr;
         }
       }
-      return {.sign_pq = published.contains(IdentityType::PQ)};
+      // Keep the snapshot alive without copying the identities.
+      return {std::move(current), &published};
     }
   };
 
@@ -366,8 +364,8 @@ namespace ccf
     {
       auto sig = store.create_reserved_tx(txid);
       const auto root = history.get_replicated_state_root();
-      const auto signing = signing_ids->at(txid.seqno - 1);
-      if (!signing.can_sign)
+      const auto published = signing_ids->at(txid.seqno - 1);
+      if (!published)
       {
         // A reserved version must be filled even if a write since preflight
         // has made the signature unverifiable.
@@ -417,8 +415,9 @@ namespace ccf
           root_hash);
       };
 
+      // Older ledgers use the service certificate without a CLASSICAL entry.
       cose_signatures->put(ccf::IdentityType::CLASSICAL, sign(service_kp));
-      if (signing.sign_pq)
+      if (published && published->contains(ccf::IdentityType::PQ))
       {
         cose_signatures->put(ccf::IdentityType::PQ, sign(*pq_service_kp));
       }
@@ -964,7 +963,7 @@ namespace ccf
       }
 
       // Refuse before reserving a version, which must then be committed.
-      if (!signing_ids->at(store.current_version()).can_sign)
+      if (!signing_ids->at(store.current_version()))
       {
         return;
       }
