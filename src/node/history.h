@@ -201,8 +201,8 @@ namespace ccf
   class SigningIdState
   {
     // A malformed entry must not be mistaken for an absent identity.
-    using Published = std::map<IdentityType, std::optional<Identity>>;
-    using Versions = std::map<ccf::kv::Version, Published>;
+    using Active = std::map<IdentityType, std::optional<Identity>>;
+    using Versions = std::map<ccf::kv::Version, Active>;
     std::atomic<std::shared_ptr<const Versions>> versions =
       std::make_shared<const Versions>();
     Identities held;
@@ -237,7 +237,7 @@ namespace ccf
       ccf::kv::Version compacted)
     {
       auto next = compacted_copy(compacted);
-      auto published = next->empty() ? Published{} : next->rbegin()->second;
+      auto active = next->empty() ? Active{} : next->rbegin()->second;
       for (const auto& [key, value] : writes)
       {
         IdentityType type;
@@ -253,23 +253,22 @@ namespace ccf
         }
         if (!value)
         {
-          published.erase(type);
+          active.erase(type);
           continue;
         }
         try
         {
           const auto id =
             SigningIdentities::ValueSerialiser::from_serialised(*value);
-          published[type] =
-            signing_identity_from_key(cose_key_from_identity(id));
+          active[type] = signing_identity_from_key(cose_key_from_identity(id));
         }
         catch (const std::exception&)
         {
           // Report the error only if a signature needs this identity.
-          published[type] = std::nullopt;
+          active[type] = std::nullopt;
         }
       }
-      next->insert_or_assign(version, std::move(published));
+      next->insert_or_assign(version, std::move(active));
       versions.store(std::move(next));
     }
 
@@ -283,24 +282,24 @@ namespace ccf
       }
     }
 
-    // An empty map means nothing is published. nullptr means we cannot sign.
-    [[nodiscard]] std::shared_ptr<const Published> at(
+    // An empty map means no active entries. nullptr means we cannot sign.
+    [[nodiscard]] std::shared_ptr<const Active> at(
       ccf::kv::Version version) const
     {
       auto current = versions.load();
       auto it = current->upper_bound(version);
       if (it == current->begin())
       {
-        static const auto empty = std::make_shared<const Published>();
+        static const auto empty = std::make_shared<const Active>();
         return empty;
       }
-      const auto& published = (--it)->second;
-      for (const auto& [type, identity] : published)
+      const auto& active = (--it)->second;
+      for (const auto& [type, identity] : active)
       {
         if (!identity)
         {
           LOG_FAIL_FMT(
-            "Cannot sign ledger: published {} signing identity is malformed",
+            "Cannot sign ledger: active {} signing identity is malformed",
             type);
           return nullptr;
         }
@@ -308,14 +307,13 @@ namespace ccf
         if (key == held.end() || *identity != key->second)
         {
           LOG_FAIL_FMT(
-            "Cannot sign ledger: node does not hold the published {} signing "
-            "key",
+            "Cannot sign ledger: node does not hold the active {} signing key",
             type);
           return nullptr;
         }
       }
       // Keep the snapshot alive without copying the identities.
-      return {std::move(current), &published};
+      return {std::move(current), &active};
     }
   };
 
@@ -364,12 +362,12 @@ namespace ccf
     {
       auto sig = store.create_reserved_tx(txid);
       const auto root = history.get_replicated_state_root();
-      const auto published = signing_ids->at(txid.seqno - 1);
-      if (!published)
+      const auto active = signing_ids->at(txid.seqno - 1);
+      if (!active)
       {
         // A reserved version must be filled even if a write since preflight
         // has made the signature unverifiable.
-        LOG_FAIL_FMT("Signing at {} without all published keys", txid.to_str());
+        LOG_FAIL_FMT("Signing at {} without all active keys", txid.to_str());
       }
 
       std::vector<uint8_t> root_hash{
@@ -417,7 +415,7 @@ namespace ccf
 
       // Older ledgers use the service certificate without a CLASSICAL entry.
       cose_signatures->put(ccf::IdentityType::CLASSICAL, sign(service_kp));
-      if (published && published->contains(ccf::IdentityType::PQ))
+      if (active && active->contains(ccf::IdentityType::PQ))
       {
         cose_signatures->put(ccf::IdentityType::PQ, sign(*pq_service_kp));
       }
