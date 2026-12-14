@@ -31,6 +31,7 @@
 #include <format>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string.h>
 #include <utility>
@@ -194,10 +195,75 @@ namespace ccf
     return cose::encode_merkle_proof(proof);
   }
 
+  class ServiceSigningIdentity
+  {
+    static Identity public_identity(const auto& key)
+    {
+      return signing_identity_from_key(
+        ccf::crypto::COSEKey::from_der_public_key(key.public_key_der()));
+    }
+
+    const Identities classical;
+    std::once_flag install_pq;
+    std::atomic<bool> has_pq = false;
+    Identities both;
+    ccf::crypto::MLDSAKeyPairPtr pq_service_kp;
+
+  public:
+    const std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> service_kp;
+    const ccf::COSESignaturesConfig cose_signatures_config;
+    const ccf::LedgerSignMode ledger_sign_mode;
+
+    ServiceSigningIdentity(
+      std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> key,
+      const ccf::COSESignaturesConfig& config,
+      ccf::LedgerSignMode mode) :
+      classical{{IdentityType::CLASSICAL, public_identity(*key)}},
+      service_kp(std::move(key)),
+      cose_signatures_config(config),
+      ledger_sign_mode(mode)
+    {}
+
+    void set_pq_key(const ccf::crypto::MLDSAKeyPairPtr& key)
+    {
+      if (!key)
+      {
+        throw std::logic_error("Missing ML-DSA service signing key");
+      }
+      const auto id = public_identity(*key);
+      std::call_once(install_pq, [&]() {
+        both = classical;
+        both.emplace(IdentityType::PQ, id);
+        pq_service_kp = key;
+        has_pq.store(true, std::memory_order_release);
+      });
+      if (both.at(IdentityType::PQ) != id)
+      {
+        throw std::logic_error("Cannot replace the ML-DSA service signing key");
+      }
+    }
+
+    // Both sets are immutable once visible, including to pending signatures.
+    const Identities& held() const
+    {
+      return has_pq.load(std::memory_order_acquire) ? both : classical;
+    }
+
+    const ccf::crypto::MLDSAKeyPair& pq_key() const
+    {
+      if (!has_pq.load(std::memory_order_acquire))
+      {
+        throw std::logic_error("No ML-DSA service signing key");
+      }
+      return *pq_service_kp;
+    }
+  };
+
   // Local writes can run ahead of pending signatures. Keep the signing
   // identities at each change so each signature sees its own ledger prefix.
-  // The store serialises writes and rollback, but at() can read concurrently.
-  // Publish a new snapshot rather than mutate one a reader may still hold.
+  // Consensus serialises local writes against rollback, but at() can read
+  // concurrently. Publish a new snapshot rather than mutate one a reader may
+  // still hold.
   class SigningIdState
   {
     // A malformed entry must not be mistaken for an absent identity.
@@ -205,7 +271,6 @@ namespace ccf
     using Versions = std::map<ccf::kv::Version, Active>;
     std::atomic<std::shared_ptr<const Versions>> versions =
       std::make_shared<const Versions>();
-    Identities held;
 
     // Rollback can only happen up to `compacted`. Prune all entries below
     // this but keep the last one.
@@ -222,15 +287,6 @@ namespace ccf
     }
 
   public:
-    // Set once before signing, possibly after replay of an older service.
-    void set_held_key(IdentityType type, const auto& key)
-    {
-      held.insert_or_assign(
-        type,
-        signing_identity_from_key(
-          ccf::crypto::COSEKey::from_der_public_key(key.public_key_der())));
-    }
-
     void write(
       ccf::kv::Version version,
       const ccf::kv::untyped::Write& writes,
@@ -284,7 +340,7 @@ namespace ccf
 
     // An empty map means no active entries. nullptr means we cannot sign.
     [[nodiscard]] std::shared_ptr<const Active> at(
-      ccf::kv::Version version) const
+      ccf::kv::Version version, const Identities& held) const
     {
       auto current = versions.load();
       auto it = current->upper_bound(version);
@@ -325,12 +381,9 @@ namespace ccf
     ccf::kv::TxHistory& history;
     NodeId id;
     ccf::crypto::ECKeyPair& node_kp;
-    ccf::crypto::ECKeyPair_OpenSSL& service_kp;
-    ccf::crypto::MLDSAKeyPairPtr pq_service_kp;
+    const ServiceSigningIdentity& signing_identity;
     std::shared_ptr<const SigningIdState> signing_ids;
     std::shared_ptr<const ccf::crypto::Pem> endorsed_cert;
-    const ccf::COSESignaturesConfig& cose_signatures_config;
-    const ccf::LedgerSignMode ledger_sign_mode;
 
   public:
     MerkleTreeHistoryPendingTx(
@@ -339,30 +392,25 @@ namespace ccf
       ccf::kv::TxHistory& history_,
       NodeId id_,
       ccf::crypto::ECKeyPair& node_kp_,
-      ccf::crypto::ECKeyPair_OpenSSL& service_kp_,
-      ccf::crypto::MLDSAKeyPairPtr pq_service_kp_,
+      const ServiceSigningIdentity& signing_identity_,
       std::shared_ptr<const SigningIdState> signing_ids_,
-      std::shared_ptr<const ccf::crypto::Pem> endorsed_cert_,
-      const ccf::COSESignaturesConfig& cose_signatures_config_,
-      ccf::LedgerSignMode ledger_sign_mode_) :
+      std::shared_ptr<const ccf::crypto::Pem> endorsed_cert_) :
       txid(txid_),
       store(store_),
       history(history_),
       id(std::move(id_)),
       node_kp(node_kp_),
-      service_kp(service_kp_),
-      pq_service_kp(std::move(pq_service_kp_)),
+      signing_identity(signing_identity_),
       signing_ids(std::move(signing_ids_)),
-      endorsed_cert(std::move(endorsed_cert_)),
-      cose_signatures_config(cose_signatures_config_),
-      ledger_sign_mode(ledger_sign_mode_)
+      endorsed_cert(std::move(endorsed_cert_))
     {}
 
     ccf::kv::PendingTxInfo call() override
     {
       auto sig = store.create_reserved_tx(txid);
       const auto root = history.get_replicated_state_root();
-      const auto active = signing_ids->at(txid.seqno - 1);
+      const auto active =
+        signing_ids->at(txid.seqno - 1, signing_identity.held());
       if (!active)
       {
         // A reserved version must be filled even if a write since preflight
@@ -373,7 +421,7 @@ namespace ccf
       std::vector<uint8_t> root_hash{
         root.h.data(), root.h.data() + root.h.size()};
 
-      if (ledger_sign_mode == ccf::LedgerSignMode::Dual)
+      if (signing_identity.ledger_sign_mode == ccf::LedgerSignMode::Dual)
       {
         auto* signatures =
           sig.template wo<ccf::Signatures>(ccf::Tables::SIGNATURES);
@@ -407,17 +455,19 @@ namespace ccf
           key,
           ccf::crypto::kid_from_key(key.public_key_der()),
           time_since_epoch,
-          cose_signatures_config.issuer,
-          cose_signatures_config.subject,
+          signing_identity.cose_signatures_config.issuer,
+          signing_identity.cose_signatures_config.subject,
           tx_id,
           root_hash);
       };
 
       // Older ledgers use the service certificate without a CLASSICAL entry.
-      cose_signatures->put(ccf::IdentityType::CLASSICAL, sign(service_kp));
+      cose_signatures->put(
+        ccf::IdentityType::CLASSICAL, sign(*signing_identity.service_kp));
       if (active && active->contains(ccf::IdentityType::PQ))
       {
-        cose_signatures->put(ccf::IdentityType::PQ, sign(*pq_service_kp));
+        cose_signatures->put(
+          ccf::IdentityType::PQ, sign(signing_identity.pq_key()));
       }
 
       auto* serialised_tree = sig.template wo<ccf::SerialisedMerkleTree>(
@@ -589,15 +639,6 @@ namespace ccf
     std::atomic<std::shared_ptr<const ccf::crypto::Pem>> endorsed_cert =
       nullptr;
 
-    struct ServiceSigningIdentity
-    {
-      const std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> service_kp;
-      // nullptr for a service without an ML-DSA identity
-      const ccf::crypto::MLDSAKeyPairPtr pq_service_kp;
-      const ccf::COSESignaturesConfig cose_signatures_config;
-      const ccf::LedgerSignMode ledger_sign_mode = ccf::LedgerSignMode::Dual;
-    };
-
     std::optional<ServiceSigningIdentity> signing_identity = std::nullopt;
     const std::shared_ptr<SigningIdState> signing_ids =
       std::make_shared<SigningIdState>();
@@ -644,20 +685,15 @@ namespace ccf
 
       const auto ledger_sign_mode_ = ccf::get_ledger_sign_mode();
 
-      signing_ids->set_held_key(IdentityType::CLASSICAL, *service_kp_);
+      signing_identity.emplace(
+        service_kp_, cose_signatures_config_, ledger_sign_mode_);
       std::string pq_key_description = "none";
       if (pq_service_kp_ != nullptr)
       {
-        signing_ids->set_held_key(IdentityType::PQ, *pq_service_kp_);
+        signing_identity->set_pq_key(pq_service_kp_);
         pq_key_description =
           nlohmann::json(pq_service_kp_->get_parameter_set()).dump();
       }
-
-      signing_identity.emplace(ServiceSigningIdentity{
-        service_kp_,
-        pq_service_kp_,
-        cose_signatures_config_,
-        ledger_sign_mode_});
 
       LOG_INFO_FMT(
         "Setting service signing identity to iss: {} sub: {}. Ledger "
@@ -666,6 +702,11 @@ namespace ccf
         cose_signatures_config_.subject,
         nlohmann::json(ledger_sign_mode_).dump(),
         pq_key_description);
+    }
+
+    void set_pq_service_signing_key(ccf::crypto::MLDSAKeyPairPtr key) override
+    {
+      signing_identity.value().set_pq_key(key);
     }
 
     const ccf::COSESignaturesConfig& get_cose_signatures_config() override
@@ -961,7 +1002,7 @@ namespace ccf
       }
 
       // Refuse before reserving a version, which must then be committed.
-      if (!signing_ids->at(store.current_version()))
+      if (!signing_ids->at(store.current_version(), signing_identity->held()))
       {
         return;
       }
@@ -986,12 +1027,9 @@ namespace ccf
           *this,
           id,
           node_kp,
-          *signing_identity->service_kp,
-          signing_identity->pq_service_kp,
+          *signing_identity,
           signing_ids,
-          std::move(endorsed_cert_),
-          signing_identity->cose_signatures_config,
-          signing_identity->ledger_sign_mode),
+          std::move(endorsed_cert_)),
         true);
     }
 

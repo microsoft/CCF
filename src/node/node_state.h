@@ -1821,11 +1821,9 @@ namespace ccf
 
           network.ledger_secrets->init();
 
-          // History signs with the key to activate only once it is published
           history->set_service_signing_identity(
             network.identity->get_key_pair(),
-            without_pq ? pq_service_key_to_activate :
-                         network.identity->get_pq_key_pair(),
+            network.identity->get_pq_key_pair(),
             config.command.start.cose_signatures);
 
           setup_consensus(false);
@@ -3288,8 +3286,6 @@ namespace ccf
       const std::string& valid_from,
       size_t validity_period_days) override
     {
-      // Unlike rekey_ledger, takes no lock: this only reads the transaction,
-      // consensus details, and the ML-DSA key to activate, set at startup
       sm.expect(NodeStartupState::partOfNetwork);
 
       const auto service_status = InternalTablesAccess::get_service_status(tx);
@@ -3344,6 +3340,9 @@ namespace ccf
 
       InternalTablesAccess::activate_pq_service_identity(
         tx, pq_service_key_to_activate, valid_from, validity_period_days);
+      // Holding the key survives retries and rollback. Only the KV write
+      // makes it active for signing.
+      history->set_pq_service_signing_key(pq_service_key_to_activate);
     }
 
     [[nodiscard]] NodeId get_node_id() const

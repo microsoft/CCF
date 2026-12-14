@@ -1806,6 +1806,8 @@ TEST_CASE("Historical receipts preserve the transaction view across signatures")
   const auto emit_signature = [&]() {
     const auto txid = store.next_txid().value();
     auto history = store.get_history();
+    const ccf::ServiceSigningIdentity identity(
+      state.service_kp, history->get_cose_signatures_config(), signing_mode);
     auto cert = std::make_shared<const ccf::crypto::Pem>(
       state.node_kp->self_sign("CN=Test node", valid_from, valid_to));
     REQUIRE(
@@ -1818,12 +1820,9 @@ TEST_CASE("Historical receipts preserve the transaction view across signatures")
           *history,
           ccf::NodeId{"node_id"},
           *state.node_kp,
-          *state.service_kp,
-          nullptr,
+          identity,
           std::make_shared<const ccf::SigningIdState>(),
-          cert,
-          history->get_cose_signatures_config(),
-          signing_mode),
+          cert),
         true) == ccf::kv::CommitResult::SUCCESS);
     REQUIRE(store.get_consensus()->get_committed_seqno() == txid.seqno);
     store.compact(txid.seqno);

@@ -715,7 +715,10 @@ TEST_CASE("Every COSE signature is verified with the identity of its type")
 
     SUBCASE("With both signatures")
     {
-      REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::FAIL);
+      REQUIRE(
+        f.emit_signature([&](auto& tx, const auto& txid, const auto& root) {
+          sign_with(tx, txid, root, true);
+        }) == ccf::kv::ApplyResult::FAIL);
     }
 
     SUBCASE("With a CLASSICAL signature alone")
@@ -801,17 +804,17 @@ TEST_CASE("A published CLASSICAL identity requires a CLASSICAL COSE signature")
 
 TEST_CASE("Signatures on either side of activation in one replication batch")
 {
-  SigningFixture f(ccf::crypto::make_mldsa_key_pair(
-    ccf::crypto::MLDSAParameterSet::ML_DSA_65));
-  const auto pq_cert = f.pq_service_cert;
-  f.pq_service_cert.reset();
+  SigningFixture f;
   f.publish_service_keys();
 
   // Hold back one entry so both signatures execute after the KV write,
   // but before the replicated version advances past it.
   const auto gap = f.primary_store.next_txid().value();
   f.primary_history->emit_signature();
-  f.pq_service_cert = pq_cert;
+  const auto key =
+    ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_65);
+  f.primary_history->set_pq_service_signing_key(key);
+  f.pq_service_cert = key->self_sign("CN=Service", valid_from, valid_to);
   f.publish_service_keys();
   f.primary_history->emit_signature();
   REQUIRE(f.backup_store.current_version() == gap.seqno - 1);
@@ -832,6 +835,30 @@ TEST_CASE("Signatures on either side of activation in one replication batch")
   REQUIRE(f.backup_store.current_version() == gap.seqno + 3);
   REQUIRE(
     f.consensus->last_apply_result == ccf::kv::ApplyResult::PASS_SIGNATURE);
+}
+
+TEST_CASE("Signing resumes when the active PQ key arrives after startup")
+{
+  SigningFixture f;
+  const auto key =
+    ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_65);
+  f.pq_service_cert = key->self_sign("CN=Service", valid_from, valid_to);
+  f.publish_service_keys();
+  const auto version = f.primary_store.current_version();
+  f.primary_history->emit_signature();
+  REQUIRE(f.primary_store.current_version() == version);
+
+  f.primary_history->set_pq_service_signing_key(key);
+  f.primary_history->set_pq_service_signing_key(key);
+  REQUIRE_THROWS_AS(
+    f.primary_history->set_pq_service_signing_key(
+      ccf::crypto::make_mldsa_key_pair(
+        ccf::crypto::MLDSAParameterSet::ML_DSA_65)),
+    std::logic_error);
+  f.primary_store.signing_identity_lookups = 0;
+  REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::PASS_SIGNATURE);
+  REQUIRE(f.backup_store.current_version() == version + 1);
+  REQUIRE(f.primary_store.signing_identity_lookups == 0);
 }
 
 TEST_CASE("Signing follows a live PQ identity activation and its rollback")
