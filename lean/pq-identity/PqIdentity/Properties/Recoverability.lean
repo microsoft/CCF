@@ -44,4 +44,23 @@ def QuorumLive (state : State) : Prop :=
           configuration.nodes.card
           < 2 * (configuration.nodes.filter fun member => Live state member).card
 
+/-- All members have committed the same configuration, with no later
+configuration in their logs. Their transaction and signature tails may differ. -/
+def StableConfiguration (state : State) (members : CCF.Finset NodeID) : Prop :=
+  members.Nonempty
+  ∧ ∃ c : Consensus.Model.Node.Configuration,
+      c.nodes = members
+      ∧ ∀ n ∈ members,
+          ∃ ns,
+            nodeState state n = some ns
+            ∧ ns.consensus.activeConfigurations = [c]
+            ∧ c.index ≤ ns.consensus.commitIndex
+
+/-- Only an external consensus append can issue a configuration transaction.
+Delivering an existing consensus packet is not issuing a new transaction. -/
+def NoReconfiguration : Action → Prop
+  | .consensus (.local _ (.append entries)) =>
+      ∀ entry ∈ entries, entry.content.metadata.configuration = none
+  | _ => True
+
 end PqIdentity.Properties

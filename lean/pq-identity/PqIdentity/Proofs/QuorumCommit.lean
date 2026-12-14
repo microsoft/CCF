@@ -119,6 +119,9 @@ private theorem deliver_tail {state : State} {p q : NodeID} {ps : NodeState}
         ∧ nodeState final p = some fp
         ∧ fp.lifecycle = .running
         ∧ fp.consensus.log = ps.consensus.log
+        ∧ fp.consensus.currentTerm = ps.consensus.currentTerm
+        ∧ fp.consensus.sentIndex = ps.consensus.sentIndex
+        ∧ fp.consensus.matchIndex = (matchedTail ps.consensus q).matchIndex
         ∧ ((fp.consensus.commitIndex = ps.consensus.log.length
               ∧ (fp.consensus.role = .primary ∨ fp.consensus.isRetiredCommitted p))
             ∨ (fp.consensus = matchedTail ps.consensus q
@@ -142,6 +145,8 @@ private theorem deliver_tail {state : State} {p q : NodeID} {ps : NodeState}
       updateTerm, response, isLeader, handleAppendEntriesResponse]
     simpa only [updated, matchedTail, isLeader] using advance
   have fields : after.log = leader.log ∧
+      after.currentTerm = leader.currentTerm ∧ after.sentIndex = leader.sentIndex ∧
+      after.matchIndex = updated.matchIndex ∧
       ((after.commitIndex = leader.log.length ∧
         (after.role = .primary ∨ after.isRetiredCommitted p)) ∨
         (after = updated ∧ highestCommittableIndex after p = after.commitIndex)) := by
@@ -151,7 +156,7 @@ private theorem deliver_tail {state : State} {p q : NodeID} {ps : NodeState}
       rw [same] at advance
       simp [StateT.run, pure, StateT.pure] at advance
       cases advance.1
-      exact ⟨rfl, .inr ⟨rfl, same⟩⟩
+      exact ⟨rfl, rfl, rfl, rfl, .inr ⟨rfl, same⟩⟩
     · have eq : after = updated.recordCommit p updated.log.length := by
         unfold advanceCommit at advance
         rw [full] at advance
@@ -171,8 +176,8 @@ private theorem deliver_tail {state : State} {p q : NodeID} {ps : NodeState}
       dsimp only
       split
       · rename_i h
-        exact ⟨rfl, .inl ⟨rfl, .inr h.2⟩⟩
-      · exact ⟨rfl, .inl ⟨rfl, .inl role⟩⟩
+        exact ⟨rfl, rfl, rfl, rfl, .inl ⟨rfl, .inr h.2⟩⟩
+      · exact ⟨rfl, rfl, rfl, rfl, .inl ⟨rfl, .inl role⟩⟩
   let fp := { ps with consensus := after }
   let effects : Effects := { outgoing := output.outgoing }
   let final := afterDelivery state env fp effects
@@ -186,7 +191,10 @@ private theorem deliver_tail {state : State} {p q : NodeID} {ps : NodeState}
     deliver_lookup_self (env := env) primary,
     running,
     fields.1,
-    fields.2,
+    fields.2.1,
+    fields.2.2.1,
+    fields.2.2.2.1,
+    fields.2.2.2.2,
     by simp [final, afterDelivery, State.applyNodeStep, State.updateNode, effects],
     fun n ne => deliver_lookup_other (env := env) ne
   ⟩
@@ -253,11 +261,11 @@ private theorem replicate_support {config : Config} {state : State} {p : NodeID}
       have uniqueSig : OnlyTail mp.consensus := by rw [update]; exact only
       rw [← log, ← show mp.consensus.currentTerm = ps.consensus.currentTerm from
         congrArg (·.currentTerm) update] at ack
-      obtain ⟨env, next, np, delivered, atP, liveP, kept, result, txs, unchanged⟩ :=
+      obtain ⟨env, next, np, delivered, atP, liveP, kept, _, _, _, result, txs, unchanged⟩ :=
         deliver_tail midP live mpRole mpMember ahead uniqueSig ack
       have run' : CCF.Execution.Run (transitionSystem config) state
           (actions ++ [.consensus (.deliver env)]) next :=
-        Liveness.Run.trans run (Liveness.Run.single delivered)
+        Liveness.Run.trans run.run (Liveness.Run.single delivered)
       have same (n : NodeID) (ne : n ≠ p) (other : n ≠ q) :
           nodeState next n = nodeState state n := (unchanged n ne).trans (untouched n ne other)
       rcases result with ⟨committed, status⟩ | ⟨response, fixed⟩

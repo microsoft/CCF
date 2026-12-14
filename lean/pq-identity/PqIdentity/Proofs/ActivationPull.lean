@@ -1,6 +1,7 @@
 module
 
 public import PqIdentity.Model
+public import PqIdentity.Proofs.FixedRun
 public import CCF.Execution
 
 import PqIdentity.Proofs.ActivationCommitment
@@ -179,7 +180,7 @@ theorem heartbeat_then_pull {config : Config} {state : State} {p q : NodeID}
           (ps.consensus.log.take (ps.consensus.sentIndex q + 1))).phase
         = .active key)
     : ∃ actions final fs,
-        CCF.Execution.Run (transitionSystem config) state actions final
+        FixedRun config state actions final
         ∧ nodeState final q = some fs
         ∧ fs.lifecycle = .running
         ∧ key ∈ fs.heldKeys
@@ -266,10 +267,26 @@ theorem heartbeat_then_pull {config : Config} {state : State} {p q : NodeID}
   obtain ⟨final, run, _, installed, txs, others⟩ := pull_installs_committed_key (config := config)
     midP midQ running live (store ▸ activated_rollout_key reach primary active) receiverKey
     held (keys ▸ missing) member (store ▸ attested)
-  refine ⟨[.consensus (.local p (.sendEntries q k)), .consensus (.deliver e),
-    .pull q p .hybrid, .deliver ⟨p, q, key, .hybrid⟩],
-    final, _, .cons send (.cons deliver run), installed, live, List.mem_cons_self,
-    log, upper, term, fresh, txs.trans store, ?_⟩
+  refine ⟨
+    [
+      .consensus (.local p (.sendEntries q k)),
+      .consensus (.deliver e),
+      .pull q p .hybrid,
+      .deliver ⟨p, q, key, .hybrid⟩
+    ],
+    final,
+    _,
+    ⟨.cons send (.cons deliver run), by simp [Properties.NoReconfiguration]⟩,
+    installed,
+    live,
+    List.mem_cons_self,
+    log,
+    upper,
+    term,
+    fresh,
+    txs.trans store,
+    ?_
+  ⟩
   intro other ne
   rw [others other ne]
   exact (deliver_lookup_other (env := e) (after := after) (effects := effects)

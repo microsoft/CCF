@@ -88,11 +88,13 @@ private theorem sign_solo {config : Config} {state : State} {p : NodeID} {ps : N
     (reach : (transitionSystem config).Reachable state)
     (found : nodeState state p = some ps) (solo : Solo p ps)
     : ∃ actions next ns,
-        CCF.Execution.Run (transitionSystem config) state actions next
+        FixedRun config state actions next
         ∧ nodeState next p = some ns
         ∧ Solo p ns
         ∧ ns.consensus.commitIndex = ns.consensus.log.length
         ∧ ns.heldKeys = ps.heldKeys
+        ∧ (configurationHistory ns.consensus.log = configurationHistory ps.consensus.log
+            ∧ ps.consensus.commitIndex ≤ ns.consensus.commitIndex)
         ∧ tablesOfLog next.rolloutTxs ns.consensus.log
           = tablesOfLog state.rolloutTxs ps.consensus.log := by
   let _ : Consensus.Proofs.Config.InitialConfiguration := ⟨config.initialConfiguration⟩
@@ -201,11 +203,12 @@ private theorem sign_solo {config : Config} {state : State} {p : NodeID} {ps : N
     actions ++ [.sign p],
     next,
     ns,
-    Liveness.Run.trans run (.cons stepped (.nil _)),
+    run.trans (.cons stepped (.nil _)),
     nodeState_applyNodeStep_eq midP,
     done,
     ci.trans (congrArg List.length postLog.symm),
     rfl,
+    ⟨sameHist, ci.symm ▸ Nat.le_of_lt ahead⟩,
     ?_
   ⟩
   change tablesOfLog next.rolloutTxs post.log = _
@@ -346,7 +349,7 @@ private theorem solo_retry {config : Config} {state : State} {p : NodeID} {ps : 
           solo.running solo.role solo.notRetired (clean_full full) _ _)
   have prefixRun : CCF.Execution.Run (transitionSystem config) state [.commitKey p] mid :=
     .cons first (.nil _)
-  obtain ⟨actions, final, fs, run, atP, kept, committed, keys, log⟩ :=
+  obtain ⟨actions, final, fs, run, atP, kept, committed, keys, _, log⟩ :=
     sign_solo (Liveness.Run.reachable reach prefixRun) midP single
   rw [tables, valid] at log
   exact ⟨
@@ -354,7 +357,7 @@ private theorem solo_retry {config : Config} {state : State} {p : NodeID} {ps : 
     final,
     fs,
     key,
-    Liveness.Run.trans prefixRun run,
+    Liveness.Run.trans prefixRun run.run,
     atP,
     kept,
     committed,
@@ -362,6 +365,31 @@ private theorem solo_retry {config : Config} {state : State} {p : NodeID} {ps : 
     congrArg RolloutTables.phase log,
     congrArg RolloutTables.acks log
   ⟩
+
+private theorem send_ack {config : Config} {state : State} {p : NodeID}
+    {ps : NodeState} {key : KeyId} (reach : (transitionSystem config).Reachable state)
+    (found : nodeState state p = some ps) (running : ps.lifecycle = .running)
+    (phase : (ps.committedView state.rolloutTxs).phase = .distributing key)
+    (held : key ∈ ps.heldKeys)
+    : stepNode state p .sendAck = some (state, { ackKey := some key }) := by
+  have report : Node.sendAck state.rolloutTxs ps = some (ps, { ackKey := some key }) := by
+    simp [Node.sendAck, running, phase, held, guard]
+  have self : state.updateNode p ps = state := by
+    unfold State.updateNode
+    have eq : state.nodes.map (fun pair => if pair.1 = p then (p, ps) else pair) = state.nodes := by
+      refine (List.map_congr_left (g := id) ?_).trans (List.map_id _)
+      intro pair mem
+      split
+      · rename_i same
+        obtain ⟨n, ns⟩ := pair
+        change n = p at same
+        subst n
+        have lookup := found_of_member reach mem
+        rw [Option.some.inj (lookup.symm.trans found)]
+        rfl
+      · rfl
+    simp [eq]
+  simp [stepNode, found, Node.step, report, State.applyNodeStep, self]
 
 private theorem solo_activate {config : Config} {state : State} {p : NodeID}
     {ps : NodeState} {key : KeyId} (reach : (transitionSystem config).Reachable state)
@@ -378,38 +406,13 @@ private theorem solo_activate {config : Config} {state : State} {p : NodeID}
   have valid : table.apply (.ack p key) = some { table with acks := insert p table.acks } := by
     change table.phase = _ at phase
     simp [RolloutTables.apply, phase, guard]
-  have report : Node.sendAck state.rolloutTxs ps = some (ps, { ackKey := some key }) := by
-    have localPhase : (ps.committedView state.rolloutTxs).phase = .distributing key := by
-      rw [Node.NodeState.committedView, Consensus.Model.Node.NodeState.committedLog, full, List.take_length]
-      exact phase
-    simp [Node.sendAck, solo.running, localPhase, held, guard]
-  have ack : stepNode state p .sendAck = some (state.applyNodeStep p ps { ackKey := some key },
-      { ackKey := some key }) := by
-    simp [stepNode, found, Node.step, report]
-  let afterAck := state.applyNodeStep p ps { ackKey := some key }
-  have unchanged : afterAck = state := by
-    unfold afterAck State.applyNodeStep
-    have self : state.updateNode p ps = state := by
-      unfold State.updateNode
-      have eq : state.nodes.map (fun pair => if pair.1 = p then (p, ps) else pair) = state.nodes := by
-        refine (List.map_congr_left (g := id) ?_).trans (List.map_id _)
-        intro pair mem
-        split
-        · rename_i same
-          obtain ⟨n, ns⟩ := pair
-          change n = p at same
-          subst n
-          have lookup := found_of_member reach mem
-          rw [Option.some.inj (lookup.symm.trans found)]
-          rfl
-        · rfl
-      simp [eq]
-    simp [self]
+  have localPhase : (ps.committedView state.rolloutTxs).phase = .distributing key := by
+    rw [Node.NodeState.committedView, Consensus.Model.Node.NodeState.committedLog, full, List.take_length]
+    exact phase
+  have ack := send_ack reach found solo.running localPhase held
   obtain ⟨mid, ms, first, midP, kept, clean, keys, tables⟩ :=
     publish_solo reach found solo (clean_full full) (.ack p key) (.ack p p) ps.heldKeys ps.keyNonce
       (by
-        change stepNode state p .sendAck = some (afterAck, _) at ack
-        rw [unchanged] at ack
         simp only [step, ack]
         apply stepNode_enabled (input := .recordAck p key (rolloutReqId state.rolloutTxs.length)) found
         have enabled : ps.consensus.role = .primary ∧
@@ -445,9 +448,9 @@ private theorem solo_activate {config : Config} {state : State} {p : NodeID}
         exact append_tx kept.running kept.role kept.notRetired clean _ _)
   have both : CCF.Execution.Run (transitionSystem config) state [.ack p p, .writeActivation p] next :=
     .cons first (.cons second (.nil _))
-  obtain ⟨tail, final, fs, run, finalP, finalSolo, committed, _, log⟩ :=
+  obtain ⟨tail, final, fs, run, finalP, finalSolo, committed, _, _, log⟩ :=
     sign_solo (Liveness.Run.reachable reach both) nextP single
-  refine ⟨_, final, fs, Liveness.Run.trans both run, finalP, finalSolo, ?_⟩
+  refine ⟨_, final, fs, Liveness.Run.trans both run.run, finalP, finalSolo, ?_⟩
   rw [committedView_found finalP, Node.NodeState.committedView,
     Consensus.Model.Node.NodeState.committedLog, committed, List.take_length]
   change (tablesOfLog final.rolloutTxs fs.consensus.log).phase = _
@@ -475,9 +478,9 @@ theorem solo_activation_recoverable {config : Config} {state : State} {p : NodeI
             ∧ nodeServingIdentity final node = some (.joint key) := by
   have latch := Liveness.retiredCommittedIndex_none_of_not_retired (projected_reachable reach)
     (List.mem_map.mpr ⟨(p, ps), nodeState_member found, rfl⟩) notRetired
-  obtain ⟨first, mid, ms, run, midP, single, committed, _, _⟩ :=
+  obtain ⟨first, mid, ms, run, midP, single, committed, _, _, _⟩ :=
     sign_solo reach found ⟨running, role, latch, only, trusted⟩
-  have midReach := Liveness.Run.reachable reach run
+  have midReach := run.reachable reach
   have ready : ∃ actions next ns key,
       CCF.Execution.Run (transitionSystem config) mid actions next ∧
       nodeState next p = some ns ∧ Solo p ns ∧ (committedView next p).phase = .active key := by
@@ -504,7 +507,7 @@ theorem solo_activation_recoverable {config : Config} {state : State} {p : NodeI
     final,
     fs,
     key,
-    Liveness.Run.trans run (Liveness.Run.trans post serving),
+    Liveness.Run.trans run.run (Liveness.Run.trans post serving),
     result
   ⟩
 

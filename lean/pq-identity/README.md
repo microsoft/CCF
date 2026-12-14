@@ -17,7 +17,7 @@ An executable Lean model of the live ML-DSA service identity rollout proposed in
 
 ## Recoverability
 
-See [`activation_recoverable`](PqIdentity/Properties.lean#L375) for the checked end-to-end theorem and [the property definitions](PqIdentity/Properties/Recoverability.lean) for its hypotheses.
+See [`activation_recoverable`](PqIdentity/Properties.lean#L376) for the live-majority theorem and [the property definitions](PqIdentity/Properties/Recoverability.lean) for its hypotheses.
 The proof constructs one finite recovery schedule, not a guarantee that every execution makes progress.
 It uses reachability and `QuorumLive` directly; it does not need to invoke `Bootstrapped` or `AllConfigsInNodes` separately.
 A node is live when it is running and its own log lets it stand for election; a running node whose own configuration entry was rolled back counts as failed, since it can veto candidates but never become primary (`learnerBlocksElection`).
@@ -26,8 +26,16 @@ The [fresh campaign](PqIdentity/Proofs/FreshCampaign.lean) uses check-quorum tim
 The [reconfiguration run](PqIdentity/Proofs/Reconfiguration.lean) chooses a live node in the latest configuration and reduces membership to that node.
 If it is not the primary, it receives the signed configuration and wins an election before the old primary commits its own removal.
 The [quorum commit run](PqIdentity/Proofs/QuorumCommit.lean) needs only a voting majority in each active configuration.
-The [singleton rollout](PqIdentity/Proofs/SoloRollout.lean) keeps an existing activation or retries with a fresh key, then runs the [serving hook](PqIdentity/Properties.lean#L322).
+The [singleton rollout](PqIdentity/Proofs/SoloRollout.lean) keeps an existing activation or retries with a fresh key, then runs the [serving hook](PqIdentity/Properties.lean#L323).
 Shrinking to one node is a proof strategy, not an operational recommendation.
+
+[`activation_recoverable_without_reconfiguration`](PqIdentity/Properties.lean#L394) keeps the original nonempty membership instead.
+Each member must have committed the same configuration with no later configuration in its log, be live, and attest every member in its committed view.
+The [two-member witness](PqIdentity/Properties.lean#L414) starts with no primary, unequal logs and a keyless follower.
+The [election](PqIdentity/Proofs/FixedElection.lean) uses only these members, and the [replication schedule](PqIdentity/Proofs/FixedReplication.lean) continues after a quorum commits until every member learns the commit.
+The [rollout](PqIdentity/Proofs/FixedRollout.lean) can retry an unfinished commitment, arrange hybrid pulls, collect unanimous acknowledgements and run every serving hook.
+It can also refresh the attestation policy if the elected speculative view needs it, so the proof does not rely on the initial attestation assumption.
+The [execution certificate](PqIdentity/Proofs/FixedRun.lean) checks every action for configuration transactions, not just the membership at the end.
 
 An inherited activation can block replication to a keyless voter.
 The [commitment proof](PqIdentity/Proofs/ActivationCommitment.lean) tracks the sender's log and advertised commit frontier for queued batches and uses nonce freshness to rule out intervening retries.

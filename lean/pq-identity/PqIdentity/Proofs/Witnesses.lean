@@ -1,6 +1,7 @@
 module
 
 public import PqIdentity.Proofs.Replay
+public import PqIdentity.Properties.Recoverability
 
 import PqIdentity.Proofs.ActivationCustody
 
@@ -10,6 +11,59 @@ namespace PqIdentity.Proofs.Witnesses
 
 open Model Replay
 open Model.Node (Message)
+
+open Properties in
+theorem activation_recoverable_without_reconfiguration_witness
+    : ∃ (config : Config) (state : State) (members : CCF.Finset NodeID),
+        (transitionSystem config).Reachable state
+        ∧ members = {1, 2}
+        ∧ StableConfiguration state members
+        ∧ (∀ node ∈ members, Live state node)
+        ∧ (∀ node ∈ members,
+            ∀ peer ∈ members, (committedView state node).validAttestation peer = true)
+        ∧ (∀ node ∈ members,
+            (nodeState state node).map (·.consensus.role) ≠ some .primary)
+        ∧ (speculativeView state 1).phase = .distributing (1, 0)
+        ∧ (speculativeView state 2).phase = .idle
+        ∧ nodeHeldKeys state 2 = [] := by
+  let members := twoNodes.initialConfiguration
+  let c : Consensus.Model.Node.Configuration := ⟨1, members⟩
+  obtain ⟨_, state, member, valid, attested, roles, phases⟩ :=
+    script_witness twoNodes
+      (bootstrap [2] ++ [.act (.commitKey 1), .act (.consensus (.local 1 (.timeout .checkQuorum)))])
+      (fun state =>
+        (∀ node ∈ members, (nodeState state node).any fun (ns : Model.Node.NodeState) => decide
+          (ns.consensus.activeConfigurations = [c] ∧ c.index ≤ ns.consensus.commitIndex ∧
+            ns.lifecycle = .running ∧ node ∈ ns.consensus.signedActiveMembers ∧
+            ¬ns.consensus.isRetiredCommitted node))
+        ∧ (∀ node ∈ members, ∀ peer ∈ members, (committedView state node).validAttestation peer = true)
+        ∧ (∀ node ∈ members, (nodeState state node).map (·.consensus.role) ≠ some .primary)
+        ∧ (speculativeView state 1).phase = .distributing (1, 0)
+        ∧ (speculativeView state 2).phase = .idle
+        ∧ nodeHeldKeys state 2 = [])
+      (by decide) (by decide +kernel)
+  have ready (n : NodeID) (mem : n ∈ members) :
+      (∃ ns, nodeState state n = some ns ∧ ns.consensus.activeConfigurations = [c] ∧
+        c.index ≤ ns.consensus.commitIndex) ∧ Live state n := by
+    have checked := valid n mem
+    cases hit : nodeState state n with
+    | none => simp [hit] at checked
+    | some ns =>
+        simp only [hit, Option.any_some, decide_eq_true_eq] at checked
+        obtain ⟨cfg, ci, runs, signed, retired⟩ := checked
+        exact ⟨⟨ns, rfl, cfg, ci⟩, ns, hit, runs, .inl signed, retired⟩
+  exact ⟨
+    twoNodes,
+    state,
+    members,
+    CCF.Execution.reachable_iff_behaviour.mpr ⟨_, member⟩,
+    rfl,
+    ⟨by decide, c, rfl, fun n h => (ready n h).1⟩,
+    fun n h => (ready n h).2,
+    attested,
+    roles,
+    phases
+  ⟩
 
 theorem running_holds_activated_key_witness
     : ∃ (config : Config) (state : State) (node : NodeID) (key : KeyId),

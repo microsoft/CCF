@@ -124,15 +124,16 @@ private theorem campaign_above {config : Config} {state : State} {p : NodeID}
     have first : CCF.Execution.Run (transitionSystem config) state
         [.consensus (.local p (.timeout .checkQuorum))] mid := .cons timeout (.nil _)
     have midReach := Liveness.Run.reachable reach first
-    obtain ⟨actions, next, ns, run, atP, leader, _, running, voters, details, stillFresh⟩ :=
-      elect_with_frame (scope := fun _ => True) midReach majority midP alive
+    obtain ⟨actions, next, ns, run, atP, leader, _, running, preserve, details, stillFresh⟩ :=
+      elect_with_frame (scope := fun _ => True) midReach midP alive
         (live_signed_quorum midReach majority midP alive)
         (fun _ mem => ⟨(CCF.Finset.mem_filter.mp mem).1, (CCF.Finset.mem_filter.mp mem).2, trivial⟩)
         (fun v vs _ => newest v vs)
     obtain ⟨increase, shorter, cursors, frame⟩ := details follower
     rw [log] at shorter
     rw [term] at increase
-    have prefixRun := Liveness.Run.trans first run
+    have voters := preserve majority
+    have prefixRun := Liveness.Run.trans first run.run
     have before : VoterFrame p ns.consensus.currentTerm state mid := by
       intro v ne
       rw [untouched v ne]
@@ -152,6 +153,66 @@ private theorem campaign_above {config : Config} {state : State} {p : NodeID}
   · exact ⟨[], state, ps, .nil _, found, role, quorum, live, .inl peers⟩
 termination_by target + 1 - ps.consensus.currentTerm
 decreasing_by omega
+
+private theorem campaign_cursors {config : Config} {mid final : State} {p : NodeID}
+    {mp ps : NodeState} {actions : List Action}
+    (midReach : (transitionSystem config).Reachable mid)
+    (run : CCF.Execution.Run (transitionSystem config) mid actions final)
+    (atP : nodeState mid p = some mp) (found : nodeState final p = some ps)
+    (role : ps.consensus.role = .primary)
+    (above
+      : Liveness.maxTermOfNodes mid.toConsensusState.nodes < ps.consensus.currentTerm)
+    (shorter : ps.consensus.log <+: mp.consensus.log)
+    (cursors
+      : ∀ q,
+          ps.consensus.sentIndex q = ps.consensus.log.length
+          ∧ ps.consensus.matchIndex q = 0)
+    (frame : VoterFrame p ps.consensus.currentTerm mid final)
+    : (∀ e ∈ ps.consensus.log, e.term < ps.consensus.currentTerm)
+      ∧ ∀ q qs,
+          q ≠ p
+          → nodeState final q = some qs
+          → ps.consensus.matchIndex q = 0
+            ∧ qs.consensus.commitIndex ≤ ps.consensus.sentIndex q
+            ∧ ps.consensus.sentIndex q ≤ ps.consensus.log.length
+            ∧ (qs.consensus.currentTerm < ps.consensus.currentTerm
+                ∨ (qs.consensus.currentTerm = ps.consensus.currentTerm
+                    ∧ qs.consensus.isNewFollower = true))
+            ∧ qs.consensus.committedLog <+: ps.consensus.log
+            ∧ ∀ e ∈ qs.consensus.log, e.term < ps.consensus.currentTerm := by
+  have fresh (n : NodeID) (ns : NodeState) (mem : (n, ns) ∈ mid.nodes) :
+      ns.consensus.currentTerm < ps.consensus.currentTerm :=
+    Nat.lt_of_le_of_lt (Liveness.currentTerm_le_maxTermOfNodes
+      (ns := mid.toConsensusState.nodes) (u := n) (List.mem_map_of_mem mem)) above
+  have entries (n : NodeID) (ns : NodeState) (mem : (n, ns) ∈ mid.nodes) :
+      ∀ e ∈ ns.consensus.log, e.term < ps.consensus.currentTerm := by
+    have bound := Liveness.terms_lt_succ_of_reachable (projected_reachable midReach)
+      (List.mem_map.mpr ⟨(n, ns), mem, rfl⟩)
+    exact fun e h => Nat.lt_of_lt_of_le (bound e h) (fresh n ns mem)
+  refine ⟨fun e h => entries p mp (nodeState_member atP) e (shorter.mem h), ?_⟩
+  intro q qs ne peer
+  obtain ⟨ledger, terms⟩ := frame q ne
+  rw [peer] at ledger
+  obtain ⟨before, earlier, same⟩ := Option.map_eq_some_iff.mp ledger
+  have log : before.consensus.log = qs.consensus.log := congrArg (fun x => x.2.1) same
+  have commit : before.consensus.commitIndex = qs.consensus.commitIndex :=
+    congrArg (fun x => x.2.2.1) same
+  have pref := fresh_primary_extends_committed_log midReach run earlier found role fresh
+  unfold Consensus.Model.Node.NodeState.committedLog at pref
+  rw [log, commit] at pref
+  have size := pref.length_le
+  rw [List.length_take, Nat.min_eq_left (commit_frontier (Liveness.Run.reachable midReach run) peer).1] at size
+  obtain ⟨sent, zero⟩ := cursors q
+  rw [sent]
+  refine ⟨zero, size, Nat.le_refl _, ?_, pref, ?_⟩
+  · obtain ⟨bound, unchanged | newFollower⟩ := terms before qs earlier peer
+    · rw [unchanged]
+      exact .inl (fresh q before (nodeState_member earlier))
+    · have lower := fresh q before (nodeState_member earlier)
+      exact (Nat.lt_or_eq_of_le (show qs.consensus.currentTerm ≤ ps.consensus.currentTerm by omega)).imp_right
+        (fun eq => ⟨eq, newFollower⟩)
+  · rw [← log]
+    exact entries q before (nodeState_member earlier)
 
 /-- A fresh campaign leaves every peer ready for backtracking, except when
 there are no peers and the primary can commit alone. -/
@@ -185,38 +246,6 @@ theorem elect_replication_primary {config : Config} {state : State}
   refine ⟨_, final, p, ps, Liveness.Run.trans first run, found, role, liveQ, liveP, ?_⟩
   rcases result with solo | ⟨above, shorter, cursors, frame⟩
   · exact .inl solo
-  have fresh (n : NodeID) (ns : NodeState) (mem : (n, ns) ∈ mid.nodes) :
-      ns.consensus.currentTerm < ps.consensus.currentTerm :=
-    Nat.lt_of_le_of_lt (Liveness.currentTerm_le_maxTermOfNodes
-      (ns := mid.toConsensusState.nodes) (u := n) (List.mem_map_of_mem mem)) above
-  have entries (n : NodeID) (ns : NodeState) (mem : (n, ns) ∈ mid.nodes) :
-      ∀ e ∈ ns.consensus.log, e.term < ps.consensus.currentTerm := by
-    have bound := Liveness.terms_lt_succ_of_reachable (projected_reachable midReach)
-      (List.mem_map.mpr ⟨(n, ns), mem, rfl⟩)
-    exact fun e h => Nat.lt_of_lt_of_le (bound e h) (fresh n ns mem)
-  refine .inr ⟨fun e h => entries p mp (nodeState_member atP) e (shorter.mem h), ?_⟩
-  intro q qs ne peer
-  obtain ⟨ledger, terms⟩ := frame q ne
-  rw [peer] at ledger
-  obtain ⟨before, earlier, same⟩ := Option.map_eq_some_iff.mp ledger
-  have log : before.consensus.log = qs.consensus.log := congrArg (fun x => x.2.1) same
-  have commit : before.consensus.commitIndex = qs.consensus.commitIndex :=
-    congrArg (fun x => x.2.2.1) same
-  have pref := fresh_primary_extends_committed_log midReach run earlier found role fresh
-  unfold Consensus.Model.Node.NodeState.committedLog at pref
-  rw [log, commit] at pref
-  have size := pref.length_le
-  rw [List.length_take, Nat.min_eq_left (commit_frontier (Liveness.Run.reachable midReach run) peer).1] at size
-  obtain ⟨sent, zero⟩ := cursors q
-  rw [sent]
-  refine ⟨zero, size, Nat.le_refl _, ?_, pref, ?_⟩
-  · obtain ⟨bound, unchanged | newFollower⟩ := terms before qs earlier peer
-    · rw [unchanged]
-      exact .inl (fresh q before (nodeState_member earlier))
-    · have lower := fresh q before (nodeState_member earlier)
-      exact (Nat.lt_or_eq_of_le (show qs.consensus.currentTerm ≤ ps.consensus.currentTerm by omega)).imp_right
-        (fun eq => ⟨eq, newFollower⟩)
-  · rw [← log]
-    exact entries q before (nodeState_member earlier)
+  exact .inr (campaign_cursors midReach run atP found role above shorter cursors frame)
 
 end PqIdentity.Proofs

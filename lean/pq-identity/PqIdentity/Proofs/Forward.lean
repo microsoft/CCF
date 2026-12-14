@@ -1,6 +1,7 @@
 module
 
 public import PqIdentity.Model
+public import PqIdentity.Proofs.FixedRun
 public import CCF.Execution
 
 import PqIdentity.Proofs.ActivationPull
@@ -257,7 +258,7 @@ private theorem prepare_entry {config : Config} {state : State} {p q : NodeID}
     (ready : Ready ps.consensus qs.consensus q)
     (within : ps.consensus.sentIndex q < ps.consensus.log.length)
     : ∃ actions mid ms,
-        CCF.Execution.Run (transitionSystem config) state actions mid
+        FixedRun config state actions mid
         ∧ nodeState mid q = some ms
         ∧ ms.lifecycle = .running
         ∧ ms.consensus.log = qs.consensus.log
@@ -315,7 +316,7 @@ private theorem forward_one {config : Config} {state : State} {p q : NodeID}
     (within : ps.consensus.sentIndex q < ps.consensus.log.length)
     : let k := ps.consensus.sentIndex q + 1
       ∃ actions final fs,
-        CCF.Execution.Run (transitionSystem config) state actions final
+        FixedRun config state actions final
         ∧ nodeState final p = some (advanceCursor ps q k)
         ∧ nodeState final q = some fs
         ∧ fs.lifecycle = .running
@@ -332,7 +333,7 @@ private theorem forward_one {config : Config} {state : State} {p q : NodeID}
   obtain ⟨actions, mid, ms, run, msFound, msLive, msLog, msReady, store, other, keys⟩ :=
     prepare_entry reach primary peer running alive role retired active attested ready within
   have midP := (other p ne.symm).trans primary
-  have midReach := Liveness.Run.reachable reach run
+  have midReach := run.reachable reach
   let k := ps.consensus.sentIndex q
   let request := makeAppendEntriesRequest ps.consensus q endIndex
   let env : Consensus.Model.Envelope := ⟨p, q, .appendEntriesRequest request⟩
@@ -397,7 +398,7 @@ private theorem forward_one {config : Config} {state : State} {p q : NodeID}
     ++ [.consensus (.local p (.sendEntries q endIndex)), .consensus (.deliver env)],
     final,
     after,
-    Liveness.Run.trans run (.cons send (.cons delivered (.nil _))),
+    run.trans (.cons send (.cons delivered (.nil _))),
     (deliver_lookup_other (env := env) (state := sent) (after := after)
       (effects := response) (other := p) ne.symm).trans
       sentP,
@@ -449,7 +450,7 @@ private theorem forward_all {config : Config} {state : State} {p q : NodeID}
     (within : ps.consensus.sentIndex q < ps.consensus.log.length)
     (fresh : ¬ps.consensus.log <+: qs.consensus.log)
     : ∃ actions final fs,
-        CCF.Execution.Run (transitionSystem config) state actions final
+        FixedRun config state actions final
         ∧ nodeState final p = some (advanceCursor ps q ps.consensus.log.length)
         ∧ nodeState final q = some fs
         ∧ fs.lifecycle = .running
@@ -479,7 +480,7 @@ private theorem forward_all {config : Config} {state : State} {p q : NodeID}
         rw [copied, List.length_take] at bound
         exact Nat.not_le_of_gt lt (Nat.le_trans bound (Nat.min_le_left ..))
     obtain ⟨tail, final, fs, done, lastP, lastQ, live, pref, ci, bound, reply, store, unchanged⟩ :=
-      forward_all (Liveness.Run.reachable reach run) midP midQ running msLive role retired member
+      forward_all (run.reachable reach) midP midQ running msLive role retired member
         attested' midReady more absent
     have twice : advanceCursor updated q updated.consensus.log.length =
         advanceCursor ps q ps.consensus.log.length := by
@@ -488,7 +489,7 @@ private theorem forward_all {config : Config} {state : State} {p q : NodeID}
         funext n
         by_cases same : n = q <;> simp [updated, advanceCursor, CCF.Function.update, same]
       exact congrArg (fun f => { ps with consensus := { ps.consensus with sentIndex := f } }) update
-    exact ⟨_, final, fs, Liveness.Run.trans run done, lastP.trans (congrArg some twice), lastQ,
+    exact ⟨_, final, fs, run.trans done, lastP.trans (congrArg some twice), lastQ,
       live, pref, ci, bound, reply, store.trans txs, fun n np nq => (unchanged n np nq).trans (other n np nq)⟩
   · have prefixLog : updated.consensus.log.take (updated.consensus.sentIndex q) <+:
         ms.consensus.log := midReady.2.1
@@ -542,7 +543,7 @@ theorem replicate_live_peer {config : Config} {state : State} {p q : NodeID}
     (extendsPeer : qs.consensus.committedLog <+: ps.consensus.log)
     (fresh : ¬ps.consensus.log <+: qs.consensus.log)
     : ∃ actions final fp fq,
-        CCF.Execution.Run (transitionSystem config) state actions final
+        FixedRun config state actions final
         ∧ nodeState final p = some fp
         ∧ nodeState final q = some fq
         ∧ fp.lifecycle = .running
@@ -595,7 +596,7 @@ theorem replicate_live_peer {config : Config} {state : State} {p q : NodeID}
     rw [Node.NodeState.speculativeView, store, pLog]
     exact attested
   obtain ⟨tail, final, fq, done, fpFound, fqFound, aliveQ, pref, ci, bound, queued, txs, unchanged⟩ :=
-    forward_all (Liveness.Run.reachable reach run) atP atQ liveP liveQ role' retired' member'
+    forward_all (run.reachable reach) atP atQ liveP liveQ role' retired' member'
       attested' ready within (by rw [pLog, log]; exact fresh)
   rw [pLog, pTerm] at queued
   refine ⟨
@@ -603,7 +604,7 @@ theorem replicate_live_peer {config : Config} {state : State} {p q : NodeID}
     final,
     _,
     fq,
-    Liveness.Run.trans run done,
+    run.trans done,
     fpFound,
     fqFound,
     liveP,

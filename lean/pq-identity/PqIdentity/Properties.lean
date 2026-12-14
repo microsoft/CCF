@@ -7,6 +7,7 @@ public import CCF.Execution
 import PqIdentity.Proofs.ActivationCommitment
 import PqIdentity.Proofs.ActivationCustody
 import PqIdentity.Proofs.Election
+import PqIdentity.Proofs.FixedRollout
 import PqIdentity.Proofs.Invariants
 import PqIdentity.Proofs.LiveQuorum
 import PqIdentity.Proofs.Projection
@@ -386,5 +387,43 @@ theorem activation_recoverable {config : Config} {state : State}
             ∧ key ∈ nodeHeldKeys final node
             ∧ nodeServingIdentity final node = some (.joint key) := by
   exact Proofs.activation_recoverable reachable quorum
+
+/-- With a stable committed configuration of live, attested members, a finite
+schedule can commit activation and serve the same joint identity on every
+original member without issuing a configuration transaction. -/
+theorem activation_recoverable_without_reconfiguration {config : Config} {state : State}
+    {members : CCF.Finset NodeID} (reachable : (transitionSystem config).Reachable state)
+    (stable : StableConfiguration state members)
+    (live : ∀ node ∈ members, Live state node)
+    (_attested
+      : ∀ node ∈ members,
+        ∀ peer ∈ members, (committedView state node).validAttestation peer = true)
+    : ∃ actions final key,
+        CCF.Execution.Run (transitionSystem config) state actions final
+        ∧ (∀ action ∈ actions, NoReconfiguration action)
+        ∧ StableConfiguration final members
+        ∧ ∀ node ∈ members,
+            nodeLifecycle final node = some .running
+            ∧ (committedView final node).trusted = members
+            ∧ (committedView final node).phase = .active key
+            ∧ key ∈ nodeHeldKeys final node
+            ∧ nodeServingIdentity final node = some (.joint key) := by
+  exact Proofs.activation_recoverable_without_reconfiguration reachable stable live
+
+/-- Two committed members, no current primary, unequal logs and a missing key. -/
+theorem activation_recoverable_without_reconfiguration_witness
+    : ∃ (config : Config) (state : State) (members : CCF.Finset NodeID),
+        (transitionSystem config).Reachable state
+        ∧ members = {1, 2}
+        ∧ StableConfiguration state members
+        ∧ (∀ node ∈ members, Live state node)
+        ∧ (∀ node ∈ members,
+            ∀ peer ∈ members, (committedView state node).validAttestation peer = true)
+        ∧ (∀ node ∈ members,
+            (nodeState state node).map (·.consensus.role) ≠ some .primary)
+        ∧ (speculativeView state 1).phase = .distributing (1, 0)
+        ∧ (speculativeView state 2).phase = .idle
+        ∧ nodeHeldKeys state 2 = [] := by
+  exact Proofs.Witnesses.activation_recoverable_without_reconfiguration_witness
 
 end PqIdentity.Properties

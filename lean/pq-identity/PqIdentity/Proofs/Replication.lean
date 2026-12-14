@@ -1,6 +1,7 @@
 module
 
 public import PqIdentity.Proofs.ActivationCustody
+public import PqIdentity.Proofs.FixedRun
 public import CCF.Execution
 
 import all PqIdentity.Proofs.Projection
@@ -73,7 +74,7 @@ theorem align_signer {config : Config} {state : State} {node : NodeID}
     {before : NodeState} (reach : (transitionSystem config).Reachable state)
     (found : nodeState state node = some before) (running : before.lifecycle = .running)
     : ∃ actions next,
-        CCF.Execution.Run (transitionSystem config) state actions next
+        FixedRun config state actions next
         ∧ nodeState next node
           = some
               {
@@ -161,7 +162,7 @@ theorem lift_signature {config : Config} {state : State} {node : NodeID}
     exact projected_update_nodes mid.nodes node updated
   have sameTxs : next.rolloutTxs = mid.rolloutTxs := List.append_nil _
   refine ⟨actions ++ [.sign node], next,
-    Consensus.Proofs.Liveness.Run.trans front (.cons stepped (.nil _)),
+    Consensus.Proofs.Liveness.Run.trans front.run (.cons stepped (.nil _)),
     projected, sameTxs.trans store, ?_⟩
   intro other
   rw [consensus_lifecycle_frame midFound (after := updated) (effects := effects) rfl]
@@ -255,7 +256,7 @@ theorem serve_committed_members {config : Config} {state : State} {key : KeyId}
           nodeLifecycle state node = some .running
           ∧ (committedView state node).phase = .active key)
     : ∃ actions next,
-        CCF.Execution.Run (transitionSystem config) state actions next
+        FixedRun config state actions next
         ∧ next.toConsensusState = state.toConsensusState
         ∧ next.rolloutTxs = state.rolloutTxs
         ∧ (∀ node,
@@ -267,7 +268,7 @@ theorem serve_committed_members {config : Config} {state : State} {key : KeyId}
   | cons node members ih =>
       obtain ⟨actions, mid, front, projected, store, keys, serves⟩ :=
         ih reach fun n mem => ready n (List.mem_cons_of_mem _ mem)
-      have midReach := Consensus.Proofs.Liveness.Run.reachable reach front
+      have midReach := front.reachable reach
       have frame : ∀ n, nodeLifecycle mid n = nodeLifecycle state n := by
         intro n
         simpa only [Option.map_map, Function.comp_def, nodeLifecycle]
@@ -303,7 +304,7 @@ theorem serve_committed_members {config : Config} {state : State} {key : KeyId}
           exact project_stutter (reachable_nodes_keys midReach).2 found rfl rfl
         have nextStore : next.rolloutTxs = mid.rolloutTxs := shape ▸ List.append_nil _
         refine ⟨actions ++ [.applyCommittedActivation node], next,
-          Consensus.Proofs.Liveness.Run.trans front (.cons ran (.nil _)),
+          front.trans (.cons ran (.nil _)),
           nextProjected.trans projected, nextStore.trans store, ?_, ?_⟩
         · intro n
           rw [← keys n, shape]
@@ -353,7 +354,7 @@ theorem finish_committed_activation {config : Config} {state : State} {key : Key
     simpa only [nodeLifecycle, foundFinal, found, Option.map_some, Option.some.injEq,
       running]
       using live p
-  refine ⟨actions, final, fs, run, foundFinal, pLive, ?_, ?_⟩
+  refine ⟨actions, final, fs, run.run, foundFinal, pLive, ?_, ?_⟩
   · rw [committed_view_frame projected store p]
     exact active
   · intro node mem
@@ -371,7 +372,7 @@ theorem finish_committed_activation {config : Config} {state : State} {key : Key
           rw [speculativeView_found look]
           exact active_phase_of_prefix (List.take_prefix _ _) finalActive
     have holds := running_holds_activated_key
-      (Consensus.Proofs.Liveness.Run.reachable reach run) finalRunning specActive
+      (run.reachable reach) finalRunning specActive
     exact ⟨finalRunning, holds, serves node (CCF.Finset.mem_sort.mpr mem)⟩
 
 end PqIdentity.Proofs

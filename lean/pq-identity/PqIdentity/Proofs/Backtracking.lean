@@ -1,6 +1,7 @@
 module
 
 public import PqIdentity.Model
+public import PqIdentity.Proofs.FixedRun
 public import CCF.Execution
 
 import PqIdentity.Proofs.ActivationCustody
@@ -200,7 +201,7 @@ theorem backtrack_live_peer {config : Config} {state : State} {p q : NodeID}
             ∧ qs.consensus.isNewFollower = true))
     (extendsPeer : qs.consensus.committedLog <+: ps.consensus.log)
     : ∃ actions final fp fq,
-        CCF.Execution.Run (transitionSystem config) state actions final
+        FixedRun config state actions final
         ∧ nodeState final p = some fp
         ∧ nodeState final q = some fq
         ∧ fp.lifecycle = .running
@@ -241,7 +242,7 @@ theorem backtrack_live_peer {config : Config} {state : State} {p q : NodeID}
     final,
     fp,
     fq,
-    run,
+    ⟨run, ?_⟩,
     atP,
     atQ,
     ?_,
@@ -256,6 +257,13 @@ theorem backtrack_live_peer {config : Config} {state : State} {p q : NodeID}
     high,
     ?_
   ⟩
+  · intro a mem
+    obtain ⟨x, member, rfl⟩ := List.mem_map.mp mem
+    have ok := allowed x member
+    cases x with
+    | deliver => trivial
+    | «local» n input =>
+        cases input <;> simp only [Liveness.BacktrackAction] at ok <;> first | contradiction | trivial
   · simpa [nodeLifecycle, atP] using (life p).trans lifeP
   · simpa [nodeLifecycle, atQ] using (life q).trans lifeQ
   let _ : Consensus.Proofs.Config.InitialConfiguration := ⟨config.initialConfiguration⟩

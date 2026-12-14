@@ -397,6 +397,100 @@ private structure Signed (state : State) (p q : NodeID) (ps : NodeState)
   only : OnlyTail ps.consensus
   stable : highestCommittableIndex ps.consensus p = ps.consensus.commitIndex
 
+private theorem perform_sign {config : Config} {state : State} {p : NodeID}
+    {ps : NodeState} (reach : (transitionSystem config).Reachable state)
+    (found : nodeState state p = some ps) (running : ps.lifecycle = .running)
+    (role : ps.consensus.role = .primary)
+    (notRetired : ¬ps.consensus.isRetiredCommitted p) (logNe : ps.consensus.log ≠ [])
+    (clean : NoPending ps.consensus)
+    : let sig : Entry := ⟨ps.consensus.currentTerm, .signature⟩
+      let ext := { ps.consensus with log := ps.consensus.log ++ [sig] }
+      ∃ actions next ns,
+        FixedRun config state actions next
+        ∧ nodeState next p = some ns
+        ∧ ns.lifecycle = .running
+        ∧ next.rolloutTxs = state.rolloutTxs
+        ∧ (∀ n, n ≠ p → nodeState next n = nodeState state n)
+        ∧ ext.commitIndex < ext.log.length
+        ∧ entryAt? ext.log ext.log.length = some sig
+        ∧ OnlyTail ext
+        ∧ ((ns.consensus = ext ∧ highestCommittableIndex ext p = ext.commitIndex)
+            ∨ (ns.consensus = ext.recordCommit p ext.log.length
+                ∧ highestCommittableIndex ext p = ext.log.length)) := by
+  let base := ps.consensus
+  let sig : Entry := ⟨base.currentTerm, .signature⟩
+  let ext := { base with log := base.log ++ [sig] }
+  have ahead : ext.commitIndex < ext.log.length := by
+    simpa [ext, base] using Nat.lt_succ_of_le (commit_frontier reach found).1
+  have last : entryAt? ext.log ext.log.length = some sig := by simp [entryAt?, ext]
+  have only : OnlyTail ext := by
+    intro i lo hi signed
+    have early : i ≤ base.log.length := by simp [ext] at hi; omega
+    have same : entryAt? ext.log i = entryAt? base.log i := by
+      have pos : i ≠ 0 := by omega
+      simp only [entryAt?, pos, ite_false, ext, List.getElem?_append_left (by omega : i - 1 < base.log.length)]
+    rw [isSignatureAt, same] at signed
+    rw [termAt, same]
+    exact clean i lo early signed
+  obtain ⟨⟨cs, output⟩, advance⟩ := Option.isSome_iff_exists.mp
+    (Deadlock.Total.advanceCommit p ext {})
+  have raw : (Consensus.Model.Node.step (CCF.Capabilities.record p) p base
+      (.internal (.append [{ content := .signature }]))).run {} = some (cs, output) := by
+    have entry := Liveness.appendEntry_sig_run p base logNe {}
+    have enabled : base.role = .primary ∧ ¬base.isRetiredCommitted p ∧
+        ([{ content := .signature }] : List AppendEntryInput) ≠ [] :=
+      ⟨role, notRetired, List.cons_ne_nil _ _⟩
+    simp only [Consensus.Model.Node.step, act, appendBatch, List.foldlM_cons, List.foldlM_nil]
+    unfold guard
+    rw [ite_eq_left enabled]
+    simp [bind, StateT.bind, StateT.run, pure, StateT.pure] at entry ⊢
+    rw [entry]
+    exact advance
+  obtain ⟨actions, mid, run, midP, txs, _, other⟩ := align_signer reach found running
+  let aligned := { ps with signingIdentity := ledgerIdentity state.rolloutTxs base.log }
+  let ns := { aligned with consensus := cs }
+  let effects : Node.Effects := { outgoing := output.outgoing }
+  have localSign : Node.step mid.rolloutTxs p aligned .sign = some (ns, effects) := by
+    have same : aligned.signingIdentity = ledgerIdentity mid.rolloutTxs aligned.consensus.log :=
+      txs.symm ▸ rfl
+    have live : aligned.lifecycle = .running := running
+    change (Consensus.Model.Node.step _ _ aligned.consensus _).run _ = _ at raw
+    simp [Node.step, Node.sign, Node.runLocalConsensus, Bind.bind, guard, same, live, pure,
+      raw, ns, effects]
+  let next := mid.applyNodeStep p ns effects
+  have stepped : step mid (.sign p) = some next := stepNode_enabled (input := .sign) midP localSign
+  have nextP : nodeState next p = some ns := nodeState_applyNodeStep_eq midP
+  refine ⟨
+    _,
+    next,
+    ns,
+    run.trans (.cons stepped (.nil _)),
+    nextP,
+    running,
+    (unchanged_rolloutTxs rfl).trans txs,
+    fun n diff => (nodeState_applyNodeStep_ne diff).trans (other n diff),
+    ahead,
+    last,
+    only,
+    ?_
+  ⟩
+  rcases Liveness.highestCommittableIndex_eq_or_len (self := p) only with stable | full
+  · unfold advanceCommit at advance
+    rw [stable] at advance
+    simp [StateT.run, pure, StateT.pure] at advance
+    exact .inl ⟨advance.1.symm, stable⟩
+  · have eq : cs = ext.recordCommit p ext.log.length := by
+      unfold advanceCommit at advance
+      rw [full, ite_eq_right (Nat.not_le.mpr ahead)] at advance
+      dsimp only at advance
+      split at advance
+      · simp only [StateT.run_bind, StateT.run_pure] at advance
+        change Option.bind _ _ = some (cs, output) at advance
+        obtain ⟨_, _, result⟩ := Option.bind_eq_some_iff.mp advance
+        exact (congrArg Prod.fst (Option.some.inj result)).symm
+      · exact (congrArg Prod.fst (Option.some.inj advance)).symm
+    exact .inr ⟨eq, full⟩
+
 private theorem sign_plan {config : Config} {state : State} {p q : NodeID}
     {ps : NodeState} {voters : CCF.Finset NodeID}
     (reach : (transitionSystem config).Reachable state) (plan : Plan state p q ps voters)
@@ -418,56 +512,12 @@ private theorem sign_plan {config : Config} {state : State} {p q : NodeID}
     have h : q ∈ latest base := plan.trusted
     simp [latest, eq, latestConfigurationMembers] at h
   have logNe : base.log ≠ [] := fun eq => ne (by simp [configurationHistory, eq])
-  have ahead : ext.commitIndex < ext.log.length := by
-    simpa [ext, base] using Nat.lt_succ_of_le (commit_frontier reach plan.found).1
-  have last : entryAt? ext.log ext.log.length = some sig := by simp [entryAt?, ext]
-  have only : OnlyTail ext := by
-    intro i lo hi signed
-    have early : i ≤ base.log.length := by simp [ext] at hi; omega
-    have same : entryAt? ext.log i = entryAt? base.log i := by
-      have pos : i ≠ 0 := by omega
-      simp only [entryAt?, pos, ite_false, ext, List.getElem?_append_left (by omega : i - 1 < base.log.length)]
-    rw [isSignatureAt, same] at signed
-    rw [termAt, same]
-    exact clean i lo early signed
-  obtain ⟨⟨cs, output⟩, advance⟩ := Option.isSome_iff_exists.mp
-    (Deadlock.Total.advanceCommit p ext {})
-  have raw : (Consensus.Model.Node.step (CCF.Capabilities.record p) p base
-      (.internal (.append [{ content := .signature }]))).run {} = some (cs, output) := by
-    have entry := Liveness.appendEntry_sig_run p base logNe {}
-    have enabled : base.role = .primary ∧ ¬base.isRetiredCommitted p ∧
-        ([{ content := .signature }] : List AppendEntryInput) ≠ [] :=
-      ⟨plan.role, plan.notRetired, List.cons_ne_nil _ _⟩
-    simp only [Consensus.Model.Node.step, act, appendBatch, List.foldlM_cons, List.foldlM_nil]
-    unfold guard
-    rw [ite_eq_left enabled]
-    simp [bind, StateT.bind, StateT.run, pure, StateT.pure] at entry ⊢
-    rw [entry]
-    exact advance
-  obtain ⟨actions, mid, run, midP, txs, _, other⟩ := align_signer reach plan.found plan.running
-  let aligned := { ps with signingIdentity := ledgerIdentity state.rolloutTxs base.log }
-  let ns := { aligned with consensus := cs }
-  let effects : Node.Effects := { outgoing := output.outgoing }
-  have localSign : Node.step mid.rolloutTxs p aligned .sign = some (ns, effects) := by
-    have same : aligned.signingIdentity = ledgerIdentity mid.rolloutTxs aligned.consensus.log :=
-      txs.symm ▸ rfl
-    have live : aligned.lifecycle = .running := plan.running
-    change (Consensus.Model.Node.step _ _ aligned.consensus _).run _ = _ at raw
-    simp [Node.step, Node.sign, Node.runLocalConsensus, Bind.bind, guard, same, live, pure,
-      raw, ns, effects]
-  let next := mid.applyNodeStep p ns effects
-  have stepped : step mid (.sign p) = some next := stepNode_enabled (input := .sign) midP localSign
-  have nextP : nodeState next p = some ns := nodeState_applyNodeStep_eq midP
-  have whole : CCF.Execution.Run (transitionSystem config) state (actions ++ [.sign p]) next :=
-    Liveness.Run.trans run (.cons stepped (.nil _))
+  obtain ⟨_, next, ns, trace, nextP, running, store, other, ahead, last, only, result⟩ :=
+    perform_sign reach plan.found plan.running plan.role plan.notRetired logNe clean
+  have whole := trace.run
   refine ⟨_, next, whole, ?_⟩
-  rcases Liveness.highestCommittableIndex_eq_or_len (self := p) only with stable | full
-  · unfold advanceCommit at advance
-    rw [stable] at advance
-    simp [StateT.run, pure, StateT.pure] at advance
-    have eq : ns.consensus = ext := advance.1.symm
-    have extended := plan.ordinary nextP plan.running
-      (fun n diff => (nodeState_applyNodeStep_ne diff).trans (other n diff)) sig eq rfl
+  rcases result with ⟨eq, stable⟩ | result
+  · have extended := plan.ordinary nextP running other sig eq rfl
     refine .inr
       ⟨
         ns,
@@ -482,14 +532,14 @@ private theorem sign_plan {config : Config} {state : State} {p q : NodeID}
     · intro n member
       rw [eq] at member
       have was := active_shrinks (a := base) (b := ext) hist (Nat.le_refl _) member
-      have store : next.rolloutTxs = state.rolloutTxs := (unchanged_rolloutTxs rfl).trans txs
       change (tablesOfLog next.rolloutTxs ns.consensus.log).validAttestation n = true
       rw [store, eq]
       simpa [ext, sig, tablesOfLog, base]
         using (show (tablesOfLog state.rolloutTxs base.log).validAttestation n = true
                 from attested n was)
     · rw [eq]; exact last
-  · have self : q = p := by
+  · obtain ⟨eq, full⟩ := result
+    have self : q = p := by
       by_cases eq : q = p
       · exact eq
       obtain ⟨qs, atQ, _⟩ := plan.alive q plan.chosen
@@ -514,30 +564,18 @@ private theorem sign_plan {config : Config} {state : State} {p q : NodeID}
         omega
       · exact (Nat.ne_of_lt ahead full).elim
     subst q
-    have eq : cs = ext.recordCommit p ext.log.length := by
-      unfold advanceCommit at advance
-      rw [full, ite_eq_right (Nat.not_le.mpr ahead)] at advance
-      dsimp only at advance
-      split at advance
-      · split at advance
-        · simp only [StateT.run_bind, StateT.run_pure] at advance
-          change Option.bind _ _ = some (cs, output) at advance
-          obtain ⟨_, _, result⟩ := Option.bind_eq_some_iff.mp advance
-          exact (congrArg Prod.fst (Option.some.inj result)).symm
-        · exact (congrArg Prod.fst (Option.some.inj advance)).symm
-      · exact (congrArg Prod.fst (Option.some.inj advance)).symm
-    have status : cs.role = .primary ∨ cs.isRetiredCommitted p := by
+    have status : ns.consensus.role = .primary ∨ ns.consensus.isRetiredCommitted p := by
       rw [eq]
       unfold Consensus.Model.Node.NodeState.recordCommit
       dsimp only
       split
       · rename_i h; exact .inr h.2
       · exact .inl plan.role
-    refine .inl (solo_of_commit (Liveness.Run.reachable reach whole) nextP plan.running status ?_ ?_)
-    · change cs.commitIndex = cs.log.length
+    refine .inl (solo_of_commit (Liveness.Run.reachable reach whole) nextP running status ?_ ?_)
+    · change ns.consensus.commitIndex = ns.consensus.log.length
       rw [eq, Consensus.Proofs.Ledger.NodeState.recordCommit_log,
         Consensus.Proofs.Ledger.NodeState.recordCommit_commitIndex]
-    · change latest cs = _
+    · change latest ns.consensus = _
       rw [latest, eq, Consensus.Proofs.Ledger.NodeState.recordCommit_log]
       exact alone
 
@@ -619,7 +657,7 @@ private theorem deliver_handoff {config : Config} {state : State} {p q : NodeID}
     replicate_live_peer reach s.found oldQ s.running running s.role s.notRetired
       (CCF.Finset.mem_erase.mpr ⟨different, member⟩) (s.attested q member)
       reset lo hi terms pref (s.absent different oldQ)
-  have nextReach := Liveness.Run.reachable reach run
+  have nextReach := run.reachable reach
   have full : maxCommittableIndex nq.consensus.log = nq.consensus.log.length := by
     rw [log]
     exact Nat.le_antisymm (Ledger.maxCommittableIndexBounded _)
@@ -660,7 +698,7 @@ private theorem deliver_handoff {config : Config} {state : State} {p q : NodeID}
     _,
     next,
     nq,
-    run,
+    run.run,
     nextQ,
     liveQ,
     can,
@@ -719,7 +757,7 @@ private theorem elect_successor {config : Config} {state : State} {q : NodeID}
         ∧ latest ns.consensus = {q}
         ∧ NoPending ns.consensus := by
   have round : ∃ actions next votes,
-      CCF.Execution.Run (transitionSystem config) state actions next ∧
+      FixedRun config state actions next ∧
       nodeState next q = some { qs with
         consensus := primaryState { candidate q qs.consensus with votesGranted := votes } } ∧
       VoterFrame q (qs.consensus.currentTerm + 1) state next := by
@@ -766,7 +804,7 @@ private theorem elect_successor {config : Config} {state : State} {q : NodeID}
     _,
     next,
     ns,
-    run,
+    run.run,
     ⟨
       found,
       handoff.live,
@@ -794,7 +832,7 @@ private theorem elect_successor {config : Config} {state : State} {q : NodeID}
       exact pref
     have lo := extendsPeer.length_le
     rw [Consensus.Model.Node.NodeState.committedLog, List.length_take,
-      Nat.min_eq_left (commit_frontier (Liveness.Run.reachable reach run) atN).1] at lo
+      Nat.min_eq_left (commit_frontier (run.reachable reach) atN).1] at lo
     refine ⟨rfl, lo, Nat.le_refl _, ?_, extendsPeer, ?_⟩
     · rw [leader]
       obtain ⟨le, unchanged | fresh⟩ := termFrame before vs prior atN
