@@ -207,10 +207,8 @@ namespace ccf
       std::make_shared<const Versions>();
     Identities held;
 
-    // Rollback cannot go below compacted. Keep the last write at or before
-    // that boundary (if any) and every later write, so lookups at or above
-    // it are unchanged. Prune only in write(), not in history compaction,
-    // which could race with the map hook when publishing the new snapshot.
+    // Keep the state at the rollback limit and all later writes.
+    // Prune in write() to avoid racing the map hook.
     [[nodiscard]] std::shared_ptr<Versions> compacted_copy(
       ccf::kv::Version compacted) const
     {
