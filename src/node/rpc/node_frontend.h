@@ -639,6 +639,19 @@ namespace ccf
           HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, payload);
       }
 
+      if (
+        active_service->pq_cert.has_value() &&
+        !this->network.identity->pq_priv_key.has_value())
+      {
+        const std::string payload =
+          "Cannot join: the network identity lacks the active ML-DSA key.";
+        LOG_INFO_FMT("Join request rejected: {}", payload);
+        return make_error(
+          HTTP_STATUS_SERVICE_UNAVAILABLE,
+          ccf::errors::NodeCannotHandleRequest,
+          payload);
+      }
+
       auto* current_consensus = get_consensus();
       const auto should_redirect_to_primary =
         current_consensus != nullptr && !this->node_operation.can_replicate();

@@ -563,9 +563,7 @@ namespace ccf
       RecoveredServiceOpening::NotRecovering;
     // View of this node's latest attempt to open the recovered service
     std::atomic<ccf::View> recovered_service_open_view = VIEW_UNKNOWN;
-    // ML-DSA service key of a service started without a PQ identity, held
-    // outside network.identity until its activation is committed. Set at
-    // startup only.
+    // Testing only. This key is for ledger signing, not network.identity.
     ccf::crypto::MLDSAKeyPairPtr pq_service_key_to_activate = nullptr;
 
     //
@@ -3949,18 +3947,12 @@ namespace ccf
         w->cert.str());
 
       {
-        // Joiners must see both certificates and any newly activated key
-        // from the same committed service state.
         auto certs = network.identity->locked_certs_mut();
-        if (
-          w->pq_cert.has_value() && pq_service_key_to_activate != nullptr &&
-          !network.identity->pq_priv_key.has_value())
-        {
-          network.identity->pq_priv_key =
-            pq_service_key_to_activate->private_key_pem();
-        }
         certs.cert = w->cert;
-        certs.pq_cert = w->pq_cert;
+        if (network.identity->pq_priv_key.has_value())
+        {
+          certs.pq_cert = w->pq_cert;
+        }
       }
       if (w->status == ServiceStatus::OPEN)
       {

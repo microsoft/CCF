@@ -1067,6 +1067,18 @@ TEST_CASE("Add a node to an opening service")
 
   INFO("A service with an ML-DSA identity only admits ML-DSA capable nodes");
   REQUIRE(network.identity->pq_cert.has_value());
+  SUBCASE("An active PQ signing key is missing from the network identity")
+  {
+    network.identity->pq_priv_key.reset();
+    JoinNetworkNodeToNode::In in;
+    in.public_encryption_key = node_public_encryption_key;
+    in.mldsa_supported = true;
+    const auto response = frontend_process(frontend, in, "join", caller);
+    check_error(response, HTTP_STATUS_SERVICE_UNAVAILABLE);
+    check_error_message(
+      response, "network identity lacks the active ML-DSA key");
+    return;
+  }
   {
     auto pk_der = node_kp->public_key_der();
     const NodeId joiner_node_id = ccf::crypto::Sha256Hash(pk_der).hex_str();

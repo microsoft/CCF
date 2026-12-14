@@ -11,9 +11,15 @@ namespace ccf
   {
   protected:
     AbstractNodeState& impl;
+    const std::shared_ptr<NetworkIdentitySubsystemInterface> identity;
 
   public:
-    GovernanceEffects(AbstractNodeState& impl_) : impl(impl_) {}
+    GovernanceEffects(
+      AbstractNodeState& impl_,
+      std::shared_ptr<NetworkIdentitySubsystemInterface> identity_) :
+      impl(impl_),
+      identity(std::move(identity_))
+    {}
 
     void transition_service_to_open(
       ccf::kv::Tx& tx, ServiceIdentities identities) override
@@ -31,6 +37,13 @@ namespace ccf
       const std::string& valid_from,
       size_t validity_period_days) override
     {
+      // Bootstrap expects the endorsements written when the service opened.
+      if (identity->endorsements_fetching_status() != FetchStatus::Done)
+      {
+        throw std::logic_error(
+          "Cannot activate a PQ service identity before endorsement fetching "
+          "is complete");
+      }
       impl.activate_pq_service_identity(tx, valid_from, validity_period_days);
     }
 
