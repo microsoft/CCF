@@ -196,8 +196,8 @@ namespace ccf
 
   // Local writes can run ahead of pending signatures. Keep the signing
   // identities at each change so each signature sees its own ledger prefix.
-  // Map writes and rollback are serialised by the store. Readers take an
-  // immutable snapshot and compare only canonical COSE_Key bytes.
+  // The store serialises writes and rollback, but at() can read concurrently.
+  // Publish a new snapshot rather than mutate one a reader may still hold.
   class SigningIdState
   {
     // A malformed entry must not be mistaken for an absent identity.
