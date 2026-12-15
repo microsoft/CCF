@@ -44,5 +44,9 @@ namespace ccf::crypto
     std::string subject() const override;
 
     std::vector<uint8_t> subject_der() const override;
+
+    std::vector<uint8_t> issuer_der() const override;
+
+    bool is_signed_by(const Pem& public_key) const override;
   };
 }

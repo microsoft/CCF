@@ -163,9 +163,9 @@ def check_cert_chain(
     verifier.verify(leaf=node_cert, intermediates=endorsements)
 
 
-def verify_cose(
+def verify_cose_with_root(
     receipt_bytes: bytes, key: CertificatePublicKeyTypes, claim_digest: bytes
-):
+) -> tuple[dict[str | int, Any], bytes]:
     """
     Verify a COSE Sign1 receipt as defined in https://www.rfc-editor.org/rfc/rfc9942.html,
     using the CCF tree algorithm defined in https://datatracker.ietf.org/doc/draft-ietf-scitt-receipts-ccf-profile/.
@@ -177,6 +177,8 @@ def verify_cose(
 
     The service key is an EC key for a CLASSICAL receipt, or an ML-DSA key for
     a PQ receipt.
+
+    :return: The protected headers of the receipt, and the Merkle root it signs.
     """
     _require_digest(claim_digest)
     key_pem = key.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode(
@@ -282,4 +284,15 @@ def verify_cose(
     ic_phdr, _, _ = ccf.signatures.verify_cose_root_signature_with_key(
         key_pem.encode("ascii"), signed_root, receipt_bytes
     )
-    return ic_phdr
+    return ic_phdr, signed_root
+
+
+def verify_cose(
+    receipt_bytes: bytes, key: CertificatePublicKeyTypes, claim_digest: bytes
+):
+    """
+    Verify a COSE Sign1 receipt as :func:`verify_cose_with_root` does.
+
+    :return: The protected headers of the receipt.
+    """
+    return verify_cose_with_root(receipt_bytes, key, claim_digest)[0]

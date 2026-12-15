@@ -306,7 +306,10 @@ namespace ccf::kv::untyped
     Map(AbstractStore* store_, const std::string& name_) :
       AbstractMap(name_),
       store(store_),
-      roll{std::make_unique<LocalCommits>(), 0, {}},
+      roll{
+        .commits = std::make_unique<LocalCommits>(),
+        .rollback_counter = 0,
+        .empty_commits = {}},
       security_domain(ccf::kv::get_security_domain(name_))
     {
       roll.reset_commits();
@@ -441,7 +444,7 @@ namespace ccf::kv::untyped
       const auto version = d.deserialise_entry_version();
       // The map's serialised state may be as large as the snapshot, so it is
       // parsed in place rather than copied
-      return {version, d.deserialise_raw_span()};
+      return {.version = version, .serialised_state = d.deserialise_raw_span()};
     }
 
     ChangeSetPtr deserialise_snapshot_changes(KvStoreDeserialiser& d)

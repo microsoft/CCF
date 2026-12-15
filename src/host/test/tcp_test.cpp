@@ -15,9 +15,7 @@
 
 // TCPImpl's static read quota members are normally defined in
 // src/host/run.cpp (linked into the host binary via ccf_launcher). This test
-// binary links TCPImpl directly (like node_connections_test does, but against
-// the real implementation rather than a fake), so it must provide its own
-// definitions.
+// binary links TCPImpl directly, so it must provide its own definitions.
 size_t asynchost::TCPImpl::remaining_read_quota =
   asynchost::TCPImpl::max_read_quota;
 bool asynchost::TCPImpl::alloc_quota_logged = false;
@@ -438,9 +436,7 @@ TEST_CASE(
   // resolution succeeded, not whether the subsequent bind/listen (run
   // synchronously inside the same call, via on_resolved()/listen_resolved())
   // succeeded; that failure is only observable through the behaviour
-  // callback. This is a pre-existing quirk, orthogonal to the dead code
-  // removed by this change, with no caller relying on the return value
-  // (node_connections.h ignores it), so it is left as-is.
+  // callback rather than the return value.
   CHECK(second->listen("127.0.0.1", port));
   CHECK(second_behaviour->has("listen_failed"));
   CHECK_FALSE(second_behaviour->has("listening"));

@@ -325,7 +325,13 @@ namespace
     ccf::kv::ReadOnlyTx& tx,
     ccf::kv::Tx* writable_tx)
   {
-    ccf_rust_endpoint_context rust_ctx{rpc, &tx, writable_tx, {}, {}, {}};
+    ccf_rust_endpoint_context rust_ctx{
+      .rpc = rpc,
+      .tx = &tx,
+      .writable_tx = writable_tx,
+      .read_handles = {},
+      .write_handles = {},
+      .scratch = {}};
     try
     {
       const auto result = state->callback(state->user_data, &rust_ctx);

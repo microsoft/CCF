@@ -76,29 +76,18 @@
       "type": "object",
       "properties": {
         "node_to_node_interface": {
-          "type": "object",
-          "properties": {
-            "bind_address": {
-              "type": "string",
-              "description": "Local address the node binds to and listens on"
-            },
-            "published_address": {
-              "type": "string",
-              "description": "The published node address advertised to other nodes. This must be different on each node. If omitted, defaults to ``bind_address``"
-            }
-          },
-          "description": "Addresses (host:port) to listen on for incoming node-to-node connections (e.g. internal consensus messages). IPv6 literals must be bracketed, e.g. ``[::1]:8081``",
-          "required": ["bind_address"],
-          "additionalProperties": false
+          "description": "Ignored. Legacy non-TLS node-to-node channels have been removed; configure ``node_to_node_tls_interface`` instead"
         },
         "node_to_node_tls_interface": {
           "type": "object",
           "properties": {
             "bind_address": {
-              "type": "string"
+              "type": "string",
+              "description": "Local address (host:port) for mutually authenticated TLS 1.3 node-to-node connections. IPv6 literals must be bracketed, e.g. ``[::1]:8081``"
             },
             "published_address": {
-              "type": "string"
+              "type": "string",
+              "description": "TLS address advertised to peers. If omitted, defaults to ``bind_address``"
             }
           },
           "required": ["bind_address"],
@@ -224,7 +213,7 @@
         }
       },
       "description": "This section includes configuration for the interfaces a node listens on (for both client and node-to-node communications)",
-      "required": ["node_to_node_interface", "rpc_interfaces"],
+      "required": ["node_to_node_tls_interface", "rpc_interfaces"],
       "additionalProperties": false
     },
     "command": {
@@ -895,8 +884,9 @@
     "node_to_node_message_limit": {
       "type": "integer",
       "default": 23726566,
-      "description": "Per-key usage limit for node-to-node communication. Legacy channels count messages and establish a new channel; TLS connections count outgoing encrypted records and update the sending key. When TLS is enabled, must be between 2 and 23726566",
-      "minimum": 0
+      "description": "Per-key limit on outgoing encrypted TLS records before updating the sending key. Must be between 2 and 23726566",
+      "minimum": 2,
+      "maximum": 23726566
     },
     "historical_cache_soft_limit": {
       "type": "string",

@@ -9,7 +9,6 @@
 #include "ccf/pal/attestation.h"
 #include "ccf/pal/attestation_sev_snp.h"
 #include "ccf/pal/sev_snp_cpuid.h"
-#include "ccf/service/tables/code_id.h"
 #include "ccf/service/tables/jsengine.h"
 #include "ccf/service/tables/node_join_policy.h"
 #include "ccf/service/tables/snp_measurements.h"
@@ -47,7 +46,7 @@ namespace ccf
           for (const auto& [feed, data] : endorsements_map)
           {
             uvm_roots_of_trust_from_kv.push_back(
-              pal::UVMEndorsements{did, feed, data.svn});
+              pal::UVMEndorsements{.did = did, .feed = feed, .svn = data.svn});
           }
           return true;
         });
@@ -75,15 +74,6 @@ namespace ccf
   {
     switch (quote_format)
     {
-      case QuoteFormat::oe_sgx_v1:
-      {
-        if (!tx.ro<CodeIDs>(Tables::NODE_CODE_IDS)
-               ->has(pal::SgxAttestationMeasurement(quote_measurement)))
-        {
-          return QuoteVerificationResult::FailedMeasurementNotFound;
-        }
-        break;
-      }
       case QuoteFormat::insecure_virtual:
       {
         if (!tx.ro<VirtualMeasurements>(Tables::NODE_VIRTUAL_MEASUREMENTS)
@@ -116,6 +106,7 @@ namespace ccf
         }
         break;
       }
+      case QuoteFormat::oe_sgx_v1:
       default:
       {
         throw std::logic_error(std::format(

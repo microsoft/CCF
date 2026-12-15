@@ -9,15 +9,13 @@ namespace ccf::pal
 {
   enum class Platform : uint8_t
   {
-    SGX = 0,
     SNP = 1,
     Virtual = 2,
     Unknown = 3,
   };
   DECLARE_JSON_ENUM(
     Platform,
-    {{Platform::SGX, "SGX"},
-     {Platform::SNP, "SNP"},
+    {{Platform::SNP, "SNP"},
      {Platform::Virtual, "Virtual"},
      {Platform::Unknown, "Unknown"}});
 

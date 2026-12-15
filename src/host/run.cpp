@@ -17,7 +17,6 @@
 #include "ccf/version.h"
 #include "common/cli_helper.h"
 #include "common/configuration.h"
-#include "common/create_node_status.h"
 #include "config_schema.h"
 #include "consensus/ledger_enclave_types.h"
 #include "crypto/openssl/hash.h"
@@ -31,8 +30,7 @@
 #include "json_schema.h"
 #include "node/configuration.h"
 #include "node/node_configuration_subsystem.h"
-#include "node_connections.h"
-#include "node_transport_bridge.h"
+#include "node_transport.h"
 #include "pal/quote_generation.h"
 #include "runtime_control.h"
 #include "sig_term.h"
@@ -132,18 +130,11 @@ namespace ccf
 
   void validate_network_addresses(const ccf::CCFConfig& config)
   {
+    const auto& tls_interface = config.network.node_to_node_tls_interface;
     validate_interface_addresses(
-      "network.node_to_node_interface",
-      config.network.node_to_node_interface.bind_address,
-      config.network.node_to_node_interface.published_address);
-    if (config.network.node_to_node_tls_interface)
-    {
-      const auto& interface = *config.network.node_to_node_tls_interface;
-      validate_interface_addresses(
-        "network.node_to_node_tls_interface",
-        interface.bind_address,
-        interface.published_address);
-    }
+      "network.node_to_node_tls_interface",
+      tls_interface.bind_address,
+      tls_interface.published_address);
     for (const auto& [name, interface] : config.network.rpc_interfaces)
     {
       validate_interface_addresses(
@@ -338,7 +329,7 @@ namespace ccf
     }
   }
 
-  std::optional<size_t> run_main_loop(ccf::CCFConfig& config)
+  std::optional<int> run_main_loop(ccf::CCFConfig& config)
   {
     const asynchost::TaskTicker task_ticker(config.tick_interval);
 
@@ -413,32 +404,9 @@ namespace ccf
         config.files_cleanup.max_committed_ledger_chunks);
     }
 
-    // Setup node-to-node connections, which the node uses as its typed
-    // transport. Outbound messages are ordered behind the ledger mutations
-    // submitted before them, then written on the loop thread by a 1ms flush
-    // timer. Inbound frames use the configured maximum message size.
-    auto [node_host, node_port] =
-      cli::validate_address(config.network.node_to_node_interface.bind_address);
-    auto node = std::make_shared<asynchost::NodeConnections>(
-      ledger,
-      *ledger_subsystem,
-      node_host,
-      node_port,
-      config.get_node_to_node_max_message_size(),
-      config.node_client_interface,
-      config.client_connection_timeout);
-    const asynchost::FlushNodeOutbound flush_node_outbound(1ms, *node);
-    config.network.node_to_node_interface.bind_address =
-      ccf::make_net_address(node_host, node_port);
-    if (config.network.node_to_node_interface.published_address.empty())
-    {
-      config.network.node_to_node_interface.published_address =
-        config.network.node_to_node_interface.bind_address;
-    }
     std::shared_ptr<ccf::NodeTLS> node_tls;
-    if (config.network.node_to_node_tls_interface)
     {
-      auto& interface = *config.network.node_to_node_tls_interface;
+      auto& interface = config.network.node_to_node_tls_interface;
       const auto [host, port] = cli::validate_address(interface.bind_address);
       node_tls = std::make_shared<ccf::NodeTLS>(
         host,
@@ -465,18 +433,13 @@ namespace ccf
                                             published_port);
       }
     }
-    auto node_transport = std::make_shared<asynchost::NodeTransportBridge>(
-      ledger, *ledger_subsystem, node, node_tls);
+    auto node_transport = std::make_shared<asynchost::NodeTransport>(
+      ledger, *ledger_subsystem, node_tls);
     if (!config.output_files.node_to_node_address_file.empty())
     {
       ResolvedAddresses resolved_node_address;
-      resolved_node_address[node_to_node_interface_name] =
-        config.network.node_to_node_interface.bind_address;
-      if (config.network.node_to_node_tls_interface)
-      {
-        resolved_node_address["node_to_node_tls_interface"] =
-          config.network.node_to_node_tls_interface->bind_address;
-      }
+      resolved_node_address["node_to_node_tls_interface"] =
+        config.network.node_to_node_tls_interface.bind_address;
       files::dump(
         nlohmann::json(resolved_node_address).dump(),
         config.output_files.node_to_node_address_file);
@@ -569,26 +532,12 @@ namespace ccf
       return static_cast<int>(CLI::ExitCodes::ValidationError);
     }
 
-    if (
-      config.command.type == StartType::Start &&
-      config.command.start.service_configuration.reconfiguration_type.value_or(
-        ccf::ReconfigurationType::ONE_TRANSACTION) !=
-        ccf::ReconfigurationType::ONE_TRANSACTION)
-    {
-      LOG_FAIL_FMT(
-        "2TX reconfiguration is experimental, disabled in release mode");
-      ccf::logger::write_fatal_diagnostic(
-        "2TX reconfiguration is disabled in release mode");
-      return std::to_underlying(
-        CreateNodeStatus::ReconfigurationMethodNotSupported);
-    }
-
     // The stop callback's owner must outlive RuntimeControl, but the runtime
     // itself must be destroyed before its host dependencies.
     struct RuntimeCleanup
     {
       std::unique_ptr<Enclave>& enclave;
-      asynchost::NodeConnections& transport;
+      ccf::NodeTLS& transport;
       std::optional<http_client::CurlmLibuvContextSingleton>& curl_context;
       asynchost::Sigterm& sigterm;
       asynchost::Sighup& sighup;
@@ -604,16 +553,19 @@ namespace ccf
         }
         curl_context.reset();
         enclave.reset();
-        transport.shutdown();
+        transport.stop();
       }
-    } cleanup{enclave, *node, curl_libuv_context, sigterm, sighup};
+    } cleanup{
+      .enclave = enclave,
+      .transport = *node_tls,
+      .curl_context = curl_libuv_context,
+      .sigterm = sigterm,
+      .sighup = sighup};
 
-    auto failure_status = CreateNodeStatus::EnclaveInitFailed;
     try
     {
       enclave = std::make_unique<Enclave>(
         config, *runtime_control, ledger_subsystem, node_transport);
-      failure_status = CreateNodeStatus::InternalError;
       const auto startup = enclave->initialise(config);
       LOG_INFO_FMT("Created new node");
       if (!config.output_files.rpc_addresses_file.empty())
@@ -634,7 +586,7 @@ namespace ccf
       LOG_FAIL_FMT("Error starting node: {}", e.what());
       ccf::logger::write_fatal_diagnostic(
         "Node startup failed; see stdout logs for details");
-      return std::to_underlying(failure_status);
+      return EXIT_FAILURE;
     }
 
     run_enclave_threads(config, *enclave);
@@ -645,7 +597,7 @@ namespace ccf
     catch (const std::exception& e)
     {
       LOG_FAIL_FMT("Exception in ccf::run: {}", e.what());
-      return std::to_underlying(CreateNodeStatus::InternalError);
+      return EXIT_FAILURE;
     }
 
     return std::nullopt;
@@ -829,14 +781,11 @@ namespace ccf
         throw std::logic_error(
           "client_connection_timeout must be at least 1ms");
       }
-      if (config.network.node_to_node_tls_interface)
-      {
-        ccf::NodeTLS::validate_tcp_timeout(
-          std::chrono::milliseconds(config.client_connection_timeout));
-        ccf::tls::TrafficKeyPolicy{
-          .record_budget = config.node_to_node_message_limit}
-          .validate();
-      }
+      ccf::NodeTLS::validate_tcp_timeout(
+        std::chrono::milliseconds(config.client_connection_timeout));
+      ccf::tls::TrafficKeyPolicy{
+        .record_budget = config.node_to_node_message_limit}
+        .validate();
       validate_network_addresses(config);
       // Throws if an accepted_endpoints pattern isn't a valid regular
       // expression.
@@ -961,7 +910,7 @@ namespace ccf
       ccf::logger::write_fatal_diagnostic(
         "Unhandled exception while running the node; see stdout logs for "
         "details");
-      inner_ret = std::to_underlying(CreateNodeStatus::InternalError);
+      inner_ret = EXIT_FAILURE;
     }
 
     constexpr size_t max_close_iterations = 1000;
@@ -1013,13 +962,13 @@ namespace ccf
       LOG_FAIL_FMT("Unhandled exception in ccf::run: {}", e.what());
       ccf::logger::write_fatal_diagnostic(
         std::format("Unhandled exception in CCF node: {}", e.what()));
-      return std::to_underlying(CreateNodeStatus::InternalError);
+      return EXIT_FAILURE;
     }
     catch (...)
     {
       LOG_FAIL_FMT("Unhandled exception in ccf::run");
       ccf::logger::write_fatal_diagnostic("Unhandled exception in CCF node");
-      return std::to_underlying(CreateNodeStatus::InternalError);
+      return EXIT_FAILURE;
     }
   }
 }

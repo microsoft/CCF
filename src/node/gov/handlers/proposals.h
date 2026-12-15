@@ -96,8 +96,8 @@ namespace ccf::gov::endpoints
         if (colliding_proposal_id.has_value())
         {
           return {
-            ProposalSubmissionResult::Status::DuplicateInWindow,
-            *colliding_proposal_id};
+            .status = ProposalSubmissionResult::Status::DuplicateInWindow,
+            .info = *colliding_proposal_id};
         }
         throw std::logic_error(std::format(
           "Failed to get value for existing key in {}",
@@ -122,8 +122,8 @@ namespace ccf::gov::endpoints
         if (key_ts < min_created_at)
         {
           return {
-            ProposalSubmissionResult::Status::TooOld,
-            std::string(min_created_at)};
+            .status = ProposalSubmissionResult::Status::TooOld,
+            .info = std::string(min_created_at)};
         }
       }
 
@@ -147,7 +147,9 @@ namespace ccf::gov::endpoints
           cose_recent_proposals->remove(replay_keys[i]);
         }
       }
-      return {ProposalSubmissionResult::Status::Acceptable, {} /* reason */};
+      return {
+        .status = ProposalSubmissionResult::Status::Acceptable,
+        .info = {} /* reason */};
     }
 
     inline void record_cose_governance_history(
@@ -238,7 +240,8 @@ namespace ccf::gov::endpoints
           std::string reason = js_context.interrupt_data.request_timed_out ?
             "Operation took too long to complete." :
             exc.what();
-          vote_failures[mid] = ccf::jsgov::Failure{reason, std::nullopt};
+          vote_failures[mid] =
+            ccf::jsgov::Failure{.reason = reason, .trace = std::nullopt};
           continue;
         }
 
@@ -260,7 +263,8 @@ namespace ccf::gov::endpoints
           {
             reason = "Operation took too long to complete.";
           }
-          vote_failures[mid] = ccf::jsgov::Failure{reason, trace};
+          vote_failures[mid] =
+            ccf::jsgov::Failure{.reason = reason, .trace = trace};
         }
       }
 
@@ -292,7 +296,8 @@ namespace ccf::gov::endpoints
               "Operation took too long to complete." :
               exc.what();
             proposal_info.failure = ccf::jsgov::Failure{
-              std::format("Failed to resolve(): {}", reason), std::nullopt};
+              .reason = std::format("Failed to resolve(): {}", reason),
+              .trace = std::nullopt};
             proposal_info.final_votes = votes;
             proposal_info.vote_failures = vote_failures;
             proposal_info_handle->put(proposal_id, proposal_info);
@@ -336,7 +341,8 @@ namespace ccf::gov::endpoints
               reason = "Operation took too long to complete.";
             }
             proposal_info.failure = ccf::jsgov::Failure{
-              std::format("Failed to resolve(): {}", reason), trace};
+              .reason = std::format("Failed to resolve(): {}", reason),
+              .trace = trace};
           }
           else
           {
@@ -358,9 +364,9 @@ namespace ccf::gov::endpoints
             {
               proposal_info.state = ProposalState::FAILED;
               proposal_info.failure = ccf::jsgov::Failure{
-                std::format(
+                .reason = std::format(
                   "resolve() returned invalid status value: \"{}\"", status),
-                std::nullopt // No trace
+                .trace = std::nullopt // No trace
               };
             }
           }
@@ -422,7 +428,8 @@ namespace ccf::gov::endpoints
                 "Operation took too long to complete." :
                 exc.what();
               proposal_info.failure = ccf::jsgov::Failure{
-                std::format("Failed to apply(): {}", reason), std::nullopt};
+                .reason = std::format("Failed to apply(): {}", reason),
+                .trace = std::nullopt};
               proposal_info_handle->put(proposal_id, proposal_info);
               return;
             }
@@ -442,7 +449,8 @@ namespace ccf::gov::endpoints
                 reason = "Operation took too long to complete.";
               }
               proposal_info.failure = ccf::jsgov::Failure{
-                std::format("Failed to apply(): {}", reason), trace};
+                .reason = std::format("Failed to apply(): {}", reason),
+                .trace = trace};
 
               // Update final proposal_info (in KV) again, with failure info
               proposal_info_handle->put(proposal_id, proposal_info);
@@ -464,14 +472,14 @@ namespace ccf::gov::endpoints
       std::ranges::sort(submitter_ids, std::less<>{});
 
       return {
-        proposal_id,
-        summary.proposer_id,
-        summary.state,
-        summary.ballots.size(),
-        std::move(submitter_ids),
-        summary.final_votes,
-        summary.vote_failures,
-        summary.failure};
+        .proposal_id = proposal_id,
+        .proposer_id = summary.proposer_id,
+        .proposal_state = summary.state,
+        .ballot_count = summary.ballots.size(),
+        .ballot_submitters = std::move(submitter_ids),
+        .final_votes = summary.final_votes,
+        .vote_failures = summary.vote_failures,
+        .failure = summary.failure};
     }
   }
 

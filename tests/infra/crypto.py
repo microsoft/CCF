@@ -7,7 +7,9 @@ import hashlib
 import ipaddress
 import secrets
 import uuid
-from enum import IntEnum
+from dataclasses import dataclass
+from enum import IntEnum, StrEnum
+from typing import assert_never
 
 import cwt
 import cwt.utils
@@ -53,6 +55,77 @@ class CCFDigestType(IntEnum):
     SHA256 = 2
     SHA384 = 3
     SHA512 = 4
+
+
+class EllipticCurve(IntEnum):
+    secp384r1 = 0
+    secp256r1 = 1
+
+    def next(self) -> "EllipticCurve":
+        return EllipticCurve((self.value + 1) % len(EllipticCurve))
+
+
+class MLDSAParameterSet(StrEnum):
+    ML_DSA_44 = "ML-DSA-44"
+    ML_DSA_65 = "ML-DSA-65"
+    ML_DSA_87 = "ML-DSA-87"
+
+    def next(self) -> "MLDSAParameterSet":
+        members = list(MLDSAParameterSet)
+        return members[(members.index(self) + 1) % len(members)]
+
+
+@dataclass(frozen=True)
+class ECKeyParams:
+    curve: EllipticCurve
+
+    def __str__(self) -> str:
+        return self.curve.name
+
+    def next(self) -> "ECKeyParams":
+        return ECKeyParams(self.curve.next())
+
+
+@dataclass(frozen=True)
+class MLDSAKeyParams:
+    parameter_set: MLDSAParameterSet
+
+    def __str__(self) -> str:
+        return self.parameter_set.value
+
+    def next(self) -> "MLDSAKeyParams":
+        return MLDSAKeyParams(self.parameter_set.next())
+
+
+KeyParams = ECKeyParams | MLDSAKeyParams
+
+
+ALL_KEY_PARAMS: tuple[KeyParams, ...] = (
+    *(ECKeyParams(curve) for curve in EllipticCurve),
+    *(MLDSAKeyParams(param_set) for param_set in MLDSAParameterSet),
+)
+
+
+def parse_key_params(value: str) -> KeyParams:
+    if value in EllipticCurve.__members__:
+        return ECKeyParams(EllipticCurve[value])
+    try:
+        return MLDSAKeyParams(MLDSAParameterSet(value))
+    except ValueError as err:
+        valid = ", ".join(str(p) for p in ALL_KEY_PARAMS)
+        raise ValueError(
+            f"Unsupported key parameters {value!r}; expected one of: {valid}"
+        ) from err
+
+
+def keygenerator_args(key_params: KeyParams) -> list[str]:
+    match key_params:
+        case ECKeyParams(curve=curve):
+            return ["--curve", curve.name]
+        case MLDSAKeyParams(parameter_set=parameter_set):
+            return ["--ml-dsa", parameter_set.value]
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def verify_request_sig(raw_cert, sig, req, request_body, md):

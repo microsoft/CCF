@@ -12,7 +12,7 @@ SUPPORTED_ML_DSA="ML-DSA-44|ML-DSA-65|ML-DSA-87"
 DIGEST_SHA384="sha384"
 DIGEST_SHA256="sha256"
 
-RSA_SIZE=2048
+RSA_SIZE=3072
 
 curve=""
 curve_set=false
@@ -30,7 +30,7 @@ function usage()
     echo "Optionally generates a RSA key pair for recovery share encryption (optionally for consortium members only)."
     echo "Use --public-key-only for did:key identities: generates a public key instead of a certificate."
     echo ""
-    echo "Use --ml-dsa for an ML-DSA identity key, which can only authenticate a user over TLS."
+    echo "Use --ml-dsa for an ML-DSA identity key."
     echo ""
     echo "Supported curves are: $SUPPORTED_CURVES"
     echo "Supported ML-DSA parameter sets are: $SUPPORTED_ML_DSA"

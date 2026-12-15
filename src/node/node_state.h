@@ -45,8 +45,8 @@
 #include "node/ledger_secret.h"
 #include "node/ledger_secrets.h"
 #include "node/local_sealing.h"
-#include "node/node_channel_bridge.h"
 #include "node/node_inbound_message.h"
+#include "node/node_to_node.h"
 #include "node/open_service.h"
 #include "node/pending_node_cleanup.h"
 #include "node/recovered_service_opening_task.h"
@@ -74,19 +74,14 @@
 #include "snapshots/filenames.h"
 #include "tasks/job_board.h"
 
-#include <arpa/inet.h>
-#include <format>
-#include <optional>
-
-#ifdef USE_NULL_ENCRYPTOR
-#  include "kv/null_encryptor.h"
-#endif
-
 #include <algorithm>
+#include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
+#include <format>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_set>
@@ -197,7 +192,7 @@ namespace ccf
 
           ~ClearOnExit()
           {
-            std::lock_guard<ds::Mutex> guard(owner->lock);
+            std::scoped_lock guard(owner->lock);
             owner->snapshot_fetch_task = nullptr;
           }
         } clear_on_exit{owner};
@@ -249,7 +244,7 @@ namespace ccf
             snapshots::get_snapshot_idx_from_file_name(
               latest_peer_snapshot->snapshot_name);
 
-          std::lock_guard<ds::Mutex> guard(owner->lock);
+          std::scoped_lock guard(owner->lock);
           if (
             !owner->sm.check(NodeStartupState::pending) ||
             owner->network.tables->get_readiness() ==
@@ -296,14 +291,13 @@ namespace ccf
 
           ~ClearOnExit()
           {
-            std::lock_guard<ds::Mutex> guard(
-              owner->backup_snapshot_fetch_task_lock);
+            std::scoped_lock guard(owner->backup_snapshot_fetch_task_lock);
             if (owner->backup_snapshot_fetch_task.get() == task)
             {
               owner->backup_snapshot_fetch_task = nullptr;
             }
           }
-        } clear_on_exit{owner, this};
+        } clear_on_exit{.owner = owner, .task = this};
 
         // Resolve the primary's RPC address
         std::string primary_address;
@@ -364,7 +358,7 @@ namespace ccf
             return;
           }
 
-          service_cert = owner->network.identity->cert.raw();
+          service_cert = owner->network.identity->locked_certs().cert.raw();
         }
 
         LOG_INFO_FMT(
@@ -527,6 +521,7 @@ namespace ccf
 
     std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> node_sign_kp;
     NodeId self;
+    static constexpr size_t NODE_ENCRYPTION_KEY_SIZE = 3072;
     std::shared_ptr<ccf::crypto::RSAKeyPair> node_encrypt_kp;
     ds::Mutex node_certificates_lock;
     ccf::crypto::Pem self_signed_node_cert;
@@ -664,11 +659,7 @@ namespace ccf
 
     std::shared_ptr<ccf::kv::AbstractTxEncryptor> make_encryptor()
     {
-#ifdef USE_NULL_ENCRYPTOR
-      return std::make_shared<ccf::kv::NullTxEncryptor>();
-#else
       return std::make_shared<NodeEncryptor>(network.ledger_secrets);
-#endif
     }
 
     ccf::crypto::Sha256Hash verify_recovery_snapshot_receipt_unsafe(
@@ -1126,31 +1117,28 @@ namespace ccf
       {
         throw std::logic_error("Expected network info in join response");
       }
+      if (!resp.network_info->snapshot_verification_info.has_value())
+      {
+        throw std::logic_error(
+          "Expected snapshot verification info in join response");
+      }
 
       if (startup_snapshot_info)
       {
         try
         {
           const auto segments = separate_segments(startup_snapshot_info->raw);
-          if (resp.network_info->snapshot_verification_info.has_value())
-          {
-            const auto seqno = startup_seqno.load();
-            verify_snapshot(
-              segments,
-              resp.network_info->snapshot_verification_info.value(),
-              seqno);
-            verify_snapshot_seqno(
-              segments, network.tables->get_encryptor(), seqno);
-            LOG_INFO_FMT(
-              "Verified startup snapshot at {} using join response "
-              "endorsements",
-              seqno);
-          }
-          else if (fetched_snapshot_path.has_value())
-          {
-            // Preserve fetched-snapshot authentication with older joinees.
-            verify_snapshot(segments, startup_inputs.join_service_cert);
-          }
+          const auto seqno = startup_seqno.load();
+          verify_snapshot(
+            segments,
+            resp.network_info->snapshot_verification_info.value(),
+            seqno);
+          verify_snapshot_seqno(
+            segments, network.tables->get_encryptor(), seqno);
+          LOG_INFO_FMT(
+            "Verified startup snapshot at {} using join response "
+            "endorsements",
+            seqno);
         }
         catch (const std::exception& e)
         {
@@ -1358,7 +1346,7 @@ namespace ccf
       curve_id(curve_id_),
       node_sign_kp(std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(curve_id_)),
       self(compute_node_id_from_kp(node_sign_kp, id_format)),
-      node_encrypt_kp(ccf::crypto::make_rsa_key_pair()),
+      node_encrypt_kp(ccf::crypto::make_rsa_key_pair(NODE_ENCRYPTION_KEY_SIZE)),
       runtime_control(runtime_control_),
       node_transport(std::move(node_transport_)),
       ledger_subsystem(std::move(ledger_subsystem_)),
@@ -1415,7 +1403,7 @@ namespace ccf
       ccf::tasks::JobBoard& job_board_,
       std::chrono::milliseconds tick_interval_)
     {
-      std::lock_guard<ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       sm.expect(NodeStartupState::uninitialized);
 
       consensus_config = consensus_config_;
@@ -1427,12 +1415,7 @@ namespace ccf
       sig_tx_interval = sig_tx_interval_;
       sig_ms_interval = sig_ms_interval_;
 
-      // Register through the concrete type before storing the channel
-      // interface.
-      auto channel_manager =
-        std::make_shared<NodeChannelBridge>(node_transport);
-      channel_manager->register_periodic_tasks(job_board_, tick_interval_);
-      n2n_channels = std::move(channel_manager);
+      n2n_channels = std::make_shared<NodeToNode>(node_transport);
 
       cmd_forwarder = std::make_shared<Forwarder<NodeToNode>>(
         rpc_sessions_, n2n_channels, rpc_map);
@@ -1759,7 +1742,7 @@ namespace ccf
           // On SEV-SNP, fetch endorsements from servers if specified
           quote_endorsements_client = std::make_shared<QuoteEndorsementsClient>(
             endpoint_config, [this](std::vector<uint8_t>&& endorsements) {
-              std::lock_guard<ds::Mutex> guard(lock);
+              std::scoped_lock guard(lock);
               quote_info.endorsements = std::move(endorsements);
               try
               {
@@ -1800,7 +1783,7 @@ namespace ccf
     // install the primary's.
     void check_pq_service_identity() const
     {
-      if (!network.identity->pq_cert.has_value())
+      if (!network.identity->locked_certs().pq_cert.has_value())
       {
         throw std::logic_error("No ML-DSA service identity was created");
       }
@@ -1808,7 +1791,7 @@ namespace ccf
 
     NodeCreateInfo create(StartType start_type_, const ccf::CCFConfig& config_)
     {
-      std::lock_guard<ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       sm.expect(NodeStartupState::initialized);
       start_type = start_type_;
 
@@ -1833,7 +1816,7 @@ namespace ccf
         startup_time,
         config.node_certificate.initial_validity_days);
       {
-        std::lock_guard<ds::Mutex> cert_guard(node_certificates_lock);
+        std::scoped_lock cert_guard(node_certificates_lock);
         self_signed_node_cert = new_self_signed_node_cert;
       }
 
@@ -1881,10 +1864,11 @@ namespace ccf
           initiate_quote_generation();
 
           LOG_INFO_FMT("Created new node {}", self);
+          const auto certs = network.identity->locked_certs();
           return {
-            new_self_signed_node_cert,
-            network.identity->cert,
-            network.identity->pq_cert};
+            .self_signed_node_cert = new_self_signed_node_cert,
+            .service_cert = certs.cert,
+            .pq_service_cert = certs.pq_cert};
         }
         case StartType::Join:
         {
@@ -1900,7 +1884,9 @@ namespace ccf
           initiate_quote_generation();
 
           LOG_INFO_FMT("Created join node {}", self);
-          return {new_self_signed_node_cert, {}};
+          return {
+            .self_signed_node_cert = new_self_signed_node_cert,
+            .service_cert = {}};
         }
         case StartType::Recover:
         {
@@ -1928,10 +1914,11 @@ namespace ccf
           initiate_quote_generation();
 
           LOG_INFO_FMT("Created recovery node {}", self);
+          const auto certs = network.identity->locked_certs();
           return {
-            new_self_signed_node_cert,
-            network.identity->cert,
-            network.identity->pq_cert};
+            .self_signed_node_cert = new_self_signed_node_cert,
+            .service_cert = certs.cert,
+            .pq_service_cert = certs.pq_cert};
         }
         default:
         {
@@ -1974,7 +1961,7 @@ namespace ccf
       // Assemble the join request body.
       JoinNetworkNodeToNode::In join_params;
       join_params.id_format = config.node_certificate.id_format;
-      join_params.node_info_network = config.network;
+      join_params.node_info_network = config.network.node_info();
       join_params.public_encryption_key = node_encrypt_kp->public_key_pem();
       join_params.quote_info = quote_info;
       join_params.startup_seqno = startup_seqno.load();
@@ -2109,7 +2096,7 @@ namespace ccf
                                                             status_code,
                                                             response_headers,
                                                             response_body]() {
-            std::lock_guard<ds::Mutex> guard(lock);
+            std::scoped_lock guard(lock);
             if (
               !sm.check(NodeStartupState::pending) ||
               network.tables->get_readiness() ==
@@ -2233,7 +2220,7 @@ namespace ccf
       initiate_join_unsafe();
 
       join_periodic_task = ccf::tasks::make_basic_task([this]() {
-        std::lock_guard<ds::Mutex> guard(this->lock);
+        std::scoped_lock guard(this->lock);
         if (this->sm.check(NodeStartupState::pending))
         {
           this->initiate_join_unsafe();
@@ -2294,7 +2281,7 @@ namespace ccf
 
     void recover_public_ledger_entries(const std::vector<uint8_t>& entries)
     {
-      std::lock_guard<ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       sm.expect(NodeStartupState::readingPublicLedger);
 
@@ -2406,7 +2393,7 @@ namespace ccf
 
     void advance_part_of_public_network()
     {
-      std::lock_guard<ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       sm.expect(NodeStartupState::readingPublicLedger);
       history->start_signature_emit_timer();
       advance_state(NodeStartupState::partOfPublicNetwork);
@@ -2414,7 +2401,7 @@ namespace ccf
 
     void advance_part_of_network()
     {
-      std::lock_guard<ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       sm.expect(NodeStartupState::initialized);
       history->start_signature_emit_timer();
       auto_refresh_jwt_keys();
@@ -2437,7 +2424,7 @@ namespace ccf
 
       // Note: KV term must be set before the first Tx is committed
       network.tables->rollback(
-        {last_recovered_term, recovered_signed_idx}, new_term);
+        {.view = last_recovered_term, .seqno = recovered_signed_idx}, new_term);
       truncate_ledger(recovered_signed_idx, true);
       snapshotter->rollback(recovered_signed_idx);
 
@@ -2505,7 +2492,8 @@ namespace ccf
           LOG_INFO_FMT(
             "COSE signature issuer: {}, subject: {}", issuer, subject);
 
-          cs_cfg = ccf::COSESignaturesConfig{issuer, subject};
+          cs_cfg =
+            ccf::COSESignaturesConfig{.issuer = issuer, .subject = subject};
         }
         catch (const cose::COSEDecodeError& e)
         {
@@ -2593,7 +2581,7 @@ namespace ccf
         }
 
         {
-          std::lock_guard<ds::Mutex> guard(recovery_secrets_lock);
+          std::scoped_lock guard(recovery_secrets_lock);
           cached_sealed_recovery_data = std::move(sealed_recovery_data);
         }
       }
@@ -2603,8 +2591,9 @@ namespace ccf
         throw std::logic_error("No previous service identity is configured");
       }
       snapshot_verification_info = SnapshotVerificationInfo{
-        ccf::crypto::Pem(*startup_inputs.previous_service_identity),
-        std::move(recovery_snapshot_endorsements)};
+        .trust_anchor =
+          ccf::crypto::Pem(*startup_inputs.previous_service_identity),
+        .endorsements = std::move(recovery_snapshot_endorsements)};
 
       setup_consensus(true);
       auto_refresh_jwt_keys();
@@ -2624,7 +2613,7 @@ namespace ccf
     //
     void recover_private_ledger_entries(const std::vector<uint8_t>& entries)
     {
-      std::lock_guard<ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       if (!sm.check(NodeStartupState::readingPrivateLedger))
       {
         LOG_FAIL_FMT(
@@ -2662,7 +2651,8 @@ namespace ccf
               std::to_underlying(result));
             // Note: rollback terms do not matter here as recovery store is
             // about to be discarded
-            recovery_store->rollback({0, last_recovered_idx}, 0);
+            recovery_store->rollback(
+              {.view = 0, .seqno = last_recovered_idx}, 0);
             publish_private_recovery_progress(
               recovery_store->current_version());
             recover_private_ledger_end_unsafe();
@@ -2754,7 +2744,7 @@ namespace ccf
         }
       }
       {
-        std::lock_guard<ds::Mutex> guard(recovery_secrets_lock);
+        std::scoped_lock guard(recovery_secrets_lock);
         recovered_encrypted_ledger_secrets.clear();
       }
       reset_data(quote_info.quote);
@@ -2866,7 +2856,7 @@ namespace ccf
     //
     void recover_ledger_end()
     {
-      std::lock_guard<ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
 
       if (is_reading_public_ledger())
       {
@@ -3124,20 +3114,20 @@ namespace ccf
     // taken by the recovery map hook.
     SealedRecoveryData get_cached_sealed_recovery_data()
     {
-      std::lock_guard<ds::Mutex> guard(recovery_secrets_lock);
+      std::scoped_lock guard(recovery_secrets_lock);
       return cached_sealed_recovery_data;
     }
 
     RecoveredEncryptedLedgerSecrets get_recovered_encrypted_ledger_secrets()
     {
-      std::lock_guard<ds::Mutex> guard(recovery_secrets_lock);
+      std::scoped_lock guard(recovery_secrets_lock);
       return recovered_encrypted_ledger_secrets;
     }
 
   public:
     void initiate_private_recovery(ccf::kv::Tx& tx) override
     {
-      std::lock_guard<ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       sm.expect(NodeStartupState::partOfPublicNetwork);
       LedgerSecretsMap recovered_ledger_secrets =
         share_manager.restore_recovery_shares_info(
@@ -3200,38 +3190,7 @@ namespace ccf
       }
 
       recv_node_inbound_message(
-        msg_type,
-        from,
-        data,
-        size,
-        cmd_forwarder.get(),
-        n2n_channels.get(),
-        consensus.get());
-    }
-
-    void recv_node_tls_inbound(
-      NodeMsgType type, const NodeId& from, const uint8_t* data, size_t size)
-    {
-      if (!can_process_node_inbound_message(sm))
-      {
-        LOG_DEBUG_FMT("Ignoring TLS node message before joining network");
-        return;
-      }
-      // Forwarding is deliberately dispatched independently of consensus.
-      if (type == forwarded_msg)
-      {
-        cmd_forwarder->recv_message(from, data, size, true);
-        return;
-      }
-      if (type != consensus_msg)
-      {
-        throw std::logic_error("Unexpected TLS node message purpose");
-      }
-      const auto header_size = NodeToNode::consensus_header_size(data, size);
-      const auto* header = data;
-      serialized::skip(data, size, header_size);
-      consensus->recv_message(
-        from, std::span(header, header_size), std::span(data, size));
+        msg_type, from, data, size, cmd_forwarder.get(), consensus.get());
     }
 
     //
@@ -3281,7 +3240,7 @@ namespace ccf
       }
 
       const auto [view, seqno] = consensus->get_committed_txid();
-      return ccf::TxID{view, seqno};
+      return ccf::TxID{.view = view, .seqno = seqno};
     }
 
     [[nodiscard]] bool is_reading_public_ledger() const override
@@ -3323,7 +3282,7 @@ namespace ccf
 
     bool rekey_ledger(ccf::kv::Tx& tx) override
     {
-      std::lock_guard<ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       sm.expect(NodeStartupState::partOfNetwork);
 
       // The ledger should not be re-keyed when the service is not open
@@ -3368,7 +3327,7 @@ namespace ccf
     std::optional<SnapshotVerificationInfo>
     get_recovery_snapshot_verification_info() override
     {
-      std::lock_guard<ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       return snapshot_verification_info;
     }
 
@@ -3379,7 +3338,7 @@ namespace ccf
 
     ccf::crypto::Pem get_self_signed_certificate() override
     {
-      std::lock_guard<ds::Mutex> guard(node_certificates_lock);
+      std::scoped_lock guard(node_certificates_lock);
       return self_signed_node_cert;
     }
 
@@ -3516,13 +3475,15 @@ namespace ccf
       create_params.node_id = self;
       create_params.certificate_signing_request = node_sign_kp->create_csr(
         config.node_certificate.subject_name, subject_alt_names);
+      const ccf::crypto::Pem service_cert =
+        network.identity->locked_certs().cert;
       create_params.node_endorsed_certificate =
         ccf::crypto::create_endorsed_cert(
           create_params.certificate_signing_request,
           startup_time,
           config.node_certificate.initial_validity_days,
           network.identity->priv_key,
-          network.identity->cert);
+          service_cert);
 
       // Even though endorsed certificate is updated on (global) hook, history
       // requires it to generate signatures
@@ -3530,8 +3491,8 @@ namespace ccf
         create_params.node_endorsed_certificate);
 
       create_params.public_key = node_sign_kp->public_key_pem();
-      create_params.service_cert = network.identity->cert;
-      create_params.pq_service_cert = network.identity->pq_cert;
+      create_params.service_cert = service_cert;
+      create_params.pq_service_cert = network.identity->locked_certs().pq_cert;
       create_params.quote_info = quote_info;
       create_params.public_encryption_key = node_encrypt_kp->public_key_pem();
       create_params.measurement = node_measurement;
@@ -3539,11 +3500,11 @@ namespace ccf
       create_params.snp_security_policy =
         config.attestation.environment.security_policy;
 
-      create_params.node_info_network = config.network;
+      create_params.node_info_network = config.network.node_info();
       create_params.node_data = startup_inputs.node_data;
       create_params.service_data = startup_inputs.service_data;
       create_params.create_txid = {
-        create_view, last_recovered_signed_idx.load() + 1};
+        .view = create_view, .seqno = last_recovered_signed_idx.load() + 1};
 
       if (config.sealing_recovery.has_value() && snp_tcb_version.has_value())
       {
@@ -3820,7 +3781,7 @@ namespace ccf
         const auto new_endorsed_node_cert = endorsed_certificate.value();
         std::optional<ccf::crypto::Pem> previous_endorsed_node_cert;
         {
-          std::lock_guard<ds::Mutex> cert_guard(node_certificates_lock);
+          std::scoped_lock cert_guard(node_certificates_lock);
           previous_endorsed_node_cert = endorsed_node_cert;
           endorsed_node_cert = new_endorsed_node_cert;
         }
@@ -3896,7 +3857,7 @@ namespace ccf
 
           ccf::crypto::Pem previous_self_signed_node_cert;
           {
-            std::lock_guard<ds::Mutex> cert_guard(node_certificates_lock);
+            std::scoped_lock cert_guard(node_certificates_lock);
             previous_self_signed_node_cert = self_signed_node_cert;
             self_signed_node_cert = new_self_signed_node_cert;
           }
@@ -3953,8 +3914,13 @@ namespace ccf
         std::to_underlying(w->status),
         w->cert.str());
 
-      network.identity->set_certificate(w->cert);
-      network.identity->set_pq_certificate(w->pq_cert);
+      {
+        // Both certificates are replaced under one lock, so that a reader
+        // never sees those of two different renewals
+        auto certs = network.identity->locked_certs_mut();
+        certs.cert = w->cert;
+        certs.pq_cert = w->pq_cert;
+      }
       if (w->status == ServiceStatus::OPEN)
       {
         recovered_service_opening = RecoveredServiceOpening::Committed;
@@ -4066,7 +4032,7 @@ namespace ccf
             }
 
             {
-              std::lock_guard<ds::Mutex> guard(recovery_secrets_lock);
+              std::scoped_lock guard(recovery_secrets_lock);
               recovered_encrypted_ledger_secrets.emplace_back(
                 std::move(encrypted_ledger_secret_info.value()));
             }
@@ -4089,8 +4055,10 @@ namespace ccf
       // consensus/node-to-node channels are initialised, use it (i.e. join).
       // Otherwise, specify it later, on endorsed certificate table hook (i.e.
       // start or recover).
+      const ccf::crypto::Pem service_cert =
+        network.identity->locked_certs().cert;
       n2n_channels->initialize(
-        self, network.identity->cert, node_sign_kp, endorsed_node_certificate_);
+        self, service_cert, node_sign_kp, endorsed_node_certificate_);
     }
 
     void setup_history()
@@ -4131,7 +4099,7 @@ namespace ccf
       auto shared_state = std::make_shared<aft::State>(self);
 
       auto node_client = std::make_shared<HTTPNodeClient>(rpc_map, [this]() {
-        std::lock_guard<ds::Mutex> guard(node_certificates_lock);
+        std::scoped_lock guard(node_certificates_lock);
         return endorsed_node_cert.value_or(self_signed_node_cert);
       });
 
@@ -4239,8 +4207,7 @@ namespace ccf
             {
               ccf::tasks::Task task_to_schedule = nullptr;
               {
-                std::lock_guard<ds::Mutex> guard(
-                  backup_snapshot_fetch_task_lock);
+                std::scoped_lock guard(backup_snapshot_fetch_task_lock);
                 if (
                   backup_snapshot_fetch_task != nullptr &&
                   !backup_snapshot_fetch_task->is_cancelled())
@@ -4359,16 +4326,6 @@ namespace ccf
     }
 
   public:
-    void set_n2n_message_limit(size_t message_limit)
-    {
-      n2n_channels->set_message_limit(message_limit);
-    }
-
-    void set_n2n_idle_timeout(std::chrono::milliseconds idle_timeout)
-    {
-      n2n_channels->set_idle_timeout(idle_timeout);
-    }
-
     [[nodiscard]] const ccf::CCFConfig& get_node_config() const override
     {
       return config;
@@ -4377,11 +4334,6 @@ namespace ccf
     [[nodiscard]] const nlohmann::json& get_node_data() const override
     {
       return startup_inputs.node_data;
-    }
-
-    ccf::crypto::Pem get_network_cert() override
-    {
-      return network.identity->cert;
     }
 
     std::shared_ptr<ccf::kv::Store> get_store() override

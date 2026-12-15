@@ -101,7 +101,7 @@ The user can then make user RPCs.
 To enroll a certificate-free user, pass ``did_key`` instead of ``cert`` to ``set_user``, and use that ``did:key`` as the user ID in later proposals.
 See :ref:`architecture/cryptography:Identity IDs` and :doc:`migrating_identity_ids`.
 
-A user can also be enrolled with an ML-DSA certificate or ``did:key``, to authenticate over TLS only.
+A user can also be enrolled with an ML-DSA certificate or ``did:key``, for both TLS and COSE Sign1 authentication.
 ``keygenerator.sh --name user_name --ml-dsa ML-DSA-65`` generates such an identity, with ``--public-key-only`` for one enrolled with its ``did:key``.
 
 User Data

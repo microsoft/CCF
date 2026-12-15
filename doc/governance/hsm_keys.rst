@@ -31,12 +31,12 @@ Members' identity certificates should be generated on the `secp384r1` elliptic c
     $ az keyvault key show --vault-name $VAULT_NAME --name $IDENTITY_CERT_NAME
     # Outputs key information, including kid url
 
-Members' encryption keys should be RSA 2048 keys, generated with the `az keyvault key create <https://learn.microsoft.com/en-us/cli/azure/keyvault/key?view=azure-cli-latest#az-keyvault-key-create>`_ command:
+Members' encryption keys should be RSA 3072 keys, generated with the `az keyvault key create <https://learn.microsoft.com/en-us/cli/azure/keyvault/key?view=azure-cli-latest#az-keyvault-key-create>`_ command:
 
 .. code-block:: bash
 
     $ export ENCRYPTION_KEY_NAME="<encryption-key-name>"
-    $ az keyvault key create --vault-name $VAULT_NAME --name $ENCRYPTION_KEY_NAME --kty RSA-HSM --ops decrypt
+    $ az keyvault key create --vault-name $VAULT_NAME --name $ENCRYPTION_KEY_NAME --kty RSA-HSM --size 3072 --ops decrypt
     # Outputs key details, including kid url
 
 The identity certificate and public encryption key can be downloaded to a PEM file and be passed on to members to be registered in a CCF service as a trusted member identity (see :ref:`governance/adding_member:Registering a New Member`). Alternatively, if the service has not yet been started, the public member identity can be passed on to operators and registered via the ``command.start.members`` configuration entry (see :ref:`operations/start_network:Starting the First Node`):
@@ -83,6 +83,7 @@ COSE Signing
 .. note:: The `ccf_cose_sign1*` scripts are distributed in the `ccf` Python package, available on PyPI. It can be installed with `pip install ccf`.
 
 As an alternative to the ``ccf_cose_sign1`` script when signing offline, CCF provides the ``ccf_cose_sign1_prepare`` and ``ccf_cose_sign1_finish`` scripts.
+These prepare and finish scripts currently support elliptic curve keys only (not ML-DSA keys).
 
 ``ccf_cose_sign1_prepare`` takes the same arguments as ``ccf_cose_sign1``, minus the signing key, to produce a payload that can be sent to AKV:
 

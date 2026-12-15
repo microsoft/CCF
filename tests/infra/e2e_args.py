@@ -9,6 +9,7 @@ from pathlib import Path
 
 from loguru import logger as LOG
 
+import infra.crypto
 import infra.interfaces
 import infra.network
 import infra.path
@@ -43,7 +44,7 @@ CLI_ARGUMENT_CONFIG_PATHS = {
     "throws_if_reqs_not_met": None,
     "subject_name": "node_certificate.subject_name",
     "subject_alt_names": None,
-    "participants_curve": None,
+    "participants_key_params": None,
     "join_timer_s": "command.join.retry_timeout",
     "initial_member_count": None,
     "initial_operator_provisioner_count": None,
@@ -93,7 +94,6 @@ CLI_ARGUMENT_CONFIG_PATHS = {
     "ledger_max_read_bytes": "ledger.max_read_size",
     "ledger_max_pending_append_bytes": "ledger.max_pending_append_bytes",
     "node_to_node_max_message_bytes": "node_to_node.max_message_size",
-    "node_to_node_tls": None,
     "gov_api_version": None,
 }
 
@@ -494,11 +494,11 @@ def cli_args(
         default=[],
     )
     parser.add_argument(
-        "--participants-curve",
-        help="Curve to use for member and user identities",
-        default=infra.network.EllipticCurve.secp384r1.name,
-        type=lambda curve: infra.network.EllipticCurve[curve],
-        choices=list(infra.network.EllipticCurve),
+        "--participants-key-params",
+        help="Key parameters to use for member and user identities",
+        default=infra.crypto.ECKeyParams(infra.crypto.EllipticCurve.secp384r1),
+        type=infra.crypto.parse_key_params,
+        choices=list(infra.crypto.ALL_KEY_PARAMS),
     )
     parser.add_argument(
         "--join-timer-s",
@@ -720,11 +720,6 @@ def cli_args(
         "--node-to-node-max-message-bytes",
         help="Maximum inbound node-to-node frame size (size string)",
         type=str,
-    )
-    parser.add_argument(
-        "--node-to-node-tls",
-        help="Enable the opt-in N2N TLS listener on locally configured nodes",
-        action="store_true",
     )
     parser.add_argument(
         "--gov-api-version",

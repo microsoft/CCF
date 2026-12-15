@@ -72,7 +72,7 @@ namespace asynchost
     void report_fatal_error(const std::string& message) override
     {
       {
-        std::lock_guard<std::mutex> guard(mutex);
+        std::scoped_lock guard(mutex);
         if (!fatal_error.has_value())
         {
           fatal_error = message;
@@ -93,7 +93,7 @@ namespace asynchost
     {
       std::optional<std::string> error;
       {
-        std::lock_guard<std::mutex> guard(mutex);
+        std::scoped_lock guard(mutex);
         error = fatal_error;
       }
 

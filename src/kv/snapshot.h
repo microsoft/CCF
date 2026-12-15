@@ -53,7 +53,7 @@ namespace ccf::kv
       // - Because snapshot generation and ledger rekey can be interleaved,
       // consider historical ledger secrets when encrypting snapshot (see
       // https://github.com/microsoft/CCF/issues/3796).
-      const TxID tx_id{0, version};
+      const TxID tx_id{.view = 0, .seqno = version};
       constexpr bool historical_hint = true;
 
       // Snapshots may be large, so only the output is allocated: the size of

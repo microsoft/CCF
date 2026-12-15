@@ -49,8 +49,6 @@ Checks: >
   modernize-*,
   -modernize-use-trailing-return-type,
   -modernize-avoid-c-arrays,
-  -modernize-use-designated-initializers,
-  -modernize-use-scoped-lock,
   performance-*,
   -performance-avoid-endl,
   -performance-unnecessary-value-param,

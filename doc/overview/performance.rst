@@ -45,8 +45,6 @@ Each Locust run saves collector tags, record and byte counts, process counts and
 For the ``fluentd`` test above, this is ``workspace/fluentd_common/20ms_fluentd.json``.
 See :ref:`observability_export` for the event format and delivery guarantees.
 
-For a finer grained view of performance the clients in these tests can also dump the precise times each transaction was sent and its response received, for later analysis. The ``samples`` folder contains a ``plot_tx_times`` Python script which produces plots from this data.
-
 Profiling
 ---------
 

@@ -19,24 +19,10 @@ namespace ccf
   // Type of messages exchanged between nodes
   enum class NodeMsgType : Node2NodeMsg
   {
-    channel_msg = 0,
-    consensus_msg,
+    consensus_msg = 1,
     forwarded_msg
   };
   using enum NodeMsgType;
-
-  // NB: The node-to-node channels assume only 2 types of messages exist, and
-  // treat them differently. Adding a new message type will likely need
-  // additional changes.
-
-  // Types of channel messages
-  enum class ChannelMsg : Node2NodeMsg
-  {
-    key_exchange_init = 0,
-    key_exchange_response,
-    key_exchange_final
-  };
-  using enum ChannelMsg;
 
   // Types of frontend messages
   enum class ForwardedMsg : Node2NodeMsg

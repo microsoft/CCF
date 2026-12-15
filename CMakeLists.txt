@@ -98,15 +98,6 @@ if(VERBOSE_LOGGING)
   set(TEST_LOGGING_LEVEL "trace")
 endif()
 
-option(
-  USE_NULL_ENCRYPTOR
-  "Turn off encryption of ledger updates - debug only"
-  OFF
-)
-if(USE_NULL_ENCRYPTOR)
-  add_compile_definitions(USE_NULL_ENCRYPTOR)
-endif()
-
 option(SAN "Enable Address and Undefined Behavior Sanitizers" OFF)
 option(BUILD_END_TO_END_TESTS "Build end to end tests" ON)
 option(COVERAGE "Enable coverage mapping" OFF)
@@ -787,12 +778,6 @@ if(BUILD_TESTS)
         "LINKER:--wrap=SSL_shutdown"
     )
     add_unit_test(
-      node_connections_test
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/host/test/node_connections.cpp
-    )
-    target_link_libraries(node_connections_test PRIVATE ccf_tasks uv)
-
-    add_unit_test(
       node_tls_test
       ${CMAKE_CURRENT_SOURCE_DIR}/src/node/test/node_tls.cpp
     )
@@ -1078,16 +1063,17 @@ if(BUILD_TESTS)
     target_link_libraries(pqtest PRIVATE ${CMAKE_THREAD_LIBS_INIT})
 
     add_unit_test(
-      channels_test
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/node/test/channels.cpp
-    )
-    target_link_libraries(channels_test PRIVATE ccf_tasks)
-
-    add_unit_test(
       http_test
       ${CMAKE_CURRENT_SOURCE_DIR}/src/http/test/http_test.cpp
     )
     target_link_libraries(http_test PRIVATE http_parser)
+
+    if(FUZZING)
+      add_fuzz_test(
+        http_accept_fuzz_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/http/test/http_accept_fuzz.cpp
+      )
+    endif()
 
     add_unit_test(
       http_etag_test
@@ -1446,13 +1432,6 @@ if(BUILD_TESTS)
   )
 
   add_e2e_test(
-    NAME n2n_transport_bridge_test
-    PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/n2n_transport_bridge.py
-    BUCKET bucket_a
-    BUILD_DEPENDS logging
-  )
-
-  add_e2e_test(
     NAME recovery_test
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/recovery.py
     BUCKET bucket_b
@@ -1480,10 +1459,7 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/identity_recovery_snapshot.py
     BUCKET bucket_b
     BUILD_DEPENDS logging
-    ADDITIONAL_ARGS
-      --regex
-      ^recovery_intermediate_snapshot_join$
-      --node-to-node-tls
+    ADDITIONAL_ARGS --regex ^recovery_intermediate_snapshot_join$
   )
 
   add_e2e_test(
@@ -1691,7 +1667,7 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/forwarding.py
     BUCKET bucket_c
     BUILD_DEPENDS logging
-    ADDITIONAL_ARGS --package samples/apps/logging/logging --node-to-node-tls
+    ADDITIONAL_ARGS --package samples/apps/logging/logging
   )
 
   add_e2e_test(
@@ -1750,7 +1726,7 @@ if(BUILD_TESTS)
     BUILD_DEPENDS logging
     DETECT_DEADLOCKS
     CONFIGURATIONS partitions
-    ADDITIONAL_ARGS --group-subset consistency-traced --node-to-node-tls
+    ADDITIONAL_ARGS --group-subset consistency-traced
   )
 
   add_e2e_test(
@@ -1760,7 +1736,7 @@ if(BUILD_TESTS)
     BUILD_DEPENDS logging
     DETECT_DEADLOCKS
     CONFIGURATIONS partitions
-    ADDITIONAL_ARGS --group-subset untraced --node-to-node-tls
+    ADDITIONAL_ARGS --group-subset untraced
   )
 
   add_e2e_test(
@@ -1849,7 +1825,6 @@ if(BUILD_TESTS)
       NO_TRACE_CAPTURE
       ADDITIONAL_ARGS
         ${LTS_TEST_ARGS}
-        --node-to-node-tls
         --constitution
         ${CMAKE_SOURCE_DIR}/samples/constitutions/virtual/virtual_attestation_actions.js
     )
@@ -1871,10 +1846,7 @@ if(BUILD_TESTS)
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/nodes.py
     BUCKET bucket_b
     BUILD_DEPENDS logging
-    ADDITIONAL_ARGS
-      ${RECONFIG_TEST_ARGS}
-      ${ROTATION_TEST_ARGS}
-      --node-to-node-tls
+    ADDITIONAL_ARGS ${RECONFIG_TEST_ARGS} ${ROTATION_TEST_ARGS}
   )
 
   # Certificate-authenticated blocking logging workload, driven by locust so

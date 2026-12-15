@@ -344,7 +344,8 @@ namespace ccf
       phdr.feed,
       sevsnpvm_guest_svn);
 
-    pal::UVMEndorsements end{did, phdr.feed, sevsnpvm_guest_svn};
+    pal::UVMEndorsements end{
+      .did = did, .feed = phdr.feed, .svn = sevsnpvm_guest_svn};
 
     if (
       enforce_uvm_roots_of_trust &&

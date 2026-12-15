@@ -4,64 +4,61 @@
 
 #include "consensus/aft/cft_types.h"
 #include "consensus/aft/consensus_channels.h"
-#include "ds/internal_logger.h"
 #include "ds/serialized.h"
-#include "node/rpc/rpc_handler.h"
-#include "node_types.h"
-
-#include <algorithm>
-#include <exception>
-#include <format>
-#include <span>
-#include <utility>
+#include "node/node_transport.h"
 
 namespace ccf
 {
   class NodeToNode : public aft::ConsensusChannels
   {
+    std::shared_ptr<AbstractNodeTransport> transport;
+    NodeId self;
+    crypto::Pem service;
+    crypto::ECKeyPairPtr key;
+
   public:
-    ~NodeToNode() override = default;
+    explicit NodeToNode(std::shared_ptr<AbstractNodeTransport> transport_) :
+      transport(std::move(transport_))
+    {}
 
-    class DroppedMessageException : public std::exception
+    void initialize(
+      const NodeId& self_,
+      const crypto::Pem& service_,
+      crypto::ECKeyPairPtr key_,
+      const std::optional<crypto::Pem>& cert = std::nullopt)
     {
-    public:
-      NodeId from;
-
-      DroppedMessageException(NodeId from_) : from(std::move(from_)) {}
-    };
-
-    virtual void close_channel(const NodeId& peer_id) = 0;
-
-    template <class T>
-    bool send_authenticated(const NodeId& to, NodeMsgType type, const T& data)
-    {
-      return send_authenticated(
-        to, type, reinterpret_cast<const uint8_t*>(&data), sizeof(T));
+      self = self_;
+      service = service_;
+      key = std::move(key_);
+      if (cert)
+      {
+        transport->set_tls_identity(service, key, *cert);
+      }
     }
 
-    template <>
-    bool send_authenticated(
-      const NodeId& to, NodeMsgType type, const std::vector<uint8_t>& data)
+    void set_endorsed_node_cert(const crypto::Pem& cert)
     {
-      return send_authenticated(to, type, data.data(), data.size());
+      transport->set_tls_identity(service, key, cert);
     }
 
-    virtual bool send_authenticated(
-      const NodeId& to, NodeMsgType type, const uint8_t* data, size_t size) = 0;
+    void associate_node_tls_address(
+      const NodeId& peer, const std::optional<std::string>& address) override
+    {
+      transport->associate_tls_address(peer, address);
+    }
+
+    void close_channel(const NodeId& peer)
+    {
+      transport->close_tls(peer);
+    }
 
     using aft::ConsensusChannels::send_consensus_message;
 
     bool send_consensus_message(
-      const NodeId& to, const uint8_t* data, size_t size) final
+      const NodeId& to, const uint8_t* data, size_t size) override
     {
-      return send_authenticated(to, NodeMsgType::consensus_msg, data, size);
+      return transport->send_tls(to, consensus_msg, self, {}, {data, size});
     }
-
-    virtual bool recv_authenticated(
-      const NodeId& from,
-      std::span<const uint8_t> header,
-      const uint8_t*& data,
-      size_t& size) = 0;
 
     static size_t consensus_header_size(const uint8_t* data, size_t size)
     {
@@ -103,77 +100,19 @@ namespace ccf
       }
     }
 
-    // Returns borrowed message and payload views after verifying the legacy
-    // header and replay counter. The caller must keep the buffer alive and
-    // unchanged until synchronous consensus processing has finished.
-    std::pair<std::span<const uint8_t>, std::span<const uint8_t>>
-    recv_consensus_message(
-      const NodeId& from, const uint8_t* buffer, size_t size)
-    {
-      const uint8_t* data = buffer;
-      const auto header_size = consensus_header_size(data, size);
-
-      serialized::skip(data, size, header_size);
-      if (!recv_authenticated(from, {buffer, header_size}, data, size))
-      {
-        throw DroppedMessageException(from);
-      }
-
-      // The payload has independent ledger protection, not channel
-      // authentication.
-      return {{buffer, header_size}, {data, size}};
-    }
-
-    virtual bool recv_channel_message(
-      const NodeId& from, const uint8_t* data, size_t size) = 0;
-
-    virtual void initialize(
-      const NodeId& self_id,
-      const ccf::crypto::Pem& service_cert,
-      ccf::crypto::ECKeyPairPtr node_kp,
-      const std::optional<ccf::crypto::Pem>& node_cert = std::nullopt) = 0;
-
-    virtual void set_endorsed_node_cert(
-      const ccf::crypto::Pem& endorsed_node_cert) = 0;
-
-    virtual bool send_encrypted(
-      const NodeId& to,
-      NodeMsgType type,
-      std::span<const uint8_t> header,
-      const std::vector<uint8_t>& data) = 0;
-
     template <class T>
     bool send_encrypted(
       const NodeId& to,
       NodeMsgType type,
       const std::vector<uint8_t>& data,
-      const T& msg_hdr)
+      const T& header)
     {
-      std::span<const uint8_t> hdr_s{
-        reinterpret_cast<const uint8_t*>(&msg_hdr), sizeof(T)};
-      return send_encrypted(to, type, hdr_s, data);
+      return transport->send_tls(
+        to,
+        type,
+        self,
+        {reinterpret_cast<const uint8_t*>(&header), sizeof(T)},
+        data);
     }
-
-    template <class T>
-    std::pair<T, std::vector<uint8_t>> recv_encrypted(
-      const NodeId& from, const uint8_t*& data, size_t& size)
-    {
-      std::span<const uint8_t> ts(data, sizeof(T));
-      auto t = serialized::read<T>(data, size);
-
-      std::vector<uint8_t> plain = recv_encrypted(from, ts, data, size);
-      return std::make_pair(t, plain);
-    }
-
-    virtual std::vector<uint8_t> recv_encrypted(
-      const NodeId& from,
-      std::span<const uint8_t> header,
-      const uint8_t* data,
-      size_t size) = 0;
-
-    virtual void set_message_limit(size_t message_limit) = 0;
-    virtual void set_idle_timeout(std::chrono::milliseconds idle_timeout) = 0;
-
-    virtual void tick(std::chrono::milliseconds elapsed) = 0;
   };
 }

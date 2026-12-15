@@ -295,7 +295,10 @@ namespace ccf
         positions_offset));
     }
 
-    return {std::move(file), entries_end, positions_offset == 0};
+    return {
+      .file = std::move(file),
+      .entries_end = entries_end,
+      .allow_partial_tail = positions_offset == 0};
   }
 
   static std::optional<std::vector<uint8_t>>

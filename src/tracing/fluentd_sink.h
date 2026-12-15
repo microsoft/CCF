@@ -394,7 +394,7 @@ namespace ccf::tracing
             return;
           }
         }
-        pollfd descriptor{fd, POLLOUT, 0};
+        pollfd descriptor{.fd = fd, .events = POLLOUT, .revents = 0};
         const auto rc = ::poll(&descriptor, 1, 0);
         if (rc == 0 || (rc < 0 && errno == EINTR))
         {

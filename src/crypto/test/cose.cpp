@@ -1452,6 +1452,15 @@ TEST_CASE("ECDSA algorithm identifiers")
   REQUIRE(ccf::cose::is_rsa_alg(-39)); // PS512
   REQUIRE_FALSE(ccf::cose::is_rsa_alg(-9));
   REQUIRE_FALSE(ccf::cose::is_rsa_alg(-7));
+
+  REQUIRE(ccf::cose::is_mldsa_alg(-48)); // ML-DSA-44
+  REQUIRE(ccf::cose::is_mldsa_alg(-49)); // ML-DSA-65
+  REQUIRE(ccf::cose::is_mldsa_alg(-50)); // ML-DSA-87
+  REQUIRE_FALSE(ccf::cose::is_mldsa_alg(-47));
+  REQUIRE_FALSE(ccf::cose::is_mldsa_alg(-51));
+  REQUIRE_FALSE(ccf::cose::is_mldsa_alg(-7));
+  REQUIRE_FALSE(ccf::cose::is_mldsa_alg(-37));
+  REQUIRE_FALSE(ccf::cose::is_mldsa_alg(0));
 }
 
 // COSE_Key labels

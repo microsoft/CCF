@@ -788,11 +788,6 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
       return node_data;
     }
 
-    ccf::crypto::Pem get_network_cert() override
-    {
-      return {};
-    }
-
     void stop_notice() override {}
 
     bool has_received_stop_notice() override
@@ -974,7 +969,7 @@ namespace ccf
       ccf::kv::Version snapshot_seqno,
       std::vector<uint8_t>&& snapshot_raw)
     {
-      std::lock_guard<ds::Mutex> guard(node_state.lock);
+      std::scoped_lock guard(node_state.lock);
       node_state.start_type = StartType::Recover;
       node_state.advance_state(NodeStartupState::initialized);
       node_state.startup_snapshot_info = std::make_unique<StartupSnapshotInfo>(
@@ -984,7 +979,7 @@ namespace ccf
     static void install_recovery_snapshot_and_start_locked(
       NodeState& node_state)
     {
-      std::lock_guard<ds::Mutex> guard(node_state.lock);
+      std::scoped_lock guard(node_state.lock);
       node_state.install_recovery_snapshot_and_start_unsafe();
     }
 
@@ -1279,7 +1274,7 @@ TEST_CASE(
         thread.join();
       }
     }
-  } join_on_exit{install_gate, installer};
+  } join_on_exit{.gate = install_gate, .thread = installer};
 
   install_gate.wait_until_entered();
   CHECK(
@@ -1356,7 +1351,7 @@ TEST_CASE(
         thread.join();
       }
     }
-  } release_lock_on_exit{lock_gate, lock_holder};
+  } release_lock_on_exit{.gate = lock_gate, .thread = lock_holder};
 
   lock_gate.wait_until_entered();
 

@@ -70,15 +70,17 @@ namespace ccf
       std::string&& msg,
       const std::vector<nlohmann::json>& details = {}) override
     {
-      nlohmann::json body =
-        ccf::ODataErrorResponse{ccf::ODataError{code, std::move(msg), details}};
+      nlohmann::json body = ccf::ODataErrorResponse{ccf::ODataError{
+        .code = code, .message = std::move(msg), .details = details}};
       set_response_json(body, status);
     }
 
     void set_error(ccf::ErrorDetails&& error) override
     {
-      nlohmann::json body = ccf::ODataErrorResponse{
-        ccf::ODataError{std::move(error.code), std::move(error.msg), {}}};
+      nlohmann::json body = ccf::ODataErrorResponse{ccf::ODataError{
+        .code = std::move(error.code),
+        .message = std::move(error.msg),
+        .details = {}}};
       set_response_json(body, error.status);
     }
 

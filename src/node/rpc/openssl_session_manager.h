@@ -95,7 +95,7 @@ namespace ccf
       const size_t size = data.size();
       std::shared_ptr<ccf::Session> session;
       {
-        std::lock_guard<std::mutex> guard(conns_mutex);
+        std::scoped_lock guard(conns_mutex);
         // find() then insert, rather than operator[], so that first sight of a
         // connection is an explicit case. An entry is only ever removed by
         // on_close, and the transport delivers nothing for a connection after
@@ -139,7 +139,7 @@ namespace ccf
     {
       size_t to_release = 0;
       {
-        std::lock_guard<std::mutex> guard(conns_mutex);
+        std::scoped_lock guard(conns_mutex);
         auto it = conns.find(conn_id);
         if (it != conns.end())
         {
@@ -193,7 +193,7 @@ namespace ccf
     // The session for `id`, or nullptr. Thread-safe.
     std::shared_ptr<ccf::Session> get_session(::tcp::ConnID id)
     {
-      std::lock_guard<std::mutex> guard(conns_mutex);
+      std::scoped_lock guard(conns_mutex);
       auto it = conns.find(id);
       return it == conns.end() ? nullptr : it->second.session;
     }
@@ -232,7 +232,7 @@ namespace ccf
     void close_socket(::tcp::ConnID id) override
     {
       {
-        std::lock_guard<std::mutex> guard(conns_mutex);
+        std::scoped_lock guard(conns_mutex);
         auto it = conns.find(id);
         if (it != conns.end())
         {
@@ -249,7 +249,7 @@ namespace ccf
     {
       size_t to_release = 0;
       {
-        std::lock_guard<std::mutex> guard(conns_mutex);
+        std::scoped_lock guard(conns_mutex);
         auto it = conns.find(id);
         if (it == conns.end())
         {

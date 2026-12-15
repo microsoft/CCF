@@ -66,9 +66,9 @@ namespace http
         LOG_DEBUG_FMT("Request is too large: {}", e.what());
 
         send_odata_error_response(ccf::ErrorDetails{
-          HTTP_STATUS_PAYLOAD_TOO_LARGE,
-          ccf::errors::RequestBodyTooLarge,
-          e.what()});
+          .status = HTTP_STATUS_PAYLOAD_TOO_LARGE,
+          .code = ccf::errors::RequestBodyTooLarge,
+          .msg = e.what()});
 
         close_session();
       }
@@ -82,9 +82,9 @@ namespace http
         LOG_DEBUG_FMT("Request target is too long: {}", e.what());
 
         send_odata_error_response(ccf::ErrorDetails{
-          HTTP_STATUS_URI_TOO_LONG,
-          ccf::errors::RequestTargetTooLong,
-          e.what()});
+          .status = HTTP_STATUS_URI_TOO_LONG,
+          .code = ccf::errors::RequestTargetTooLong,
+          .msg = e.what()});
 
         close_session();
       }
@@ -98,9 +98,9 @@ namespace http
         LOG_DEBUG_FMT("Request header is too large: {}", e.what());
 
         send_odata_error_response(ccf::ErrorDetails{
-          HTTP_STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE,
-          ccf::errors::RequestHeaderTooLarge,
-          e.what()});
+          .status = HTTP_STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE,
+          .code = ccf::errors::RequestHeaderTooLarge,
+          .msg = e.what()});
 
         close_session();
       }
@@ -167,9 +167,9 @@ namespace http
         catch (std::exception& e)
         {
           send_odata_error_response(ccf::ErrorDetails{
-            HTTP_STATUS_INTERNAL_SERVER_ERROR,
-            ccf::errors::InternalError,
-            std::format("Error constructing RpcContext: {}", e.what())});
+            .status = HTTP_STATUS_INTERNAL_SERVER_ERROR,
+            .code = ccf::errors::InternalError,
+            .msg = std::format("Error constructing RpcContext: {}", e.what())});
           close_session();
           return;
         }
@@ -213,7 +213,12 @@ namespace http
               {
                 // Build the context and let the handler modify the response
                 ccf::endpoints::CommittedTxInfo info{
-                  rpc_ctx, transaction_id, status, ws_digest, ce, claims};
+                  .rpc_ctx = rpc_ctx,
+                  .tx_id = transaction_id,
+                  .status = status,
+                  .write_set_digest = ws_digest,
+                  .commit_evidence = ce,
+                  .claims_digest = claims};
                 committed_func(info);
 
                 // Write the response
@@ -259,9 +264,9 @@ namespace http
       catch (const std::exception& e)
       {
         send_odata_error_response(ccf::ErrorDetails{
-          HTTP_STATUS_INTERNAL_SERVER_ERROR,
-          ccf::errors::InternalError,
-          std::format("Exception: {}", e.what())});
+          .status = HTTP_STATUS_INTERNAL_SERVER_ERROR,
+          .code = ccf::errors::InternalError,
+          .msg = std::format("Exception: {}", e.what())});
 
         // On any exception, close the connection.
         LOG_FAIL_FMT("Closing connection");

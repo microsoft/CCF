@@ -17,7 +17,7 @@ from collections import deque
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from enum import Enum, IntEnum, auto
+from enum import Enum, auto
 from typing import ClassVar
 
 import ccf.ledger
@@ -38,6 +38,7 @@ import infra.proc
 import infra.remote
 from infra.clients import CCFConnectionException, CCFIOException, flush_info
 from infra.consortium import slurp_file
+from infra.crypto import EllipticCurve  # noqa: F401
 from infra.tx_status import TxStatus
 
 # JOIN_TIMEOUT should be greater than the worst case quote verification time (~ 25 secs)
@@ -65,14 +66,6 @@ class ServiceStatus(Enum):
     RECOVERING = "Recovering"
     WAITING_FOR_RECOVERY_SHARES = "WaitingForRecoveryShares"
     CLOSED = "Closed"
-
-
-class EllipticCurve(IntEnum):
-    secp384r1 = 0
-    secp256r1 = 1
-
-    def next(self):
-        return EllipticCurve((self.value + 1) % len(EllipticCurve))
 
 
 class PrimaryNotFound(Exception):
@@ -753,7 +746,7 @@ class Network:
 
             self.consortium.add_member(
                 self.consortium.generate_new_member(
-                    curve=args.participants_curve,
+                    key_params=args.participants_key_params,
                     recovery_role=recovery_role,
                     member_data=member_data,
                     id_format=member_id_format,
@@ -796,7 +789,7 @@ class Network:
         initial_users = [
             f"user{user_id}" for user_id in list(range(max(0, args.initial_user_count)))
         ]
-        self.create_users(initial_users, args.participants_curve)
+        self.create_users(initial_users, args.participants_key_params)
 
         self.consortium.add_users_and_transition_service_to_open(
             get_target_node(args, primary), initial_users
@@ -1870,19 +1863,11 @@ class Network:
     def create_user(
         self,
         local_user_id,
-        curve=None,
+        key_params: infra.crypto.KeyParams,
         record=True,
         id_format="sha256",
-        mldsa_parameter_set=None,
     ):
-        assert (curve is None) != (
-            mldsa_parameter_set is None
-        ), "Specify exactly one of curve or mldsa_parameter_set"
-        key_args = (
-            ["--ml-dsa", mldsa_parameter_set]
-            if mldsa_parameter_set is not None
-            else ["--curve", f"{curve.name}"]
-        )
+        key_args = infra.crypto.keygenerator_args(key_params)
         identity_args = ["--public-key-only"] if id_format == "did:key" else []
         infra.proc.ccall(
             self.key_generator,
@@ -1911,9 +1896,9 @@ class Network:
 
         return new_user
 
-    def create_users(self, local_user_ids, curve):
+    def create_users(self, local_user_ids, key_params: infra.crypto.KeyParams):
         for local_user_id in local_user_ids:
-            self.create_user(local_user_id, curve)
+            self.create_user(local_user_id, key_params)
 
     def get_members(self):
         return self.consortium.members

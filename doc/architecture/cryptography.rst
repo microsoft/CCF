@@ -137,12 +137,11 @@ CCF does not detect or prevent enrolling the same public key under both ID forma
 Each enrollment has its own ID, data, status, and recovery role, and removing one does not affect the other.
 If both are enrolled in the same role, TLS client certificate authentication with the enrolled certificate identifies the caller by its certificate fingerprint ID; other certificates carrying the same key identify the caller by its ``did:key``.
 
-A user can authenticate with an ML-DSA key over TLS, by presenting a client certificate carrying that key to an endpoint using TLS client certificate authentication.
-The user is enrolled either with that certificate, and identified by its fingerprint, or with the ``did:key`` of the ML-DSA public key, and identified by it whichever certificate carries the key.
+Members and users can authenticate with an ML-DSA key (ML-DSA-44, ML-DSA-65, or ML-DSA-87), enrolled either with an X.509 certificate (identified by its fingerprint) or with the ``did:key`` of the ML-DSA public key.
+ML-DSA identities can authenticate both over TLS, by presenting a client certificate carrying that key, and via COSE Sign1 requests signed with pure ML-DSA (COSE algorithms ``ML-DSA-44``, ``ML-DSA-65``, and ``ML-DSA-87`` per RFC 9964).
 The ``did:key`` of an ML-DSA key is much longer than that of an elliptic curve key, up to 3552 characters for ML-DSA-87.
-Before enrolling one, make sure that the ID checks of the service's constitution allow for this length, as those of the default constitution do: a constitution limiting IDs to the length of an elliptic curve ``did:key`` can enroll an ML-DSA ``did:key`` with ``set_user``, but rejects it in ``remove_user``, so the user cannot be removed until the constitution is updated.
-ML-DSA identities cannot authenticate COSE Sign1 requests, for which CCF only accepts ECDSA signatures.
-Member enrollment does not reject ML-DSA keys, but ML-DSA member identities are not supported: activating a member, submitting and voting on proposals, and submitting a recovery share all require COSE Sign1 requests, so such a member remains ``Accepted`` and cannot take part in governance or recovery.
+Before enrolling one, make sure that the ID checks of the service's constitution allow for this length, as those of the default constitution do: a constitution limiting IDs to the length of an elliptic curve ``did:key`` can enroll an ML-DSA ``did:key`` with ``set_user`` or ``set_member``, but rejects it in ``remove_user`` or ``remove_member``, so the identity cannot be removed until the constitution is updated.
+Offline HSM prepare/finish COSE signing (``ccf_cose_sign1_prepare`` and ``ccf_cose_sign1_finish``) does not currently support ML-DSA keys.
 
 See :doc:`/governance/migrating_identity_ids` for the user and member migration procedure.
 
@@ -166,4 +165,4 @@ Public-key certificates, signatures, and ephemeral Diffie-Hellman key exchanges 
 
 The ``service_identity_curve_choice`` determines the curve used by CCF for the service and node identities.
 User and member certificates do not need to match this, and can be created on any supported curve.
-User identities can also use ML-DSA keys to authenticate over TLS, as described in :ref:`architecture/cryptography:Identity IDs`.
+Member and user identities can also use ML-DSA keys (ML-DSA-44, ML-DSA-65, and ML-DSA-87) for TLS and COSE Sign1 authentication, as described in :ref:`architecture/cryptography:Identity IDs`.

@@ -501,7 +501,9 @@ namespace ccf::snapshots
       const auto url_components = ccf::nonstd::split(snapshot_url, "/");
       const std::string snapshot_name(url_components.back());
 
-      return SnapshotResponse{snapshot_name, std::move(response_body->buffer)};
+      return SnapshotResponse{
+        .snapshot_name = snapshot_name,
+        .snapshot_data = std::move(response_body->buffer)};
     }
     catch (const std::exception& e)
     {

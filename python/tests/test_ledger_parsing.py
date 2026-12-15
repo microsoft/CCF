@@ -4,14 +4,18 @@
 """Regression tests for ledger and snapshot public domain parsing."""
 
 import base64
+import datetime
 import glob
 import json
 import os
 import re
 import runpy
 import struct
+from hashlib import sha256
 from unittest.mock import patch
 
+import cbor2
+import ccf.cose
 import ccf.ledger
 import ccf.ledger_viz
 import ccf.merkletree
@@ -19,12 +23,26 @@ import ccf.read_ledger
 import ccf.signatures
 import ccf.split_ledger
 import pytest
+from ccf.signatures import WELL_KNOWN_SINGLETON_TABLE_KEY, IdentityType
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa, utils
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.x509.oid import NameOID
 
 TABLE = "public:test"
 TESTDATA_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "tests", "testdata")
 # Snapshots written by releases before 7.0 carry JSON receipts, which
 # ccf.ledger.Snapshot rejects
 LEGACY_RECEIPT_SNAPSHOT_SERVICES = {"eol_service", "expired_service", "sgx_service"}
+# Written by a node of a service with an ML-DSA identity, during
+# recovery_snapshot_endorsements_test
+NODE_SNAPSHOT_WITH_RECEIPTS_MAP = os.path.join(
+    os.path.dirname(__file__),
+    "testdata",
+    "snapshot_receipts_map",
+    "snapshot_10_11.committed",
+)
 
 
 def length_prefixed(data: bytes) -> bytes:
@@ -1073,3 +1091,190 @@ def test_read_ledger_does_not_modify_rules(tmp_path):
             tables_format_rules=rules,
         )
     assert rules == [("^public:test$", rule)]
+
+
+def _self_signed_cert_pem(key) -> str:
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Snapshot service")])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(
+            key,
+            hashes.SHA384() if isinstance(key, ec.EllipticCurvePrivateKey) else None,
+        )
+    )
+    return cert.public_bytes(Encoding.PEM).decode("ascii")
+
+
+@pytest.fixture(scope="module")
+def keys():
+    return {
+        IdentityType.CLASSICAL: ec.generate_private_key(ec.SECP384R1()),
+        IdentityType.PQ: mldsa.MLDSA65PrivateKey.generate(),
+    }
+
+
+class TestSnapshotReceipts:
+    WRITE_SET_DIGEST = sha256(b"write set").digest()
+    COMMIT_EVIDENCE = "ce:2.42"
+
+    @staticmethod
+    def snapshot_body(keys, with_pq_cert: bool = True) -> bytes:
+        info = {"cert": _self_signed_cert_pem(keys[IdentityType.CLASSICAL])}
+        if with_pq_cert:
+            info["pq_cert"] = _self_signed_cert_pem(keys[IdentityType.PQ])
+        body = padded(length_prefixed(WELL_KNOWN_SINGLETON_TABLE_KEY))
+        body += padded(
+            length_prefixed(struct.pack("<q", 1) + json.dumps(info).encode())
+        )
+        domain = (
+            snapshot_prefix()
+            + length_prefixed(ccf.ledger.SERVICE_INFO_TABLE_NAME.encode())
+            + struct.pack("<qQ", 1, len(body))
+            + body
+        )
+        return entry(1, {}, domain=domain)
+
+    def receipt(
+        self, key, snapshot: bytes, write_set_digest=WRITE_SET_DIGEST, txid="2.42"
+    ) -> bytes:
+        spki = key.public_key().public_bytes(
+            Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+        )
+        classical = isinstance(key, ec.EllipticCurvePrivateKey)
+        protected = cbor2.dumps(
+            {
+                1: -35 if classical else ccf.cose.COSE_ALG_ML_DSA_65,
+                4: sha256(spki).hexdigest().encode("ascii"),
+                ccf.cose.COSE_PHDR_VDS_LABEL: ccf.cose.COSE_PHDR_VDS_CCF_LEDGER_SHA256,
+            }
+            | ({} if txid is None else {"ccf.v1": {"txid": txid}})
+        )
+        claim = sha256(snapshot).digest()
+        root = sha256(
+            write_set_digest + sha256(self.COMMIT_EVIDENCE.encode()).digest() + claim
+        ).digest()
+        to_sign = cbor2.dumps(["Signature1", protected, b"", root])
+        if classical:
+            r, s = utils.decode_dss_signature(
+                key.sign(to_sign, ec.ECDSA(hashes.SHA384()))
+            )
+            signature = r.to_bytes(48, "big") + s.to_bytes(48, "big")
+        else:
+            signature = key.sign(to_sign)
+        proof = {1: [write_set_digest, self.COMMIT_EVIDENCE, claim], 2: []}
+        return cbor2.dumps(
+            cbor2.CBORTag(
+                18, [protected, {396: {-1: [cbor2.dumps(proof)]}}, None, signature]
+            )
+        )
+
+    def receipts(self, keys, snapshot: bytes) -> dict[int, bytes]:
+        return {
+            int(identity_type): self.receipt(key, snapshot)
+            for identity_type, key in keys.items()
+        }
+
+    @staticmethod
+    def open_snapshot(tmp_path, snapshot: bytes, receipt: bytes):
+        path = tmp_path / "snapshot_1_2.committed"
+        path.write_bytes(snapshot + receipt)
+        return ccf.ledger.Snapshot(str(path))
+
+    def test_accepted_receipts(self, tmp_path, keys):
+        snapshot = self.snapshot_body(keys)
+        r = self.receipts(keys, snapshot)
+        both = list(IdentityType)
+        for receipt, expected in [
+            (cbor2.dumps(r), both),
+            # Not deterministically encoded
+            (b"\xa2" + b"".join(cbor2.dumps([k, r[k]])[1:] for k in (1, 0)), both),
+            (cbor2.dumps({0: r[0]}), both[:1]),
+            # As written by 7.x
+            (r[0], both[:1]),
+        ]:
+            with self.open_snapshot(tmp_path, snapshot, receipt) as s:
+                assert s.get_receipts() == {k: r[k] for k in expected}
+                assert list(s.get_receipts()) == expected
+
+    @pytest.mark.parametrize("identity_type", list(IdentityType))
+    def test_every_receipt_is_verified(self, tmp_path, keys, identity_type):
+        snapshot = self.snapshot_body(keys)
+        key = keys[identity_type]
+        other_root = sha256(b"other").digest()
+        invalid = ccf.ledger.InvalidSnapshotException
+        for receipt, error in [
+            (self.receipt(key, snapshot + b"x"), ValueError),
+            (self.receipt(key, snapshot, write_set_digest=other_root), invalid),
+            # Of another transaction
+            (self.receipt(key, snapshot, txid="2.43"), invalid),
+        ]:
+            receipts = self.receipts(keys, snapshot) | {int(identity_type): receipt}
+            with pytest.raises(error):
+                self.open_snapshot(tmp_path, snapshot, cbor2.dumps(receipts))
+
+    @pytest.mark.parametrize("txid", [None, 42])
+    def test_receipts_require_a_transaction_id(self, tmp_path, keys, txid):
+        snapshot = self.snapshot_body(keys)
+        r = {int(t): self.receipt(k, snapshot, txid=txid) for t, k in keys.items()}
+        for receipt in [cbor2.dumps(r), r[0]]:
+            with pytest.raises(
+                ccf.ledger.InvalidSnapshotException, match="no transaction ID"
+            ):
+                self.open_snapshot(tmp_path, snapshot, receipt)
+
+    def test_pq_receipt_requires_mldsa_pq_cert(self, tmp_path, keys):
+        ec_as_pq = keys | {IdentityType.PQ: ec.generate_private_key(ec.SECP384R1())}
+        for signers, with_pq_cert, match in [
+            (ec_as_pq, True, "pq_cert is not a PQ service certificate"),
+            (keys, False, "missing the PQ service certificate"),
+        ]:
+            snapshot = self.snapshot_body(signers, with_pq_cert)
+            receipts = cbor2.dumps(self.receipts(signers, snapshot))
+            with pytest.raises(ccf.ledger.InvalidSnapshotException, match=match):
+                self.open_snapshot(tmp_path, snapshot, receipts)
+
+    def test_malformed_receipt_maps_rejected(self, tmp_path, keys):
+        snapshot = self.snapshot_body(keys)
+        classical, pq = self.receipts(keys, snapshot).values()
+        valid = cbor2.dumps({0: classical, 1: pq})
+        for receipt in [
+            b"\xa0",
+            cbor2.dumps({1: pq}),
+            cbor2.dumps({0: classical, 2: pq}),
+            cbor2.dumps({"0": classical}),
+            cbor2.dumps({0: classical, True: pq}),
+            cbor2.dumps({False: classical}),
+            cbor2.dumps({0.0: classical}),
+            # Receipt not in a byte string
+            b"\xa1\x00" + classical,
+            # Duplicate key
+            b"\xa4" + valid[1:] + valid[1:],
+            valid + b"\x00",
+            valid[:-1],
+        ]:
+            with pytest.raises(ccf.ledger.InvalidSnapshotException):
+                self.open_snapshot(tmp_path, snapshot, receipt)
+
+    def test_node_snapshot_receipts_verified(self, tmp_path):
+        with ccf.ledger.Snapshot(NODE_SNAPSHOT_WITH_RECEIPTS_MAP) as s:
+            receipts = s.get_receipts()
+            assert s.get_public_domain().get_seqno() == 10
+        assert list(receipts) == list(IdentityType)
+
+        with open(NODE_SNAPSHOT_WITH_RECEIPTS_MAP, "rb") as f:
+            raw = f.read()
+        path = tmp_path / "snapshot_10_11.committed"
+        for receipt in receipts.values():
+            # The final COSE_Sign1 array element is the signature byte string
+            forged = bytearray(raw)
+            forged[raw.rindex(receipt) + len(receipt) - 1] ^= 1
+            path.write_bytes(forged)
+            with pytest.raises(ccf.signatures.InvalidRootCoseSignatureException):
+                ccf.ledger.Snapshot(str(path))

@@ -117,7 +117,7 @@ namespace ccf
         {
           throw std::bad_alloc();
         }
-        storage.large = {buffer, count};
+        storage.large = {.data = buffer, .capacity = count};
         length_and_heap = (count << 1) | HEAP_FLAG;
         return buffer;
       }
@@ -159,7 +159,7 @@ namespace ccf
         }
         std::memcpy(replacement, storage.small.bytes, previous_size);
       }
-      storage.large = {replacement, next_capacity};
+      storage.large = {.data = replacement, .capacity = next_capacity};
       length_and_heap = (previous_size << 1) | HEAP_FLAG;
     }
 

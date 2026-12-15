@@ -34,7 +34,5 @@ namespace ccf
     // the signatures is populated, or both if present.
     [[nodiscard]] virtual std::optional<CachedSignature> get_signature_for(
       ccf::SeqNo seqno) const = 0;
-
-    virtual void set_max_cache_size(size_t n) = 0;
   };
 }

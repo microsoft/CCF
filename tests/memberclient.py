@@ -6,6 +6,7 @@ import re
 import infra.clients
 import infra.consistency_trace
 import infra.consortium
+import infra.crypto
 import infra.e2e_args
 import infra.network
 import suite.test_requirements as reqs
@@ -88,7 +89,7 @@ def test_rapid_governance(network, args):
     for _ in range(repeats):
         member = network.consortium.generate_and_add_new_member(
             node,
-            curve=args.participants_curve,
+            key_params=args.participants_key_params,
         )
         member.ack(node)
         network.consortium.remove_member(node, member)
@@ -101,12 +102,12 @@ def test_corrupted_signature(network, args):
     node = network.find_node_by_role(role=infra.network.NodeRole.PRIMARY)
 
     # Test each supported curve
-    for curve in infra.network.EllipticCurve:
+    for curve in infra.crypto.EllipticCurve:
         LOG.info(f"Testing curve: {curve.name}")
         # Add a member so we have at least one on this curve
         member = network.consortium.generate_and_add_new_member(
             node,
-            curve=curve,
+            key_params=infra.crypto.ECKeyParams(curve),
         )
 
         r = member.ack(node)
@@ -149,14 +150,14 @@ def test_governance(network, args):
     except infra.proposal.ProposalNotCreated:
         pass
 
-    LOG.info("Proposal to add a new member (with different curve)")
+    LOG.info("Proposal to add a new member (with different key parameters)")
     (
         new_member_proposal,
         new_member,
         careful_vote,
     ) = network.consortium.generate_and_propose_new_member(
         remote_node=node,
-        curve=infra.network.EllipticCurve(args.participants_curve).next(),
+        key_params=args.participants_key_params.next(),
     )
 
     LOG.info("Check proposal has been recorded in open state")

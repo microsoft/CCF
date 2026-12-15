@@ -126,7 +126,7 @@ namespace ccf
 
     void fetch()
     {
-      std::lock_guard<ccf::ds::Mutex> guard(this->lock);
+      std::scoped_lock guard(this->lock);
       fetch_unsafe();
     }
 
@@ -150,7 +150,7 @@ namespace ccf
 
       void do_task_implementation() override
       {
-        std::lock_guard<ccf::ds::Mutex> guard(self->lock);
+        std::scoped_lock guard(self->lock);
 
         auto* response_body = request->get_response_body();
         const auto& response_headers = request->get_response_headers();
@@ -335,7 +335,7 @@ namespace ccf
 
     void fetch_endorsements()
     {
-      std::lock_guard<ccf::ds::Mutex> guard(this->lock);
+      std::scoped_lock guard(this->lock);
       servers = std::list<Server>(config.servers);
       server_retries_count = 0;
 

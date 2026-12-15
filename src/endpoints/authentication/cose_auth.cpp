@@ -129,7 +129,10 @@ namespace ccf
         "Parse COSE payload");
 
       DecomposedCoseSign1 decomposed{
-        phdr_raw.as_bytes(), payload, signature, parsed.alg};
+        .phdr_bytes = phdr_raw.as_bytes(),
+        .payload = payload,
+        .sig = signature,
+        .alg = parsed.alg};
       return {parsed, decomposed};
     }
 
@@ -219,7 +222,10 @@ namespace ccf
         "Parse COSE payload");
 
       DecomposedCoseSign1 decomposed{
-        phdr_raw.as_bytes(), payload, signature, parsed.alg};
+        .phdr_bytes = phdr_raw.as_bytes(),
+        .payload = payload,
+        .sig = signature,
+        .alg = parsed.alg};
       return {parsed, decomposed};
     }
   }
@@ -255,7 +261,7 @@ namespace ccf
       cose::extract_governance_protected_header_and_signature(
         ctx->get_request_body());
 
-    if (!cose::is_ecdsa_alg(phdr.alg))
+    if (!cose::is_ecdsa_alg(phdr.alg) && !cose::is_mldsa_alg(phdr.alg))
     {
       error_reason = std::format("Unsupported algorithm: {}", phdr.alg);
       return nullptr;
@@ -409,7 +415,7 @@ namespace ccf
     auto [phdr, decomposed] = cose::extract_protected_header_and_signature(
       ctx->get_request_body(), msg_type_name, msg_created_at_name);
 
-    if (!cose::is_ecdsa_alg(phdr.alg))
+    if (!cose::is_ecdsa_alg(phdr.alg) && !cose::is_mldsa_alg(phdr.alg))
     {
       error_reason = std::format("Unsupported algorithm: {}", phdr.alg);
       return nullptr;

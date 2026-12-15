@@ -29,10 +29,10 @@ namespace ccf
       AbstractNodeState& node_state_, InterfaceRegexes interface_regexes) :
       node_state(node_state_),
       node_config_state(
-        {node_state_.get_node_config(),
-         node_state_.get_node_data(),
-         std::move(interface_regexes),
-         true})
+        {.node_config = node_state_.get_node_config(),
+         .node_data = node_state_.get_node_data(),
+         .rpc_interface_regexes = std::move(interface_regexes),
+         .initialized = true})
     {}
 
     ~NodeConfigurationSubsystem() override = default;

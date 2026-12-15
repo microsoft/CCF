@@ -23,9 +23,10 @@ namespace ccf
     {
       // The transport already terminated TLS, so we can respond immediately.
       Base::send_odata_error_response(ccf::ErrorDetails{
-        HTTP_STATUS_SERVICE_UNAVAILABLE,
-        ccf::errors::SessionCapExhausted,
-        "Service is currently busy and unable to serve new connections"});
+        .status = HTTP_STATUS_SERVICE_UNAVAILABLE,
+        .code = ccf::errors::SessionCapExhausted,
+        .msg =
+          "Service is currently busy and unable to serve new connections"});
 
       Base::close_session();
     }

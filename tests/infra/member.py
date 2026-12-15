@@ -156,7 +156,7 @@ class Member:
         share_script,
         recovery_role=RecoveryRole.Participant,
         key_generator=None,
-        curve=None,
+        key_params: infra.crypto.KeyParams | None = None,
         member_data=None,
         authenticate_session=True,
         gov_api_impl=None,
@@ -194,13 +194,12 @@ class Member:
             self.member_info["recovery_role"] = "Owner"
 
         if key_generator is not None:
-            assert curve is not None
+            assert key_params is not None
 
             key_generator_args = [
                 "--name",
                 self.local_id,
-                "--curve",
-                f"{curve.name}",
+                *infra.crypto.keygenerator_args(key_params),
             ]
             if id_format == "did:key":
                 key_generator_args += ["--public-key-only"]

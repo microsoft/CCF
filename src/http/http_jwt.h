@@ -198,12 +198,12 @@ namespace http
         return std::nullopt;
       }
       Token parsed = {
-        header,
-        header_typed,
-        payload,
-        payload_typed,
-        signature_raw,
-        signed_content};
+        .header = header,
+        .header_typed = header_typed,
+        .payload = payload,
+        .payload_typed = payload_typed,
+        .signature = signature_raw,
+        .signed_content = signed_content};
       return parsed;
     }
 

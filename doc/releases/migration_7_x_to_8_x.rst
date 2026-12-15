@@ -14,20 +14,34 @@ Removal of request forwarding between nodes is planned for 8.0. Migrate applicat
 
 This requires changes to RPC interface configuration, endpoint definitions, and client redirect handling. See :doc:`fwd_to_redirect` for configuration examples, endpoint strategy mappings, and authentication considerations.
 
+Snapshot Verification on Join
+-----------------------------
+
+New joiners require snapshot verification material in trusted join responses, including when joining without a snapshot.
+They cannot complete a join to older joinees that omit this material; disabling snapshot fetching or supplying a local snapshot does not restore compatibility.
+Consequently, a direct rolling upgrade from such versions is not supported.
+A compatible intermediate release must supply the material before introducing new joiners, or operators must use :doc:`disaster recovery </operations/recovery>` instead.
+This receiving-side requirement does not change whether an older joiner is accepted by a newer joinee.
+See :ref:`operations/ledger_snapshot:Join or Recover From Snapshot` for the required fields and verification procedure.
+
 Node-to-Node TLS
 ----------------
 
-The 7.x bridge supports opt-in TLS alongside legacy channels.
-TLS-only configuration and removal of the legacy endpoint are deferred to 8.0.
+CCF 7.0.31 and later 7.x releases support opt-in TLS alongside legacy channels.
+CCF 8.0 requires TLS and removes legacy non-TLS channels and their listener.
+``network.node_to_node_tls_interface`` is required; the obsolete ``network.node_to_node_interface`` field is ignored without parsing its value.
 First upgrade every node to a TLS-capable bridge release.
+TLS endpoint metadata alone does not establish support: 7.0.30 and earlier 7.x releases may preserve the field without creating a TLS listener.
 Only TLS-capable nodes should advertise TLS endpoints: do not configure ``node_to_node_tls_interface`` on pre-bridge releases, which preserve the field but do not open a TLS listener.
 Then replace nodes with the TLS-capable bridge release, explicitly configuring both endpoints and permitting network access to both.
 TLS is exercised between dual-enabled nodes while pairs involving legacy-only nodes continue using legacy channels.
 
-Before any later TLS-only upgrade, inspect each trusted node's recorded network information through ``GET /node/network/nodes`` and verify its TLS published endpoint is present and reachable.
+Before upgrading to 8.0, inspect each trusted node's recorded network information through ``GET /node/network/nodes`` and verify its TLS published endpoint is present and reachable.
 An older primary may have dropped the TLS field from a joining node's metadata.
 Upgrading that primary or changing local configuration alone does not repair previously recorded metadata: replace the affected node through a metadata-aware primary.
-Do not introduce TLS-only nodes until all required peers advertise usable TLS endpoints.
+Do not introduce 8.0 nodes until all required peers advertise usable TLS endpoints.
+On 8.0 nodes, configure only the TLS endpoint and permit access to its port.
+The resolved node address file contains only ``node_to_node_tls_interface``; update consumers that read the former ``node_to_node_interface`` key.
 See :doc:`/operations/configuration` for the opt-in configuration.
 
 Ringbuffer-Era Configuration
@@ -146,6 +160,8 @@ The following public C++ headers and compatibility APIs, deprecated in 7.x or ea
      - TAV verifies AMD root signing keys internally during ``ccf::pal::verify_snp_attestation_report()`` and ``ccf::pal::verify_snp_attestation_report_and_get()``
    * - Unused legacy aliases ``ccf::historical::CheckAvailability``, ``ccf::OpenIDJWKMetadataLegacy``, and ``ccf::JwtPublicSigningKeysMetadataLegacy``
      - ``ccf::historical::CheckHistoricalTxStatus``, ``ccf::OpenIDJWKMetadata``, and ``ccf::JwtPublicSigningKeysMetadata``
+   * - Unused SGX symbols ``ccf::pal::sgx_attestation_report_data_size``, ``ccf::pal::SgxAttestationReportData``, ``ccf::pal::schema_name(const SgxAttestationMeasurement*)``, ``ccf::pal::Platform::SGX``, and ``ccf::JwtIssuerKeyFilter``
+     - None; Intel SGX is no longer supported. Use SNP or Virtual attestation types instead.
 
 Removed Deprecated Python SDK Compatibility APIs
 ------------------------------------------------

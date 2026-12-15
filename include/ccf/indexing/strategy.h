@@ -82,7 +82,7 @@ namespace ccf::indexing
       const auto base = Base::next_requested();
       if (base.has_value())
       {
-        std::lock_guard<ccf::ds::Mutex> guard(lock);
+        std::scoped_lock guard(lock);
         if (*base <= max_requested_seqno)
         {
           return base;
@@ -94,7 +94,7 @@ namespace ccf::indexing
 
     void extend_index_to(ccf::TxID to_txid)
     {
-      std::lock_guard<ccf::ds::Mutex> guard(lock);
+      std::scoped_lock guard(lock);
       max_requested_seqno = std::max(to_txid.seqno, max_requested_seqno);
     }
   };

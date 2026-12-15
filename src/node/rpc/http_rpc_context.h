@@ -16,8 +16,10 @@ namespace http
 {
   inline std::vector<uint8_t> error(ccf::ErrorDetails&& error)
   {
-    nlohmann::json body = ccf::ODataErrorResponse{
-      ccf::ODataError{std::move(error.code), std::move(error.msg), {}}};
+    nlohmann::json body = ccf::ODataErrorResponse{ccf::ODataError{
+      .code = std::move(error.code),
+      .message = std::move(error.msg),
+      .details = {}}};
     const auto s = body.dump();
 
     std::vector<uint8_t> data(s.begin(), s.end());
@@ -34,7 +36,7 @@ namespace http
   inline std::vector<uint8_t> error(
     ccf::http_status status, const std::string& code, std::string&& msg)
   {
-    return error({status, code, std::move(msg)});
+    return error({.status = status, .code = code, .msg = std::move(msg)});
   }
 
   class HttpRpcContext : public ccf::RpcContextImpl

@@ -61,6 +61,7 @@ def test_keygenerator(tmp_path, curve, public_key_only, encryption_key):
         assert isinstance(enc_private, rsa.RSAPrivateKey)
         assert isinstance(enc_public, rsa.RSAPublicKey)
         assert enc_private.public_key().public_numbers() == enc_public.public_numbers()
+        assert enc_public.key_size == 3072
 
 
 @pytest.mark.parametrize(

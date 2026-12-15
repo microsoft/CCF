@@ -120,7 +120,7 @@ namespace ccf::kv::trace
     {
       if (auto* sink = active.load(std::memory_order_acquire))
       {
-        std::lock_guard guard(sink->mutex);
+        std::scoped_lock guard(sink->mutex);
         if (auto* info = sink->find(store))
         {
           f(*sink, *info);
@@ -133,7 +133,7 @@ namespace ccf::kv::trace
       if (auto* sink = active.load(std::memory_order_acquire);
           sink && id.tx != 0)
       {
-        std::lock_guard guard(sink->mutex);
+        std::scoped_lock guard(sink->mutex);
         for (auto& [_, info] : sink->stores)
         {
           if (info.id == id.store)
@@ -181,7 +181,7 @@ namespace ccf::kv::trace
       return;
     }
     {
-      std::lock_guard guard(sink->mutex);
+      std::scoped_lock guard(sink->mutex);
       if (!sink->stores.empty() || !sink->attempts.empty())
       {
         sink->append(
@@ -204,7 +204,7 @@ namespace ccf::kv::trace
   {
     if (auto* sink = active.load(std::memory_order_acquire))
     {
-      std::lock_guard guard(sink->mutex);
+      std::scoped_lock guard(sink->mutex);
       sink->append(type, std::move(fields));
     }
   }
@@ -213,7 +213,7 @@ namespace ccf::kv::trace
   {
     if (auto* sink = active.load(std::memory_order_acquire))
     {
-      std::lock_guard guard(sink->mutex);
+      std::scoped_lock guard(sink->mutex);
       if (id.tx == 0 || !sink->attempts.contains(id.tx))
       {
         sink->append(
@@ -248,7 +248,7 @@ namespace ccf::kv::trace
   {
     if (auto* sink = active.load(std::memory_order_acquire))
     {
-      std::lock_guard guard(sink->mutex);
+      std::scoped_lock guard(sink->mutex);
       Json fields = {{"operation", operation_}};
       auto it = sink->stores.find(store);
       if (it != sink->stores.end())
@@ -263,7 +263,7 @@ namespace ccf::kv::trace
   {
     if (auto* sink = active.load(std::memory_order_acquire))
     {
-      std::lock_guard guard(sink->mutex);
+      std::scoped_lock guard(sink->mutex);
       const auto id = ++sink->next_store;
       sink->stores.emplace(store, StoreInfo{id});
       sink->append("store_create", {{"store", id}});
@@ -291,7 +291,7 @@ namespace ccf::kv::trace
   {
     if (auto* sink = active.load(std::memory_order_acquire))
     {
-      std::lock_guard guard(sink->mutex);
+      std::scoped_lock guard(sink->mutex);
       sink->append("tx_end", {{"store", id.store}, {"tx", id.tx}});
       sink->attempts.erase(id.tx);
       sink->completed_attempts.erase(id.tx);

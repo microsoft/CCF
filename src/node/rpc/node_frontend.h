@@ -42,6 +42,7 @@
 #include <format>
 #include <llhttp/llhttp.h>
 #include <stdexcept>
+#include <utility>
 
 namespace ccf
 {
@@ -233,21 +234,23 @@ namespace ccf
       auto pk_pem = ccf::crypto::public_key_pem_from_cert(self_signed_node_der);
 
       std::optional<ExistingNodeInfo> existing_node_info = std::nullopt;
-      nodes->foreach([&existing_node_info,
-                      &pk_pem,
-                      &node_status,
-                      &endorsed_node_certificates](
-                       const NodeId& nid, const NodeInfo& ni) {
-        if (
-          ni.public_key == pk_pem &&
-          (!node_status.has_value() || ni.status == node_status.value()))
-        {
-          existing_node_info = {
-            nid, ni.ledger_secret_seqno, endorsed_node_certificates->get(nid)};
-          return false;
-        }
-        return true;
-      });
+      nodes->foreach(
+        [&existing_node_info,
+         &pk_pem,
+         &node_status,
+         &endorsed_node_certificates](const NodeId& nid, const NodeInfo& ni) {
+          if (
+            ni.public_key == pk_pem &&
+            (!node_status.has_value() || ni.status == node_status.value()))
+          {
+            existing_node_info = {
+              .node_id = nid,
+              .ledger_secret_seqno = ni.ledger_secret_seqno,
+              .endorsed_certificate = endorsed_node_certificates->get(nid)};
+            return false;
+          }
+          return true;
+        });
 
       return existing_node_info;
     }
@@ -426,12 +429,14 @@ namespace ccf
           // node certificate and use it verbatim in endorsed certificate
           auto [valid_from, valid_to] =
             ccf::crypto::make_verifier(node_der)->validity_period();
+          const ccf::crypto::Pem service_cert =
+            this->network.identity->locked_certs().cert;
           endorsed_certificate = ccf::crypto::create_endorsed_cert(
             in.certificate_signing_request.value(),
             valid_from,
             valid_to,
             this->network.identity->priv_key,
-            this->network.identity->cert);
+            service_cert);
 
           node_endorsed_certificates->put(
             joining_node_id, {endorsed_certificate.value()});
@@ -463,7 +468,8 @@ namespace ccf
         return;
       }
 
-      SnapshotVerificationInfo verification_info{network.identity->cert, {}};
+      SnapshotVerificationInfo verification_info{
+        .trust_anchor = info.identity.locked_certs().cert, .endorsements = {}};
       const auto service = tx.ro(network.service)->get();
       if (
         in.startup_seqno.has_value() && in.startup_seqno.value() != 0 &&
@@ -514,8 +520,13 @@ namespace ccf
             throw std::logic_error("Invalid snapshot endorsement epoch");
           }
           verification_info.endorsements.push_back(
-            {ccf::kv::NoVersion,
-             {std::move(raw), key, *begin, end, std::nullopt}});
+            {.write_version = ccf::kv::NoVersion,
+             .endorsement = {
+               .endorsement = std::move(raw),
+               .endorsing_key = key,
+               .endorsement_epoch_begin = *begin,
+               .endorsement_epoch_end = end,
+               .previous_version = std::nullopt}});
           key = endorsed_key;
         }
         std::ranges::reverse(verification_info.endorsements);
@@ -1801,8 +1812,11 @@ namespace ccf
           break;
         }
         case QuoteFormat::oe_sgx_v1:
+        default:
         {
-          break;
+          throw std::logic_error(std::format(
+            "Unexpected quote format {} when creating service",
+            std::to_underlying(in.quote_info.format)));
         }
       }
 

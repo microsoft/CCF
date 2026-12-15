@@ -15,7 +15,7 @@ namespace ccf
 
     RpcException(
       ccf::http_status status, const std::string& code, std::string&& msg) :
-      error{status, code, std::move(msg)}
+      error{.status = status, .code = code, .msg = std::move(msg)}
     {}
 
     [[nodiscard]] const char* what() const noexcept override

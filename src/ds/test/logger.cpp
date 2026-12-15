@@ -282,7 +282,6 @@ public:
   }
 };
 
-#ifndef CCF_CFT_TRACING
 TEST_CASE("Logger timestamp retains microsecond precision")
 {
   std::tm tm{};
@@ -300,7 +299,6 @@ TEST_CASE("Logger timestamp retains microsecond precision")
   ts.tv_nsec = 999999999;
   CHECK(ccf::logger::get_timestamp(tm, ts) == "2026-06-16T05:30:06.999999Z");
 }
-#endif
 
 TEST_CASE("Application log formatting preserves text and JSON messages")
 {

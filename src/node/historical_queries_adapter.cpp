@@ -261,7 +261,9 @@ namespace ccf
     auto inclusion_proof =
       ccf::cose::edit::pos::AtKey{ccf::cose::header::iana::INCLUSION_PROOFS};
     ccf::cose::edit::desc::Value desc{
-      inclusion_proof, ccf::cose::header::iana::VDP, *proof};
+      .position = inclusion_proof,
+      .key = ccf::cose::header::iana::VDP,
+      .value = *proof};
 
     return ccf::cose::edit::set_unprotected_header(*signature, desc);
   }

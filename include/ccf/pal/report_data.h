@@ -43,11 +43,6 @@ namespace ccf::pal
   using VirtualAttestationReportData =
     AttestationReportData<virtual_attestation_report_data_size>;
 
-  // SGX
-  static constexpr size_t sgx_attestation_report_data_size = 32;
-  using SgxAttestationReportData =
-    AttestationReportData<sgx_attestation_report_data_size>;
-
   // SNP
   static constexpr size_t snp_attestation_report_data_size = 64;
   using SnpAttestationReportData =

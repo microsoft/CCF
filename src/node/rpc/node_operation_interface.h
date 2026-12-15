@@ -9,7 +9,7 @@
 #include "ccf/node/quote.h"
 #include "ccf/node_startup_state.h"
 #include "ccf/node_subsystem_interface.h"
-#include "ccf/service/tables/code_id.h"
+#include "ccf/pal/measurement.h"
 #include "node/recovery_decision_protocol.h"
 #include "node/session_metrics.h"
 #include "node/snapshot_verification_info.h"

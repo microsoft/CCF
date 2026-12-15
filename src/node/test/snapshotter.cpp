@@ -15,6 +15,7 @@
 #include "node/encryptor.h"
 #include "node/history.h"
 #include "node/recovery_snapshot_ledger.h"
+#include "node/rpc/serialization.h"
 #include "node/snapshot_serdes.h"
 #include "snapshots/filenames.h"
 
@@ -1736,8 +1737,22 @@ TEST_CASE("Snapshot receipt")
     12, {endorsement, newer_kp->public_key_der(), {2, 1}, ccf::TxID{2, 10}, 1}};
   const ccf::SnapshotVerificationInfo historical{newer_cert, {oldest}};
   REQUIRE_NOTHROW(ccf::verify_snapshot(segments, historical, 5));
+  ccf::JoinNetworkNodeToNode::Out direct_response;
+  direct_response.node_status = ccf::NodeStatus::TRUSTED;
+  direct_response.network_info.emplace();
+  direct_response.network_info->identity.cert = service_cert;
+  direct_response.network_info->identity.priv_key =
+    service_kp->private_key_pem();
+  direct_response.network_info->snapshot_verification_info =
+    ccf::SnapshotVerificationInfo{service_cert, {}};
+  const auto received =
+    nlohmann::json(direct_response).get<ccf::JoinNetworkNodeToNode::Out>();
+  REQUIRE(received.network_info.has_value());
+  REQUIRE(received.network_info->snapshot_verification_info.has_value());
+  REQUIRE(
+    received.network_info->snapshot_verification_info->endorsements.empty());
   REQUIRE_NOTHROW(ccf::verify_snapshot(
-    segments, ccf::SnapshotVerificationInfo{service_cert, {}}, 5));
+    segments, *received.network_info->snapshot_verification_info, 5));
 
   auto newest_kp = ccf::crypto::make_ec_key_pair();
   const auto newest_cert =

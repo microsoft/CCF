@@ -45,9 +45,15 @@ namespace ccf::crypto
     };
 
     constexpr std::array<MLDSACodec, 3> MLDSA_CODECS = {
-      {{0x90, MLDSAParameterSet::ML_DSA_44, 1312},
-       {0x91, MLDSAParameterSet::ML_DSA_65, 1952},
-       {0x92, MLDSAParameterSet::ML_DSA_87, 2592}}};
+      {{.multicodec_prefix = 0x90,
+        .parameter_set = MLDSAParameterSet::ML_DSA_44,
+        .public_key_size = 1312},
+       {.multicodec_prefix = 0x91,
+        .parameter_set = MLDSAParameterSet::ML_DSA_65,
+        .public_key_size = 1952},
+       {.multicodec_prefix = 0x92,
+        .parameter_set = MLDSAParameterSet::ML_DSA_87,
+        .public_key_size = 2592}}};
 
     [[noreturn]] void invalid_key()
     {
