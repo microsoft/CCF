@@ -867,12 +867,6 @@ if(BUILD_TESTS)
     target_link_libraries(sharing_test PRIVATE ccfcrypto)
 
     add_unit_test(
-      key_exchange_test
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/key_exchange.cpp
-    )
-    target_link_libraries(key_exchange_test PRIVATE)
-
-    add_unit_test(
       history_test
       ${CMAKE_CURRENT_SOURCE_DIR}/src/node/test/history.cpp
     )

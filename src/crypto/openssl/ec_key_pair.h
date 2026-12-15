@@ -79,9 +79,6 @@ namespace ccf::crypto
       bool ca = false,
       Signer signer = Signer::SUBJECT) const override;
 
-    std::vector<uint8_t> derive_shared_secret(
-      const ECPublicKey& peer_key) override;
-
     [[nodiscard]] CurveID get_curve_id() const override;
 
     [[nodiscard]] std::vector<uint8_t> public_key_raw() const override;
