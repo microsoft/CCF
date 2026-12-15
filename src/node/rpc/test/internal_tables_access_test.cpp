@@ -2145,6 +2145,17 @@ TEST_CASE("A service created without a PQ identity can activate one")
 
   {
     auto tx = store.create_tx();
+    REQUIRE(InternalTablesAccess::endorse_previous_identity(
+      tx, *identity.key, nullptr));
+    REQUIRE_THROWS_WITH_AS(
+      activate(tx),
+      "PQ activation must follow the service opening transaction",
+      std::logic_error);
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+
+  {
+    auto tx = store.create_tx();
     activate(tx);
     const auto pq_cert = tx.ro<ccf::Service>(Tables::SERVICE)->get()->pq_cert;
     REQUIRE(pq_cert.has_value());

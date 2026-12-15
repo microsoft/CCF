@@ -519,6 +519,15 @@ namespace ccf
         throw std::logic_error(
           "This node holds no ML-DSA service key to activate");
       }
+      // Opening and activating in one proposal would look like a service
+      // that had a PQ key from creation, backdating the start of trust.
+      auto* endorsements = tx.rw<PreviousServiceIdentityEndorsement>(
+        Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
+      if (!endorsements->get_version_of_previous_write(IdentityType::CLASSICAL))
+      {
+        throw std::logic_error(
+          "PQ activation must follow the service opening transaction");
+      }
 
       const auto pq_service_cert = ccf::crypto::create_self_signed_cert(
         pq_service_key,
@@ -541,9 +550,7 @@ namespace ccf
       {
         throw std::logic_error("Failed to endorse the PQ service identity");
       }
-      tx.wo<ccf::PreviousServiceIdentityEndorsement>(
-          ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
-        ->put(IdentityType::PQ, pq_endorsement.value());
+      endorsements->put(IdentityType::PQ, pq_endorsement.value());
     }
 
     static bool is_service_created(
@@ -732,20 +739,13 @@ namespace ccf
         const auto previous_classical_version =
           previous_identity_endorsement->get_version_of_previous_write(
             IdentityType::CLASSICAL);
-        if (
-          previous_pq_version &&
-          (!previous_classical_version ||
-           previous_pq_version < previous_classical_version))
-        {
-          throw std::logic_error("Stale previous PQ service endorsement");
-        }
+        // An older PQ entry belongs to a service before a classical-only
+        // recovery and must not be linked across that gap.
+        const bool continue_pq_chain = previous_classical_version &&
+          previous_pq_version >= previous_classical_version;
 
         pq_endorsement = sign_previous_identity_endorsement(
-          tx,
-          IdentityType::PQ,
-          *pq_service_key,
-          previous_pq_version.has_value(),
-          iat);
+          tx, IdentityType::PQ, *pq_service_key, continue_pq_chain, iat);
         if (!pq_endorsement.has_value())
         {
           return false;

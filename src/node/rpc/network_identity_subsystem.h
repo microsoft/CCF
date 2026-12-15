@@ -607,11 +607,15 @@ namespace ccf
       {
         fail_fetching(e.what());
       }
-      if (!current.create_txid.has_value())
+      // Compaction makes the endorsement visible before the service hook
+      // promotes this node's pending key.
+      if (
+        !current.create_txid ||
+        (current.pq_activation && network_identity->get_pending_pq_key()))
       {
         LOG_INFO_FMT(
-          "Retrying fetching network identity as current service create "
-          "txid is not yet available or service is not yet open");
+          "Retrying fetching network identity until service opening and "
+          "key promotion complete");
         scheduler->add_delayed_task(
           [this]() { this->fetch_first(); },
           std::chrono::milliseconds(retry_interval_ms));

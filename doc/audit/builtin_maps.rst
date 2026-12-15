@@ -678,9 +678,10 @@ When a service opens, it signs with the key of each identity type an endorsement
 ``CLASSICAL`` (0) is written by every service.
 ``PQ`` (1) is written in the same transaction if the service opens with an ML-DSA identity.
 It endorses the previous ``PQ`` endorsing key over the same epochs, and with the same previous Merkle root, as ``CLASSICAL``, or its own key if the previous service had no ML-DSA identity.
-The testing-only activation proposal instead writes a PQ self-endorsement after opening, without rewriting ``CLASSICAL``.
+The testing-only activation proposal must run in a separate transaction after opening and writes a PQ self-endorsement without rewriting ``CLASSICAL``.
 On recovery, each endorsement links to its own previous write version.
 For live activation, the PQ self-endorsement names the service creation transaction, but the PQ key is trusted only from the activation transaction.
+Receipt verification uses the signature transaction, so the first PQ signature can also prove earlier transactions in the same batch.
 
 **Value**
 
