@@ -1734,8 +1734,7 @@ namespace ccf
         config.attestation.snp_endorsements_servers);
     }
 
-    // Start and Recover create an ML-DSA identity unless activation is
-    // deferred.
+    // Recovery and normal startup create an ML-DSA service identity.
     void check_pq_service_identity() const
     {
       if (!network.identity->locked_certs().pq_cert.has_value())
@@ -1799,10 +1798,11 @@ namespace ccf
           network.identity = std::make_unique<ccf::NetworkIdentity>(
             config.command.start.service_subject_name,
             curve_id,
-            config.command.start.service_mldsa_parameter_set,
+            without_pq ?
+              std::nullopt :
+              std::optional(config.command.start.service_mldsa_parameter_set),
             startup_time,
-            config.command.start.initial_service_certificate_validity_days,
-            without_pq);
+            config.command.start.initial_service_certificate_validity_days);
           if (without_pq)
           {
             LOG_INFO_FMT(
@@ -3327,7 +3327,15 @@ namespace ccf
         }
       }
 
-      const auto pending_key = network.identity->get_pending_pq_key();
+      if (
+        start_type != StartType::Start ||
+        !config.command.start.without_pq_service_identity)
+      {
+        throw std::logic_error(
+          "Live activation requires a service started without a PQ identity");
+      }
+      const auto pending_key = network.identity->get_or_create_pending_pq_key(
+        config.command.start.service_mldsa_parameter_set);
       InternalTablesAccess::activate_pq_service_identity(
         tx, pending_key, valid_from, validity_period_days);
       // Holding the key survives retries and rollback. Only the KV write

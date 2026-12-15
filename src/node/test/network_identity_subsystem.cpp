@@ -2257,14 +2257,16 @@ TEST_CASE("NetworkIdentity exposes a pending key only after activation commits")
   ccf::NetworkIdentity identity(
     "CN=Test Service",
     ccf::crypto::CurveID::SECP384R1,
-    parameter_set,
+    std::nullopt,
     valid_from,
-    365,
-    true /* defer_pq_activation */);
-  const auto pending = identity.get_pending_pq_key();
+    365);
+  REQUIRE(identity.get_pending_pq_key() == nullptr);
+  REQUIRE(identity.get_pq_key_pair() == nullptr);
+  const auto pending = identity.get_or_create_pending_pq_key(parameter_set);
   REQUIRE(pending != nullptr);
   REQUIRE(pending->get_parameter_set() == parameter_set);
   identity.set_committed_certificates(identity.cert, std::nullopt);
+  REQUIRE(identity.get_or_create_pending_pq_key(parameter_set) == pending);
   REQUIRE(identity.get_pq_key_pair() == nullptr);
   REQUIRE_FALSE(identity.renew_pq_certificate(valid_from, 30).has_value());
   const ccf::NetworkIdentity before(identity);
@@ -2288,6 +2290,9 @@ TEST_CASE("NetworkIdentity exposes a pending key only after activation commits")
     pending->self_sign("CN=Test Service", valid_from, "20270101000000Z");
   identity.set_committed_certificates(identity.cert, cert);
   REQUIRE(identity.get_pending_pq_key() == nullptr);
+  REQUIRE_THROWS_AS(
+    static_cast<void>(identity.get_or_create_pending_pq_key(parameter_set)),
+    std::logic_error);
   REQUIRE(
     identity.get_pq_key_pair()->public_key_der() == pending->public_key_der());
   REQUIRE(identity.pq_cert == cert);

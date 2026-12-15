@@ -107,10 +107,9 @@ namespace ccf
     NetworkIdentity(
       const std::string& subject_name,
       ccf::crypto::CurveID curve_id,
-      ccf::crypto::MLDSAParameterSet pq_parameter_set,
+      std::optional<ccf::crypto::MLDSAParameterSet> pq_parameter_set,
       const std::string& valid_from,
-      size_t validity_period_days,
-      bool defer_pq_activation = false)
+      size_t validity_period_days)
     {
       auto identity_key_pair =
         std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(curve_id);
@@ -122,14 +121,10 @@ namespace ccf
         {} /* SAN */,
         valid_from,
         validity_period_days);
-      if (defer_pq_activation)
-      {
-        pending_pq_key = ccf::crypto::make_mldsa_key_pair(pq_parameter_set);
-      }
-      else
+      if (pq_parameter_set)
       {
         create_pq_identity(
-          subject_name, pq_parameter_set, valid_from, validity_period_days);
+          subject_name, *pq_parameter_set, valid_from, validity_period_days);
       }
     }
 
@@ -262,6 +257,22 @@ namespace ccf
     [[nodiscard]] ccf::crypto::MLDSAKeyPairPtr get_pending_pq_key() const
     {
       std::scoped_lock guard(certs_lock);
+      return pending_pq_key;
+    }
+
+    [[nodiscard]] ccf::crypto::MLDSAKeyPairPtr get_or_create_pending_pq_key(
+      ccf::crypto::MLDSAParameterSet parameter_set)
+    {
+      std::scoped_lock guard(certs_lock);
+      if (pq_priv_key)
+      {
+        throw std::logic_error("The service already has a PQ identity");
+      }
+      // Concurrent proposals and retries must prepare the same signing key.
+      if (!pending_pq_key)
+      {
+        pending_pq_key = ccf::crypto::make_mldsa_key_pair(parameter_set);
+      }
       return pending_pq_key;
     }
 
