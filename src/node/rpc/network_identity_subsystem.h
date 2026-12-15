@@ -17,7 +17,6 @@
 #include <atomic>
 #include <chrono>
 #include <format>
-#include <utility>
 
 namespace ccf
 {
@@ -201,7 +200,7 @@ namespace ccf
         "PQ COSE endorsements chain requested for seqno {}", seqno));
 
       const auto keys = trusted_pq_keys();
-      if (!keys || seqno < keys->begin()->first)
+      if (!keys || !current_service_from || seqno < keys->begin()->first)
       {
         return std::nullopt;
       }
@@ -279,6 +278,12 @@ namespace ccf
     std::shared_ptr<const TrustedKeysPQ> publish_activation(
       const CurrentServiceIdentity& current) const
     {
+      if (
+        !current_service_from || !current.pq_endorsement ||
+        !current.pq_activation)
+      {
+        throw std::logic_error("Incomplete PQ activation record");
+      }
       const auto key = network_identity->get_pq_key_pair();
       if (!key)
       {
@@ -286,7 +291,7 @@ namespace ccf
       }
       const auto der = key->public_key_der();
       validate_self_endorsement(
-        current.pq_endorsement.value(), *current_service_from, der, key_digest);
+        *current.pq_endorsement, *current_service_from, der, key_digest);
       auto keys = std::make_shared<TrustedKeysPQ>();
       keys->emplace(*current.pq_activation, crypto::make_mldsa_public_key(der));
       pq_trusted_keys.store(keys);
@@ -475,7 +480,7 @@ namespace ccf
       }
 
       const auto from = endorsement.endorsement_epoch_begin.seqno;
-      if (is_self_endorsement(endorsement))
+      if (!endorsement.previous_version)
       {
         // As for classical, the self-endorsement starts the oldest PQ epoch
         // fetched, which is the current one when no service endorsed it
@@ -504,7 +509,7 @@ namespace ccf
         endorsement.endorsement_epoch_begin !=
           classical.endorsement_epoch_begin ||
         endorsement.endorsement_epoch_end != classical.endorsement_epoch_end ||
-        !classical.previous_version ||
+        !endorsement.endorsement_epoch_end || !classical.previous_version ||
         endorsement.previous_version < classical.previous_version)
       {
         fail_pq_fetching(std::format(
@@ -559,14 +564,13 @@ namespace ccf
           // Only a standalone activation inside this service's epoch can
           // account for a PQ write later than its opening transaction.
           if (
-            std::cmp_less(*endorsement.previous_version, from) ||
-            std::cmp_greater(
-              *endorsement.previous_version,
-              endorsement.endorsement_epoch_end->seqno))
+            *endorsement.previous_version < from ||
+            *endorsement.previous_version >
+              endorsement.endorsement_epoch_end->seqno)
           {
             fail_pq_fetching("PQ activation is outside its service epoch");
           }
-          historical_activation = *endorsement.previous_version;
+          historical_activation = endorsement.previous_version;
         }
       }
     }
@@ -777,7 +781,7 @@ namespace ccf
       {
         if (pq_fetching && historical_activation)
         {
-          fetch_next_at(*historical_activation, *endorsement.previous_version);
+          fetch_next_at(*historical_activation, endorsement.previous_version);
         }
         else
         {

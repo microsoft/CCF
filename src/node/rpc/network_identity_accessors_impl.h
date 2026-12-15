@@ -76,22 +76,26 @@ namespace ccf
       LOG_FATAL_FMT("{}", err);
       throw std::logic_error(err);
     }
-    if (service_info->pq_cert && !result.pq_endorsement)
+    if (!result.pq_endorsement)
     {
-      throw std::logic_error("Missing endorsement for the PQ service identity");
+      if (service_info->pq_cert)
+      {
+        throw std::logic_error(
+          "Missing endorsement for the PQ service identity");
+      }
+      return result;
     }
+    const auto& pq = *result.pq_endorsement;
     if (
-      result.pq_endorsement &&
-      (!service_info->pq_cert ||
-       result.pq_endorsement->endorsing_key !=
-         crypto::make_verifier(*service_info->pq_cert)->public_key_der()))
+      !service_info->pq_cert ||
+      pq.endorsing_key !=
+        crypto::make_verifier(*service_info->pq_cert)->public_key_der())
     {
       throw std::logic_error(
         "PQ endorsement does not match the published identity");
     }
     if (pq_version && pq_version > classical_version)
     {
-      const auto& pq = result.pq_endorsement.value();
       if (
         pq.previous_version || pq.endorsement_epoch_begin != result.create_txid)
       {
@@ -105,7 +109,7 @@ namespace ccf
       {
         return {};
       }
-      result.pq_activation = *pq_version;
+      result.pq_activation = pq_version;
     }
     return result;
   }
