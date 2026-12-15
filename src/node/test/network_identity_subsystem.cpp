@@ -1750,12 +1750,11 @@ TEST_CASE("An inconsistent PQ chain fails fetching")
       pq.key_der(0));
     expected_error = "does not match the classical endorsement";
   }
-  SUBCASE("Divergent PQ link points to a paired write")
+  SUBCASE("PQ link points back to its own write")
   {
     auto& endorsement = f.historical->pq_entries.at(middle_version);
-    const auto classical_version = endorsement.previous_version.value();
-    endorsement.previous_version = classical_version + 1;
-    expected_error = "Expected a standalone PQ self-endorsement";
+    endorsement.previous_version = middle_version;
+    expected_error = "Previous endorsement must precede its successor";
   }
   SUBCASE("PQ endorsement over another previous root than the classical")
   {
@@ -2329,6 +2328,45 @@ TEST_CASE("Endorsements written by consecutive services are fetched")
     services.create_and_open(second, {.view = 4, .seqno = 10});
     services.create_and_open(third, {.view = 6, .seqno = 20});
 
+    SUBCASE("Divergent PQ link points to a paired write")
+    {
+      auto& entries = services.f.historical->entries;
+      entries.emplace(activation, entries.begin()->second);
+      REQUIRE_THROWS_WITH_AS(
+        services.fetch(),
+        doctest::Contains("Expected a standalone PQ self-endorsement"),
+        std::runtime_error);
+      return;
+    }
+    SUBCASE("A missing activation does not stop classical validation")
+    {
+      services.f.historical->unavailable.insert(activation);
+      ccf::NetworkIdentitySubsystem sub(
+        services.node_state,
+        services.f.historical,
+        services.f.identity,
+        services.f.scheduler);
+      sub.start_with_config(SubsystemFixture::default_config());
+      SUBCASE("The classical self-endorsement is still checked")
+      {
+        services.f.historical->entries.begin()->second.endorsement.back() ^= 1;
+        REQUIRE_THROWS_WITH_AS(
+          services.f.scheduler->run_to_completion(),
+          doctest::Contains("failed signature verification"),
+          std::runtime_error);
+        REQUIRE(sub.endorsements_fetching_status() == ccf::FetchStatus::Failed);
+      }
+      SUBCASE("The partial PQ chain still starts at activation")
+      {
+        services.f.scheduler->run_to_completion();
+        REQUIRE(
+          sub.endorsements_fetching_status() == ccf::FetchStatus::Partial);
+        REQUIRE(sub.get_trusted_identity_for(1));
+        REQUIRE_FALSE(sub.get_trusted_identity_for_pq(activation - 1));
+        REQUIRE(sub.get_trusted_identity_for_pq(activation));
+      }
+      return;
+    }
     SUBCASE("The standalone endorsement is validated")
     {
       self.endorsement.back() ^= 1;
