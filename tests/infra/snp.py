@@ -4,7 +4,6 @@
 import base64
 import glob
 import os
-from hashlib import sha256
 
 from infra.platform_detection import SNP_SUPPORT
 
@@ -75,21 +74,3 @@ def get_container_group_security_policy_base64():
 
 def get_container_group_security_policy():
     return base64.b64decode(get_container_group_security_policy_base64()).decode()
-
-
-def get_container_group_security_policy_digest():
-    return sha256(get_container_group_security_policy().encode()).hexdigest()
-
-
-def get_container_group_uvm_endorsements_base64():
-    assert SNP_SUPPORT
-    security_context_dir = get_security_context_dir()
-    return open(
-        os.path.join(security_context_dir, ACI_SEV_SNP_FILENAME_UVM_ENDORSEMENTS),
-        "r",
-        encoding="utf-8",
-    ).read()
-
-
-def get_container_group_uvm_endorsements():
-    return base64.b64decode(get_container_group_uvm_endorsements_base64()).decode()

@@ -172,6 +172,9 @@ Use :py:func:`ccf.receipt.verify_cose` instead.
 The deprecated compatibility re-exports on ``ccf.ledger`` (``COSE_SIGNATURE_TX_TABLE_NAME``, ``SIGNATURE_TX_TABLE_NAME``, ``WELL_KNOWN_SINGLETON_TABLE_KEY``, ``InvalidRootException``, ``InvalidRootSignatureException``, ``InvalidRootCoseSignatureException``, ``UntrustedNodeException``, and ``spki_from_cert``) have also been removed.
 Import them from :py:mod:`ccf.signatures` instead.
 
+The unused ``ccf.ledger.CommitIdRangeException`` exception class (which was never raised) and ``ccf.read_ledger.fmt_hex`` helper function have been removed.
+Use ``bytes.hex()`` directly in place of ``ccf.read_ledger.fmt_hex``.
+
 ML-DSA Service Identity
 -----------------------
 
