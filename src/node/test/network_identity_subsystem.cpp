@@ -157,7 +157,6 @@ namespace
   {
   public:
     std::map<ccf::SeqNo, ccf::CoseEndorsement> entries;
-    // PQ endorsements written with the CLASSICAL ones in entries
     std::map<ccf::SeqNo, ccf::CoseEndorsement> pq_entries;
     std::set<ccf::SeqNo> unavailable;
 
@@ -168,24 +167,16 @@ namespace
       {
         return std::nullopt;
       }
-      auto it = entries.find(seq);
-      if (it == entries.end())
+      ccf::IdentityEndorsements result;
+      if (entries.contains(seq))
       {
-        // Mirror production: HistoricalStateAccessor throws when the
-        // entry is missing from a loaded historical state (as opposed
-        // to nullopt, which means "state not yet loaded"). Reaching
-        // here from a test is a test-author bug -- surface it loudly
-        // rather than silently dropping the subsystem into Retry.
-        throw std::runtime_error(std::format(
-          "MockHistoricalStateAccessor: no entry for seqno {}", seq));
+        result.classical = entries.at(seq);
       }
-      std::optional<ccf::CoseEndorsement> pq = std::nullopt;
-      const auto pq_it = pq_entries.find(seq);
-      if (pq_it != pq_entries.end())
+      if (pq_entries.contains(seq))
       {
-        pq = pq_it->second;
+        result.pq = pq_entries.at(seq);
       }
-      return ccf::IdentityEndorsements{.classical = it->second, .pq = pq};
+      return result;
     }
   };
 
@@ -1712,13 +1703,6 @@ TEST_CASE("An inconsistent PQ chain fails fetching")
     f.node_state->pq_topmost->endorsing_key = pq.key_der(1);
     expected_error = "which is not the current PQ service public key";
   }
-  SUBCASE("No PQ endorsement written when the current service opened")
-  {
-    f.node_state->pq_topmost = std::nullopt;
-    expected_error =
-      "no PQ endorsement was written with the classical endorsement for "
-      "6.201 - 8.400";
-  }
   SUBCASE("PQ endorsement written when the current service opened, no PQ key")
   {
     f.use_pq_identity_key(nullptr);
@@ -1748,17 +1732,12 @@ TEST_CASE("An inconsistent PQ chain fails fetching")
       pq.key_der(0));
     expected_error = "does not match the classical endorsement";
   }
-  SUBCASE("PQ endorsement with another previous version than the classical")
+  SUBCASE("Divergent PQ link points to a paired write")
   {
     auto& endorsement = f.historical->pq_entries.at(middle_version);
     const auto classical_version = endorsement.previous_version.value();
     endorsement.previous_version = classical_version + 1;
-    expected_error = std::format(
-      "PQ endorsements chain: endorsement for 2.1 - 4.200 with previous "
-      "version {} does not match the classical endorsement for 2.1 - 4.200 "
-      "with previous version {} written with it",
-      classical_version + 1,
-      classical_version);
+    expected_error = "Expected a standalone PQ self-endorsement";
   }
   SUBCASE("PQ endorsement over another previous root than the classical")
   {
@@ -1998,8 +1977,7 @@ TEST_CASE("PQ readers wait for identity history fetching")
     (void)sub->get_trusted_keys_pq(), ccf::IdentityHistoryNotFetched);
 }
 
-TEST_CASE(
-  "The current PQ endorsement is the one written with the CLASSICAL one")
+TEST_CASE("Reject unpublished and stale PQ endorsements")
 {
   StoreNodeStateAccessor node_state;
   const ccf::TxID first_create_txid{2, 1};
@@ -2012,13 +1990,13 @@ TEST_CASE(
   pq.endorsement_epoch_begin = first_create_txid;
   pq.endorsement = {2};
 
-  INFO("A service with a PQ identity writes both when it opens");
+  INFO("A paired endorsement cannot substitute for publishing the PQ identity");
   node_state.commit_service(
     ccf::ServiceStatus::OPEN, first_create_txid, classical, pq);
-  auto current = node_state.get_current_service_identity();
-  REQUIRE(current.endorsement.has_value());
-  REQUIRE(current.pq_endorsement.has_value());
-  REQUIRE(current.pq_endorsement->endorsement == pq.endorsement);
+  REQUIRE_THROWS_WITH_AS(
+    node_state.get_current_service_identity(),
+    doctest::Contains("does not match the published identity"),
+    std::logic_error);
 
   INFO("A later opening which writes CLASSICAL only is rejected");
   classical.endorsement_epoch_begin = second_create_txid;
@@ -2167,6 +2145,92 @@ namespace
   }
 }
 
+TEST_CASE("A published PQ identity requires its endorsement")
+{
+  WrittenServices services;
+  const WrittenServices::Keys first;
+  services.create_and_open(first, {2, 1});
+  auto tx = services.node_state->store->create_tx();
+  tx.rw<ccf::PreviousServiceIdentityEndorsement>(
+      ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+    ->remove(ccf::IdentityType::PQ);
+  REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  REQUIRE_THROWS_WITH_AS(
+    services.node_state->get_current_service_identity(),
+    doctest::Contains("Missing endorsement"),
+    std::logic_error);
+}
+
+TEST_CASE("PQ trust begins at committed activation, including during replay")
+{
+  for (bool joining : {false, true})
+  {
+    CAPTURE(joining);
+    WrittenServices services;
+    const WrittenServices::Keys first;
+    services.create_and_open(first, {2, 1}, false);
+    auto& store = *services.node_state->store;
+    store.compact(store.current_version());
+    auto& identity = *services.f.identity;
+    auto key = first.pq_key;
+    if (joining)
+    {
+      services.f.use_pq_identity_key(key);
+      identity.set_pq_certificate(
+        key->self_sign("CN=test", "20240101000000Z", "20250101000000Z"));
+    }
+    else
+    {
+      key = identity.get_or_create_pending_pq_key(
+        ccf::crypto::MLDSAParameterSet::ML_DSA_65);
+    }
+    auto live = services.fetch();
+    REQUIRE(live->get_trusted_keys_pq().empty());
+    const auto prefix = store.current_txid();
+    auto tx = store.create_tx();
+    ccf::InternalTablesAccess::activate_pq_service_identity(
+      tx, key, "20240101000000Z", 365);
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    const ccf::SeqNo activation = tx.commit_version();
+    REQUIRE(live->get_trusted_keys_pq().empty());
+    auto during = std::make_unique<ccf::NetworkIdentitySubsystem>(
+      services.node_state,
+      services.f.historical,
+      services.f.identity,
+      services.f.scheduler);
+    during->start_with_config();
+    REQUIRE(during->endorsements_fetching_status() == ccf::FetchStatus::Retry);
+    if (joining)
+    {
+      store.rollback(prefix, prefix.view + 1);
+      services.f.scheduler->fire_delayed_once();
+      REQUIRE(during->endorsements_fetching_status() == ccf::FetchStatus::Done);
+      REQUIRE(during->get_trusted_keys_pq().empty());
+      REQUIRE(live->get_trusted_keys_pq().empty());
+      auto retry = store.create_tx();
+      ccf::InternalTablesAccess::activate_pq_service_identity(
+        retry, key, "20240101000000Z", 365);
+      REQUIRE(retry.commit() == ccf::kv::CommitResult::SUCCESS);
+      REQUIRE(retry.commit_version() == tx.commit_version());
+    }
+    store.compact(activation);
+    auto read = store.create_read_only_tx();
+    const auto service = read.ro<ccf::Service>(ccf::Tables::SERVICE)->get();
+    identity.set_committed_certificates(service->cert, service->pq_cert);
+    services.f.scheduler->fire_delayed_once();
+    auto replayed = services.fetch();
+    for (const auto* sub : {live.get(), during.get(), replayed.get()})
+    {
+      REQUIRE(
+        pq_keys_der(*sub) == PQKeysDer{{activation, key->public_key_der()}});
+      REQUIRE_FALSE(sub->get_trusted_identity_for_pq(activation - 1));
+      REQUIRE_FALSE(sub->get_cose_endorsements_chain_pq(activation - 1));
+      REQUIRE(sub->get_trusted_identity_for_pq(activation));
+      REQUIRE(sub->get_cose_endorsements_chain_pq(activation)->empty());
+    }
+  }
+}
+
 TEST_CASE("Endorsements written by consecutive services are fetched")
 {
   WrittenServices services;
@@ -2213,6 +2277,49 @@ TEST_CASE("Endorsements written by consecutive services are fetched")
     REQUIRE(sub->get_cose_endorsements_chain(5)->size() == 2);
     REQUIRE_FALSE(sub->get_cose_endorsements_chain_pq(5).has_value());
     REQUIRE(sub->get_cose_endorsements_chain_pq(15)->size() == 1);
+  }
+
+  SUBCASE("PQ activated after opening, then recovered twice")
+  {
+    services.create_and_open(first, {2, 1}, false);
+    auto& store = *services.node_state->store;
+    auto tx = store.create_tx();
+    ccf::InternalTablesAccess::activate_pq_service_identity(
+      tx, first.pq_key, "20240101000000Z", 365);
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    const ccf::SeqNo activation = tx.commit_version();
+    auto read = store.create_read_only_tx();
+    auto& self = services.f.historical->pq_entries[activation];
+    self = read
+             .ro<ccf::PreviousServiceIdentityEndorsement>(
+               ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+             ->get(ccf::IdentityType::PQ)
+             .value();
+    services.create_and_open(second, {4, 10});
+    services.create_and_open(third, {6, 20});
+
+    SUBCASE("The standalone endorsement is validated")
+    {
+      self.endorsement.back() ^= 1;
+      REQUIRE_THROWS_WITH_AS(
+        services.fetch(),
+        doctest::Contains("failed signature verification"),
+        std::runtime_error);
+      return;
+    }
+    SUBCASE("Both chains survive recovery")
+    {
+      const auto sub = services.fetch();
+      REQUIRE(
+        pq_keys_der(*sub) ==
+        PQKeysDer{
+          {activation, first.pq_key->public_key_der()},
+          {10, second.pq_key->public_key_der()},
+          {20, third.pq_key->public_key_der()}});
+      REQUIRE(sub->get_cose_endorsements_chain(1)->size() == 2);
+      REQUIRE_FALSE(sub->get_cose_endorsements_chain_pq(activation - 1));
+      REQUIRE(sub->get_cose_endorsements_chain_pq(activation)->size() == 2);
+    }
   }
 }
 
