@@ -195,6 +195,7 @@ namespace ccf
     return cose::encode_merkle_proof(proof);
   }
 
+  // The service signing keys this node holds, whether active or not.
   class ServiceSigningIdentity
   {
     static Identity public_identity(const auto& key)
