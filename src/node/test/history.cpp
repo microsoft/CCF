@@ -862,7 +862,7 @@ TEST_CASE("Signing resumes when the active PQ key arrives after startup")
   REQUIRE(f.primary_store.signing_identity_lookups == 0);
 }
 
-TEST_CASE("Signing follows a live PQ identity activation and its rollback")
+TEST_CASE("Signing follows live PQ activation across rollback and compaction")
 {
   INFO("A held key is not used before it is published");
   SigningFixture f(ccf::crypto::make_mldsa_key_pair(
@@ -884,11 +884,20 @@ TEST_CASE("Signing follows a live PQ identity activation and its rollback")
   };
   check_signing(false);
 
-  const ccf::TxID before_activation{
-    f.primary_store.current_txid().view, f.primary_store.current_version()};
+  const auto compact = [&f]() {
+    const auto txid = f.primary_store.current_txid();
+    f.primary_store.compact(txid.seqno);
+    f.backup_store.compact(txid.seqno);
+    return txid;
+  };
+  const auto rollback = [&f](const ccf::TxID& txid) {
+    f.primary_store.rollback(txid, f.primary_store.commit_view());
+    f.backup_store.rollback(txid, f.backup_store.commit_view());
+  };
+  const auto before_activation = compact();
 
   INFO("Activation publishes the PQ identity");
-  f.commit([&](ccf::kv::Tx& tx) {
+  const auto activate = [&](ccf::kv::Tx& tx) {
     tx.wo<ccf::Service>(ccf::Tables::SERVICE)
       ->put(
         ccf::ServiceInfo{.cert = f.service_cert, .pq_cert = pq_service_cert});
@@ -896,19 +905,35 @@ TEST_CASE("Signing follows a live PQ identity activation and its rollback")
       ->put(
         ccf::IdentityType::PQ,
         ccf::signing_identity_from_cert(pq_service_cert));
-  });
+  };
+  f.commit(activate);
   check_signing(true);
   check_signing(true);
 
   INFO("Rolling back the activation reverts to classical signatures");
-  f.primary_store.rollback(before_activation, f.primary_store.commit_view());
-  f.backup_store.rollback(before_activation, f.backup_store.commit_view());
+  rollback(before_activation);
   // So that the signature follows the rolled back activation's seqno
   f.commit([&](ccf::kv::Tx& tx) {
     tx.wo<ccf::Service>(ccf::Tables::SERVICE)
       ->put(ccf::ServiceInfo{.cert = f.service_cert});
   });
   check_signing(false);
+
+  INFO("Reactivation uses the retained key without another delivery");
+  f.commit(activate);
+  check_signing(true);
+
+  INFO("Compaction retains the PQ identity active at the rollback boundary");
+  const auto after_activation = compact();
+  // The next identity write prunes the version cache, not compact() itself.
+  f.commit([&](ccf::kv::Tx& tx) {
+    tx.wo<ccf::Service>(ccf::Tables::SERVICE)
+      ->put(ccf::ServiceInfo{.cert = f.service_cert});
+    tx.wo<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+      ->remove(ccf::IdentityType::PQ);
+  });
+  rollback(after_activation);
+  check_signing(true);
 }
 
 TEST_CASE("Check signing works across rollback")
