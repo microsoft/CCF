@@ -300,7 +300,7 @@ For testing only, a classical-only service upgraded from 7.x to a single 8.x nod
 It writes the public key, service certificate and PQ self-endorsement in one transaction.
 Signatures covering that transaction include ML-DSA.
 The network identity exposes the key for certificate renewal only once activation commits.
-After activation commits, nodes with ML-DSA support can join from the ledger or a snapshot taken before or after activation.
+After activation commits, nodes with ML-DSA support can join by replaying the ledger from the beginning or from a snapshot taken before or after activation.
 
 **Key** Identity type as a little-endian 64-bit unsigned integer.
 
@@ -680,7 +680,7 @@ When a service opens, it signs with the key of each identity type an endorsement
 It endorses the previous ``PQ`` endorsing key over the same epochs, and with the same previous Merkle root, as ``CLASSICAL``, or its own key if the previous service had no ML-DSA identity.
 The testing-only activation proposal instead writes a PQ self-endorsement after opening, without rewriting ``CLASSICAL``.
 On recovery, each endorsement links to its own previous write version.
-The PQ self-endorsement names the service creation transaction, but the PQ key is trusted only from the activation transaction.
+For live activation, the PQ self-endorsement names the service creation transaction, but the PQ key is trusted only from the activation transaction.
 
 **Value**
 

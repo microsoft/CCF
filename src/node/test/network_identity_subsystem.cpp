@@ -2149,7 +2149,7 @@ TEST_CASE("A published PQ identity requires its endorsement")
 {
   WrittenServices services;
   const WrittenServices::Keys first;
-  services.create_and_open(first, {2, 1});
+  services.create_and_open(first, {.view = 2, .seqno = 1});
   auto tx = services.node_state->store->create_tx();
   tx.rw<ccf::PreviousServiceIdentityEndorsement>(
       ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
@@ -2168,7 +2168,7 @@ TEST_CASE("PQ trust begins at committed activation, including during replay")
     CAPTURE(joining);
     WrittenServices services;
     const WrittenServices::Keys first;
-    services.create_and_open(first, {2, 1}, false);
+    services.create_and_open(first, {.view = 2, .seqno = 1}, false);
     auto& store = *services.node_state->store;
     store.compact(store.current_version());
     auto& identity = *services.f.identity;
@@ -2281,7 +2281,7 @@ TEST_CASE("Endorsements written by consecutive services are fetched")
 
   SUBCASE("PQ activated after opening, then recovered twice")
   {
-    services.create_and_open(first, {2, 1}, false);
+    services.create_and_open(first, {.view = 2, .seqno = 1}, false);
     auto& store = *services.node_state->store;
     auto tx = store.create_tx();
     ccf::InternalTablesAccess::activate_pq_service_identity(
@@ -2289,14 +2289,19 @@ TEST_CASE("Endorsements written by consecutive services are fetched")
     REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
     const ccf::SeqNo activation = tx.commit_version();
     auto read = store.create_read_only_tx();
+    const auto written = read
+                           .ro<ccf::PreviousServiceIdentityEndorsement>(
+                             ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+                           ->get(ccf::IdentityType::PQ);
+    if (!written)
+    {
+      FAIL("Missing PQ activation endorsement");
+      return;
+    }
     auto& self = services.f.historical->pq_entries[activation];
-    self = read
-             .ro<ccf::PreviousServiceIdentityEndorsement>(
-               ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
-             ->get(ccf::IdentityType::PQ)
-             .value();
-    services.create_and_open(second, {4, 10});
-    services.create_and_open(third, {6, 20});
+    self = *written;
+    services.create_and_open(second, {.view = 4, .seqno = 10});
+    services.create_and_open(third, {.view = 6, .seqno = 20});
 
     SUBCASE("The standalone endorsement is validated")
     {
@@ -2316,9 +2321,11 @@ TEST_CASE("Endorsements written by consecutive services are fetched")
           {activation, first.pq_key->public_key_der()},
           {10, second.pq_key->public_key_der()},
           {20, third.pq_key->public_key_der()}});
-      REQUIRE(sub->get_cose_endorsements_chain(1)->size() == 2);
+      const auto classical = sub->get_cose_endorsements_chain(1);
+      REQUIRE((classical && classical->size() == 2));
       REQUIRE_FALSE(sub->get_cose_endorsements_chain_pq(activation - 1));
-      REQUIRE(sub->get_cose_endorsements_chain_pq(activation)->size() == 2);
+      const auto pq = sub->get_cose_endorsements_chain_pq(activation);
+      REQUIRE((pq && pq->size() == 2));
     }
   }
 }
