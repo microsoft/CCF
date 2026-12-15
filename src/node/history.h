@@ -992,9 +992,10 @@ namespace ccf
 
     void emit_signature() override
     {
-      // Signatures are only emitted when there is a consensus
+      // A follower may not have a signing identity. next_txid() rechecks
+      // write eligibility under the local write permit before reserving.
       auto consensus = store.get_consensus();
-      if (!consensus)
+      if (!consensus || !consensus->local_writes_enabled())
       {
         return;
       }
