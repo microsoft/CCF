@@ -223,12 +223,12 @@ namespace ccf
 
     ServiceSigningIdentity(
       std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> key,
-      const ccf::COSESignaturesConfig& config,
+      ccf::COSESignaturesConfig config,
       ccf::LedgerSignMode mode) :
       keys(std::make_shared<const Held>(
         Identities{{IdentityType::CLASSICAL, public_identity(*key)}}, nullptr)),
       service_kp(std::move(key)),
-      cose_signatures_config(config),
+      cose_signatures_config(std::move(config)),
       ledger_sign_mode(mode)
     {}
 
@@ -261,7 +261,7 @@ namespace ccf
     [[nodiscard]] std::shared_ptr<const Held> holds(
       const ActiveSigningIdentities& active) const
     {
-      const auto held = keys.load();
+      auto held = keys.load();
       for (const auto& [type, identity] : active)
       {
         if (!identity)
@@ -320,7 +320,7 @@ namespace ccf
         next->empty() ? ActiveSigningIdentities{} : next->rbegin()->second;
       for (const auto& [key, value] : writes)
       {
-        IdentityType type;
+        IdentityType type{};
         try
         {
           type = SigningIdentities::KeySerialiser::from_serialised(key);
@@ -711,7 +711,13 @@ namespace ccf
 
     void set_pq_service_signing_key(ccf::crypto::MLDSAKeyPairPtr key) override
     {
-      signing_identity.value().set_pq_key(key);
+      if (!signing_identity.has_value())
+      {
+        throw std::logic_error(
+          "Called set_pq_service_signing_key() before "
+          "set_service_signing_identity()");
+      }
+      signing_identity->set_pq_key(key);
     }
 
     const ccf::COSESignaturesConfig& get_cose_signatures_config() override
