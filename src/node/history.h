@@ -1000,7 +1000,8 @@ namespace ccf
           std::format("No service key has been set yet to sign"));
       }
 
-      // Refuse before reserving a version, which must then be committed.
+      // If we're missing an active key, stop before reserving a version.
+      // Abandoning it would leave a gap that blocks later transactions.
       if (!signing_ids->at(
             store.current_version(), signing_identity->held()->identities))
       {
