@@ -187,7 +187,8 @@ Nodes that join a service never create one.
 - A live code upgrade does not create it.
   Joining nodes only receive the identity the service already has, so a 7.x service upgraded to 8.x nodes remains classical-only.
   The experimental ``activate_pq_service_identity`` proposal tests ML-DSA-65 activation after upgrading to a single 8.x node.
-  Do not use it in production: nodes cannot join after activation and recovery does not continue the new endorsement chain.
+  Once activation commits, ML-DSA-capable nodes can join again and recovery continues the new endorsement chain.
+  Do not use this experimental proposal in production.
 - Starting a new service or recovering an existing one on an 8.x node always creates it.
   Recovery remains the supported way to give an existing service an ML-DSA identity.
 - 7.x runs on Azure Linux 3 with OpenSSL 3.3 and never creates an ML-DSA identity; 8.x requires OpenSSL 3.5 or newer and is built for Azure Linux 4 only, and running 7.x on OpenSSL 3.5 is unsupported.

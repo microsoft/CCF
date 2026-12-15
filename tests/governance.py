@@ -690,6 +690,7 @@ def test_pq_service_identity_activation(network, args, pending):
     )
     network.verify_pq_service_certificate_validity_period(validity_days + 1)
     check_service_receipts(network, primary, pq_txid, expect_pq=True)
+    return classical_txid, pq_txid
 
 
 @reqs.description("Binding proposal to service identity")

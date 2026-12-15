@@ -639,28 +639,13 @@ namespace ccf
           HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, payload);
       }
 
-      // Endorsement bootstrap cannot yet replay a live activation.
-      if (active_service->pq_cert.has_value())
+      // The service table can be ahead of key promotion on global commit.
+      if (!network.identity->locked_certs().pq_cert && active_service->pq_cert)
       {
-        auto* endorsements =
-          args.tx.ro<ccf::PreviousServiceIdentityEndorsement>(
-            ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
-        const auto pq_version =
-          endorsements->get_version_of_previous_write(IdentityType::PQ);
-        if (
-          pq_version.has_value() &&
-          pq_version !=
-            endorsements->get_version_of_previous_write(
-              IdentityType::CLASSICAL))
-        {
-          const std::string payload =
-            "Cannot join after live ML-DSA activation.";
-          LOG_INFO_FMT("Join request rejected: {}", payload);
-          return make_error(
-            HTTP_STATUS_SERVICE_UNAVAILABLE,
-            ccf::errors::NodeCannotHandleRequest,
-            payload);
-        }
+        return make_error(
+          HTTP_STATUS_SERVICE_UNAVAILABLE,
+          ccf::errors::NodeCannotHandleRequest,
+          "Waiting for ML-DSA activation to commit.");
       }
 
       auto* current_consensus = get_consensus();

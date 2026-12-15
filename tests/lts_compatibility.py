@@ -26,6 +26,7 @@ from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 from e2e_logging import test_random_receipts
 from governance import (
+    check_service_receipts,
     test_all_nodes_cert_renewal,
     test_pq_service_identity_activation,
     test_service_cert_renewal,
@@ -670,7 +671,9 @@ def run_code_upgrade_from(
             if old_nodes[0].major_version == 7 and primary.major_version == 8:
                 # Keep the multi-node upgrade checks above, then exercise live
                 # activation on a single 8.x node holding the 7.x identity.
-                network.resize(1, args)
+                original_size = network.resize(1, args)
+                primary, _ = network.find_primary()
+                before_activation = network.get_committed_snapshots(primary)
                 pending = create_and_join_node(
                     network,
                     args,
@@ -680,7 +683,47 @@ def run_code_upgrade_from(
                     node_container_image=to_container_image,
                     from_snapshot=False,
                 )
-                test_pq_service_identity_activation(network, args, pending)
+                classical_txid, pq_txid = test_pq_service_identity_activation(
+                    network, args, pending
+                )
+
+                # The network defaults still refer to the 7.x install.
+                def join_upgraded(snapshots_dir=None):
+                    node = create_and_join_node(
+                        network,
+                        args,
+                        to_binary_dir,
+                        to_library_dir,
+                        to_version,
+                        node_container_image=to_container_image,
+                        from_snapshot=snapshots_dir is not None,
+                        snapshots_dir=snapshots_dir,
+                        fetch_recent_snapshot=False,
+                        copy_ledger=True,
+                    )
+                    network.trust_node(node, args)
+                    expected = 0
+                    if snapshots_dir:
+                        name = ccf.ledger.latest_snapshot(snapshots_dir)
+                        assert name is not None
+                        expected, _ = ccf.ledger.snapshot_index_from_filename(name)
+                    with node.client() as client:
+                        assert (
+                            client.get("/node/state").body.json()["startup_seqno"]
+                            == expected
+                        )
+                    check_service_receipts(
+                        network, node, classical_txid, expect_pq=False
+                    )
+                    check_service_receipts(network, node, pq_txid, expect_pq=True)
+
+                join_upgraded()
+                join_upgraded(before_activation)
+                join_upgraded(network.get_committed_snapshots(primary))
+                while len(network.get_joined_nodes()) < original_size:
+                    join_upgraded()
+                if len(network.get_joined_nodes()) > original_size:
+                    network.resize(original_size, args)
 
 
 @reqs.description("Run live compatibility with latest LTS")
