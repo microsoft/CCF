@@ -1067,18 +1067,15 @@ TEST_CASE("Add a node to an opening service")
 
   INFO("A service with an ML-DSA identity only admits ML-DSA capable nodes");
   REQUIRE(network.identity->pq_cert.has_value());
-  SUBCASE("A service that activated ML-DSA after opening cannot admit nodes")
+  SUBCASE("Join waits for the committed ML-DSA identity")
   {
-    tx.wo<PreviousServiceIdentityEndorsement>(
-        Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
-      ->put(IdentityType::PQ, CoseEndorsement{});
-    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    network.identity->set_pq_certificate(std::nullopt);
     JoinNetworkNodeToNode::In in;
     in.public_encryption_key = node_public_encryption_key;
     in.mldsa_supported = true;
     const auto response = frontend_process(frontend, in, "join", caller);
     check_error(response, HTTP_STATUS_SERVICE_UNAVAILABLE);
-    check_error_message(response, "Cannot join after live ML-DSA activation");
+    check_error_message(response, "Waiting for ML-DSA activation to commit");
     return;
   }
   {

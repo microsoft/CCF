@@ -158,7 +158,7 @@ namespace ccf
         std::make_shared<ccf::TaskSchedulerImpl>());
       context->install_subsystem(identity);
       context->install_subsystem(
-        std::make_shared<ccf::GovernanceEffects>(*node, identity));
+        std::make_shared<ccf::GovernanceEffects>(*node));
 
       context->install_subsystem(
         std::make_shared<ccf::NodeConfigurationSubsystem>(
