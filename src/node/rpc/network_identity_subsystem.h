@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <format>
+#include <utility>
 
 namespace ccf
 {
@@ -55,11 +56,14 @@ namespace ccf
     // PQ counterparts of some of the members above, with PQ-only additions.
     std::optional<std::vector<uint8_t>> current_pq_key_der;
     std::map<SeqNo, CoseEndorsement> pq_endorsements;
-    TrustedKeysPQ pq_trusted_keys;
+    // Bootstrap state is immutable once published. A classical-only prefix
+    // can subsequently gain one committed PQ key, but never a predecessor.
+    mutable std::atomic<std::shared_ptr<const TrustedKeysPQ>> pq_trusted_keys;
 
     // The PQ chain can stop earlier than the CLASSICAL one, so it needs its
     // own indication.
     bool pq_fetching{false};
+    std::optional<SeqNo> historical_activation;
 
     // The PQ endorsement chain terminates here. It is not part of the chain,
     // but is checked for validity.
@@ -196,7 +200,8 @@ namespace ccf
       check_fetched(std::format(
         "PQ COSE endorsements chain requested for seqno {}", seqno));
 
-      if (!current_pq_key_der.has_value() || !current_service_from.has_value())
+      const auto keys = trusted_pq_keys();
+      if (!keys || seqno < keys->begin()->first)
       {
         return std::nullopt;
       }
@@ -229,8 +234,13 @@ namespace ccf
       check_fetched(
         std::format("Trusted PQ key requested for seqno {}", seqno));
 
-      auto it = pq_trusted_keys.upper_bound(seqno);
-      if (it == pq_trusted_keys.begin())
+      const auto keys = trusted_pq_keys();
+      if (!keys)
+      {
+        return nullptr;
+      }
+      auto it = keys->upper_bound(seqno);
+      if (it == keys->begin())
       {
         return nullptr;
       }
@@ -240,10 +250,49 @@ namespace ccf
     [[nodiscard]] TrustedKeysPQ get_trusted_keys_pq() const override
     {
       check_fetched("Trusted PQ keys requested");
-      return pq_trusted_keys;
+      const auto keys = trusted_pq_keys();
+      return keys ? *keys : TrustedKeysPQ{};
     }
 
   protected:
+    std::shared_ptr<const TrustedKeysPQ> trusted_pq_keys() const
+    {
+      if (auto keys = pq_trusted_keys.load())
+      {
+        return keys;
+      }
+      if (!network_identity->locked_certs().pq_cert)
+      {
+        return nullptr;
+      }
+
+      // The service hook promotes the pending key under the store lock.
+      // Read the committed endorsement on first use, outside that hook.
+      const auto current = node_state_accessor->get_current_service_identity();
+      if (!current.pq_activation || current.create_txid != current_service_from)
+      {
+        return nullptr;
+      }
+      return publish_activation(current);
+    }
+
+    std::shared_ptr<const TrustedKeysPQ> publish_activation(
+      const CurrentServiceIdentity& current) const
+    {
+      const auto key = network_identity->get_pq_key_pair();
+      if (!key)
+      {
+        throw std::logic_error("No key for committed PQ activation");
+      }
+      const auto der = key->public_key_der();
+      validate_self_endorsement(
+        current.pq_endorsement.value(), *current_service_from, der, key_digest);
+      auto keys = std::make_shared<TrustedKeysPQ>();
+      keys->emplace(*current.pq_activation, crypto::make_mldsa_public_key(der));
+      pq_trusted_keys.store(keys);
+      return keys;
+    }
+
     void check_fetched(const std::string& request) const
     {
       const auto status = fetch_status.load();
@@ -320,16 +369,18 @@ namespace ccf
             throw std::logic_error(
               "the classical endorsements chain ends before the PQ one");
           }
-          pq_trusted_keys =
-            build_trusted_key_chain<ccf::crypto::MLDSAPublicKeyPtr>(
-              IdentityType::PQ,
-              pq_endorsements,
-              pq_self_endorsement,
-              current_pq_key_der.value(),
-              *current_service_from,
-              [](const std::vector<uint8_t>& der) {
-                return ccf::crypto::make_mldsa_public_key(der);
-              });
+          auto keys = build_trusted_key_chain<ccf::crypto::MLDSAPublicKeyPtr>(
+            IdentityType::PQ,
+            pq_endorsements,
+            pq_self_endorsement,
+            current_pq_key_der.value(),
+            *current_service_from,
+            [](const std::vector<uint8_t>& der) {
+              return ccf::crypto::make_mldsa_public_key(der);
+            },
+            historical_activation);
+          pq_trusted_keys.store(
+            std::make_shared<const TrustedKeysPQ>(std::move(keys)));
         }
         catch (const std::exception& e)
         {
@@ -346,29 +397,25 @@ namespace ccf
       fail_fetching(std::format("PQ endorsements chain: {}", err));
     }
 
-    // Starts the PQ chain when the current service has a PQ identity. The
-    // classical endorsement has already been matched to the current service,
-    // and the PQ one was written with it.
+    // A join response can already carry the key while replay is still
+    // before the transaction that first published it.
     void start_pq_chain(const CurrentServiceIdentity& current)
     {
+      if (!current.pq_endorsement)
+      {
+        return;
+      }
       const auto pq_key = network_identity->get_pq_key_pair();
       if (pq_key == nullptr)
       {
-        // Every node of a service with a PQ identity holds its PQ key
-        if (current.pq_endorsement.has_value())
-        {
-          fail_pq_fetching(
-            "a PQ endorsement was written when the current service opened, "
-            "but the network identity of this node has no PQ key");
-        }
-        return;
+        fail_pq_fetching(
+          "a PQ endorsement was written, but the network identity of this "
+          "node has no PQ key");
       }
 
       const auto& current_pq_key =
         current_pq_key_der.emplace(pq_key->public_key_der());
-      if (
-        current.pq_endorsement.has_value() &&
-        current.pq_endorsement->endorsing_key != current_pq_key)
+      if (current.pq_endorsement->endorsing_key != current_pq_key)
       {
         fail_pq_fetching(std::format(
           "the PQ endorsement written when the current service opened is "
@@ -457,7 +504,8 @@ namespace ccf
         endorsement.endorsement_epoch_begin !=
           classical.endorsement_epoch_begin ||
         endorsement.endorsement_epoch_end != classical.endorsement_epoch_end ||
-        endorsement.previous_version != classical.previous_version)
+        !classical.previous_version ||
+        endorsement.previous_version < classical.previous_version)
       {
         fail_pq_fetching(std::format(
           "endorsement for {} - {} with previous version {} does not match "
@@ -506,6 +554,20 @@ namespace ccf
       if (!has_ill_formed_epoch_range(endorsement))
       {
         pq_endorsements.emplace(from, endorsement);
+        if (endorsement.previous_version != classical.previous_version)
+        {
+          // Only a standalone activation inside this service's epoch can
+          // account for a PQ write later than its opening transaction.
+          if (
+            std::cmp_less(*endorsement.previous_version, from) ||
+            std::cmp_greater(
+              *endorsement.previous_version,
+              endorsement.endorsement_epoch_end->seqno))
+          {
+            fail_pq_fetching("PQ activation is outside its service epoch");
+          }
+          historical_activation = *endorsement.previous_version;
+        }
       }
     }
 
@@ -598,8 +660,22 @@ namespace ccf
 
       const auto service_from = current.create_txid.value();
       current_service_from = service_from;
-      start_pq_chain(current);
-      process_pq_endorsement(current.pq_endorsement, endorsement.value());
+      if (current.pq_activation)
+      {
+        try
+        {
+          publish_activation(current);
+        }
+        catch (const std::exception& e)
+        {
+          fail_pq_fetching(e.what());
+        }
+      }
+      else
+      {
+        start_pq_chain(current);
+        process_pq_endorsement(current.pq_endorsement, endorsement.value());
+      }
 
       if (is_self_endorsement(endorsement.value()))
       {
@@ -699,7 +775,14 @@ namespace ccf
 
       if (endorsement.previous_version.has_value())
       {
-        fetch_next_at(endorsement.previous_version.value());
+        if (pq_fetching && historical_activation)
+        {
+          fetch_next_at(*historical_activation, *endorsement.previous_version);
+        }
+        else
+        {
+          fetch_next_at(endorsement.previous_version.value());
+        }
         return;
       }
 
@@ -748,7 +831,8 @@ namespace ccf
       const std::optional<CoseEndorsement>& chain_self_endorsement,
       const std::vector<uint8_t>& current_pkey,
       const ccf::TxID& current_from,
-      MakeKey make_key)
+      MakeKey make_key,
+      std::optional<SeqNo> activation = std::nullopt)
     {
       if (!chain.empty())
       {
@@ -792,13 +876,16 @@ namespace ccf
           oldest_from = endorsement.endorsement_epoch_begin;
         }
 
+        // A standalone self-endorsement signs the whole service epoch, but
+        // the key was only published partway through it.
+        const auto trusted_from =
+          keys.empty() ? activation.value_or(seqno) : seqno;
         LOG_INFO_FMT(
           "Adding trusted {} seq {} key {}",
           identity_type,
-          endorsement.endorsement_epoch_begin.seqno,
+          trusted_from,
           key_for_log(identity_type, endorsed_key));
-        keys.insert(
-          {endorsement.endorsement_epoch_begin.seqno, make_key(endorsed_key)});
+        keys.emplace(trusted_from, make_key(endorsed_key));
 
         if (
           !previous_key_der.empty() &&
@@ -847,7 +934,8 @@ namespace ccf
       return keys;
     }
 
-    void fetch_next_at(ccf::SeqNo seq)
+    void fetch_next_at(
+      ccf::SeqNo seq, std::optional<SeqNo> resume_classical = std::nullopt)
     {
       std::optional<IdentityEndorsements> written;
       try
@@ -861,7 +949,9 @@ namespace ccf
 
       if (!written.has_value())
       {
-        if (!schedule_retry([this, seq]() { this->fetch_next_at(seq); }))
+        if (!schedule_retry([this, seq, resume_classical]() {
+              this->fetch_next_at(seq, resume_classical);
+            }))
         {
           LOG_FAIL_FMT(
             "Exhausted retry budget fetching previous-identity endorsement "
@@ -875,17 +965,35 @@ namespace ccf
       // Successful fetch: reset attempt counter.
       fetch_attempts = 0;
 
+      if (resume_classical)
+      {
+        if (
+          written->classical || !written->pq ||
+          !is_self_endorsement(*written->pq))
+        {
+          fail_pq_fetching(std::format(
+            "Expected a standalone PQ self-endorsement at {}", seq));
+        }
+        pq_self_endorsement = std::move(written->pq);
+        pq_fetching = false;
+        fetch_next_at(*resume_classical);
+        return;
+      }
+      if (!written->classical)
+      {
+        fail_fetching(std::format("Missing classical endorsement at {}", seq));
+      }
       try
       {
-        validate_fetched_endorsement(written->classical);
+        validate_fetched_endorsement(*written->classical);
       }
       catch (const std::exception& e)
       {
         fail_fetching(e.what());
       }
 
-      process_pq_endorsement(written->pq, written->classical);
-      process_endorsement(written->classical);
+      process_pq_endorsement(written->pq, *written->classical);
+      process_endorsement(*written->classical);
     }
   };
 }

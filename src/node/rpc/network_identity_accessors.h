@@ -19,17 +19,17 @@ namespace ccf
 
     std::optional<CoseEndorsement> endorsement;
 
-    // The PQ endorsement written with the CLASSICAL one, by the opening of a
-    // service with a PQ identity
     std::optional<CoseEndorsement> pq_endorsement;
+    // Only set for a standalone, globally committed PQ self-endorsement.
+    std::optional<SeqNo> pq_activation = std::nullopt;
   };
 
   // The previous service identity endorsements written by one transaction
   struct IdentityEndorsements
   {
-    CoseEndorsement classical;
+    std::optional<CoseEndorsement> classical;
 
-    // Written by the opening of a service with a PQ identity
+    // May be written alone at activation.
     std::optional<CoseEndorsement> pq;
   };
 
@@ -40,9 +40,7 @@ namespace ccf
     [[nodiscard]] virtual bool is_part_of_network() const = 0;
 
     // Read the current service create-txid and previous-identity endorsements
-    // together, only when the service status is OPEN. This guarantees they
-    // belong to the same service, because the endorsements are written in the
-    // same transaction that opens the service.
+    // together, only when the service status is OPEN.
     virtual CurrentServiceIdentity get_current_service_identity() = 0;
   };
 
@@ -52,7 +50,7 @@ namespace ccf
 
     // Endorsements written at the given historical kv version, or nullopt
     // if the historical state is not yet loaded. Implementations may
-    // throw on hard errors, including a missing CLASSICAL endorsement.
+    // throw on hard errors.
     virtual std::optional<IdentityEndorsements> get_endorsements_at(SeqNo) = 0;
   };
 

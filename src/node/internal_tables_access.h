@@ -724,28 +724,28 @@ namespace ccf
       std::optional<ccf::CoseEndorsement> pq_endorsement = std::nullopt;
       if (pq_service_key != nullptr)
       {
-        // The PQ chain continues only from a PQ endorsement written with the
-        // previous CLASSICAL one, by the opening of the previous service, so
-        // that the PQ back-endorsement has the same epochs and previous root
-        // as the CLASSICAL one. Otherwise the previous service, if any, had no
-        // PQ identity, and the PQ chain starts with a self-endorsement.
+        // The previous service either opened with PQ or activated it later.
+        // Each back-endorsement links to its own previous write.
         const auto previous_pq_version =
           previous_identity_endorsement->get_version_of_previous_write(
             IdentityType::PQ);
-        const bool continue_pq_chain = previous_pq_version.has_value() &&
-          previous_pq_version ==
-            previous_identity_endorsement->get_version_of_previous_write(
-              IdentityType::CLASSICAL);
-        if (previous_pq_version.has_value() && !continue_pq_chain)
+        const auto previous_classical_version =
+          previous_identity_endorsement->get_version_of_previous_write(
+            IdentityType::CLASSICAL);
+        if (
+          previous_pq_version &&
+          (!previous_classical_version ||
+           previous_pq_version < previous_classical_version))
         {
-          LOG_INFO_FMT(
-            "Previous PQ service identity endorsement at {} was not written by "
-            "the previous service, starting a new PQ endorsement chain",
-            previous_pq_version.value());
+          throw std::logic_error("Stale previous PQ service endorsement");
         }
 
         pq_endorsement = sign_previous_identity_endorsement(
-          tx, IdentityType::PQ, *pq_service_key, continue_pq_chain, iat);
+          tx,
+          IdentityType::PQ,
+          *pq_service_key,
+          previous_pq_version.has_value(),
+          iat);
         if (!pq_endorsement.has_value())
         {
           return false;
