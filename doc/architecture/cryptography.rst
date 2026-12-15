@@ -141,7 +141,8 @@ Members and users can authenticate with an ML-DSA key (ML-DSA-44, ML-DSA-65, or 
 ML-DSA identities can authenticate both over TLS, by presenting a client certificate carrying that key, and via COSE Sign1 requests signed with pure ML-DSA (COSE algorithms ``ML-DSA-44``, ``ML-DSA-65``, and ``ML-DSA-87`` per RFC 9964).
 The ``did:key`` of an ML-DSA key is much longer than that of an elliptic curve key, up to 3552 characters for ML-DSA-87.
 Before enrolling one, make sure that the ID checks of the service's constitution allow for this length, as those of the default constitution do: a constitution limiting IDs to the length of an elliptic curve ``did:key`` can enroll an ML-DSA ``did:key`` with ``set_user`` or ``set_member``, but rejects it in ``remove_user`` or ``remove_member``, so the identity cannot be removed until the constitution is updated.
-Offline HSM prepare/finish COSE signing (``ccf_cose_sign1_prepare`` and ``ccf_cose_sign1_finish``) does not currently support ML-DSA keys.
+Offline HSM prepare/finish COSE signing via the CLI scripts (``ccf_cose_sign1_prepare`` and ``ccf_cose_sign1_finish``) does not currently support ML-DSA keys.
+For external signing in Python, ``ccf.cose.create_cose_sign1_prepare_external`` prepares an ``external_mu`` payload (FIPS 204 Section 6.2) for ML-DSA keys (as well as pre-hashed digests for elliptic curve keys), and ``ccf.cose.create_cose_sign1_finish`` assembles the resulting COSE Sign1 message.
 
 See :doc:`/governance/migrating_identity_ids` for the user and member migration procedure.
 

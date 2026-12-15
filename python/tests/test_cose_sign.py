@@ -3,6 +3,7 @@
 
 import base64
 import datetime
+import hashlib
 import json
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import cbor2
 import ccf.cose
 import ccf.identity
 import cwt
+import cwt.utils
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -450,15 +452,152 @@ def test_mldsa_create_and_verify_cose_sign1(key_cls, expected_alg: int):
     with pytest.raises(ValueError, match="does not match"):
         ccf.cose.create_cose_sign1(payload, other_priv_pem, did_key=did)
 
-    # Offline prepare/finish rejected for ML-DSA
+    # Legacy ECDSA-only prepare remains rejected for ML-DSA
     with pytest.raises(NotImplementedError, match="ML-DSA"):
         ccf.cose.create_cose_sign1_prepare(payload, cert_pem)
     with pytest.raises(NotImplementedError, match="ML-DSA"):
         ccf.cose.create_cose_sign1_prepare(payload, did_key=did)
-    with pytest.raises(NotImplementedError, match="ML-DSA"):
-        ccf.cose.create_cose_sign1_finish(payload, cert_pem, signature=b"AAAA")
-    with pytest.raises(NotImplementedError, match="ML-DSA"):
-        ccf.cose.create_cose_sign1_finish(payload, signature=b"AAAA", did_key=did)
+
+
+@pytest.mark.parametrize(
+    ("curve", "alg_name"),
+    [(ec.SECP256R1(), "ES256"), (ec.SECP384R1(), "ES384"), (ec.SECP521R1(), "ES512")],
+)
+def test_create_cose_sign1_prepare_external_ecdsa(curve, alg_name: str):
+    priv = make_private_key(curve)
+    cert = make_self_signed_cert(priv, "ecdsa-external")
+    did = ccf.identity.did_key_from_public_key(priv.public_key())
+    payload = b'{"actions": []}'
+    extra_headers = {"ccf.gov.msg.type": "proposal", "ccf.gov.msg.created_at": 123}
+
+    for cert_arg, did_arg in ((cert, None), (None, did)):
+        prepared = ccf.cose.create_cose_sign1_prepare_external(
+            payload,
+            cert_arg,
+            additional_protected_header=extra_headers,
+            did_key=did_arg,
+        )
+        legacy = ccf.cose.create_cose_sign1_prepare(
+            payload,
+            cert_arg,
+            additional_protected_header=extra_headers,
+            did_key=did_arg,
+        )
+        assert prepared == legacy
+        assert "alg" in prepared and prepared["alg"] == alg_name
+
+        digest = base64.b64decode(prepared["value"])
+        der_sig = priv.sign(digest, ec.ECDSA(utils.Prehashed(hash_algo(priv))))
+        r, s = utils.decode_dss_signature(der_sig)
+        num_bytes = (priv.key_size + 7) // 8
+        raw_sig = i2osp(r, num_bytes) + i2osp(s, num_bytes)
+
+        # Unpadded base64url as returned by Azure Key Vault
+        unpadded_b64 = base64.urlsafe_b64encode(raw_sig).rstrip(b"=").decode("ascii")
+        finished = ccf.cose.create_cose_sign1_finish(
+            payload,
+            cert_arg,
+            unpadded_b64,
+            additional_protected_header=extra_headers,
+            did_key=did_arg,
+        )
+        if did_arg is not None:
+            _, _, verified = ccf.cose.verify_cose_sign1_with_did_key(did_arg, finished)
+        else:
+            assert cert_arg is not None
+            _, _, verified = ccf.cose.verify_cose_sign1_with_cert(
+                cert_arg.encode("ascii"), finished, use_key=False
+            )
+        assert verified == payload
+
+
+@pytest.mark.parametrize(
+    ("key_cls", "expected_alg"),
+    [
+        (mldsa.MLDSA44PrivateKey, ccf.cose.COSE_ALG_ML_DSA_44),
+        (mldsa.MLDSA65PrivateKey, ccf.cose.COSE_ALG_ML_DSA_65),
+        (mldsa.MLDSA87PrivateKey, ccf.cose.COSE_ALG_ML_DSA_87),
+    ],
+)
+@pytest.mark.parametrize("padded", [False, True])
+@pytest.mark.parametrize("signature_as_text", [False, True])
+def test_create_cose_sign1_prepare_external_mldsa(
+    key_cls, expected_alg: int, padded: bool, signature_as_text: bool
+):
+    priv = key_cls.generate()
+    pub = priv.public_key()
+    cert_pem = make_self_signed_cert(priv, "mldsa-external")
+    did = ccf.identity.did_key_from_public_key(pub)
+    payload = b'{"actions": []}'
+    extra_headers = {"ccf.gov.msg.type": "proposal", "ccf.gov.msg.created_at": 42}
+
+    for cert_arg, did_arg, expected_kid in (
+        (cert_pem, None, ccf.cose.cert_fingerprint(cert_pem)),
+        (None, did, did.encode("ascii")),
+    ):
+        prepared = ccf.cose.create_cose_sign1_prepare_external(
+            payload,
+            cert_arg,
+            additional_protected_header=extra_headers,
+            did_key=did_arg,
+        )
+        assert set(prepared.keys()) == {"external_mu"}
+        assert "external_mu" in prepared
+        mu_b64 = prepared["external_mu"]
+        assert "=" not in mu_b64
+        assert "+" not in mu_b64 and "/" not in mu_b64
+        mu = base64.urlsafe_b64decode(mu_b64 + "=" * (-len(mu_b64) % 4))
+        assert len(mu) == 64
+
+        # Independently verify FIPS 204 Section 6.2 mu for pure ML-DSA (empty ctx)
+        phdr_encoded = cbor2.dumps(
+            cwt.utils.sort_keys_for_deterministic_encoding(
+                {
+                    int(cwt.COSEHeaders.ALG): expected_alg,
+                    int(cwt.COSEHeaders.KID): expected_kid,
+                    **extra_headers,
+                }
+            )
+        )
+        tbs = cbor2.dumps(["Signature1", phdr_encoded, b"", payload])
+        expected_tr = hashlib.shake_256(pub.public_bytes_raw()).digest(64)
+        expected_mu = hashlib.shake_256(expected_tr + b"\x00\x00" + tbs).digest(64)
+        assert mu == expected_mu
+
+        raw_sig = priv.sign(tbs)
+        encoded_sig: bytes | str = base64.urlsafe_b64encode(raw_sig)
+        if not padded:
+            encoded_sig = encoded_sig.rstrip(b"=")
+        if signature_as_text:
+            encoded_sig = encoded_sig.decode("ascii")
+
+        finished = ccf.cose.create_cose_sign1_finish(
+            payload,
+            cert_arg,
+            encoded_sig,
+            additional_protected_header=extra_headers,
+            did_key=did_arg,
+        )
+        if did_arg is not None:
+            phdr, uhdr, verified = ccf.cose.verify_cose_sign1_with_did_key(
+                did_arg, finished
+            )
+        else:
+            assert cert_arg is not None
+            phdr, uhdr, verified = ccf.cose.verify_cose_sign1_with_cert(
+                cert_arg.encode("ascii"), finished, use_key=False
+            )
+        assert phdr[int(cwt.COSEHeaders.ALG)] == expected_alg
+        assert phdr[int(cwt.COSEHeaders.KID)] == expected_kid
+        assert phdr["ccf.gov.msg.type"] == "proposal"
+        assert phdr["ccf.gov.msg.created_at"] == 42
+        assert uhdr == {}
+        assert verified == payload
+
+    with pytest.raises(ValueError, match="must not be combined"):
+        ccf.cose.create_cose_sign1_prepare_external(payload, cert_pem, did_key=did)
+    with pytest.raises(ValueError, match="signature is required"):
+        ccf.cose.create_cose_sign1_finish(payload, cert_pem, signature=None)
 
 
 def test_mldsa_sign_cli(tmp_path):

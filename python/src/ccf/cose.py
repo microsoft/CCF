@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from io import BytesIO
 from math import isnan
-from typing import Any, TypedDict, cast
+from typing import Any, TypedDict, TypeGuard, cast
 
 import cbor2
 import cwt
@@ -48,6 +48,19 @@ class PreparedCoseSign1(TypedDict):
 
     alg: str
     value: str
+
+
+class PreparedCoseSign1ExternalMu(TypedDict):
+    """Pre-computed FIPS 204 Section 6.2 external_mu payload for an external signer.
+
+    Contains the unpadded base64url-encoded 64-byte mu value expected by the
+    Azure Key Vault ML-DSA sign operation.
+    """
+
+    external_mu: str
+
+
+PreparedCoseSign1External = PreparedCoseSign1 | PreparedCoseSign1ExternalMu
 
 
 GOV_MSG_TYPES_WITH_PROPOSAL_ID = ["ballot", "withdrawal"]
@@ -94,6 +107,9 @@ _MLDSA_PUBLIC_KEYS = (
     mldsa.MLDSA44PublicKey,
     mldsa.MLDSA65PublicKey,
     mldsa.MLDSA87PublicKey,
+)
+_MLDSAPublicKey = (
+    mldsa.MLDSA44PublicKey | mldsa.MLDSA65PublicKey | mldsa.MLDSA87PublicKey
 )
 
 # Digest algorithm and JSON Web Algorithm name for each supported COSE
@@ -312,6 +328,28 @@ def _signing_identity(
     )
 
 
+def _decode_base64url(data: str | bytes) -> bytes:
+    """Decode padded or unpadded base64url data."""
+    raw = data.encode("ascii") if isinstance(data, str) else data
+    padding = b"=" * (-len(raw) % 4)
+    return base64.urlsafe_b64decode(raw + padding)
+
+
+def _compute_mldsa_external_mu(public_key: _MLDSAPublicKey, tbs: bytes) -> bytes:
+    """Compute the 64-byte FIPS 204 Section 6.2 external mu for pure ML-DSA."""
+    tr = hashlib.shake_256(public_key.public_bytes_raw()).digest(64)
+    # FIPS 204 Section 5.2 pure ML-DSA domain separator (0x00) and empty
+    # context length (0x00), as required by RFC 9964 COSE ML-DSA.
+    return hashlib.shake_256(tr + b"\x00\x00" + tbs).digest(64)
+
+
+def _prepare_ecdsa_sign1(alg: int, tbs: bytes) -> PreparedCoseSign1:
+    digester = hashes.Hash(_COSE_ALG_HASHES[alg]())
+    digester.update(tbs)
+    digest = digester.finalize()
+    return {"alg": _COSE_ALG_NAMES[alg], "value": base64.b64encode(digest).decode()}
+
+
 def create_cose_sign1_prepare(
     payload: bytes,
     cert_pem: Pem | None = None,
@@ -323,21 +361,47 @@ def create_cose_sign1_prepare(
 
     Select the same identity, a certificate or a did_key, as the finish step.
     The digest is computed with the hash function of the signing algorithm
-    implied by the identity's public key. Only ECDSA keys are supported.
+    implied by the identity's public key. Only ECDSA keys are supported; use
+    ``create_cose_sign1_prepare_external`` for ML-DSA keys.
     """
     public_key, kid = _signing_identity(cert_pem, did_key)
     if _is_mldsa_key(public_key):
         raise NotImplementedError(
-            "Offline COSE Sign1 prepare/finish is not supported for ML-DSA keys"
+            "create_cose_sign1_prepare is not supported for ML-DSA keys; "
+            "use create_cose_sign1_prepare_external instead"
         )
     alg = default_algorithm_for_key(public_key)
     phdr_encoded = _encode_protected_header(alg, kid, additional_protected_header)
     tbs = cbor2.dumps(["Signature1", phdr_encoded, b"", payload])
+    return _prepare_ecdsa_sign1(alg, tbs)
 
-    digester = hashes.Hash(_COSE_ALG_HASHES[alg]())
-    digester.update(tbs)
-    digest = digester.finalize()
-    return {"alg": _COSE_ALG_NAMES[alg], "value": base64.b64encode(digest).decode()}
+
+def create_cose_sign1_prepare_external(
+    payload: bytes,
+    cert_pem: Pem | None = None,
+    additional_protected_header: Mapping[Any, Any] | None = None,
+    *,
+    did_key: str | None = None,
+) -> PreparedCoseSign1External:
+    """Prepare an external-signer request payload for ECDSA or ML-DSA keys.
+
+    Select the same identity, a certificate or a did_key, as the finish step.
+    For ECDSA keys, returns ``{"alg": ..., "value": ...}`` containing the
+    pre-hashed COSE Sig_structure digest. For ML-DSA keys, returns
+    ``{"external_mu": ...}`` containing the unpadded base64url-encoded 64-byte
+    FIPS 204 Section 6.2 mu value for pure ML-DSA (empty context, RFC 9964).
+    """
+    public_key, kid = _signing_identity(cert_pem, did_key)
+    alg = default_algorithm_for_key(public_key)
+    phdr_encoded = _encode_protected_header(alg, kid, additional_protected_header)
+    tbs = cbor2.dumps(["Signature1", phdr_encoded, b"", payload])
+
+    if _is_mldsa_key(public_key):
+        mu = _compute_mldsa_external_mu(public_key, tbs)
+        return {
+            "external_mu": base64.urlsafe_b64encode(mu).rstrip(b"=").decode("ascii")
+        }
+    return _prepare_ecdsa_sign1(alg, tbs)
 
 
 def create_cose_sign1_finish(
@@ -350,22 +414,18 @@ def create_cose_sign1_finish(
 ) -> bytes:
     """Assemble an externally signed request with its enrolled identity format.
 
-    Only ECDSA keys are supported.
+    Supports both ECDSA and ML-DSA keys, and accepts padded or unpadded
+    base64url-encoded raw signatures.
     """
     public_key, kid = _signing_identity(cert_pem, did_key)
-    if _is_mldsa_key(public_key):
-        raise NotImplementedError(
-            "Offline COSE Sign1 prepare/finish is not supported for ML-DSA keys"
-        )
     alg = default_algorithm_for_key(public_key)
     if signature is None:
         raise ValueError("A signature is required")
     phdr_encoded = _encode_protected_header(alg, kid, additional_protected_header)
 
-    sig = base64.urlsafe_b64decode(signature)
-    assert isinstance(sig, bytes)
+    sig = _decode_base64url(signature)
     msg = cbor2.CBORTag(
-        cwt.const.COSE_TYPE_TO_TAG[cwt.COSETypes.SIGN1],
+        _COSE_SIGN1_TAG,
         [phdr_encoded, {}, payload, sig],
     )
     return cbor2.dumps(msg)
@@ -409,7 +469,7 @@ def verify_cose_sign1_with_cert(
     return _verify_cose_sign1_with_public_key(public_key, kid, cose_sign1, payload)
 
 
-def _is_mldsa_key(key: PublicKeyTypes) -> bool:
+def _is_mldsa_key(key: PublicKeyTypes) -> TypeGuard[_MLDSAPublicKey]:
     """Return whether key is an ML-DSA public key."""
     return isinstance(key, _MLDSA_PUBLIC_KEYS)
 
