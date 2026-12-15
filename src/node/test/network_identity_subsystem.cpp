@@ -96,13 +96,32 @@ namespace
   class StoreNodeStateAccessor : public ccf::INodeStateAccessor
   {
   public:
-    std::shared_ptr<ccf::kv::Store> store;
+    struct TestStore : ccf::kv::Store
+    {
+      std::optional<ccf::TxID> rollback_to;
+
+      std::shared_ptr<ccf::kv::AbstractMap> get_map(
+        ccf::kv::Version version, const std::string& name) override
+      {
+        if (
+          rollback_to &&
+          name == ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+        {
+          const auto prefix = rollback_to.value();
+          rollback_to.reset();
+          rollback(prefix, prefix.view + 1);
+        }
+        return ccf::kv::Store::get_map(version, name);
+      }
+    };
+
+    std::shared_ptr<TestStore> store;
     // Unused by the reader, but a service record must have one.
     ccf::crypto::Pem service_cert;
 
     StoreNodeStateAccessor()
     {
-      store = std::make_shared<ccf::kv::Store>();
+      store = std::make_shared<TestStore>();
       store->set_consensus(std::make_shared<ccf::kv::test::StubConsensus>());
       store->set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
       store->initialise_term(2);
@@ -118,8 +137,7 @@ namespace
 
     ccf::CurrentServiceIdentity get_current_service_identity() override
     {
-      auto tx = store->create_read_only_tx();
-      return ccf::read_current_service_identity(tx);
+      return ccf::read_current_service_identity(*store);
     }
 
     // Commit a service record and, optionally, new previous-identity
@@ -2202,8 +2220,9 @@ TEST_CASE("PQ trust begins at committed activation, including during replay")
     REQUIRE(during->endorsements_fetching_status() == ccf::FetchStatus::Retry);
     if (joining)
     {
-      store.rollback(prefix, prefix.view + 1);
+      store.rollback_to = prefix;
       services.f.scheduler->fire_delayed_once();
+      REQUIRE_FALSE(store.rollback_to.has_value());
       REQUIRE(during->endorsements_fetching_status() == ccf::FetchStatus::Done);
       REQUIRE(during->get_trusted_keys_pq().empty());
       REQUIRE(live->get_trusted_keys_pq().empty());
@@ -2214,6 +2233,13 @@ TEST_CASE("PQ trust begins at committed activation, including during replay")
       REQUIRE(retry.commit_version() == tx.commit_version());
     }
     store.compact(activation);
+    if (!joining)
+    {
+      services.f.scheduler->fire_delayed_once();
+      REQUIRE(
+        during->endorsements_fetching_status() == ccf::FetchStatus::Retry);
+      REQUIRE(live->get_trusted_keys_pq().empty());
+    }
     auto read = store.create_read_only_tx();
     const auto service = read.ro<ccf::Service>(ccf::Tables::SERVICE)->get();
     identity.set_committed_certificates(service->cert, service->pq_cert);

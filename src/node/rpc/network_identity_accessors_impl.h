@@ -114,6 +114,23 @@ namespace ccf
     return result;
   }
 
+  inline CurrentServiceIdentity read_current_service_identity(kv::Store& store)
+  {
+    CurrentServiceIdentity identity;
+    if (!ccf::retry_on_compacted_version_conflict(
+          "Current service identity lookup", [&] {
+            auto tx = store.create_read_only_tx_at_replicated_state();
+            identity = read_current_service_identity(tx);
+          }))
+    {
+      // Reported as not yet available, which the caller retries later
+      LOG_FAIL_FMT(
+        "Could not read current service identity after repeated compaction "
+        "conflicts");
+    }
+    return identity;
+  }
+
   class NodeStateAccessor : public INodeStateAccessor
   {
   protected:
@@ -130,20 +147,7 @@ namespace ccf
 
     CurrentServiceIdentity get_current_service_identity() override
     {
-      auto store = node_state.get_store();
-      CurrentServiceIdentity identity;
-      if (!ccf::retry_on_compacted_version_conflict(
-            "Current service identity lookup", [&] {
-              auto tx = store->create_read_only_tx();
-              identity = read_current_service_identity(tx);
-            }))
-      {
-        // Reported as not yet available, which the caller retries later
-        LOG_FAIL_FMT(
-          "Could not read current service identity after repeated compaction "
-          "conflicts");
-      }
-      return identity;
+      return read_current_service_identity(*node_state.get_store());
     }
   };
 
