@@ -1067,16 +1067,17 @@ TEST_CASE("Add a node to an opening service")
 
   INFO("A service with an ML-DSA identity only admits ML-DSA capable nodes");
   REQUIRE(network.identity->pq_cert.has_value());
-  SUBCASE("An active PQ signing key is missing from the network identity")
+  SUBCASE("A service that activated ML-DSA after opening cannot admit nodes")
   {
-    network.identity->pq_priv_key.reset();
+    auto config = std::make_shared<StubNodeConfiguration>();
+    config->config.command.start.without_pq_service_identity = true;
+    context.install_subsystem(config);
     JoinNetworkNodeToNode::In in;
     in.public_encryption_key = node_public_encryption_key;
     in.mldsa_supported = true;
     const auto response = frontend_process(frontend, in, "join", caller);
     check_error(response, HTTP_STATUS_SERVICE_UNAVAILABLE);
-    check_error_message(
-      response, "network identity lacks the active ML-DSA key");
+    check_error_message(response, "Cannot join after live ML-DSA activation");
     return;
   }
   {

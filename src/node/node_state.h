@@ -563,8 +563,6 @@ namespace ccf
       RecoveredServiceOpening::NotRecovering;
     // View of this node's latest attempt to open the recovered service
     std::atomic<ccf::View> recovered_service_open_view = VIEW_UNKNOWN;
-    // Testing only. This key is for ledger signing, not network.identity.
-    ccf::crypto::MLDSAKeyPairPtr pq_service_key_to_activate = nullptr;
 
     //
     // JWT key auto-refresh
@@ -1736,8 +1734,8 @@ namespace ccf
         config.attestation.snp_endorsements_servers);
     }
 
-    // Start and Recover must create an ML-DSA service identity; joiners
-    // install the primary's.
+    // Start and Recover create an ML-DSA identity unless activation is
+    // deferred.
     void check_pq_service_identity() const
     {
       if (!network.identity->locked_certs().pq_cert.has_value())
@@ -1801,18 +1799,15 @@ namespace ccf
           network.identity = std::make_unique<ccf::NetworkIdentity>(
             config.command.start.service_subject_name,
             curve_id,
-            without_pq ?
-              std::nullopt :
-              std::optional(config.command.start.service_mldsa_parameter_set),
+            config.command.start.service_mldsa_parameter_set,
             startup_time,
-            config.command.start.initial_service_certificate_validity_days);
+            config.command.start.initial_service_certificate_validity_days,
+            without_pq);
           if (without_pq)
           {
             LOG_INFO_FMT(
               "Starting without an ML-DSA service identity, until it is "
               "activated");
-            pq_service_key_to_activate = ccf::crypto::make_mldsa_key_pair(
-              config.command.start.service_mldsa_parameter_set);
           }
           else
           {
@@ -3332,17 +3327,12 @@ namespace ccf
         }
       }
 
-      if (pq_service_key_to_activate == nullptr)
-      {
-        throw std::logic_error(
-          "This node holds no ML-DSA service key to activate");
-      }
-
+      const auto pending_key = network.identity->get_pending_pq_key();
       InternalTablesAccess::activate_pq_service_identity(
-        tx, pq_service_key_to_activate, valid_from, validity_period_days);
+        tx, pending_key, valid_from, validity_period_days);
       // Holding the key survives retries and rollback. Only the KV write
       // makes it active for signing.
-      history->set_pq_service_signing_key(pq_service_key_to_activate);
+      history->set_pq_service_signing_key(pending_key);
     }
 
     [[nodiscard]] NodeId get_node_id() const
@@ -3945,14 +3935,7 @@ namespace ccf
         std::to_underlying(w->status),
         w->cert.str());
 
-      {
-        auto certs = network.identity->locked_certs_mut();
-        certs.cert = w->cert;
-        if (network.identity->pq_priv_key.has_value())
-        {
-          certs.pq_cert = w->pq_cert;
-        }
-      }
+      network.identity->set_committed_certificates(w->cert, w->pq_cert);
       if (w->status == ServiceStatus::OPEN)
       {
         recovered_service_opening = RecoveredServiceOpening::Committed;

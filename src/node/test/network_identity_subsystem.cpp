@@ -2250,6 +2250,53 @@ TEST_CASE("NetworkIdentity carries an ML-DSA identity when the build has one")
   REQUIRE(key_pair->public_key_der() == pq->public_key_der());
 }
 
+TEST_CASE("NetworkIdentity exposes a pending key only after activation commits")
+{
+  const std::string valid_from = "20260101000000Z";
+  const auto parameter_set = ccf::crypto::MLDSAParameterSet::ML_DSA_44;
+  ccf::NetworkIdentity identity(
+    "CN=Test Service",
+    ccf::crypto::CurveID::SECP384R1,
+    parameter_set,
+    valid_from,
+    365,
+    true /* defer_pq_activation */);
+  const auto pending = identity.get_pending_pq_key();
+  REQUIRE(pending != nullptr);
+  REQUIRE(pending->get_parameter_set() == parameter_set);
+  identity.set_committed_certificates(identity.cert, std::nullopt);
+  REQUIRE(identity.get_pq_key_pair() == nullptr);
+  REQUIRE_FALSE(identity.renew_pq_certificate(valid_from, 30).has_value());
+  const ccf::NetworkIdentity before(identity);
+  REQUIRE(before.get_pending_pq_key() == nullptr);
+  REQUIRE(before == identity);
+  const auto json = nlohmann::json(identity);
+  REQUIRE_FALSE(json.contains("pq_priv_key"));
+  REQUIRE_FALSE(json.contains("pq_cert"));
+  REQUIRE(json == nlohmann::json(before));
+
+  const auto other = ccf::crypto::make_mldsa_key_pair(parameter_set);
+  REQUIRE_THROWS_AS(
+    identity.set_committed_certificates(
+      identity.cert,
+      other->self_sign("CN=Test Service", valid_from, "20270101000000Z")),
+    std::logic_error);
+  REQUIRE(identity == before);
+  REQUIRE(identity.get_pending_pq_key() == pending);
+
+  const auto cert =
+    pending->self_sign("CN=Test Service", valid_from, "20270101000000Z");
+  identity.set_committed_certificates(identity.cert, cert);
+  REQUIRE(identity.get_pending_pq_key() == nullptr);
+  REQUIRE(
+    identity.get_pq_key_pair()->public_key_der() == pending->public_key_der());
+  REQUIRE(identity.pq_cert == cert);
+  REQUIRE(before.get_pq_key_pair() == nullptr);
+  const ccf::NetworkIdentity after(identity);
+  REQUIRE(after == identity);
+  REQUIRE(nlohmann::json(after).get<ccf::NetworkIdentity>() == identity);
+}
+
 TEST_CASE("A classical-only NetworkIdentity has no PQ key pair")
 {
   ccf::NetworkIdentity identity;

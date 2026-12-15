@@ -694,6 +694,15 @@ def pq_service_identity_activation(args):
         LOG.info("Activation is additive only")
         check_activation_rejected("already has a PQ identity", pq_cert)
 
+        LOG.info("Renewal uses the committed ML-DSA key")
+        network.consortium.set_pq_service_certificate_validity(
+            primary,
+            valid_from=str(datetime.now(UTC)),
+            validity_period_days=validity_days + 1,
+        )
+        network.verify_pq_service_certificate_validity_period(validity_days + 1)
+        assert get_pq_receipt_status(network, primary, pq_txid) == (http.HTTPStatus.OK)
+
 
 @reqs.description("Binding proposal to service identity")
 def test_binding_proposal_to_service_identity(network, args):

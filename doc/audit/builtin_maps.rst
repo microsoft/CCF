@@ -298,7 +298,9 @@ A service created before this table existed has no ``CLASSICAL`` entry until its
 
 For testing only, a single-node service started with ``command.start.without_pq_service_identity`` can add the ``PQ`` entry with the ``activate_pq_service_identity`` proposal.
 It writes the public key, service certificate and PQ self-endorsement in one transaction.
-Signatures covering that transaction include ML-DSA, but the network identity remains classical and no further nodes can join.
+Signatures covering that transaction include ML-DSA.
+The network identity exposes the key for certificate renewal only once activation commits.
+No further nodes can join until endorsement bootstrap supports live activation.
 
 **Key** Identity type as a little-endian 64-bit unsigned integer.
 

@@ -639,17 +639,23 @@ namespace ccf
           HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, payload);
       }
 
-      if (
-        active_service->pq_cert.has_value() &&
-        !this->network.identity->pq_priv_key.has_value())
+      // Endorsement bootstrap cannot yet replay a live activation.
+      if (active_service->pq_cert.has_value())
       {
-        const std::string payload =
-          "Cannot join: the network identity lacks the active ML-DSA key.";
-        LOG_INFO_FMT("Join request rejected: {}", payload);
-        return make_error(
-          HTTP_STATUS_SERVICE_UNAVAILABLE,
-          ccf::errors::NodeCannotHandleRequest,
-          payload);
+        const auto config =
+          this->context.get_subsystem<NodeConfigurationStateInterface>();
+        if (
+          config &&
+          config->get().node_config.command.start.without_pq_service_identity)
+        {
+          const std::string payload =
+            "Cannot join after live ML-DSA activation.";
+          LOG_INFO_FMT("Join request rejected: {}", payload);
+          return make_error(
+            HTTP_STATUS_SERVICE_UNAVAILABLE,
+            ccf::errors::NodeCannotHandleRequest,
+            payload);
+        }
       }
 
       auto* current_consensus = get_consensus();

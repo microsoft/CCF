@@ -276,7 +276,7 @@
                   "without_pq_service_identity": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Testing only. Start without an ML-DSA service identity. The single-node ``activate_pq_service_identity`` governance action enables ML-DSA ledger signing only. No nodes can join after activation."
+                    "description": "Testing only. Start with a classical service identity and a pending ML-DSA key. The single-node ``activate_pq_service_identity`` governance action enables ML-DSA ledger signing and promotes the key on commit. No nodes can join after activation."
                   },
                   "cose_signatures": {
                     "type": "object",

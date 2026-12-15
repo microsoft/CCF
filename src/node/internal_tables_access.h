@@ -519,6 +519,11 @@ namespace ccf
       {
         throw std::logic_error("The service already has a PQ identity");
       }
+      if (!pq_service_key)
+      {
+        throw std::logic_error(
+          "This node holds no ML-DSA service key to activate");
+      }
 
       const auto pq_service_cert = ccf::crypto::create_self_signed_cert(
         pq_service_key,
