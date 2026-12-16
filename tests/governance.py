@@ -617,18 +617,23 @@ def test_pq_service_cert_renewal_rejected(network, args):
 
 
 def check_service_receipts(network, node, txid, expect_pq):
+    check_receipts_with_keys(
+        node,
+        txid,
+        e2e_logging.get_service_key(network),
+        e2e_logging.get_pq_service_key(network) if expect_pq else None,
+    )
+
+
+def check_receipts_with_keys(node, txid, classical_key, pq_key):
     with node.client() as client:
         classical = e2e_logging.fetch_cose_receipt(client, txid, "CLASSICAL")
         pq = e2e_logging.fetch_cose_receipt(client, txid, "PQ")
     assert classical.status_code == http.HTTPStatus.OK, classical
-    ccf.receipt.verify_cose(
-        classical.body.data(), e2e_logging.get_service_key(network), b"\0" * 32
-    )
-    if expect_pq:
+    ccf.receipt.verify_cose(classical.body.data(), classical_key, b"\0" * 32)
+    if pq_key is not None:
         assert pq.status_code == http.HTTPStatus.OK, pq
-        ccf.receipt.verify_cose(
-            pq.body.data(), e2e_logging.get_pq_service_key(network), b"\0" * 32
-        )
+        ccf.receipt.verify_cose(pq.body.data(), pq_key, b"\0" * 32)
     else:
         assert pq.status_code == http.HTTPStatus.NOT_FOUND, pq
 
