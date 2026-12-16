@@ -264,10 +264,6 @@ def read_stats(stats_path: str, statistics_name: str) -> dict[str, str]:
     raise RuntimeError(f"No {statistics_name!r} row found in {stats_path}")
 
 
-def read_aggregated_stats(stats_path: str) -> dict[str, str]:
-    return read_stats(stats_path, AGGREGATED_ROW_NAME)
-
-
 def stat_as_float(stats: Mapping[str, str], column: str) -> float:
     """Read one numeric column from Locust's statistics."""
     try:

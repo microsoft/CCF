@@ -38,8 +38,6 @@ namespace ccf
 
     virtual void stop_tls() = 0;
 
-    virtual void close_tls(const NodeId& peer_id) = 0;
-
     virtual void associate_tls_address(
       const NodeId& peer_id, const std::optional<std::string>& address) = 0;
 

@@ -162,6 +162,8 @@ The following public C++ headers and compatibility APIs, deprecated in 7.x or ea
      - ``ccf::historical::CheckHistoricalTxStatus``, ``ccf::OpenIDJWKMetadata``, and ``ccf::JwtPublicSigningKeysMetadata``
    * - Unused SGX symbols ``ccf::pal::sgx_attestation_report_data_size``, ``ccf::pal::SgxAttestationReportData``, ``ccf::pal::schema_name(const SgxAttestationMeasurement*)``, ``ccf::pal::Platform::SGX``, and ``ccf::JwtIssuerKeyFilter``
      - None; Intel SGX is no longer supported. Use SNP or Virtual attestation types instead.
+   * - ``ccf::crypto::ECKeyPair::derive_shared_secret()``
+     - None; use OpenSSL ``EVP_PKEY_derive()`` directly if ECDH shared-secret derivation is needed.
 
 Removed Deprecated Python SDK Compatibility APIs
 ------------------------------------------------
@@ -171,6 +173,9 @@ Use :py:func:`ccf.receipt.verify_cose` instead.
 
 The deprecated compatibility re-exports on ``ccf.ledger`` (``COSE_SIGNATURE_TX_TABLE_NAME``, ``SIGNATURE_TX_TABLE_NAME``, ``WELL_KNOWN_SINGLETON_TABLE_KEY``, ``InvalidRootException``, ``InvalidRootSignatureException``, ``InvalidRootCoseSignatureException``, ``UntrustedNodeException``, and ``spki_from_cert``) have also been removed.
 Import them from :py:mod:`ccf.signatures` instead.
+
+The unused ``ccf.ledger.CommitIdRangeException`` exception class (which was never raised) and ``ccf.read_ledger.fmt_hex`` helper function have been removed.
+Use ``bytes.hex()`` directly in place of ``ccf.read_ledger.fmt_hex``.
 
 ML-DSA Service Identity
 -----------------------

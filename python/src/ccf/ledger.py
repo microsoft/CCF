@@ -1628,10 +1628,6 @@ class Ledger:
         return public_tables, latest_seqno
 
 
-class CommitIdRangeException(Exception):
-    """Missing ledger chunk in the ledger directory"""
-
-
 class UnknownTransaction(Exception):
     """The transaction at seqno does not exist in ledger"""
 
