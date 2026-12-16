@@ -132,15 +132,7 @@ namespace ccf::js::extensions
       }
       catch (const ccf::kv::CompactedVersionConflict& e)
       {
-        // Let QuickJS unwind before WithKVExtension rethrows for the frontend.
-        auto* kv = jsctx.get_extension<KvExtension>();
-        if (kv == nullptr)
-        {
-          return JS_ThrowInternalError(ctx, "Failed to get KV extension");
-        }
-        kv->trap_compaction_conflict(e);
-        return JS_ThrowInternalError(
-          ctx, "Transaction conflicted with compaction");
+        return KvExtension::trap_compaction_conflict(ctx, e);
       }
       catch (const std::exception& e)
       {
