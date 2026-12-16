@@ -4,9 +4,11 @@
 
 #include "ccf/ds/json.h"
 
+#include <cstdint>
+
 namespace ccf
 {
-  enum class TLSMode
+  enum class TLSMode : uint8_t
   {
     Compatible,
     RequirePQ
