@@ -19,9 +19,15 @@
 #include "node/startup_inputs.h"
 #include "node_stub.h"
 
-// Direct NodeState includes for /node/state non-blocking progress tests
+// Direct NodeState and NodeStartupProgress includes for /node/state tests
+#include "crypto/cose.h"
+#include "node/encryptor.h"
+#include "node/history.h"
+#include "node/node_startup_progress.h"
 #include "node/node_state.h"
 #include "node/rpc/node_operation.h"
+#include "node/rpc/rpc_map.h"
+#include "tasks/job_board.h"
 
 #include <barrier>
 #include <chrono>
@@ -32,6 +38,7 @@
 #include <future>
 #include <latch>
 #include <limits>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -960,102 +967,8 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
   CHECK(raced_out.last_signed_seqno == post_rollback_seqno);
 }
 
-namespace ccf
-{
-  struct NodeStateTestPeer
-  {
-    static void prepare_recovery_snapshot(
-      NodeState& node_state,
-      ccf::kv::Version snapshot_seqno,
-      std::vector<uint8_t>&& snapshot_raw)
-    {
-      std::scoped_lock guard(node_state.lock);
-      node_state.start_type = StartType::Recover;
-      node_state.advance_state(NodeStartupState::initialized);
-      node_state.startup_snapshot_info = std::make_unique<StartupSnapshotInfo>(
-        snapshot_seqno, std::move(snapshot_raw));
-    }
-
-    static void install_recovery_snapshot_and_start_locked(
-      NodeState& node_state)
-    {
-      std::scoped_lock guard(node_state.lock);
-      node_state.install_recovery_snapshot_and_start_unsafe();
-    }
-
-    static std::unique_lock<ds::Mutex> lock_node_state(NodeState& node_state)
-    {
-      return std::unique_lock<ds::Mutex>(node_state.lock);
-    }
-
-    static void advance_state(NodeState& node_state, NodeStartupState next)
-    {
-      node_state.advance_state(next);
-    }
-
-    static void advance_to_reading_private_ledger(
-      NodeState& node_state,
-      ccf::kv::Version target_seqno,
-      ccf::kv::Version recovered_seqno)
-    {
-      node_state.advance_to_reading_private_ledger(
-        target_seqno, recovered_seqno);
-    }
-
-    static void set_startup_progress(
-      NodeState& node_state,
-      ccf::kv::Version startup_seqno,
-      ::consensus::Index last_recovered_signed_idx)
-    {
-      node_state.last_recovered_signed_idx.store(last_recovered_signed_idx);
-      node_state.startup_seqno.store(startup_seqno);
-    }
-
-    static void set_last_recovered_signed_idx(
-      NodeState& node_state, ::consensus::Index idx)
-    {
-      node_state.last_recovered_signed_idx.store(idx);
-    }
-
-    static void publish_private_recovery_progress(
-      NodeState& node_state, ccf::kv::Version recovered_seqno)
-    {
-      node_state.publish_private_recovery_progress(recovered_seqno);
-    }
-  };
-}
-
 namespace
 {
-  struct PauseGate
-  {
-    ccf::ds::Mutex mutex;
-    ccf::ds::ConditionVariable cv;
-    bool entered CCF_GUARDED_BY(mutex) = false;
-    bool resumed CCF_GUARDED_BY(mutex) = false;
-
-    void pause()
-    {
-      ccf::ds::MutexGuard guard(mutex);
-      entered = true;
-      cv.notify_all();
-      cv.wait(guard, [this]() CCF_REQUIRES(mutex) { return resumed; });
-    }
-
-    void wait_until_entered()
-    {
-      ccf::ds::MutexGuard guard(mutex);
-      cv.wait(guard, [this]() CCF_REQUIRES(mutex) { return entered; });
-    }
-
-    void resume()
-    {
-      ccf::ds::MutexGuard guard(mutex);
-      resumed = true;
-      cv.notify_all();
-    }
-  };
-
   class NoopRuntimeControl : public ccf::AbstractRuntimeControl
   {
   public:
@@ -1064,6 +977,40 @@ namespace
     void report_fatal_error(const std::string&) override {}
 
     void request_restart() override {}
+  };
+
+  class NoopRPCSessions : public ccf::AbstractRPCSessions
+  {
+  public:
+    bool reply_async(int64_t, bool, std::vector<uint8_t>&&) override
+    {
+      return true;
+    }
+
+    ccf::SessionMetrics get_session_metrics() override
+    {
+      return {};
+    }
+
+    void set_node_cert(
+      const ccf::crypto::Pem&, const ccf::crypto::Pem&) override
+    {}
+
+    void set_network_cert(
+      const ccf::crypto::Pem&, const ccf::crypto::Pem&) override
+    {}
+
+    void update_listening_interface_options(
+      const ccf::NodeInfoNetwork&) override
+    {}
+
+    void set_custom_protocol_subsystem(
+      std::shared_ptr<CustomProtocolSubsystem>) override
+    {}
+
+    void set_commit_callbacks_subsystem(
+      std::shared_ptr<CommitCallbackSubsystem>) override
+    {}
   };
 
   class RecordingLedgerSubsystem : public ccf::AbstractLedgerSubsystemInterface
@@ -1133,29 +1080,6 @@ namespace
     void shutdown() override {}
   };
 
-  class PausingEncryptor : public ccf::kv::NullTxEncryptor
-  {
-    PauseGate& gate;
-    std::atomic<bool> armed = false;
-
-  public:
-    explicit PausingEncryptor(PauseGate& gate_) : gate(gate_) {}
-
-    void arm()
-    {
-      armed.store(true);
-    }
-
-    size_t get_header_length() override
-    {
-      if (armed.exchange(false))
-      {
-        gate.pause();
-      }
-      return ccf::kv::NullTxEncryptor::get_header_length();
-    }
-  };
-
   class RealNodeStateContext : public ccf::AbstractNodeContext
   {
     ccf::NodeId node_id;
@@ -1177,8 +1101,58 @@ namespace
     }
   };
 
+  class ProgressNodeOperation : public StubNodeOperation
+  {
+    const ccf::NodeStartupProgress& progress;
+
+  public:
+    explicit ProgressNodeOperation(const ccf::NodeStartupProgress& progress_) :
+      progress(progress_)
+    {}
+
+    ExtendedState state() override
+    {
+      const auto snap = progress.snapshot();
+      return {
+        snap.state, snap.recovery_target_seqno, snap.last_recovered_seqno};
+    }
+
+    ccf::kv::Version get_startup_snapshot_seqno() override
+    {
+      return progress.get_startup_seqno();
+    }
+
+    ccf::kv::Version get_last_recovered_signed_idx() override
+    {
+      return progress.get_last_recovered_signed_idx();
+    }
+  };
+
+  class ProgressNodeContext : public ccf::AbstractNodeContext
+  {
+    ccf::NodeId node_id;
+
+  public:
+    ProgressNodeContext(
+      const ccf::NodeStartupProgress& progress, ccf::NodeState& node_state) :
+      node_id(node_state.get_node_id())
+    {
+      install_subsystem(std::make_shared<ProgressNodeOperation>(progress));
+      install_subsystem(std::make_shared<StubGovernanceEffects>());
+      install_subsystem(std::make_shared<StubNodeStateCache>());
+      install_subsystem(std::make_shared<ccf::NodeConfigurationSubsystem>(
+        node_state, NodeConfigurationSubsystem::InterfaceRegexes{}));
+    }
+
+    [[nodiscard]] ccf::NodeId get_node_id() const override
+    {
+      return node_id;
+    }
+  };
+
   TResponse query_node_state_without_blocking(
-    TestNodeRpcFrontend& frontend, PauseGate& unblock_on_timeout)
+    TestNodeRpcFrontend& frontend,
+    const std::function<void()>& unblock_on_timeout)
   {
     std::packaged_task<TResponse()> task([&]() {
       return frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
@@ -1190,134 +1164,268 @@ namespace
       future.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
     if (!ready)
     {
-      unblock_on_timeout.resume();
+      unblock_on_timeout();
     }
     reader.join();
     REQUIRE(ready);
     return future.get();
+  }
+
+  struct SignedRecoverySnapshot
+  {
+    ccf::kv::Version seqno = ccf::kv::NoVersion;
+    std::string service_cert_path;
+  };
+
+  SignedRecoverySnapshot write_signed_recovery_snapshot(
+    const ScopedTempDir& dir)
+  {
+    auto service_kp = std::dynamic_pointer_cast<ccf::crypto::ECKeyPair_OpenSSL>(
+      ccf::crypto::make_ec_key_pair());
+    REQUIRE(service_kp != nullptr);
+    const auto service_cert =
+      service_kp->self_sign("CN=Previous service", valid_from, valid_to);
+
+    ccf::kv::Store source_store;
+    auto source_ledger_secrets = std::make_shared<ccf::LedgerSecrets>();
+    source_ledger_secrets->init();
+    source_store.set_encryptor(
+      std::make_shared<ccf::NodeEncryptor>(source_ledger_secrets));
+    source_store.set_consensus(
+      std::make_shared<ccf::kv::test::PrimaryStubConsensus>());
+
+    auto source_node_kp = ccf::crypto::make_ec_key_pair();
+    auto source_history = std::make_shared<ccf::MerkleTxHistory>(
+      source_store, ccf::kv::test::PrimaryNodeId, *source_node_kp);
+    source_history->set_endorsed_certificate({});
+    source_history->set_service_signing_identity(
+      service_kp, nullptr, ccf::COSESignaturesConfig{});
+    source_store.set_history(source_history);
+    source_store.initialise_term(2);
+
+    {
+      auto tx = source_store.create_tx();
+      tx.rw<ccf::kv::Map<std::string, std::string>>("public:test.snapshot")
+        ->put("k", "v");
+      REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    }
+
+    source_history->emit_signature();
+    const auto snapshot_seqno = source_store.current_version();
+    REQUIRE(snapshot_seqno > 0);
+
+    std::unique_ptr<ccf::kv::AbstractStore::AbstractSnapshot> snapshot =
+      nullptr;
+    {
+      ccf::kv::ScopedStoreMapsLock maps_lock(&source_store);
+      snapshot = source_store.snapshot_unsafe_maps(snapshot_seqno);
+    }
+    auto snapshot_bytes = source_store.serialise_snapshot(std::move(snapshot));
+
+    const auto claims_digest =
+      ccf::crypto::Sha256Hash(snapshot_bytes.data(), snapshot_bytes.size());
+    const ccf::crypto::Sha256Hash write_set_digest(
+      std::string("snapshot evidence write set"));
+    const std::string commit_evidence =
+      std::format("ce:2.{}:0123456789abcdef", snapshot_seqno + 1);
+    const auto evidence_seqno = snapshot_seqno + 1;
+
+    ccf::MerkleTreeHistory tree;
+    for (ccf::kv::Version seqno = 1; seqno <= evidence_seqno + 1; ++seqno)
+    {
+      if (seqno == evidence_seqno)
+      {
+        tree.append(ccf::crypto::Sha256Hash(
+          write_set_digest,
+          ccf::crypto::Sha256Hash(commit_evidence),
+          claims_digest));
+      }
+      else
+      {
+        tree.append(ccf::crypto::Sha256Hash(std::format("tx {}", seqno)));
+      }
+    }
+    const auto root = tree.get_root();
+    const std::vector<uint8_t> root_bytes(root.h.begin(), root.h.end());
+    ccf::CoseSignatureMap cose_sigs;
+    cose_sigs[ccf::IdentityType::CLASSICAL] = ccf::cose::sign_ledger(
+      *service_kp,
+      ccf::crypto::kid_from_key(service_kp->public_key_der()),
+      0,
+      "issuer",
+      "subject",
+      ccf::TxID{2, tree.end_index() + 1}.to_str(),
+      root_bytes);
+
+    const auto receipt = ccf::build_and_serialise_receipt(
+      cose_sigs,
+      ccf::IdentityType::CLASSICAL,
+      tree.serialise(),
+      evidence_seqno,
+      write_set_digest,
+      commit_evidence,
+      claims_digest);
+    snapshot_bytes.insert(snapshot_bytes.end(), receipt.begin(), receipt.end());
+
+    const auto snapshot_path = dir.path /
+      std::format("snapshot_{}_{}.committed", snapshot_seqno, evidence_seqno);
+    std::ofstream out(snapshot_path, std::ios::binary);
+    out.write(
+      reinterpret_cast<const char*>(snapshot_bytes.data()),
+      static_cast<std::streamsize>(snapshot_bytes.size()));
+    out.close();
+    REQUIRE(out.good());
+
+    return {
+      .seqno = snapshot_seqno,
+      .service_cert_path =
+        write_test_file(dir, "previous_service_cert.pem", service_cert.str())};
   }
 }
 
 TEST_CASE(
   "Node state does not block on NodeState::lock during snapshot installation")
 {
-  // Build a real public snapshot at snapshot_seqno.
-  ccf::kv::Store source_store;
-  source_store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
-  source_store.set_consensus(
-    std::make_shared<ccf::kv::test::PrimaryStubConsensus>());
+  const ScopedTempDir dir;
+  const auto recovery_snapshot = write_signed_recovery_snapshot(dir);
 
-  ccf::kv::Version snapshot_seqno = ccf::kv::NoVersion;
+  ccf::pal::emit_virtual_measurement();
+
+  struct VirtualAttestationCleanup
   {
-    auto tx = source_store.create_tx();
-    tx.rw<ccf::kv::Map<std::string, std::string>>("public:test.snapshot")
-      ->put("k", "v");
-    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
-    snapshot_seqno = tx.commit_version();
-  }
-  REQUIRE(snapshot_seqno > 0);
+    ~VirtualAttestationCleanup()
+    {
+      std::error_code ec;
+      std::filesystem::remove(
+        ccf::pal::virtual_attestation_path("measurement"), ec);
+      std::filesystem::remove(
+        ccf::pal::virtual_attestation_path("attestation"), ec);
+    }
+  } virtual_attestation_cleanup;
 
-  std::unique_ptr<ccf::kv::AbstractStore::AbstractSnapshot> snapshot = nullptr;
-  {
-    ccf::kv::ScopedStoreMapsLock maps_lock(&source_store);
-    snapshot = source_store.snapshot_unsafe_maps(snapshot_seqno);
-  }
-  auto snapshot_bytes = source_store.serialise_snapshot(std::move(snapshot));
-  // Append a minimal receipt trailer so separate_segments() accepts the buffer.
-  snapshot_bytes.push_back(0x00);
-
-  PauseGate install_gate;
   NetworkState network;
-  auto pausing_encryptor = std::make_shared<PausingEncryptor>(install_gate);
-  network.tables->set_encryptor(pausing_encryptor);
-
   NoopRuntimeControl runtime_control;
   auto ledger_subsystem = std::make_shared<RecordingLedgerSubsystem>();
+  auto rpc_sessions = std::make_shared<NoopRPCSessions>();
   NodeState node_state(
     nullptr,
     network,
-    nullptr,
+    rpc_sessions,
     ccf::crypto::CurveID::SECP384R1,
     runtime_control,
     ledger_subsystem);
 
-  NodeStateTestPeer::prepare_recovery_snapshot(
-    node_state, snapshot_seqno, std::move(snapshot_bytes));
-
   RealNodeStateContext context(node_state);
-  TestNodeRpcFrontend frontend(network, context);
-  frontend.open();
+  auto frontend = std::make_shared<TestNodeRpcFrontend>(network, context);
+  auto rpc_map = std::make_shared<RPCMap>();
+  rpc_map->register_frontend<ActorsType::nodes>(frontend);
 
-  pausing_encryptor->arm();
-  std::exception_ptr install_error;
+  ccf::tasks::JobBoard job_board;
+  node_state.initialize(
+    ccf::consensus::Configuration{},
+    rpc_map,
+    rpc_sessions,
+    nullptr,
+    nullptr,
+    100,
+    1000,
+    job_board,
+    std::chrono::milliseconds(10));
+  frontend->open();
+
+  CCFConfig config;
+  config.command.type = StartType::Recover;
+  config.command.recover.previous_service_identity_file =
+    recovery_snapshot.service_cert_path;
+  config.snapshots.directory = dir.path.string();
+
+  // Hold the store's maps_lock so NodeState::create(StartType::Recover) pauses
+  // inside deserialise_public_snapshot_capturing() while holding
+  // NodeState::lock and with StoreReadiness::InstallingSnapshot.
+  std::optional<ccf::kv::ScopedStoreMapsLock<ccf::kv::Store*>> maps_lock;
+  maps_lock.emplace(network.tables.get());
+
+  std::atomic<bool> create_done = false;
+  std::exception_ptr create_error;
   std::thread installer([&]() {
     try
     {
-      NodeStateTestPeer::install_recovery_snapshot_and_start_locked(node_state);
+      std::ignore = node_state.create(StartType::Recover, config);
     }
     catch (...)
     {
-      install_error = std::current_exception();
+      create_error = std::current_exception();
     }
+    create_done.store(true, std::memory_order_release);
   });
 
-  struct JoinOnExit
+  struct CleanupOnExit
   {
-    PauseGate& gate;
+    std::optional<ccf::kv::ScopedStoreMapsLock<ccf::kv::Store*>>& maps_lock;
     std::thread& thread;
+    NodeState& node_state;
 
-    ~JoinOnExit()
+    ~CleanupOnExit()
     {
-      gate.resume();
+      maps_lock.reset();
       if (thread.joinable())
       {
         thread.join();
       }
+      node_state.shutdown();
     }
-  } join_on_exit{.gate = install_gate, .thread = installer};
+  } cleanup{
+    .maps_lock = maps_lock, .thread = installer, .node_state = node_state};
 
-  install_gate.wait_until_entered();
-  CHECK(
+  const auto deadline =
+    std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (network.tables->get_readiness() !=
+           ccf::kv::StoreReadiness::InstallingSnapshot &&
+         !create_done.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < deadline)
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE_FALSE(create_done.load(std::memory_order_acquire));
+  REQUIRE(
     network.tables->get_readiness() ==
     ccf::kv::StoreReadiness::InstallingSnapshot);
 
   // NodeState::lock is held by installer inside snapshot deserialisation;
   // GET /node/state must still return promptly with published progress.
   const auto response =
-    query_node_state_without_blocking(frontend, install_gate);
+    query_node_state_without_blocking(*frontend, [&]() { maps_lock.reset(); });
   REQUIRE(response.status == HTTP_STATUS_OK);
   CHECK_FALSE(response.headers.contains(ccf::http::headers::CCF_TX_ID));
 
   const auto during_install = parse_response_body<GetState::Out>(response);
   CHECK(during_install.node_id == node_state.get_node_id());
   CHECK(during_install.state == NodeStartupState::initialized);
-  CHECK(during_install.startup_seqno == snapshot_seqno);
-  CHECK(during_install.last_signed_seqno == snapshot_seqno);
+  CHECK(during_install.startup_seqno == recovery_snapshot.seqno);
+  CHECK(during_install.last_signed_seqno == recovery_snapshot.seqno);
   CHECK_FALSE(during_install.recovery_target_seqno.has_value());
   CHECK_FALSE(during_install.last_recovered_seqno.has_value());
 
-  install_gate.resume();
+  maps_lock.reset();
   installer.join();
-  REQUIRE(install_error == nullptr);
+  REQUIRE(create_error == nullptr);
 
-  CHECK(ledger_subsystem->last_get_range_from.load() == snapshot_seqno + 1);
+  CHECK(
+    ledger_subsystem->last_get_range_from.load() ==
+    recovery_snapshot.seqno + 1);
 
   const auto after_response =
-    frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
+    frontend_process(*frontend, nullptr, "state", {}, HTTP_GET);
   REQUIRE(after_response.status == HTTP_STATUS_OK);
   const auto after_install = parse_response_body<GetState::Out>(after_response);
   CHECK(after_install.state == NodeStartupState::readingPublicLedger);
-  CHECK(after_install.startup_seqno == snapshot_seqno);
-  CHECK(after_install.last_signed_seqno == snapshot_seqno);
+  CHECK(after_install.startup_seqno == recovery_snapshot.seqno);
+  CHECK(after_install.last_signed_seqno == recovery_snapshot.seqno);
 }
 
-TEST_CASE(
-  "NodeState progress stays non-blocking and consistent across recovery "
-  "transitions")
+TEST_CASE("NodeStartupProgress stays consistent across recovery transitions")
 {
   NetworkState network;
-  network.tables->set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
-
   NoopRuntimeControl runtime_control;
   auto ledger_subsystem = std::make_shared<RecordingLedgerSubsystem>();
   NodeState node_state(
@@ -1327,59 +1435,38 @@ TEST_CASE(
     ccf::crypto::CurveID::SECP384R1,
     runtime_control,
     ledger_subsystem);
+  network.tables->set_readiness(ccf::kv::StoreReadiness::InstallingSnapshot);
 
-  RealNodeStateContext context(node_state);
+  NodeStartupProgress progress("TestNode", NodeStartupState::uninitialized);
+  ProgressNodeContext context(progress, node_state);
   TestNodeRpcFrontend frontend(network, context);
   frontend.open();
 
-  PauseGate lock_gate;
-  std::thread lock_holder([&]() {
-    auto guard = NodeStateTestPeer::lock_node_state(node_state);
-    lock_gate.pause();
-  });
-
-  struct ReleaseLockOnExit
-  {
-    PauseGate& gate;
-    std::thread& thread;
-
-    ~ReleaseLockOnExit()
-    {
-      gate.resume();
-      if (thread.joinable())
-      {
-        thread.join();
-      }
-    }
-  } release_lock_on_exit{.gate = lock_gate, .thread = lock_holder};
-
-  lock_gate.wait_until_entered();
-
-  // Joiner installing a snapshot while NodeState::lock is held.
-  network.tables->set_readiness(ccf::kv::StoreReadiness::InstallingSnapshot);
-  NodeStateTestPeer::advance_state(node_state, NodeStartupState::pending);
-  NodeStateTestPeer::set_startup_progress(node_state, 30, 30);
-  NodeStateTestPeer::set_last_recovered_signed_idx(node_state, 50);
+  // Joiner installing a snapshot.
+  progress.advance(NodeStartupState::pending);
+  progress.set_startup_seqno(30);
+  progress.set_last_recovered_signed_idx(50);
 
   {
     const auto response =
-      query_node_state_without_blocking(frontend, lock_gate);
+      frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
     REQUIRE(response.status == HTTP_STATUS_OK);
     const auto out = parse_response_body<GetState::Out>(response);
     CHECK(out.state == NodeStartupState::pending);
     CHECK(out.startup_seqno == 30);
     CHECK(out.last_signed_seqno == 50);
+    CHECK_FALSE(out.recovery_target_seqno.has_value());
+    CHECK_FALSE(out.last_recovered_seqno.has_value());
   }
 
-  // Public ledger recovery advancing last_recovered_signed_idx while locked.
-  NodeStateTestPeer::advance_state(
-    node_state, NodeStartupState::readingPublicLedger);
-  NodeStateTestPeer::set_startup_progress(node_state, 60, 60);
-  NodeStateTestPeer::set_last_recovered_signed_idx(node_state, 75);
+  // Public ledger recovery advancing last_recovered_signed_idx.
+  progress.advance(NodeStartupState::readingPublicLedger);
+  progress.set_startup_seqno(60);
+  progress.set_last_recovered_signed_idx(75);
 
   {
     const auto response =
-      query_node_state_without_blocking(frontend, lock_gate);
+      frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
     REQUIRE(response.status == HTTP_STATUS_OK);
     const auto out = parse_response_body<GetState::Out>(response);
     CHECK(out.state == NodeStartupState::readingPublicLedger);
@@ -1387,13 +1474,12 @@ TEST_CASE(
     CHECK(out.last_signed_seqno == 75);
   }
 
-  // Private ledger recovery reports consistent target and progress without
-  // touching recovery_store (even when recovery_store is null/reset) and
+  // Private ledger recovery reports consistent target and progress and
   // reflects rollback and completion.
-  NodeStateTestPeer::advance_to_reading_private_ledger(node_state, 120, 60);
+  progress.advance_to_reading_private_ledger(120, 60);
   {
     const auto response =
-      query_node_state_without_blocking(frontend, lock_gate);
+      frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
     REQUIRE(response.status == HTTP_STATUS_OK);
     const auto out = parse_response_body<GetState::Out>(response);
     CHECK(out.state == NodeStartupState::readingPrivateLedger);
@@ -1401,10 +1487,10 @@ TEST_CASE(
     CHECK(out.last_recovered_seqno == 60);
   }
 
-  NodeStateTestPeer::publish_private_recovery_progress(node_state, 95);
+  progress.publish_private_recovery_progress(95);
   {
     const auto response =
-      query_node_state_without_blocking(frontend, lock_gate);
+      frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
     REQUIRE(response.status == HTTP_STATUS_OK);
     const auto out = parse_response_body<GetState::Out>(response);
     CHECK(out.state == NodeStartupState::readingPrivateLedger);
@@ -1413,10 +1499,10 @@ TEST_CASE(
   }
 
   // Rollback updates published private recovery progress downward.
-  NodeStateTestPeer::publish_private_recovery_progress(node_state, 90);
+  progress.publish_private_recovery_progress(90);
   {
     const auto response =
-      query_node_state_without_blocking(frontend, lock_gate);
+      frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
     REQUIRE(response.status == HTTP_STATUS_OK);
     const auto out = parse_response_body<GetState::Out>(response);
     CHECK(out.state == NodeStartupState::readingPrivateLedger);
@@ -1425,10 +1511,10 @@ TEST_CASE(
   }
 
   // Leaving readingPrivateLedger clears private recovery progress fields.
-  NodeStateTestPeer::advance_state(node_state, NodeStartupState::partOfNetwork);
+  progress.advance(NodeStartupState::partOfNetwork);
   {
     const auto response =
-      query_node_state_without_blocking(frontend, lock_gate);
+      frontend_process(frontend, nullptr, "state", {}, HTTP_GET);
     REQUIRE(response.status == HTTP_STATUS_OK);
     const auto out = parse_response_body<GetState::Out>(response);
     CHECK(out.state == NodeStartupState::partOfNetwork);
@@ -1439,18 +1525,7 @@ TEST_CASE(
 
 TEST_CASE("Concurrent state transitions preserve private recovery publication")
 {
-  NetworkState network;
-  network.tables->set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
-
-  NoopRuntimeControl runtime_control;
-  auto ledger_subsystem = std::make_shared<RecordingLedgerSubsystem>();
-  NodeState node_state(
-    nullptr,
-    network,
-    nullptr,
-    ccf::crypto::CurveID::SECP384R1,
-    runtime_control,
-    ledger_subsystem);
+  NodeStartupProgress progress("TestNode", NodeStartupState::uninitialized);
 
   constexpr size_t iterations = 1000;
   constexpr ccf::kv::Version target_seqno = 120;
@@ -1464,23 +1539,26 @@ TEST_CASE("Concurrent state transitions preserve private recovery publication")
   std::thread poller([&]() {
     while (!done.load(std::memory_order_acquire))
     {
-      const auto [s, rts, lrs] = node_state.state();
-      if (s == NodeStartupState::readingPrivateLedger)
+      const auto snap = progress.snapshot();
+      if (snap.state == NodeStartupState::readingPrivateLedger)
       {
         if (
-          !rts.has_value() || !lrs.has_value() || *rts != target_seqno ||
-          *lrs != initial_recovered_seqno)
+          !snap.recovery_target_seqno.has_value() ||
+          !snap.last_recovered_seqno.has_value() ||
+          *snap.recovery_target_seqno != target_seqno ||
+          *snap.last_recovered_seqno != initial_recovered_seqno)
         {
           invariant_violated.store(true, std::memory_order_relaxed);
         }
       }
-      else if (rts.has_value() || lrs.has_value())
+      else if (
+        snap.recovery_target_seqno.has_value() ||
+        snap.last_recovered_seqno.has_value())
       {
         invariant_violated.store(true, std::memory_order_relaxed);
       }
-      std::ignore = node_state.get_startup_snapshot_seqno();
-      std::ignore = static_cast<ccf::AbstractNodeState&>(node_state)
-                      .get_last_recovered_signed_idx();
+      std::ignore = progress.get_startup_seqno();
+      std::ignore = progress.get_last_recovered_signed_idx();
     }
   });
 
@@ -1492,9 +1570,7 @@ TEST_CASE("Concurrent state transitions preserve private recovery publication")
       {
         return;
       }
-      auto guard = NodeStateTestPeer::lock_node_state(node_state);
-      NodeStateTestPeer::advance_state(
-        node_state, NodeStartupState::partOfPublicNetwork);
+      progress.advance(NodeStartupState::partOfPublicNetwork);
       end_barrier.arrive_and_wait();
     }
   });
@@ -1508,15 +1584,15 @@ TEST_CASE("Concurrent state transitions preserve private recovery publication")
         return;
       }
       size_t spins = 0;
-      while (!node_state.is_part_of_public_network())
+      while (!progress.check(NodeStartupState::partOfPublicNetwork))
       {
         if ((++spins & 0x3FFU) == 0)
         {
           std::this_thread::yield();
         }
       }
-      NodeStateTestPeer::advance_to_reading_private_ledger(
-        node_state, target_seqno, initial_recovered_seqno);
+      progress.advance_to_reading_private_ledger(
+        target_seqno, initial_recovered_seqno);
       end_barrier.arrive_and_wait();
     }
   });
@@ -1524,18 +1600,18 @@ TEST_CASE("Concurrent state transitions preserve private recovery publication")
   bool lost_private_recovery_state = false;
   for (size_t i = 0; i < iterations; ++i)
   {
-    NodeStateTestPeer::advance_state(node_state, NodeStartupState::pending);
-    NodeStateTestPeer::set_startup_progress(node_state, i, i);
+    progress.advance(NodeStartupState::pending);
+    progress.set_startup_seqno(i);
+    progress.set_last_recovered_signed_idx(i);
     start_barrier.arrive_and_wait();
     end_barrier.arrive_and_wait();
 
-    const auto [final_state, final_target, final_recovered] =
-      node_state.state();
+    const auto final_snap = progress.snapshot();
     if (
-      !node_state.is_reading_private_ledger() ||
-      final_state != NodeStartupState::readingPrivateLedger ||
-      final_target != target_seqno ||
-      final_recovered != initial_recovered_seqno)
+      !progress.check(NodeStartupState::readingPrivateLedger) ||
+      final_snap.state != NodeStartupState::readingPrivateLedger ||
+      final_snap.recovery_target_seqno != target_seqno ||
+      final_snap.last_recovered_seqno != initial_recovered_seqno)
     {
       lost_private_recovery_state = true;
       break;
