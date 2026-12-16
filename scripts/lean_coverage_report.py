@@ -118,10 +118,6 @@ class SpecMetrics(NamedTuple):
         return self.lines - self.missed_lines
 
     @property
-    def branches_hit(self) -> int:
-        return self.branches - self.missed_branches
-
-    @property
     def line_coverage(self) -> float | None:
         return _percentage(self.lines, self.missed_lines)
 

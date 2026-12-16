@@ -2,7 +2,6 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
-#include "ccf/ds/join.h"
 #include "ccf/ds/locking.h"
 #include "ccf/historical_queries_interface.h"
 #include "consensus/ledger_enclave_types.h"
@@ -24,13 +23,6 @@
 #include <memory>
 #include <new>
 #include <set>
-
-#ifdef ENABLE_HISTORICAL_VERBOSE_LOGGING
-#  define HISTORICAL_LOG(...) LOG_INFO_FMT(__VA_ARGS__)
-#  include <ranges>
-#else
-#  define HISTORICAL_LOG(...)
-#endif
 
 namespace ccf::historical
 {
@@ -536,7 +528,6 @@ namespace ccf::historical
                   all_it == all_stores.end() ? nullptr : all_it->second.lock();
                 if (details == nullptr)
                 {
-                  HISTORICAL_LOG("{} is newly requested", *new_it);
                   details = std::make_shared<StoreDetails>();
                   all_stores.insert_or_assign(all_it, *new_it, details);
                   maintenance.track(*new_it, details);
@@ -574,24 +565,15 @@ namespace ccf::historical
           }
         }
 
-        HISTORICAL_LOG(
-          "Added seqnos: {}, removed seqnos: {}, supporting signatures: {}",
-          ccf::ds::join(added, ","),
-          ccf::ds::join(removed, ","),
-          ccf::ds::join(std::views::keys(supporting_signatures), ","));
-
         const bool any_diff = !removed.empty() || !added.empty();
 
         if (!any_diff && (should_include_receipts == include_receipts))
         {
-          HISTORICAL_LOG("Identical to previous request");
           return {removed, added};
         }
 
         include_receipts = should_include_receipts;
 
-        HISTORICAL_LOG(
-          "Clearing {} supporting signatures", supporting_signatures.size());
         for (const auto& [seqno, _] : supporting_signatures)
         {
           maintenance.release(seqno);
@@ -638,15 +620,11 @@ namespace ccf::historical
 
       std::vector<ccf::SeqNo> populate_receipts(ccf::SeqNo new_seqno)
       {
-        HISTORICAL_LOG(
-          "Looking at {}, and populating receipts from it", new_seqno);
         auto new_details = get_store_details(new_seqno);
         if (new_details != nullptr && new_details->store != nullptr)
         {
           if (new_details->is_signature)
           {
-            HISTORICAL_LOG("{} is a signature", new_seqno);
-
             fill_receipts_from_signature(new_details);
           }
           else
@@ -661,7 +639,6 @@ namespace ccf::historical
             // the gaps, but this reduces the cases we have to consider so makes
             // the code much simpler.
 
-            HISTORICAL_LOG("{} is not a signature", new_seqno);
             const auto previous_supporting_it =
               supporting_signatures.find(new_seqno);
             if (previous_supporting_it != supporting_signatures.end())
@@ -676,9 +653,6 @@ namespace ccf::historical
 
             if (new_details->receipt != nullptr)
             {
-              HISTORICAL_LOG(
-                "Already have a receipt for {}, so no need to populate more",
-                new_seqno);
               return {};
             }
 
@@ -692,8 +666,6 @@ namespace ccf::historical
                 all_it == all_stores.end() ? nullptr : all_it->second.lock();
               if (details == nullptr)
               {
-                HISTORICAL_LOG(
-                  "Looking for new supporting signature at {}", next_seqno);
                 details = std::make_shared<StoreDetails>();
                 auto my_it = my_stores.find(next_seqno);
                 if (my_it == my_stores.end())
@@ -721,10 +693,6 @@ namespace ccf::historical
                 // Whether we just started fetching or someone else was already
                 // looking for this, it's the first gap we've found so _may_ be
                 // our signature
-                HISTORICAL_LOG(
-                  "Assigning {} as potential signature for {}",
-                  next_seqno,
-                  new_seqno);
                 const auto supporting_it =
                   supporting_signatures.find(next_seqno);
                 if (
@@ -835,6 +803,12 @@ namespace ccf::historical
               auto details = search_rit->second;
               if (details != nullptr && details->store != nullptr)
               {
+                // Every receipt we construct is valid, so keep the first
+                // one rather than letting later signatures replace it. This
+                // keeps the receipt for a given seqno stable, regardless of
+                // the order in which entries arrive or which other requests
+                // share this store. In particular, signature transactions
+                // keep the receipt formed from their own signature.
                 if (details->receipt == nullptr)
                 {
                   auto proof = tree.get_proof(seqno);
@@ -865,25 +839,6 @@ namespace ccf::historical
                       details->get_commit_evidence(),
                       details->claims_digest);
                   }
-
-                  HISTORICAL_LOG(
-                    "Assigned a receipt for {} after given signature at {}",
-                    seqno,
-                    sig_details->transaction_id.to_str());
-                }
-                else
-                {
-                  // Every receipt we construct is valid, so keep the first
-                  // one rather than letting later signatures replace it. This
-                  // keeps the receipt for a given seqno stable, regardless of
-                  // the order in which entries arrive or which other requests
-                  // share this store. In particular, signature transactions
-                  // keep the receipt formed from their own signature.
-                  HISTORICAL_LOG(
-                    "Keeping existing receipt for {}, not replacing it with "
-                    "one from signature at {}",
-                    seqno,
-                    sig_details->transaction_id.to_str());
                 }
 
                 if (should_fill.has_value() && seqno == *should_fill)
@@ -1506,7 +1461,6 @@ namespace ccf::historical
           it,
           handle,
           Request(all_stores, maintenance, reply_consumers, handle));
-        HISTORICAL_LOG("First time I've seen handle {}", handle);
       }
       else
       {
@@ -1524,13 +1478,6 @@ namespace ccf::historical
       update_earliest_known_ledger_secret();
 
       // Update this Request to represent the currently requested ranges
-      HISTORICAL_LOG(
-        "Adjusting handle {} to cover {} seqnos starting at {} "
-        "(include_receipts={})",
-        handle,
-        seqnos.size(),
-        *seqnos.begin(),
-        include_receipts);
       auto [removed, added] = request.adjust_ranges(
         seqnos, include_receipts, earliest_secret_.valid_from);
 
@@ -1858,28 +1805,18 @@ namespace ccf::historical
 
       update_earliest_known_ledger_secret();
 
-      auto [valid_from, secret] = earliest_secret_;
+      auto secret = earliest_secret_.secret;
 
       if (secret != nullptr)
       {
         const auto& prev_version = secret->previous_secret_stored_version;
         if (prev_version.has_value() && *prev_version == seqno)
         {
-          HISTORICAL_LOG(
-            "Handling past ledger secret. Current earliest is valid from {}, "
-            "now "
-            "processing secret stored at {}",
-            valid_from,
-            seqno);
           handle_encrypted_past_ledger_secret(store, secret);
           release_next_secret_fetch_handle();
         }
       }
 
-      HISTORICAL_LOG(
-        "Processing historical store at {} ({})",
-        seqno,
-        (size_t)deserialise_result);
       const auto entry_digest = ccf::crypto::Sha256Hash({data, size});
       process_deserialised_store(
         details,

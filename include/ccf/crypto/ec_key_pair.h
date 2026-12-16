@@ -133,9 +133,6 @@ namespace ccf::crypto
       return sign_csr_impl(std::nullopt, csr, valid_from, valid_to, ca);
     }
 
-    virtual std::vector<uint8_t> derive_shared_secret(
-      const ECPublicKey& peer_key) = 0;
-
     [[nodiscard]] virtual std::vector<uint8_t> public_key_raw() const = 0;
 
     [[nodiscard]] virtual CurveID get_curve_id() const = 0;

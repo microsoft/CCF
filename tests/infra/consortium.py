@@ -285,12 +285,6 @@ class Consortium:
             None,
         )
 
-    def get_member_by_service_id(self, service_id):
-        return next(
-            (member for member in self.members if member.service_id == service_id),
-            None,
-        )
-
     def vote_using_majority(
         self, remote_node, proposal, ballot, wait_for_commit=True, timeout=10
     ):
@@ -412,27 +406,6 @@ class Consortium:
             remote_node,
             proposal,
             {"ballot": "export function vote (proposal, proposer_id) { return true }"},
-            **kwargs,
-        )
-
-    def replace_node(
-        self,
-        remote_node,
-        node_to_retire,
-        node_to_add,
-        valid_from,
-        validity_period_days=None,
-        **kwargs,
-    ):
-        """
-        Single-node convenience wrapper around replace_nodes.
-        """
-        self.replace_nodes(
-            remote_node,
-            [node_to_retire],
-            [node_to_add],
-            valid_from,
-            validity_period_days,
             **kwargs,
         )
 
@@ -563,10 +536,6 @@ class Consortium:
         if wait_for_commit:
             with remote_node.client() as c:
                 c.wait_for_commit(r)
-
-    def add_users(self, remote_node, users):
-        for u in users:
-            self.add_user(remote_node, u)
 
     def remove_user(self, remote_node, user_id):
         proposal, careful_vote = self.make_proposal("remove_user", user_id=user_id)

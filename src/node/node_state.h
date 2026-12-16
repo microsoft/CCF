@@ -74,19 +74,14 @@
 #include "snapshots/filenames.h"
 #include "tasks/job_board.h"
 
-#include <arpa/inet.h>
-#include <format>
-#include <optional>
-
-#ifdef USE_NULL_ENCRYPTOR
-#  include "kv/null_encryptor.h"
-#endif
-
 #include <algorithm>
+#include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
+#include <format>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_set>
@@ -612,11 +607,7 @@ namespace ccf
 
     std::shared_ptr<ccf::kv::AbstractTxEncryptor> make_encryptor()
     {
-#ifdef USE_NULL_ENCRYPTOR
-      return std::make_shared<ccf::kv::NullTxEncryptor>();
-#else
       return std::make_shared<NodeEncryptor>(network.ledger_secrets);
-#endif
     }
 
     ccf::crypto::Sha256Hash verify_recovery_snapshot_receipt_unsafe(

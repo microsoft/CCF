@@ -47,11 +47,6 @@ namespace ccf
       transport->associate_tls_address(peer, address);
     }
 
-    void close_channel(const NodeId& peer)
-    {
-      transport->close_tls(peer);
-    }
-
     using aft::ConsensusChannels::send_consensus_message;
 
     bool send_consensus_message(

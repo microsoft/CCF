@@ -98,15 +98,6 @@ if(VERBOSE_LOGGING)
   set(TEST_LOGGING_LEVEL "trace")
 endif()
 
-option(
-  USE_NULL_ENCRYPTOR
-  "Turn off encryption of ledger updates - debug only"
-  OFF
-)
-if(USE_NULL_ENCRYPTOR)
-  add_compile_definitions(USE_NULL_ENCRYPTOR)
-endif()
-
 option(SAN "Enable Address and Undefined Behavior Sanitizers" OFF)
 option(BUILD_END_TO_END_TESTS "Build end to end tests" ON)
 option(COVERAGE "Enable coverage mapping" OFF)
@@ -874,12 +865,6 @@ if(BUILD_TESTS)
     )
     target_include_directories(sharing_test PRIVATE ${CCFCRYPTO_INC})
     target_link_libraries(sharing_test PRIVATE ccfcrypto)
-
-    add_unit_test(
-      key_exchange_test
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/crypto/test/key_exchange.cpp
-    )
-    target_link_libraries(key_exchange_test PRIVATE)
 
     add_unit_test(
       history_test
