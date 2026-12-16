@@ -266,8 +266,9 @@ class RPCInterface(Interface):
             "max_open_sessions_hard": interface.max_open_sessions_hard,
             "http_configuration": http_config,
             "endorsement": Endorsement.to_json(interface.endorsement),
-            "tls_mode": interface.tls_mode,
         }
+        if interface.tls_mode != "Compatible":
+            r["tls_mode"] = interface.tls_mode
         if interface.public_host:
             r["published_address"] = make_address(
                 interface.public_host, interface.public_port or 0
@@ -418,6 +419,12 @@ if __name__ == "__main__":
         default_interface["redirections"]["to_primary"]["target"]["role"] == "primary"
     )
     assert default_interface["redirections"]["to_backup"]["target"]["role"] == "backup"
+    assert "tls_mode" not in default_interface
+    assert RPCInterface.from_json(default_interface).tls_mode == "Compatible"
+
+    pq_interface = RPCInterface(tls_mode="RequirePQ")
+    test_roundtrip(pq_interface)
+    assert RPCInterface.to_json(pq_interface)["tls_mode"] == "RequirePQ"
 
     legacy_interface = RPCInterface(redirections=None)
     test_roundtrip(legacy_interface)
