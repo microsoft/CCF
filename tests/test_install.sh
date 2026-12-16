@@ -72,7 +72,7 @@ done
 python ../../../python/ledger_tutorial.py ./workspace/sandbox_0/0.ledger
 
 # Recover network
-cp -r ./workspace/sandbox_0/0.ledger .
+cp -R ./workspace/sandbox_0/0.ledger .
 
 recovered_network_live_time=10
 "$INSTALL_PREFIX"/bin/sandbox.sh --auto-shutdown --auto-shutdown-delay-s ${recovered_network_live_time} --verbose  \

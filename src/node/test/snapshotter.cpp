@@ -1788,6 +1788,39 @@ TEST_CASE("Snapshot receipt")
   REQUIRE_THROWS(
     ccf::verify_snapshot(ccf::SnapshotSegments{other_body, receipt}));
 
+  INFO("The classical receipt is read from a map of receipts");
+  {
+    const std::vector<uint8_t> ignored = {0x00};
+    const auto make_receipts = [&](int64_t first_key) {
+      std::vector<tav::cbor::MapItem> entries;
+      entries.emplace_back(
+        tav::cbor::make_signed(first_key), tav::cbor::make_bytes(receipt));
+      entries.emplace_back(
+        tav::cbor::make_signed(first_key + 1), tav::cbor::make_bytes(ignored));
+      return tav::cbor::make_map(std::move(entries)).det_serialize();
+    };
+
+    const auto receipts = make_receipts(0);
+    const ccf::SnapshotSegments map_segments{snapshot_body, receipts};
+    REQUIRE_NOTHROW(ccf::verify_snapshot(map_segments, service_cert.raw()));
+    REQUIRE_NOTHROW(ccf::verify_snapshot(map_segments, full_chain, 5));
+    REQUIRE_THROWS(ccf::verify_snapshot(map_segments, other_cert.raw()));
+    REQUIRE_THROWS(
+      ccf::verify_snapshot(ccf::SnapshotSegments{other_body, receipts}));
+
+    REQUIRE_THROWS_WITH_AS(
+      ccf::verify_snapshot(
+        ccf::SnapshotSegments{snapshot_body, make_receipts(1)}),
+      "Snapshot receipts have no classical receipt",
+      std::logic_error);
+
+    auto truncated = receipts;
+    truncated.pop_back();
+    REQUIRE_THROWS_AS(
+      ccf::verify_snapshot(ccf::SnapshotSegments{snapshot_body, truncated}),
+      std::logic_error);
+  }
+
   INFO("Only COSE receipts are accepted");
   auto invalid_receipt = receipt;
   invalid_receipt.front() ^= 1;
