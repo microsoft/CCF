@@ -9,6 +9,7 @@
 
 namespace ccf::kv
 {
+  class CompactedVersionConflict;
   class Tx;
 }
 
@@ -33,6 +34,7 @@ namespace ccf::js::extensions
 
     void install(js::core::Context& ctx) override;
 
+    void trap_compaction_conflict(const ccf::kv::CompactedVersionConflict& e);
     void rethrow_trapped_exceptions() const;
   };
 }

@@ -5,8 +5,10 @@
 
 #include "ccf/js/checks.h"
 #include "ccf/js/core/context.h"
+#include "ccf/js/extensions/ccf/kv.h"
 #include "ccf/service/tables/service.h"
 #include "ds/gov_logging.h"
+#include "kv/compacted_version_conflict.h"
 
 #include <quickjs/quickjs.h>
 
@@ -127,6 +129,18 @@ namespace ccf::js::extensions
       {
         gov_effects->activate_pq_service_identity(
           *tx_ptr, *valid_from, validity_period_days);
+      }
+      catch (const ccf::kv::CompactedVersionConflict& e)
+      {
+        // Let QuickJS unwind before WithKVExtension rethrows for the frontend.
+        auto* kv = jsctx.get_extension<KvExtension>();
+        if (kv == nullptr)
+        {
+          return JS_ThrowInternalError(ctx, "Failed to get KV extension");
+        }
+        kv->trap_compaction_conflict(e);
+        return JS_ThrowInternalError(
+          ctx, "Transaction conflicted with compaction");
       }
       catch (const std::exception& e)
       {

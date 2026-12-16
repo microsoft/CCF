@@ -70,10 +70,7 @@ namespace ccf::js::extensions
         }
         catch (const ccf::kv::CompactedVersionConflict& e)
         {
-          LOG_DEBUG_FMT(
-            "Caught CompactedVersionConflict in JS callback - storing to be "
-            "rethrown later");
-          extension->impl->compacted_version_conflict = e;
+          extension->trap_compaction_conflict(e);
         }
       }
 
@@ -161,6 +158,15 @@ namespace ccf::js::extensions
 
     auto ccf = ctx.get_or_create_global_property("ccf", ctx.new_obj());
     CCF_JS_CHECK_OR_THROW(ccf.set("kv", std::move(kv)));
+  }
+
+  void KvExtension::trap_compaction_conflict(
+    const ccf::kv::CompactedVersionConflict& e)
+  {
+    LOG_DEBUG_FMT(
+      "Caught CompactedVersionConflict in JS callback - storing to be "
+      "rethrown later");
+    impl->compacted_version_conflict = e;
   }
 
   void KvExtension::rethrow_trapped_exceptions() const
