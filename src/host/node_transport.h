@@ -94,11 +94,6 @@ namespace asynchost
         });
     }
 
-    void close_tls(const ccf::NodeId& peer) override
-    {
-      tls->close(peer);
-    }
-
     void set_inbound_handler(
       std::shared_ptr<ccf::NodeInboundHandler> handler) override
     {

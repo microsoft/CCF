@@ -8,12 +8,11 @@ import ipaddress
 import json
 import os
 import re
-import socket
 import ssl
 import tempfile
 import time
 import urllib.parse
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 
@@ -63,27 +62,8 @@ class State(Enum):
     READING_PRIVATE_LEDGER = "ReadingPrivateLedger"
 
 
-def is_addr_local(host, port):
-    with closing(socket.socket()) as s:
-        try:
-            s.bind((host, port or 0))
-            return True
-        except OSError:
-            return False
-
-
 def is_file_committed(file_name):
     return ".committed" in file_name
-
-
-def is_ledger_file(file_name):
-    return file_name.startswith("ledger_")
-
-
-def get_committed_ledger_end_seqno(file_name):
-    if not is_ledger_file(file_name) or not is_file_committed(file_name):
-        raise ValueError(f"{file_name} ledger file is not a committed ledger file")
-    return int(re.findall(r"\d+", file_name)[1])
 
 
 def get_snapshot_seqnos(file_name):
@@ -97,15 +77,6 @@ def strip_version(full_version):
         return None
     dash_offset = 1 if full_version.startswith("ccf-") else 0
     return full_version.split("-")[dash_offset]
-
-
-def version_rc(full_version):
-    if full_version is not None:
-        tokens = full_version.split("-")
-        if len(tokens) > 2 and "rc" in tokens[2]:
-            rc_tkn = tokens[2]
-            return (int(rc_tkn[2:]), len(tokens))
-    return (None, 0)
 
 
 def version_after(version, cmp_version):

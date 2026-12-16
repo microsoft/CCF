@@ -273,25 +273,6 @@ namespace ccf::crypto
     return ECPublicKey_OpenSSL::public_key_raw();
   }
 
-  std::vector<uint8_t> ECKeyPair_OpenSSL::derive_shared_secret(
-    const ECPublicKey& peer_key)
-  {
-    ccf::crypto::CurveID cid = peer_key.get_curve_id();
-    int nid = ccf::crypto::ECPublicKey_OpenSSL::get_openssl_group_id(cid);
-    auto pk = key_from_raw_ec_point(peer_key.public_key_raw(), nid);
-
-    std::vector<uint8_t> shared_secret;
-    size_t shared_secret_length = 0;
-    Unique_EVP_PKEY_CTX ctx(key);
-    CHECK1(EVP_PKEY_derive_init(ctx));
-    CHECK1(EVP_PKEY_derive_set_peer(ctx, pk));
-    CHECK1(EVP_PKEY_derive(ctx, nullptr, &shared_secret_length));
-    shared_secret.resize(shared_secret_length);
-    CHECK1(EVP_PKEY_derive(ctx, shared_secret.data(), &shared_secret_length));
-
-    return shared_secret;
-  }
-
   ECPublicKey::Coordinates ECKeyPair_OpenSSL::coordinates() const
   {
     return ECPublicKey_OpenSSL::coordinates();
