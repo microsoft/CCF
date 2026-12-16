@@ -452,42 +452,18 @@ def run_node_socket_robustness_tests(args):
 
         primary, _ = network.find_nodes()
 
-        # Protocol is:
-        # - 4 byte message size N (remainder is not processed until this many bytes arrive)
-        # - 8 byte message type (valid values are only 0, 1, or 2)
-        # - Sender node ID (length-prefixed string), consisting of:
-        #   - 8 byte string length S
-        #   - S bytes of string content
-        # - Message body, of N - 16 - S bytes
-        # Note number serialization is little-endian!
-
-        def encode_msg(
-            msg_type=0,
-            sender="OtherNode",
-            body=b"",
-            sender_len_override=None,
-            total_len_override=None,
-        ):
-            b_type = struct.pack("<Q", msg_type)
-            sender_len = sender_len_override or len(sender)
-            b_sender = struct.pack("<Q", sender_len) + sender.encode()
-            total_len = total_len_override or len(b_type) + len(b_sender) + len(body)
-            b_size = struct.pack("<I", total_len)
-            encoded_msg = b_size + b_type + b_sender + body
-            return encoded_msg
-
         def try_write(msg_bytes):
             with node_tcp_socket(primary) as sock:
                 LOG.debug(
                     f"Sending raw TCP bytes to {primary.local_node_id}'s node-to-node port: {msg_bytes}"
                 )
-                sock.send(msg_bytes)
+                sock.sendall(msg_bytes)
                 assert not primary.remote.check_done(
                     timeout=0
                 ), f"Crashed node with N2N message: {msg_bytes}"
                 LOG.success(f"Node {primary.local_node_id} tolerated this message")
 
-        LOG.info("Sending messages which do not contain initial size")
+        LOG.info("Sending incomplete TLS record headers")
         try_write(b"")
         try_write(b"\x00")
         for size in range(1, 4):
@@ -496,49 +472,16 @@ def run_node_socket_robustness_tests(args):
                 msg = random.getrandbits(8 * size).to_bytes(size, byteorder="little")
                 try_write(msg)
 
-        LOG.info("Sending messages which do not contain initial header")
-        for size in range(16):
-            try_write(struct.pack("<I", size) + b"\x00" * size)
+        LOG.info("Sending malformed TLS records before authentication")
+        for content_type in (0, 20, 21, 22, 23, 255):
+            for body_len in (0, 1, 16, 128):
+                body = random.getrandbits(body_len * 8).to_bytes(body_len, "big")
+                try_write(struct.pack("!BHH", content_type, 0x0303, body_len) + body)
+        try_write(struct.pack("!BHH", 22, 0x0303, 65535))
 
-        LOG.info("Sending plausible messages")
-        try_write(encode_msg())
-        try_write(encode_msg(msg_type=1))
-        try_write(encode_msg(msg_type=100))
-        try_write(encode_msg(sender="a"))
-        try_write(encode_msg(sender="ab"))
-        try_write(encode_msg(sender="abc"))
-        try_write(encode_msg(sender="abcd"))
-        try_write(encode_msg(sender="abcde"))
-        try_write(encode_msg(sender="abcdef"))
-        try_write(encode_msg(sender="abcdefg"))
-        try_write(encode_msg(body=struct.pack("<QQQQ", 100, 200, 300, 400)))
-        try_write(
-            encode_msg(
-                msg_type=2, sender="abcd", body=struct.pack("<QQQQ", 100, 200, 300, 400)
-            )
-        )
-
-        LOG.info("Sending messages with incorrect sender length")
-        try_write(encode_msg(sender="abcd", sender_len_override=0))
-        try_write(encode_msg(sender="abcd", sender_len_override=1))
-        try_write(encode_msg(sender="abcd", sender_len_override=5))
-        try_write(
-            b"\x0b\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00bbbb"
-        )
-
-        LOG.info("Sending messages with randomised bodies")
-        for _ in range(10):
-            body_len = random.randrange(10, 100)
-            body = random.getrandbits(body_len * 8).to_bytes(body_len, "little")
-            try_write(encode_msg(msg_type=random.randrange(0, 3), body=body))
-
-        # Don't fill the output with failure messages from this probing
-        network.ignore_error_pattern_on_shutdown(
-            "Exception in bool ccf::Channel::recv_key_exchange_message"
-        )
-        network.ignore_error_pattern_on_shutdown("Unknown node message type")
-        network.ignore_error_pattern_on_shutdown("Unhandled AFT message type")
-        network.ignore_error_pattern_on_shutdown("Unknown frontend msg type")
+        with primary.client() as client:
+            response = client.get("/node/commit")
+            assert response.status_code == http.HTTPStatus.OK, response
 
 
 if __name__ == "__main__":

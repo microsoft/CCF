@@ -1,7 +1,6 @@
 # Copyright (c) Microsoft Corporation. All rights reserved.
 # Licensed under the Apache 2.0 License.
 import datetime
-import struct
 
 import boofuzz
 import infra.consistency_trace
@@ -89,37 +88,24 @@ def ccf_node_restart_callback(*args, **kwargs):
 
 def fuzz_node_to_node(network, args):
     req = boofuzz.Request(
-        "N2N",
+        "N2NTLS",
         children=[
             boofuzz.Block(
                 "Header",
                 children=[
-                    boofuzz.Size(
-                        "TotalSize",
-                        block_name="N2N",
-                        length=4,
-                        # Non-inclusive. inclusive=False doesn't work, so manually offset
-                        offset=-4,
+                    boofuzz.Group(
+                        "ContentType",
+                        values=[b"\x14", b"\x15", b"\x16", b"\x17"],
                     ),
                     boofuzz.Group(
-                        "MessageType",
-                        values=[struct.pack("<Q", msg_type) for msg_type in (0, 1, 2)],
+                        "LegacyRecordVersion",
+                        values=[b"\x03\x01", b"\x03\x03"],
                     ),
-                    boofuzz.Block(
-                        "SenderID",
-                        children=[
-                            boofuzz.Size(
-                                "SenderSize",
-                                block_name="SenderContent",
-                                length=8,
-                                inclusive=False,
-                            ),
-                            boofuzz.RandomData(
-                                "SenderContent",
-                                default_value=b"OtherNode",
-                                max_length=32,
-                            ),
-                        ],
+                    boofuzz.Size(
+                        "RecordSize",
+                        block_name="Body",
+                        length=2,
+                        endian=">",
                     ),
                 ],
             ),
@@ -203,16 +189,5 @@ def run(args):
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
         network.start_and_open(args)
-
-        # Don't fill the output with failure messages from fuzzing
-        network.ignore_error_pattern_on_shutdown(
-            "Exception in bool ccf::Channel::recv_key_exchange_message"
-        )
-        network.ignore_error_pattern_on_shutdown(
-            "Exception in void ccf::Forwarder<ccf::NodeToNode>::recv_message"
-        )
-        network.ignore_error_pattern_on_shutdown("Unknown node message type")
-        network.ignore_error_pattern_on_shutdown("Unhandled AFT message type")
-        network.ignore_error_pattern_on_shutdown("Unknown frontend msg type")
 
         fuzz_node_to_node(network, args)

@@ -189,7 +189,7 @@ namespace aft
     using MessageList =
       std::deque<std::pair<ccf::NodeId, std::vector<uint8_t>>>;
     MessageList messages;
-    std::map<ccf::NodeId, std::pair<std::string, std::string>> node_addresses;
+    std::map<ccf::NodeId, std::optional<std::string>> node_addresses;
 
     // When set, send_consensus_message() reports failure (as channels permit)
     // and the message is not captured.
@@ -236,12 +236,11 @@ namespace aft
       return std::nullopt;
     }
 
-    void associate_node_address(
+    void associate_node_tls_address(
       const ccf::NodeId& peer_id,
-      const std::string& peer_hostname,
-      const std::string& peer_service) override
+      const std::optional<std::string>& address) override
     {
-      node_addresses[peer_id] = {peer_hostname, peer_service};
+      node_addresses[peer_id] = address;
     }
 
     bool send_consensus_message(

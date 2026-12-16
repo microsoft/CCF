@@ -18,11 +18,6 @@ namespace aft
   public:
     virtual ~ConsensusChannels() = default;
 
-    virtual void associate_node_address(
-      const ccf::NodeId& peer_id,
-      const std::string& peer_hostname,
-      const std::string& peer_service) = 0;
-
     virtual void associate_node_tls_address(
       const ccf::NodeId& /*peer_id*/,
       const std::optional<std::string>& /*address*/)

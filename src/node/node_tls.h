@@ -8,8 +8,6 @@
 #include "tls/openssl_client.h"
 #include "tls/openssl_server.h"
 
-#include <algorithm>
-#include <array>
 #include <charconv>
 #include <functional>
 #include <map>
@@ -227,7 +225,7 @@ namespace ccf
           return false;
         }
         // Competing dials keep the lower key ID's connection until it closes.
-        close_connection(current->second, other, true);
+        close_connection(current->second, other);
       }
       streams[stream] = id;
       connection.authenticated = true;
@@ -244,18 +242,17 @@ namespace ccf
       return true;
     }
 
-    void close_connection(
-      ::tcp::ConnID id, Connection& connection, bool force = false)
+    void close_connection(::tcp::ConnID id, Connection& connection)
     {
       connection.rejected = true;
       connection.pending_sends.clear();
       if (connection.outgoing)
       {
-        client->close_connection(id, force);
+        client->close_connection(id, true);
       }
       else
       {
-        server->close_connection(id, force);
+        server->close_connection(id, true);
       }
     }
 
@@ -271,7 +268,7 @@ namespace ccf
       if (!connection.authenticated)
       {
         LOG_FAIL_FMT("N2N TLS {}: application bytes before authentication", id);
-        close_connection(id, connection, true);
+        close_connection(id, connection);
         return;
       }
       connection.pending.insert(
@@ -309,7 +306,7 @@ namespace ccf
           }
           if (handler != nullptr)
           {
-            handler->recv_node_tls_inbound(
+            handler->recv_node_inbound(
               purpose, from, std::vector<uint8_t>(data, data + size));
           }
           consumed += sizeof(uint32_t) + frame_size;
@@ -318,7 +315,7 @@ namespace ccf
       catch (const std::exception& e)
       {
         LOG_FAIL_FMT("N2N TLS {}: rejecting frame: {}", id, e.what());
-        close_connection(id, connection, true);
+        close_connection(id, connection);
       }
       connection.pending.erase(
         connection.pending.begin(), connection.pending.begin() + consumed);
@@ -443,35 +440,6 @@ namespace ccf
       node_cert = cert;
       // Replaces the context used by future handshakes, not established SSLs.
       server->set_server_cert(cert.str(), key->private_key_pem().str());
-    }
-
-    void close(const NodeId& peer)
-    {
-      std::scoped_lock guard(mutex);
-      const auto peer_key_id = sha256_node_id(peer);
-      for (auto& [id, connection] : connections)
-      {
-        if (connection.peer == peer || connection.peer_key_id == peer_key_id)
-        {
-          close_connection(id, connection);
-        }
-      }
-    }
-
-    bool has_authenticated_stream(const NodeId& peer)
-    {
-      std::scoped_lock guard(mutex);
-      const auto peer_key_id = sha256_node_id(peer);
-      return std::ranges::any_of(
-        std::array{consensus_msg, forwarded_msg}, [&](const auto purpose) {
-          const auto it = streams.find({peer_key_id, purpose});
-          if (it == streams.end())
-          {
-            return false;
-          }
-          const auto& connection = connections.at(it->second);
-          return connection.authenticated && !connection.rejected;
-        });
     }
 
     // submit_frame runs under mutex, in send order, and must only enqueue

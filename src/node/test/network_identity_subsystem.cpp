@@ -17,6 +17,9 @@
 #include "service/tables/signing_identities.h"
 
 #include <format>
+#include <latch>
+#include <thread>
+#include <utility>
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <chrono>
@@ -2281,4 +2284,55 @@ TEST_CASE(
 
   REQUIRE_FALSE(
     ccf::NetworkIdentity().renew_pq_certificate(renewed_from, 30).has_value());
+}
+
+TEST_CASE("NetworkIdentity certificates can be renewed while they are read")
+{
+  ccf::NetworkIdentity identity(
+    "CN=Test Service,O=CCF",
+    ccf::crypto::CurveID::SECP384R1,
+    ccf::crypto::MLDSAParameterSet::ML_DSA_65,
+    "20240101000000Z",
+    1);
+
+  using Certificates =
+    std::pair<ccf::crypto::Pem, std::optional<ccf::crypto::Pem>>;
+  const Certificates initial{identity.cert, identity.pq_cert};
+  const std::string renewed_from = "20250101000000Z";
+  const Certificates renewed{
+    identity.renew_certificate(renewed_from, 30),
+    identity.renew_pq_certificate(renewed_from, 30)};
+  REQUIRE(renewed != initial);
+
+  constexpr size_t iterations = 10'000;
+  std::latch start(1);
+  std::thread renewer([&]() {
+    start.wait();
+    for (size_t i = 0; i < iterations; ++i)
+    {
+      const auto& next = i % 2 == 0 ? renewed : initial;
+      auto certs = identity.locked_certs_mut();
+      certs.cert = next.first;
+      certs.pq_cert = next.second;
+    }
+  });
+
+  // Both certificates are always those of one renewal, whether read under
+  // the lock or from a copy of the identity
+  bool consistent = true;
+  start.count_down();
+  for (size_t i = 0; i < iterations; ++i)
+  {
+    Certificates read;
+    {
+      const auto certs = identity.locked_certs();
+      read = {certs.cert, certs.pq_cert};
+    }
+    const ccf::NetworkIdentity copy(identity);
+    const Certificates copied{copy.cert, copy.pq_cert};
+    consistent = consistent && (read == initial || read == renewed) &&
+      (copied == initial || copied == renewed);
+  }
+  renewer.join();
+  REQUIRE(consistent);
 }

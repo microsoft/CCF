@@ -8,12 +8,11 @@ import ipaddress
 import json
 import os
 import re
-import socket
 import ssl
 import tempfile
 import time
 import urllib.parse
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 
@@ -33,6 +32,7 @@ import infra.remote
 BASE_NODE_CLIENT_HOST = "127.100.0.0"
 
 NODE_STARTUP_RETRY_COUNT = 5
+FIRST_RELEASE_WITH_N2N_TLS = "ccf-7.0.31"
 
 COMMITTED_PREFIX_FILE_SUFFIX = getattr(
     ccf.ledger,
@@ -62,27 +62,8 @@ class State(Enum):
     READING_PRIVATE_LEDGER = "ReadingPrivateLedger"
 
 
-def is_addr_local(host, port):
-    with closing(socket.socket()) as s:
-        try:
-            s.bind((host, port or 0))
-            return True
-        except OSError:
-            return False
-
-
 def is_file_committed(file_name):
     return ".committed" in file_name
-
-
-def is_ledger_file(file_name):
-    return file_name.startswith("ledger_")
-
-
-def get_committed_ledger_end_seqno(file_name):
-    if not is_ledger_file(file_name) or not is_file_committed(file_name):
-        raise ValueError(f"{file_name} ledger file is not a committed ledger file")
-    return int(re.findall(r"\d+", file_name)[1])
 
 
 def get_snapshot_seqnos(file_name):
@@ -96,15 +77,6 @@ def strip_version(full_version):
         return None
     dash_offset = 1 if full_version.startswith("ccf-") else 0
     return full_version.split("-")[dash_offset]
-
-
-def version_rc(full_version):
-    if full_version is not None:
-        tokens = full_version.split("-")
-        if len(tokens) > 2 and "rc" in tokens[2]:
-            rc_tkn = tokens[2]
-            return (int(rc_tkn[2:]), len(tokens))
-    return (None, 0)
 
 
 def version_after(version, cmp_version):
@@ -141,6 +113,23 @@ class CCFVersion:
 
 
 class Node:
+    @property
+    def uses_legacy_n2n(self):
+        return CCFVersion(self.version) < CCFVersion(FIRST_RELEASE_WITH_N2N_TLS)
+
+    @property
+    def n2n_interface(self):
+        if self.uses_legacy_n2n:
+            return self._legacy_n2n_interface
+        return self.host.node_to_node_tls_interface
+
+    @property
+    def n2n_interfaces(self):
+        interfaces = [self.n2n_interface]
+        if self.uses_legacy_n2n and self.host.node_to_node_tls_interface is not None:
+            interfaces.append(self.host.node_to_node_tls_interface)
+        return interfaces
+
     def __init__(
         self,
         local_node_id,
@@ -221,12 +210,22 @@ class Node:
 
             # Default node address host to same host as main RPC interface
             if interface_name == infra.interfaces.PRIMARY_RPC_INTERFACE:
-                self.n2n_interface = infra.interfaces.Interface(
-                    host=rpc_interface.host, port=node_port
-                )
+                if self.uses_legacy_n2n:
+                    self._legacy_n2n_interface = infra.interfaces.Interface(
+                        host=rpc_interface.host, port=node_port
+                    )
+                if (
+                    not self.uses_legacy_n2n
+                    and self.host.node_to_node_tls_interface is None
+                ):
+                    self.host.node_to_node_tls_interface = (
+                        infra.interfaces.NodeToNodeInterface(host=rpc_interface.host)
+                    )
                 tls_interface = self.host.node_to_node_tls_interface
                 if tls_interface is not None and tls_interface.host == "localhost":
                     tls_interface.host = rpc_interface.host
+                if not self.uses_legacy_n2n and node_port:
+                    tls_interface.port = node_port
 
     def __hash__(self):
         return self.local_node_id
@@ -328,11 +327,14 @@ class Node:
         self.host_data_transparent_statement_path = host_data_transparent_statement_path
         self.certificate_validity_days = kwargs.get("initial_node_cert_validity_days")
         self.election_timeout_ms = kwargs.get("election_timeout_ms")
+        if CCFVersion(self.version) < CCFVersion(FIRST_RELEASE_WITH_N2N_TLS):
+            self.host.node_to_node_tls_interface = None
         interface = self.host.node_to_node_tls_interface
         if interface is not None:
             kwargs["node_to_node_tls_interface"] = (
                 infra.interfaces.NodeToNodeInterface.to_json(interface)
             )
+        legacy_port = self.n2n_interface.port if self.uses_legacy_n2n else 0
         self.remote = infra.remote.CCFRemote(
             start_type,
             lib_path,
@@ -343,9 +345,9 @@ class Node:
             local_node_id=self.local_node_id,
             host=self.host,
             node_address=infra.interfaces.make_address(
-                self.n2n_interface.host, self.n2n_interface.port
+                self.n2n_interface.host, legacy_port
             ),
-            node_address_port=self.n2n_interface.port,
+            node_address_port=legacy_port,
             node_client_interface=self.node_client_host,
             members_info=members_info,
             version=self.version,
@@ -429,9 +431,9 @@ class Node:
         with open(address_file_path, "r", encoding="utf-8") as f:
             addresses = json.load(f)
 
-        for interface_name, resolved_address in addresses.items():
+        for interface_name, interface in interfaces.items():
+            resolved_address = addresses[interface_name]
             _, port = infra.interfaces.split_netloc(resolved_address)
-            interface = interfaces[interface_name]
             if interface.port != 0:
                 assert (
                     port == interface.port
@@ -443,9 +445,11 @@ class Node:
             node_address_file = os.path.join(
                 self.common_dir, self.remote.node_address_file
             )
-            node_interfaces = {
-                infra.interfaces.NODE_TO_NODE_INTERFACE_NAME: self.n2n_interface
-            }
+            node_interfaces = {}
+            if self.uses_legacy_n2n:
+                node_interfaces[infra.interfaces.NODE_TO_NODE_INTERFACE_NAME] = (
+                    self.n2n_interface
+                )
             tls_interface = self.host.node_to_node_tls_interface
             if tls_interface is not None:
                 node_interfaces["node_to_node_tls_interface"] = tls_interface

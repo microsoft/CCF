@@ -80,9 +80,7 @@ def test_invalid_partitions(network, args):
 @reqs.description("Partitions cover every node-to-node listener")
 def test_partitioned_node_connections(network, args):
     node, other = network.get_joined_nodes()[:2]
-    interfaces = [node.n2n_interface]
-    if node.host.node_to_node_tls_interface is not None:
-        interfaces.append(node.host.node_to_node_tls_interface)
+    interfaces = node.n2n_interfaces
 
     def connect(interface):
         return socket.create_connection(

@@ -429,12 +429,14 @@ namespace ccf
           // node certificate and use it verbatim in endorsed certificate
           auto [valid_from, valid_to] =
             ccf::crypto::make_verifier(node_der)->validity_period();
+          const ccf::crypto::Pem service_cert =
+            this->network.identity->locked_certs().cert;
           endorsed_certificate = ccf::crypto::create_endorsed_cert(
             in.certificate_signing_request.value(),
             valid_from,
             valid_to,
             this->network.identity->priv_key,
-            this->network.identity->cert);
+            service_cert);
 
           node_endorsed_certificates->put(
             joining_node_id, {endorsed_certificate.value()});
@@ -467,12 +469,17 @@ namespace ccf
         return;
       }
 
-      SnapshotVerificationInfo verification_info{
-        .trust_anchor = network.identity->cert, .endorsements = {}};
       const auto pq_key_pair = network.identity->get_pq_key_pair();
-      if (pq_key_pair != nullptr && network.identity->pq_cert.has_value())
+      SnapshotVerificationInfo verification_info{};
       {
-        verification_info.pq_trust_anchor = network.identity->pq_cert.value();
+        // Both anchors are read under one lock, from the identity sent in
+        // this response
+        const auto certs = info.identity.locked_certs();
+        verification_info.trust_anchor = certs.cert;
+        if (pq_key_pair != nullptr)
+        {
+          verification_info.pq_trust_anchor = certs.pq_cert;
+        }
       }
 
       // The chain is newest first, starting with the endorsement signed by

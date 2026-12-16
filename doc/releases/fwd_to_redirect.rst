@@ -29,7 +29,7 @@ Example configuration, redirecting directly to the current primary's accessible 
 
     {
         "network": {
-            "node_to_node_interface": { "bind_address": "127.0.0.1:8081" },
+            "node_to_node_tls_interface": { "bind_address": "127.0.0.1:8081" },
             "rpc_interfaces": {
                 "interface_name": {
                     "bind_address": "127.0.0.1:8080",
@@ -51,7 +51,7 @@ Example configuration, redirecting to a static address (such as a load balancer)
 
     {
         "network": {
-            "node_to_node_interface": { "bind_address": "127.0.0.1:8081" },
+            "node_to_node_tls_interface": { "bind_address": "127.0.0.1:8081" },
             "rpc_interfaces": {
                 "interface_name": {
                     "bind_address": "127.0.0.1:8080",

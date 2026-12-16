@@ -45,8 +45,8 @@
 #include "node/ledger_secret.h"
 #include "node/ledger_secrets.h"
 #include "node/local_sealing.h"
-#include "node/node_channel_bridge.h"
 #include "node/node_inbound_message.h"
+#include "node/node_to_node.h"
 #include "node/open_service.h"
 #include "node/pending_node_cleanup.h"
 #include "node/recovered_service_opening_task.h"
@@ -74,19 +74,14 @@
 #include "snapshots/filenames.h"
 #include "tasks/job_board.h"
 
-#include <arpa/inet.h>
-#include <format>
-#include <optional>
-
-#ifdef USE_NULL_ENCRYPTOR
-#  include "kv/null_encryptor.h"
-#endif
-
 #include <algorithm>
+#include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
+#include <format>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_set>
@@ -363,7 +358,7 @@ namespace ccf
             return;
           }
 
-          service_cert = owner->network.identity->cert.raw();
+          service_cert = owner->network.identity->locked_certs().cert.raw();
         }
 
         LOG_INFO_FMT(
@@ -619,11 +614,7 @@ namespace ccf
 
     std::shared_ptr<ccf::kv::AbstractTxEncryptor> make_encryptor()
     {
-#ifdef USE_NULL_ENCRYPTOR
-      return std::make_shared<ccf::kv::NullTxEncryptor>();
-#else
       return std::make_shared<NodeEncryptor>(network.ledger_secrets);
-#endif
     }
 
     // A recovery snapshot of a service with a PQ identity cannot be verified
@@ -1490,12 +1481,7 @@ namespace ccf
       sig_tx_interval = sig_tx_interval_;
       sig_ms_interval = sig_ms_interval_;
 
-      // Register through the concrete type before storing the channel
-      // interface.
-      auto channel_manager =
-        std::make_shared<NodeChannelBridge>(node_transport);
-      channel_manager->register_periodic_tasks(job_board_, tick_interval_);
-      n2n_channels = std::move(channel_manager);
+      n2n_channels = std::make_shared<NodeToNode>(node_transport);
 
       cmd_forwarder = std::make_shared<Forwarder<NodeToNode>>(
         rpc_sessions_, n2n_channels, rpc_map);
@@ -1863,7 +1849,7 @@ namespace ccf
     // install the primary's.
     void check_pq_service_identity() const
     {
-      if (!network.identity->pq_cert.has_value())
+      if (!network.identity->locked_certs().pq_cert.has_value())
       {
         throw std::logic_error("No ML-DSA service identity was created");
       }
@@ -1944,10 +1930,11 @@ namespace ccf
           initiate_quote_generation();
 
           LOG_INFO_FMT("Created new node {}", self);
+          const auto certs = network.identity->locked_certs();
           return {
             .self_signed_node_cert = new_self_signed_node_cert,
-            .service_cert = network.identity->cert,
-            .pq_service_cert = network.identity->pq_cert};
+            .service_cert = certs.cert,
+            .pq_service_cert = certs.pq_cert};
         }
         case StartType::Join:
         {
@@ -2005,10 +1992,11 @@ namespace ccf
           initiate_quote_generation();
 
           LOG_INFO_FMT("Created recovery node {}", self);
+          const auto certs = network.identity->locked_certs();
           return {
             .self_signed_node_cert = new_self_signed_node_cert,
-            .service_cert = network.identity->cert,
-            .pq_service_cert = network.identity->pq_cert};
+            .service_cert = certs.cert,
+            .pq_service_cert = certs.pq_cert};
         }
         default:
         {
@@ -2051,7 +2039,7 @@ namespace ccf
       // Assemble the join request body.
       JoinNetworkNodeToNode::In join_params;
       join_params.id_format = config.node_certificate.id_format;
-      join_params.node_info_network = config.network;
+      join_params.node_info_network = config.network.node_info();
       join_params.public_encryption_key = node_encrypt_kp->public_key_pem();
       join_params.quote_info = quote_info;
       join_params.startup_seqno = startup_seqno;
@@ -3344,38 +3332,7 @@ namespace ccf
       }
 
       recv_node_inbound_message(
-        msg_type,
-        from,
-        data,
-        size,
-        cmd_forwarder.get(),
-        n2n_channels.get(),
-        consensus.get());
-    }
-
-    void recv_node_tls_inbound(
-      NodeMsgType type, const NodeId& from, const uint8_t* data, size_t size)
-    {
-      if (!can_process_node_inbound_message(sm))
-      {
-        LOG_DEBUG_FMT("Ignoring TLS node message before joining network");
-        return;
-      }
-      // Forwarding is deliberately dispatched independently of consensus.
-      if (type == forwarded_msg)
-      {
-        cmd_forwarder->recv_message(from, data, size, true);
-        return;
-      }
-      if (type != consensus_msg)
-      {
-        throw std::logic_error("Unexpected TLS node message purpose");
-      }
-      const auto header_size = NodeToNode::consensus_header_size(data, size);
-      const auto* header = data;
-      serialized::skip(data, size, header_size);
-      consensus->recv_message(
-        from, std::span(header, header_size), std::span(data, size));
+        msg_type, from, data, size, cmd_forwarder.get(), consensus.get());
     }
 
     //
@@ -3663,13 +3620,15 @@ namespace ccf
       create_params.node_id = self;
       create_params.certificate_signing_request = node_sign_kp->create_csr(
         config.node_certificate.subject_name, subject_alt_names);
+      const ccf::crypto::Pem service_cert =
+        network.identity->locked_certs().cert;
       create_params.node_endorsed_certificate =
         ccf::crypto::create_endorsed_cert(
           create_params.certificate_signing_request,
           startup_time,
           config.node_certificate.initial_validity_days,
           network.identity->priv_key,
-          network.identity->cert);
+          service_cert);
 
       // Even though endorsed certificate is updated on (global) hook, history
       // requires it to generate signatures
@@ -3677,8 +3636,8 @@ namespace ccf
         create_params.node_endorsed_certificate);
 
       create_params.public_key = node_sign_kp->public_key_pem();
-      create_params.service_cert = network.identity->cert;
-      create_params.pq_service_cert = network.identity->pq_cert;
+      create_params.service_cert = service_cert;
+      create_params.pq_service_cert = network.identity->locked_certs().pq_cert;
       create_params.quote_info = quote_info;
       create_params.public_encryption_key = node_encrypt_kp->public_key_pem();
       create_params.measurement = node_measurement;
@@ -3686,7 +3645,7 @@ namespace ccf
       create_params.snp_security_policy =
         config.attestation.environment.security_policy;
 
-      create_params.node_info_network = config.network;
+      create_params.node_info_network = config.network.node_info();
       create_params.node_data = startup_inputs.node_data;
       create_params.service_data = startup_inputs.service_data;
       create_params.create_txid = {
@@ -4099,8 +4058,13 @@ namespace ccf
         std::to_underlying(w->status),
         w->cert.str());
 
-      network.identity->set_certificate(w->cert);
-      network.identity->set_pq_certificate(w->pq_cert);
+      {
+        // Both certificates are replaced under one lock, so that a reader
+        // never sees those of two different renewals
+        auto certs = network.identity->locked_certs_mut();
+        certs.cert = w->cert;
+        certs.pq_cert = w->pq_cert;
+      }
       if (w->status == ServiceStatus::OPEN)
       {
         recovered_service_opening = RecoveredServiceOpening::Committed;
@@ -4236,8 +4200,10 @@ namespace ccf
       // consensus/node-to-node channels are initialised, use it (i.e. join).
       // Otherwise, specify it later, on endorsed certificate table hook (i.e.
       // start or recover).
+      const ccf::crypto::Pem service_cert =
+        network.identity->locked_certs().cert;
       n2n_channels->initialize(
-        self, network.identity->cert, node_sign_kp, endorsed_node_certificate_);
+        self, service_cert, node_sign_kp, endorsed_node_certificate_);
     }
 
     void setup_history()
@@ -4505,16 +4471,6 @@ namespace ccf
     }
 
   public:
-    void set_n2n_message_limit(size_t message_limit)
-    {
-      n2n_channels->set_message_limit(message_limit);
-    }
-
-    void set_n2n_idle_timeout(std::chrono::milliseconds idle_timeout)
-    {
-      n2n_channels->set_idle_timeout(idle_timeout);
-    }
-
     [[nodiscard]] const ccf::CCFConfig& get_node_config() const override
     {
       return config;

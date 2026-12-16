@@ -4,6 +4,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "../node_inbound_message.h"
 
+#include "consensus/aft/cft_types.h"
 #include "node/recovered_service_opening_task.h"
 #include "tasks/job_board.h"
 #include "tasks/worker.h"
@@ -25,9 +26,9 @@ namespace
   struct StubHandler
   {
     std::optional<ccf::NodeId> last_from;
+    std::vector<uint8_t> last_header;
     std::vector<uint8_t> last_payload;
     size_t call_count = 0;
-    bool reject_consensus = false;
 
     void recv_message(const ccf::NodeId& from, const uint8_t* data, size_t size)
     {
@@ -41,29 +42,25 @@ namespace
       std::span<const uint8_t> message,
       std::span<const uint8_t> payload = {})
     {
-      recv_message(from, message.data(), message.size());
-      last_payload.insert(last_payload.end(), payload.begin(), payload.end());
-    }
-
-    void recv_channel_message(
-      const ccf::NodeId& from, const uint8_t* data, size_t size)
-    {
-      recv_message(from, data, size);
-    }
-
-    std::pair<std::span<const uint8_t>, std::span<const uint8_t>>
-    recv_consensus_message(
-      const ccf::NodeId& from, const uint8_t* data, size_t size)
-    {
-      recv_message(from, data, size);
-      if (reject_consensus)
-      {
-        throw std::runtime_error("Rejected consensus authentication");
-      }
-      const auto payload = std::span<const uint8_t>(data, size).subspan(1);
-      return {payload.first(1), payload.subspan(1)};
+      last_from = from;
+      last_header.assign(message.begin(), message.end());
+      last_payload.assign(payload.begin(), payload.end());
+      ++call_count;
     }
   };
+
+  std::vector<uint8_t> consensus_message(
+    const std::vector<uint8_t>& payload = {})
+  {
+    aft::AppendEntries header{};
+    header.idx = 2;
+    header.prev_idx = 1;
+    header.term = 3;
+    const auto* begin = reinterpret_cast<const uint8_t*>(&header);
+    std::vector<uint8_t> message(begin, begin + sizeof(header));
+    message.insert(message.end(), payload.begin(), payload.end());
+    return message;
+  }
 
   // Exercises retry scheduling, not NodeState's opening/rollback policy,
   // which is covered by recovery e2e tests.
@@ -227,7 +224,6 @@ TEST_CASE(
   SUBCASE("Forwarded commands dispatch to command forwarder")
   {
     StubHandler forwarder;
-    StubHandler channels;
     StubHandler consensus;
 
     ccf::recv_node_inbound_message(
@@ -236,130 +232,120 @@ TEST_CASE(
       payload.data(),
       payload.size(),
       &forwarder,
-      &channels,
       &consensus);
 
     REQUIRE(forwarder.call_count == 1);
     REQUIRE(forwarder.last_from == from);
     REQUIRE(forwarder.last_payload == payload);
-    REQUIRE(channels.call_count == 0);
     REQUIRE(consensus.call_count == 0);
   }
 
-  SUBCASE("Channel messages dispatch to node-to-node channels")
+  SUBCASE("Consensus receives the TLS header and payload separately")
   {
     StubHandler forwarder;
-    StubHandler channels;
     StubHandler consensus;
-
-    ccf::recv_node_inbound_message(
-      ccf::channel_msg,
-      from,
-      payload.data(),
-      payload.size(),
-      &forwarder,
-      &channels,
-      &consensus);
-
-    REQUIRE(channels.call_count == 1);
-    REQUIRE(channels.last_from == from);
-    REQUIRE(channels.last_payload == payload);
-    REQUIRE(forwarder.call_count == 0);
-    REQUIRE(consensus.call_count == 0);
-  }
-
-  SUBCASE("Consensus receives only the normalized channel view")
-  {
-    StubHandler forwarder;
-    StubHandler channels;
-    StubHandler consensus;
+    const auto message = consensus_message(payload);
 
     ccf::recv_node_inbound_message(
       ccf::consensus_msg,
       from,
-      payload.data(),
-      payload.size(),
+      message.data(),
+      message.size(),
       &forwarder,
-      &channels,
       &consensus);
 
     REQUIRE(consensus.call_count == 1);
     REQUIRE(consensus.last_from == from);
-    REQUIRE(consensus.last_payload == std::vector<uint8_t>{2, 3, 4, 5});
+    REQUIRE(consensus.last_header == consensus_message());
+    REQUIRE(consensus.last_payload == payload);
     REQUIRE(forwarder.call_count == 0);
-    REQUIRE(channels.call_count == 1);
-    REQUIRE(channels.last_from == from);
-    REQUIRE(channels.last_payload == payload);
   }
 
-  SUBCASE("Authentication failure prevents consensus dispatch")
+  SUBCASE("Truncated consensus frames are rejected before dispatch")
   {
     StubHandler forwarder;
-    StubHandler channels;
     StubHandler consensus;
-    channels.reject_consensus = true;
+    const auto message = consensus_message();
 
-    REQUIRE_THROWS_AS(
-      ccf::recv_node_inbound_message(
+    for (const auto size :
+         {size_t{0}, sizeof(aft::CftMsgType) - 1, message.size() - 1})
+    {
+      REQUIRE_THROWS(ccf::recv_node_inbound_message(
         ccf::consensus_msg,
         from,
-        payload.data(),
-        payload.size(),
+        message.data(),
+        size,
         &forwarder,
-        &channels,
-        &consensus),
-      std::runtime_error);
-    REQUIRE(channels.call_count == 1);
+        &consensus));
+    }
     REQUIRE(consensus.call_count == 0);
     REQUIRE(forwarder.call_count == 0);
   }
 
-  SUBCASE("Missing consensus or channels prevents dispatch")
+  SUBCASE("Unsupported consensus headers are rejected before dispatch")
   {
     StubHandler forwarder;
-    StubHandler channels;
     StubHandler consensus;
-    auto* channels_ptr = &channels;
-    auto* consensus_ptr = &consensus;
-    SUBCASE("Missing channels")
-    {
-      channels_ptr = nullptr;
-    }
-    SUBCASE("Missing consensus")
-    {
-      consensus_ptr = nullptr;
-    }
+    const auto unsupported = static_cast<aft::CftMsgType>(42);
+    REQUIRE_THROWS(ccf::recv_node_inbound_message(
+      ccf::consensus_msg,
+      from,
+      reinterpret_cast<const uint8_t*>(&unsupported),
+      sizeof(unsupported),
+      &forwarder,
+      &consensus));
+    REQUIRE(consensus.call_count == 0);
+    REQUIRE(forwarder.call_count == 0);
+  }
+
+  SUBCASE("Missing consensus prevents dispatch")
+  {
+    StubHandler forwarder;
+    StubHandler* consensus = nullptr;
+    const auto message = consensus_message(payload);
     ccf::recv_node_inbound_message(
       ccf::consensus_msg,
       from,
-      payload.data(),
-      payload.size(),
+      message.data(),
+      message.size(),
       &forwarder,
-      channels_ptr,
-      consensus_ptr);
-    REQUIRE(channels.call_count == 0);
-    REQUIRE(consensus.call_count == 0);
+      consensus);
     REQUIRE(forwarder.call_count == 0);
   }
 
-  SUBCASE("Unknown message types are rejected")
+  SUBCASE("Missing forwarder prevents dispatch")
+  {
+    StubHandler* forwarder = nullptr;
+    StubHandler consensus;
+    ccf::recv_node_inbound_message(
+      ccf::forwarded_msg,
+      from,
+      payload.data(),
+      payload.size(),
+      forwarder,
+      &consensus);
+    REQUIRE(consensus.call_count == 0);
+  }
+
+  SUBCASE(
+    "Unsupported purposes, including the removed channel type, are rejected")
   {
     StubHandler forwarder;
-    StubHandler channels;
     StubHandler consensus;
 
-    REQUIRE_THROWS_AS(
-      ccf::recv_node_inbound_message(
-        static_cast<ccf::NodeMsgType>(42),
-        from,
-        payload.data(),
-        payload.size(),
-        &forwarder,
-        &channels,
-        &consensus),
-      std::logic_error);
+    for (const auto purpose : {0, 42})
+    {
+      REQUIRE_THROWS_AS(
+        ccf::recv_node_inbound_message(
+          static_cast<ccf::NodeMsgType>(purpose),
+          from,
+          payload.data(),
+          payload.size(),
+          &forwarder,
+          &consensus),
+        std::logic_error);
+    }
     REQUIRE(forwarder.call_count == 0);
-    REQUIRE(channels.call_count == 0);
     REQUIRE(consensus.call_count == 0);
   }
 }
@@ -382,7 +368,7 @@ TEST_CASE("Node ingress lane" * doctest::test_suite("node_inbound_message"))
       ccf::consensus_msg, peer, std::vector<uint8_t>{'a'});
     ingress.submit("tick", [&]() { seen.emplace_back("tick"); });
     ingress.recv_node_inbound(
-      ccf::channel_msg, peer, std::vector<uint8_t>{'b'});
+      ccf::forwarded_msg, peer, std::vector<uint8_t>{'b'});
 
     REQUIRE(seen.empty());
     run_all(job_board);
@@ -439,13 +425,11 @@ TEST_CASE("Node ingress lane" * doctest::test_suite("node_inbound_message"))
     REQUIRE(processed == 1);
   }
 
-  SUBCASE("Channel rejection drops one message and permits the next")
+  SUBCASE("Invalid TLS payloads are dropped without blocking later dispatch")
   {
     ccf::tasks::JobBoard job_board;
     StubHandler forwarder;
-    StubHandler channels;
     StubHandler consensus;
-    channels.reject_consensus = true;
     ccf::NodeIngress ingress(
       job_board,
       [&](
@@ -454,18 +438,29 @@ TEST_CASE("Node ingress lane" * doctest::test_suite("node_inbound_message"))
         const uint8_t* data,
         size_t size) {
         ccf::recv_node_inbound_message(
-          type, from, data, size, &forwarder, &channels, &consensus);
+          type, from, data, size, &forwarder, &consensus);
       });
+    auto truncated = consensus_message();
+    truncated.pop_back();
+    ingress.recv_node_inbound(ccf::consensus_msg, peer, std::move(truncated));
     ingress.recv_node_inbound(
-      ccf::consensus_msg, peer, std::vector<uint8_t>{0, 1});
-    ingress.submit("accept", [&]() { channels.reject_consensus = false; });
+      static_cast<ccf::NodeMsgType>(0), peer, consensus_message());
+    bool intervening_work_ran = false;
+    ingress.submit("tick", [&]() { intervening_work_ran = true; });
+    ingress.recv_node_inbound(ccf::consensus_msg, peer, consensus_message({2}));
     ingress.recv_node_inbound(
-      ccf::consensus_msg, peer, std::vector<uint8_t>{0, 2});
+      ccf::forwarded_msg, peer, std::vector<uint8_t>{3});
+    REQUIRE(consensus.call_count == 0);
+    REQUIRE(forwarder.call_count == 0);
     run_all(job_board);
-    REQUIRE(channels.call_count == 2);
+    REQUIRE(intervening_work_ran);
     REQUIRE(consensus.call_count == 1);
     REQUIRE(consensus.last_from == peer);
+    REQUIRE(consensus.last_header == consensus_message());
     REQUIRE(consensus.last_payload == std::vector<uint8_t>{2});
+    REQUIRE(forwarder.call_count == 1);
+    REQUIRE(forwarder.last_from == peer);
+    REQUIRE(forwarder.last_payload == std::vector<uint8_t>{3});
   }
 
   SUBCASE("Work is rejected after stop and discarded at board shutdown")

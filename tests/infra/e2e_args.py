@@ -95,7 +95,6 @@ CLI_ARGUMENT_CONFIG_PATHS = {
     "ledger_max_read_bytes": "ledger.max_read_size",
     "ledger_max_pending_append_bytes": "ledger.max_pending_append_bytes",
     "node_to_node_max_message_bytes": "node_to_node.max_message_size",
-    "node_to_node_tls": None,
     "gov_api_version": None,
 }
 
@@ -298,14 +297,6 @@ def format_log_record(record, include_thread=False):
     )
 
 
-def absolute_path_to_existing_file(arg):
-    if not os.path.isabs(arg):
-        raise argparse.ArgumentTypeError("Must provide absolute path")
-    if not os.path.isfile(arg):
-        raise argparse.ArgumentTypeError(f"{arg} is not a file")
-    return arg
-
-
 def nodes(args, n):
     return [infra.interfaces.HostSpec().with_args(args) for _ in range(n)]
 
@@ -328,10 +319,6 @@ def max_nodes(args, f):
 
 def max_f(args, number_nodes):
     return (number_nodes - 1) // 2
-
-
-def default_platform():
-    return "virtual"
 
 
 def cli_args(
@@ -728,11 +715,6 @@ def cli_args(
         "--node-to-node-max-message-bytes",
         help="Maximum inbound node-to-node frame size (size string)",
         type=str,
-    )
-    parser.add_argument(
-        "--node-to-node-tls",
-        help="Enable the opt-in N2N TLS listener on locally configured nodes",
-        action="store_true",
     )
     parser.add_argument(
         "--gov-api-version",

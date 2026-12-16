@@ -11,7 +11,7 @@
 
 namespace asynchost
 {
-  // Both transports assemble complete frames after preceding ledger mutations.
+  // Assemble complete frames after preceding ledger mutations.
   // Wire format: [u32 frame size][msg type][sender ID][payload][entries].
   inline void send_node_frame(
     Ledger& ledger,

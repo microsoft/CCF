@@ -85,17 +85,3 @@ endfunction()
 
 function(ccf_detect_stacktrace)
 endfunction()
-
-# Third-party: Corrosion (corrosion-rs/corrosion)
-function(corrosion_import_crate)
-  cmake_parse_arguments(
-    PARSE_ARGV 0
-    PARSED_ARGS
-    ""
-    "MANIFEST_PATH;PROFILE"
-    "CRATES;CRATE_TYPES"
-  )
-endfunction()
-
-function(corrosion_set_env_vars target)
-endfunction()

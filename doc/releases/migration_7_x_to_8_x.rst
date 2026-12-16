@@ -27,17 +27,21 @@ See :ref:`operations/ledger_snapshot:Join or Recover From Snapshot` for the requ
 Node-to-Node TLS
 ----------------
 
-The 7.x bridge supports opt-in TLS alongside legacy channels.
-TLS-only configuration and removal of the legacy endpoint are deferred to 8.0.
+CCF 7.0.31 and later 7.x releases support opt-in TLS alongside legacy channels.
+CCF 8.0 requires TLS and removes legacy non-TLS channels and their listener.
+``network.node_to_node_tls_interface`` is required; the obsolete ``network.node_to_node_interface`` field is ignored without parsing its value.
 First upgrade every node to a TLS-capable bridge release.
+TLS endpoint metadata alone does not establish support: 7.0.30 and earlier 7.x releases may preserve the field without creating a TLS listener.
 Only TLS-capable nodes should advertise TLS endpoints: do not configure ``node_to_node_tls_interface`` on pre-bridge releases, which preserve the field but do not open a TLS listener.
 Then replace nodes with the TLS-capable bridge release, explicitly configuring both endpoints and permitting network access to both.
 TLS is exercised between dual-enabled nodes while pairs involving legacy-only nodes continue using legacy channels.
 
-Before any later TLS-only upgrade, inspect each trusted node's recorded network information through ``GET /node/network/nodes`` and verify its TLS published endpoint is present and reachable.
+Before upgrading to 8.0, inspect each trusted node's recorded network information through ``GET /node/network/nodes`` and verify its TLS published endpoint is present and reachable.
 An older primary may have dropped the TLS field from a joining node's metadata.
 Upgrading that primary or changing local configuration alone does not repair previously recorded metadata: replace the affected node through a metadata-aware primary.
-Do not introduce TLS-only nodes until all required peers advertise usable TLS endpoints.
+Do not introduce 8.0 nodes until all required peers advertise usable TLS endpoints.
+On 8.0 nodes, configure only the TLS endpoint and permit access to its port.
+The resolved node address file contains only ``node_to_node_tls_interface``; update consumers that read the former ``node_to_node_interface`` key.
 See :doc:`/operations/configuration` for the opt-in configuration.
 
 Ringbuffer-Era Configuration
@@ -158,6 +162,8 @@ The following public C++ headers and compatibility APIs, deprecated in 7.x or ea
      - ``ccf::historical::CheckHistoricalTxStatus``, ``ccf::OpenIDJWKMetadata``, and ``ccf::JwtPublicSigningKeysMetadata``
    * - Unused SGX symbols ``ccf::pal::sgx_attestation_report_data_size``, ``ccf::pal::SgxAttestationReportData``, ``ccf::pal::schema_name(const SgxAttestationMeasurement*)``, ``ccf::pal::Platform::SGX``, and ``ccf::JwtIssuerKeyFilter``
      - None; Intel SGX is no longer supported. Use SNP or Virtual attestation types instead.
+   * - ``ccf::crypto::ECKeyPair::derive_shared_secret()``
+     - None; use OpenSSL ``EVP_PKEY_derive()`` directly if ECDH shared-secret derivation is needed.
 
 Removed Deprecated Python SDK Compatibility APIs
 ------------------------------------------------
@@ -167,6 +173,9 @@ Use :py:func:`ccf.receipt.verify_cose` instead.
 
 The deprecated compatibility re-exports on ``ccf.ledger`` (``COSE_SIGNATURE_TX_TABLE_NAME``, ``SIGNATURE_TX_TABLE_NAME``, ``WELL_KNOWN_SINGLETON_TABLE_KEY``, ``InvalidRootException``, ``InvalidRootSignatureException``, ``InvalidRootCoseSignatureException``, ``UntrustedNodeException``, and ``spki_from_cert``) have also been removed.
 Import them from :py:mod:`ccf.signatures` instead.
+
+The unused ``ccf.ledger.CommitIdRangeException`` exception class (which was never raised) and ``ccf.read_ledger.fmt_hex`` helper function have been removed.
+Use ``bytes.hex()`` directly in place of ``ccf.read_ledger.fmt_hex``.
 
 ML-DSA Service Identity
 -----------------------
