@@ -60,9 +60,6 @@ class PreparedCoseSign1ExternalMu(TypedDict):
     external_mu: str
 
 
-PreparedCoseSign1External = PreparedCoseSign1 | PreparedCoseSign1ExternalMu
-
-
 GOV_MSG_TYPES_WITH_PROPOSAL_ID = ["ballot", "withdrawal"]
 
 GOV_MSG_TYPES = [
@@ -343,53 +340,22 @@ def _compute_mldsa_external_mu(public_key: _MLDSAPublicKey, tbs: bytes) -> bytes
     return hashlib.shake_256(tr + b"\x00\x00" + tbs).digest(64)
 
 
-def _prepare_ecdsa_sign1(alg: int, tbs: bytes) -> PreparedCoseSign1:
-    digester = hashes.Hash(_COSE_ALG_HASHES[alg]())
-    digester.update(tbs)
-    digest = digester.finalize()
-    return {"alg": _COSE_ALG_NAMES[alg], "value": base64.b64encode(digest).decode()}
-
-
 def create_cose_sign1_prepare(
     payload: bytes,
     cert_pem: Pem | None = None,
     additional_protected_header: Mapping[Any, Any] | None = None,
     *,
     did_key: str | None = None,
-) -> PreparedCoseSign1:
-    """Prepare a digest and algorithm identifier for an external signer.
-
-    Select the same identity, a certificate or a did_key, as the finish step.
-    The digest is computed with the hash function of the signing algorithm
-    implied by the identity's public key. Only ECDSA keys are supported; use
-    ``create_cose_sign1_prepare_external`` for ML-DSA keys.
-    """
-    public_key, kid = _signing_identity(cert_pem, did_key)
-    if _is_mldsa_key(public_key):
-        raise NotImplementedError(
-            "create_cose_sign1_prepare is not supported for ML-DSA keys; "
-            "use create_cose_sign1_prepare_external instead"
-        )
-    alg = default_algorithm_for_key(public_key)
-    phdr_encoded = _encode_protected_header(alg, kid, additional_protected_header)
-    tbs = cbor2.dumps(["Signature1", phdr_encoded, b"", payload])
-    return _prepare_ecdsa_sign1(alg, tbs)
-
-
-def create_cose_sign1_prepare_external(
-    payload: bytes,
-    cert_pem: Pem | None = None,
-    additional_protected_header: Mapping[Any, Any] | None = None,
-    *,
-    did_key: str | None = None,
-) -> PreparedCoseSign1External:
+) -> PreparedCoseSign1 | PreparedCoseSign1ExternalMu:
     """Prepare an external-signer request payload for ECDSA or ML-DSA keys.
 
     Select the same identity, a certificate or a did_key, as the finish step.
     For ECDSA keys, returns ``{"alg": ..., "value": ...}`` containing the
-    pre-hashed COSE Sig_structure digest. For ML-DSA keys, returns
-    ``{"external_mu": ...}`` containing the unpadded base64url-encoded 64-byte
-    FIPS 204 Section 6.2 mu value for pure ML-DSA (empty context, RFC 9964).
+    pre-hashed COSE Sig_structure digest computed with the hash function of the
+    signing algorithm implied by the identity's public key. For ML-DSA keys,
+    returns ``{"external_mu": ...}`` containing the unpadded base64url-encoded
+    64-byte FIPS 204 Section 6.2 mu value for pure ML-DSA (empty context,
+    RFC 9964).
     """
     public_key, kid = _signing_identity(cert_pem, did_key)
     alg = default_algorithm_for_key(public_key)
@@ -401,7 +367,11 @@ def create_cose_sign1_prepare_external(
         return {
             "external_mu": base64.urlsafe_b64encode(mu).rstrip(b"=").decode("ascii")
         }
-    return _prepare_ecdsa_sign1(alg, tbs)
+
+    digester = hashes.Hash(_COSE_ALG_HASHES[alg]())
+    digester.update(tbs)
+    digest = digester.finalize()
+    return {"alg": _COSE_ALG_NAMES[alg], "value": base64.b64encode(digest).decode()}
 
 
 def create_cose_sign1_finish(
@@ -572,12 +542,13 @@ without having to create and read a temporary file on disk. For example:
 ccf_cose_sign1 --content ... | curl http://... -H 'Content-Type: application/cose' --data-binary @-
 """
 
-_PREPARE_DESCRIPTION = """Create the pre-hashed, to-be-signed digest for a CCF governance COSE Sign1 message.
+_PREPARE_DESCRIPTION = """Create the external-signer request payload for a CCF governance COSE Sign1 message.
 
 This is a partial version of ccf_cose_sign1, modified for the purposes of offline signing, for example with AKV.
 
-Unlike ccf_cose_sign1, this does not take a signing key, but returns a JSON object containing a signing algorithm,
-and a base64-encoded digest. This can be passed directly to AKV for signing. Only ECDSA keys are supported.
+Unlike ccf_cose_sign1, this does not take a signing key, but returns a JSON object containing a signing algorithm
+and a base64-encoded digest for ECDSA keys, or a base64url-encoded FIPS 204 external_mu value for ML-DSA keys.
+This can be passed directly to AKV for signing.
 """
 
 _FINISH_DESCRIPTION = """Create a COSE Sign1 message for CCF governance with an externally provided signature.
@@ -588,8 +559,6 @@ This is done intentionally to facilitate passing the output directly to curl,
 without having to create and read a temporary file on disk. For example:
 
 ccf_cose_sign1_finish --content ... | curl http://... -H 'Content-Type: application/cose' --data-binary @-
-
-Only ECDSA keys are supported.
 """
 
 
@@ -722,13 +691,13 @@ def prepare_cli():
     created_at = datetime.fromisoformat(args.ccf_gov_msg_created_at)
     protected_header["ccf.gov.msg.created_at"] = int(created_at.timestamp())
 
-    digest = create_cose_sign1_prepare(
+    prepared = create_cose_sign1_prepare(
         content,
         signing_cert,
         protected_header,
         did_key=args.signing_did_key,
     )
-    json.dump(digest, sys.stdout)
+    json.dump(prepared, sys.stdout)
 
 
 def finish_cli():
