@@ -49,6 +49,18 @@ This is useful when running CCF in a container, where the configuration file may
 
 .. include:: generated_config.rst
 
+RPC TLS policy
+--------------
+
+Set ``network.rpc_interfaces.<name>.tls_mode`` to ``"RequirePQ"`` to require PQ TLS on an individual interface; the default is ``"Compatible"``.
+``RequirePQ`` requires TLS and currently restricts negotiation to TLS 1.3 with hybrid ML-KEM key exchange.
+It applies to the whole interface, independently of endpoint filters; plaintext (``Unsecured`` endorsement) and UDP are invalid in this mode.
+Startup configuration can strengthen, but cannot weaken, the application's static RPC TLS policy.
+When the application's ``rpc`` policy is ``RequirePQ``, every RPC interface must explicitly select ``RequirePQ``.
+Selecting ``Compatible`` or omitting the setting is a configuration error under that policy.
+Both ``--check`` and early startup reject invalid configurations before listeners are created.
+See :ref:`architecture/tls_internals:Application TLS policy` for static application policies, outbound node HTTP, and auditability.
+
 Node-to-Node TLS
 ----------------
 

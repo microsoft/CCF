@@ -30,6 +30,7 @@
 #include "json_schema.h"
 #include "node/configuration.h"
 #include "node/node_configuration_subsystem.h"
+#include "node/tls_policy.h"
 #include "node_transport.h"
 #include "pal/quote_generation.h"
 #include "runtime_control.h"
@@ -787,6 +788,7 @@ namespace ccf
         .record_budget = config.node_to_node_message_limit}
         .validate();
       validate_network_addresses(config);
+      validate_rpc_tls_policy(config.network.rpc_interfaces, tls_policy().rpc);
       // Throws if an accepted_endpoints pattern isn't a valid regular
       // expression.
       ccf::NodeConfigurationSubsystem::build_interface_regexes(

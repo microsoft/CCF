@@ -146,6 +146,36 @@ This is deliberate: it makes the server *request* the client certificate during 
 Whether a certificate is required, and whether it is acceptable, is decided by the endpoint's authentication policy.
 N2N instead requires and verifies the peer certificate during TLS establishment, then binds the resulting identity to application frames.
 
+Application TLS policy
+~~~~~~~~~~~~~~~~~~~~~~
+
+Application code can define ``ccf::get_tls_policy()`` from ``ccf/node/tls_policy.h`` to select independent, static TLS policies for RPC interfaces and node-to-node traffic.
+The default is ``Compatible`` for every scope.
+For example:
+
+.. code-block:: cpp
+
+    ccf::TLSPolicy ccf::get_tls_policy()
+    {
+      return {
+        .node_to_node = ccf::TLSMode::RequirePQ,
+        .rpc = ccf::TLSMode::RequirePQ};
+    }
+
+``RequirePQ`` currently requires TLS 1.3 with an approved hybrid ML-KEM key exchange.
+``node_to_node`` covers the dedicated consensus and forwarding transport and outbound join, snapshot, and recovery protocol HTTP requests.
+``rpc`` covers every inbound RPC interface, regardless of the endpoints it serves.
+Startup configuration can strengthen the application's ``Compatible`` RPC policy by selecting ``tls_mode: "RequirePQ"`` independently for each interface.
+The interface setting is enforced during the TLS handshake, and ``RequirePQ`` requires TLS itself: plaintext (``Unsecured`` endorsement) and UDP are configuration errors.
+When the application's ``rpc`` policy is ``RequirePQ``, every RPC interface must explicitly configure ``tls_mode: "RequirePQ"``.
+``Compatible``, including the default when the setting is omitted, is invalid under that policy rather than silently overridden.
+These constraints are checked by ``--check`` and during early startup, before listeners are created.
+Endpoint filtering and forwarding/redirection configuration are unchanged.
+
+Startup configuration can make a service PQ-only, but is not attested evidence that PQ is required.
+For auditable enforcement, approve application binaries with the required static policies and replace or retire every node running binaries with ``Compatible`` policies.
+Verified code identities and service membership history establish the service state from which enforcement is complete; auditing subsequent admissions establishes whether the transition remained one-way.
+
 Reading
 ~~~~~~~
 

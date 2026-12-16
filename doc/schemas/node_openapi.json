@@ -612,6 +612,9 @@
           },
           "redirections": {
             "$ref": "#/components/schemas/NodeInfoNetwork_v2__NetInterface__Redirections"
+          },
+          "tls_mode": {
+            "$ref": "#/components/schemas/TLSMode"
           }
         },
         "required": [
@@ -894,6 +897,13 @@
       },
       "SizeString": {
         "pattern": "^[0-9]+(B|KB|MB|GB|TB|PB)?$",
+        "type": "string"
+      },
+      "TLSMode": {
+        "enum": [
+          "Compatible",
+          "RequirePQ"
+        ],
         "type": "string"
       },
       "TransactionId": {

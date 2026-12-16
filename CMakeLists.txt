@@ -471,6 +471,7 @@ option(CLIENT_PROTOCOLS_TEST "Test client TLS configuration" OFF)
 # Build common library for CCF enclaves
 set(
   CCF_IMPL_SOURCE
+  ${CCF_DIR}/src/node/no_get_tls_policy.cpp
   ${CCF_DIR}/src/node/env.cpp
   ${CCF_DIR}/src/node/quote.cpp
   ${CCF_DIR}/src/pal/uvm_endorsements.cpp
@@ -1138,6 +1139,7 @@ if(BUILD_TESTS)
     add_unit_test(
       node_frontend_test
       ${CMAKE_CURRENT_SOURCE_DIR}/src/node/rpc/test/node_frontend_test.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/node/rpc/test/rpc_connection_manager_test.cpp
       ${CCF_DIR}/src/node/quote.cpp
       ${CCF_DIR}/src/pal/uvm_endorsements.cpp
       ${CCF_DIR}/src/node/recovery_decision_protocol.cpp
@@ -1753,7 +1755,7 @@ if(BUILD_TESTS)
       PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/client_protocols.py
       LABEL protocolstest
       BUCKET bucket_c
-      BUILD_DEPENDS logging testssl
+      BUILD_DEPENDS logging logging_pq testssl
     )
   endif()
 
@@ -1770,6 +1772,7 @@ if(BUILD_TESTS)
     BUCKET bucket_b
     BUILD_DEPENDS
       logging
+      logging_pq
       logging_cose_only
       logging_cose_only_allow_join_dual
       nobuiltins

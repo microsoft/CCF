@@ -224,6 +224,7 @@ class RPCInterface(Interface):
     )
     redirections: RedirectionConfig | None = field(default_factory=RedirectionConfig)
     app_protocol: str = field(default_factory=lambda: "HTTP1")
+    tls_mode: str = "Compatible"
 
     def apply_args(self, args):
         self.max_open_sessions_soft = args.max_open_sessions
@@ -265,6 +266,7 @@ class RPCInterface(Interface):
             "max_open_sessions_hard": interface.max_open_sessions_hard,
             "http_configuration": http_config,
             "endorsement": Endorsement.to_json(interface.endorsement),
+            "tls_mode": interface.tls_mode,
         }
         if interface.public_host:
             r["published_address"] = make_address(
@@ -284,6 +286,7 @@ class RPCInterface(Interface):
     def from_json(json):
         interface = RPCInterface()
         interface.transport = json.get("protocol", DEFAULT_TRANSPORT_PROTOCOL)
+        interface.tls_mode = json.get("tls_mode", "Compatible")
         interface.host, interface.port = split_netloc(json.get("bind_address"))
         LOG.warning(
             f"Converted {json.get('bind_address')} to {interface.host} and {interface.port}"
