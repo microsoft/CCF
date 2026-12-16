@@ -22,6 +22,7 @@ import infra.platform_detection
 import infra.proc
 import infra.utils
 import suite.test_requirements as reqs
+from ccf.tx_id import TxID
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 from e2e_logging import test_random_receipts
@@ -430,6 +431,44 @@ def set_js_args(args, from_install_path, to_install_path=None):
     get_new_constitution_for_install(args, from_install_path)
 
 
+def test_old_node_joins_from_new_snapshot(
+    network, args, binary_dir, library_dir, version, node_container_image=None
+):
+    """
+    Until the trusted values of the old code are removed, an upgrade can be rolled
+    back by adding nodes of the old version. Nodes of the new service started from
+    snapshots, so those nodes have to join from a snapshot written by the new version.
+    """
+    primary, _ = network.find_primary()
+    with primary.client() as c:
+        commit_seqno = TxID.from_str(
+            c.get("/node/commit").body.json()["transaction_id"]
+        ).seqno
+    snapshots_dir = network.get_committed_snapshots(primary, target_seqno=commit_seqno)
+
+    LOG.info(f"Add {version} node from a snapshot of the new service")
+    old_node = create_and_join_node(
+        network,
+        args,
+        binary_dir,
+        library_dir,
+        version,
+        node_container_image=node_container_image,
+        from_snapshot=True,
+        snapshots_dir=snapshots_dir,
+        fetch_recent_snapshot=False,
+    )
+    network.trust_node(old_node, args)
+    with old_node.client() as c:
+        startup_seqno = c.get("/node/state").body.json()["startup_seqno"]
+        assert (
+            startup_seqno >= commit_seqno
+        ), f"{version} node started at {startup_seqno}, before the snapshot of the new service at {commit_seqno}"
+
+    network.retire_node(primary, old_node)
+    old_node.stop()
+
+
 def run_code_upgrade_from(
     args,
     from_install_path,
@@ -580,6 +619,27 @@ def run_code_upgrade_from(
 
             primary, _ = network.find_primary()
 
+            for node in old_nodes:
+                network.retire_node(primary, node)
+                if primary == node:
+                    primary, _ = network.wait_for_new_primary(primary)
+                    # Submit tx and wait for commit after node retirement. See
+                    # https://github.com/microsoft/CCF/issues/1713 for more detail.
+                    network.txs.issue(network, number_txs=1, repeat=True)
+                node.stop()
+
+            LOG.info("Service is now made of new nodes only")
+            primary, _ = network.find_nodes()
+
+            test_old_node_joins_from_new_snapshot(
+                network,
+                args,
+                from_binary_dir,
+                from_library_dir,
+                from_version,
+                node_container_image=from_container_image,
+            )
+
             old_measurement = infra.utils.get_measurement(
                 infra.platform_detection.get_platform(),
                 args.package,
@@ -604,18 +664,6 @@ def run_code_upgrade_from(
                     network.consortium.remove_host_data(
                         primary, infra.platform_detection.get_platform(), old_host_data
                     )
-
-            for node in old_nodes:
-                network.retire_node(primary, node)
-                if primary == node:
-                    primary, _ = network.wait_for_new_primary(primary)
-                    # Submit tx and wait for commit after node retirement. See
-                    # https://github.com/microsoft/CCF/issues/1713 for more detail.
-                    network.txs.issue(network, number_txs=1, repeat=True)
-                node.stop()
-
-            LOG.info("Service is now made of new nodes only")
-            primary, _ = network.find_nodes()
 
             # Rollover JWKS so that new primary must read historical CA bundle table
             # and retrieve new keys via auto refresh
