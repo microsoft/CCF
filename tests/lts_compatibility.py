@@ -445,25 +445,33 @@ def test_old_node_joins_from_new_snapshot(
             c.get("/node/commit").body.json()["transaction_id"]
         ).seqno
     snapshots_dir = network.get_committed_snapshots(primary, target_seqno=commit_seqno)
+    # Only offer snapshots written since the service is made of new nodes
+    for f in os.listdir(snapshots_dir):
+        if infra.node.get_snapshot_seqnos(f)[0] < commit_seqno:
+            os.remove(os.path.join(snapshots_dir, f))
 
     LOG.info(f"Add {version} node from a snapshot of the new service")
-    old_node = create_and_join_node(
-        network,
-        args,
-        binary_dir,
-        library_dir,
-        version,
-        node_container_image=node_container_image,
-        from_snapshot=True,
-        snapshots_dir=snapshots_dir,
-        fetch_recent_snapshot=False,
-    )
+    error = f"{version} node did not start from a snapshot of the new service at or after {commit_seqno}"
+    try:
+        old_node = create_and_join_node(
+            network,
+            args,
+            binary_dir,
+            library_dir,
+            version,
+            node_container_image=node_container_image,
+            from_snapshot=True,
+            snapshots_dir=snapshots_dir,
+            fetch_recent_snapshot=False,
+        )
+    except infra.network.StartupSeqnoIsOld as e:
+        # Without a usable snapshot, the node asks to join from the start of the ledger
+        raise AssertionError(error) from e
     network.trust_node(old_node, args)
     with old_node.client() as c:
         startup_seqno = c.get("/node/state").body.json()["startup_seqno"]
-        assert (
-            startup_seqno >= commit_seqno
-        ), f"{version} node started at {startup_seqno}, before the snapshot of the new service at {commit_seqno}"
+        LOG.info(f"{version} node started at {startup_seqno}")
+        assert startup_seqno >= commit_seqno, error
 
     network.retire_node(primary, old_node)
     old_node.stop()
