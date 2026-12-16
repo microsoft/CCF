@@ -741,14 +741,62 @@ TEST_CASE("An unknown identity type fails signature verification")
 
   SUBCASE("Among the signing identities")
   {
+    using RawIdentities = ccf::ServiceMap<uint64_t, ccf::Identity>;
+    const auto before = f.primary_store.current_txid();
     f.commit([&](ccf::kv::Tx& tx) {
-      tx.wo<ccf::ServiceMap<uint64_t, ccf::Identity>>(
-          ccf::Tables::SIGNING_IDENTITIES)
+      tx.wo<RawIdentities>(ccf::Tables::SIGNING_IDENTITIES)
         ->put(
           unknown_identity_type,
           ccf::signing_identity_from_cert(f.service_cert));
     });
-    REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::FAIL);
+    const auto check_refusal = [&]() {
+      const auto version = f.primary_store.current_version();
+      f.primary_store.signing_identity_lookups = 0;
+      f.primary_history->emit_signature();
+      REQUIRE(f.primary_store.current_version() == version);
+      REQUIRE(f.primary_store.signing_identity_lookups == 0);
+    };
+    check_refusal();
+
+    SUBCASE("The backup still rejects a forced signature")
+    {
+      REQUIRE(
+        f.emit_signature([&](auto& tx, const auto& txid, const auto& root) {
+          tx.template wo<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES)
+            ->put(
+              ccf::IdentityType::CLASSICAL,
+              sign_root(*f.service_kp, txid, root));
+        }) == ccf::kv::ApplyResult::FAIL);
+    }
+
+    SUBCASE("Signing resumes after rollback")
+    {
+      f.primary_store.rollback(before, f.primary_store.commit_view());
+      f.backup_store.rollback(before, f.backup_store.commit_view());
+      REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::PASS_SIGNATURE);
+      REQUIRE(f.backup_store.current_version() == before.seqno + 1);
+    }
+
+    SUBCASE("Signing resumes only after the last unknown key is removed")
+    {
+      constexpr uint64_t other_type = 3;
+      f.commit([&](ccf::kv::Tx& tx) {
+        auto* ids = tx.wo<RawIdentities>(ccf::Tables::SIGNING_IDENTITIES);
+        const auto id = ccf::signing_identity_from_cert(f.service_cert);
+        ids->put(unknown_identity_type, id);
+        ids->put(other_type, id);
+      });
+      f.commit([&](ccf::kv::Tx& tx) {
+        tx.wo<RawIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+          ->remove(other_type);
+      });
+      check_refusal();
+      f.commit([&](ccf::kv::Tx& tx) {
+        tx.wo<RawIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+          ->remove(unknown_identity_type);
+      });
+      REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::PASS_SIGNATURE);
+    }
   }
 
   SUBCASE("Among the COSE signatures")

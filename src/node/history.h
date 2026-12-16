@@ -32,6 +32,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <span>
 #include <string.h>
 #include <utility>
@@ -195,9 +196,12 @@ namespace ccf
     return cose::encode_merkle_proof(proof);
   }
 
-  // A malformed entry must not be mistaken for an absent identity.
-  using ActiveSigningIdentities =
-    std::map<IdentityType, std::optional<Identity>>;
+  struct ActiveSigningIdentities
+  {
+    // A malformed entry must not be mistaken for an absent identity.
+    std::map<IdentityType, std::optional<Identity>> identities;
+    std::set<ccf::kv::serialisers::SerialisedEntry> unknown_types;
+  };
 
   // The service signing keys this node holds, whether active or not.
   class ServiceSigningIdentity
@@ -261,8 +265,13 @@ namespace ccf
     [[nodiscard]] std::shared_ptr<const Held> holds(
       const ActiveSigningIdentities& active) const
     {
+      if (!active.unknown_types.empty())
+      {
+        LOG_FAIL_FMT("Cannot sign ledger: unknown signing identity type");
+        return nullptr;
+      }
       auto held = keys.load();
-      for (const auto& [type, identity] : active)
+      for (const auto& [type, identity] : active.identities)
       {
         if (!identity)
         {
@@ -327,25 +336,34 @@ namespace ccf
         }
         catch (const std::exception& e)
         {
-          LOG_FAIL_FMT(
-            "Invalid signing identity type at {}: {}", version, e.what());
+          if (value)
+          {
+            LOG_FAIL_FMT(
+              "Invalid signing identity type at {}: {}", version, e.what());
+            active.unknown_types.insert(key);
+          }
+          else
+          {
+            active.unknown_types.erase(key);
+          }
           continue;
         }
         if (!value)
         {
-          active.erase(type);
+          active.identities.erase(type);
           continue;
         }
         try
         {
           const auto id =
             SigningIdentities::ValueSerialiser::from_serialised(*value);
-          active[type] = signing_identity_from_key(cose_key_from_identity(id));
+          active.identities[type] =
+            signing_identity_from_key(cose_key_from_identity(id));
         }
         catch (const std::exception&)
         {
           // Report the error only if a signature needs this identity.
-          active[type] = std::nullopt;
+          active.identities[type] = std::nullopt;
         }
       }
       next->insert_or_assign(version, std::move(active));
@@ -470,7 +488,7 @@ namespace ccf
       // Older ledgers use the service certificate without a CLASSICAL entry.
       cose_signatures->put(
         ccf::IdentityType::CLASSICAL, sign(*signing_identity.service_kp));
-      if (held && active->contains(ccf::IdentityType::PQ))
+      if (held && active->identities.contains(ccf::IdentityType::PQ))
       {
         cose_signatures->put(ccf::IdentityType::PQ, sign(*held->pq_key));
       }
