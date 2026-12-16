@@ -1069,9 +1069,10 @@ TEST_CASE("Add a node to an opening service")
   REQUIRE(network.identity->pq_cert.has_value());
   SUBCASE("A service that activated ML-DSA after opening cannot admit nodes")
   {
-    auto config = std::make_shared<StubNodeConfiguration>();
-    config->config.command.start.without_pq_service_identity = true;
-    context.install_subsystem(config);
+    tx.wo<PreviousServiceIdentityEndorsement>(
+        Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+      ->put(IdentityType::PQ, CoseEndorsement{});
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
     JoinNetworkNodeToNode::In in;
     in.public_encryption_key = node_public_encryption_key;
     in.mldsa_supported = true;

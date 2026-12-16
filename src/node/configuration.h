@@ -322,7 +322,6 @@ namespace ccf
         ccf::crypto::MLDSAParameterSet service_mldsa_parameter_set =
           ccf::crypto::MLDSAParameterSet::ML_DSA_65;
         ccf::COSESignaturesConfig cose_signatures;
-        bool without_pq_service_identity = false;
 
         bool operator==(const Start&) const = default;
       };
@@ -525,8 +524,7 @@ namespace ccf
     initial_service_certificate_validity_days,
     service_subject_name,
     service_mldsa_parameter_set,
-    cose_signatures,
-    without_pq_service_identity);
+    cose_signatures);
 
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(CCFConfig::Command::Join);
   DECLARE_JSON_REQUIRED_FIELDS(CCFConfig::Command::Join, target_rpc_address);

@@ -25,7 +25,11 @@ import suite.test_requirements as reqs
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 from e2e_logging import test_random_receipts
-from governance import test_all_nodes_cert_renewal, test_service_cert_renewal
+from governance import (
+    test_all_nodes_cert_renewal,
+    test_pq_service_identity_activation,
+    test_service_cert_renewal,
+)
 from loguru import logger as LOG
 
 # Assumption:
@@ -662,6 +666,21 @@ def run_code_upgrade_from(
                     log_capture=[],
                 )
             network.create_and_wait_for_ledger_chunk()
+
+            if old_nodes[0].major_version == 7 and primary.major_version == 8:
+                # Keep the multi-node upgrade checks above, then exercise live
+                # activation on a single 8.x node holding the 7.x identity.
+                network.resize(1, args)
+                pending = create_and_join_node(
+                    network,
+                    args,
+                    to_binary_dir,
+                    to_library_dir,
+                    to_version,
+                    node_container_image=to_container_image,
+                    from_snapshot=False,
+                )
+                test_pq_service_identity_activation(network, args, pending)
 
 
 @reqs.description("Run live compatibility with latest LTS")

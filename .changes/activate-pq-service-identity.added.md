@@ -1,2 +1,2 @@
-Added the `activate_pq_service_identity` proposal to the default constitution, which publishes the ML-DSA service identity of a single-node service started with the testing-only `command.start.without_pq_service_identity` option.
-The key becomes available for certificate renewal on commit; nodes cannot join the service after activation.
+Added the experimental `activate_pq_service_identity` proposal to test ML-DSA ledger signing after a [live upgrade from 7.x to a single 8.x node](doc/releases/migration_7_x_to_8_x.rst#ml-dsa-service-identity).
+Nodes cannot join the service after activation.

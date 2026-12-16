@@ -616,17 +616,21 @@ def test_pq_service_cert_renewal_rejected(network, args):
     return network
 
 
-def get_pq_receipt_status(network, node, txid):
-    """Status of the PQ COSE receipt for txid, verified when it is issued"""
-    with node.client("user0") as client:
-        r = e2e_logging.get_historical(
-            client, "/log/public/cose_receipt?identity_type=PQ", txid
-        )
-    if r.status_code == http.HTTPStatus.OK:
+def check_service_receipts(network, node, txid, expect_pq):
+    with node.client() as client:
+        classical = e2e_logging.fetch_cose_receipt(client, txid, "CLASSICAL")
+        pq = e2e_logging.fetch_cose_receipt(client, txid, "PQ")
+    assert classical.status_code == http.HTTPStatus.OK, classical
+    ccf.receipt.verify_cose(
+        classical.body.data(), e2e_logging.get_service_key(network), b"\0" * 32
+    )
+    if expect_pq:
+        assert pq.status_code == http.HTTPStatus.OK, pq
         ccf.receipt.verify_cose(
-            r.body.data(), e2e_logging.get_pq_service_key(network), b"\0" * 32
+            pq.body.data(), e2e_logging.get_pq_service_key(network), b"\0" * 32
         )
-    return r.status_code
+    else:
+        assert pq.status_code == http.HTTPStatus.NOT_FOUND, pq
 
 
 def committed_txid(network, node):
@@ -637,71 +641,55 @@ def committed_txid(network, node):
     return r.headers[infra.clients.CCF_TX_ID_HEADER]
 
 
-def pq_service_identity_activation(args):
-    with infra.network.network(
-        args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
-    ) as network:
-        network.start_and_open(args, without_pq_service_identity=True)
-        primary, _ = network.find_primary()
-        assert network.get_pq_service_certificate() is None
-        check_gov_pq_service_certificate(network, args)
-        classical_txid = committed_txid(network, primary)
-        assert get_pq_receipt_status(network, primary, classical_txid) == (
-            http.HTTPStatus.NOT_FOUND
-        )
+def test_pq_service_identity_activation(network, args, pending):
+    primary, _ = network.find_primary()
+    assert check_gov_pq_service_certificate(network, args) is None
+    classical_txid = committed_txid(network, primary)
+    check_service_receipts(network, primary, classical_txid, expect_pq=False)
 
-        validity_days = args.maximum_service_certificate_validity_days // 2
+    validity_days = args.maximum_service_certificate_validity_days // 2
 
-        def check_activation_rejected(reason, pq_cert=None):
-            try:
-                network.consortium.activate_pq_service_identity(
-                    primary,
-                    valid_from=str(datetime.now(UTC)),
-                    validity_period_days=validity_days,
-                )
-            except infra.proposal.ProposalNotAccepted as e:
-                assert reason in e.response.body.text(), e.response
-            else:
-                raise AssertionError("Activation should be rejected")
-            assert network.get_pq_service_certificate() == pq_cert
-
-        LOG.info("Activation is rejected while another node is pending or trusted")
-        new_node = network.create_node()
-        network.join_node(new_node, args.package, args, from_snapshot=False)
-        check_activation_rejected("pending nodes")
-        network.trust_node(new_node, args)
-        check_activation_rejected("2 trusted nodes")
-        network.retire_node(primary, new_node)
-        new_node.stop()
-
-        LOG.info("Activation publishes the PQ identity on a single node")
+    def activate():
         network.consortium.activate_pq_service_identity(
             primary,
             valid_from=str(datetime.now(UTC)),
             validity_period_days=validity_days,
         )
-        network.verify_pq_service_certificate_validity_period(validity_days)
-        pq_cert = check_gov_pq_service_certificate(network, args)
-        assert pq_cert is not None
 
-        # Signatures after the activation are also signed with ML-DSA
-        pq_txid = committed_txid(network, primary)
-        assert get_pq_receipt_status(network, primary, pq_txid) == (http.HTTPStatus.OK)
-        assert get_pq_receipt_status(network, primary, classical_txid) == (
-            http.HTTPStatus.NOT_FOUND
-        )
+    def check_activation_rejected(reason, pq_cert=None):
+        try:
+            activate()
+        except infra.proposal.ProposalNotAccepted as e:
+            assert reason in e.response.body.text(), e.response
+        else:
+            raise AssertionError("Activation should be rejected")
+        assert network.get_pq_service_certificate() == pq_cert
 
-        LOG.info("Activation is additive only")
-        check_activation_rejected("already has a PQ identity", pq_cert)
+    LOG.info("Activation is rejected while another node is pending or trusted")
+    check_activation_rejected("pending nodes")
+    network.trust_node(pending, args)
+    check_activation_rejected("2 trusted nodes")
+    network.retire_node(primary, pending)
+    pending.stop()
 
-        LOG.info("Renewal uses the committed ML-DSA key")
-        network.consortium.set_pq_service_certificate_validity(
-            primary,
-            valid_from=str(datetime.now(UTC)),
-            validity_period_days=validity_days + 1,
-        )
-        network.verify_pq_service_certificate_validity_period(validity_days + 1)
-        assert get_pq_receipt_status(network, primary, pq_txid) == (http.HTTPStatus.OK)
+    LOG.info("Activate ML-DSA on the upgraded single-node service")
+    activate()
+    network.verify_pq_service_certificate_validity_period(validity_days)
+    pq_cert = check_gov_pq_service_certificate(network, args)
+    assert pq_cert is not None
+    pq_txid = committed_txid(network, primary)
+    check_service_receipts(network, primary, pq_txid, expect_pq=True)
+    check_service_receipts(network, primary, classical_txid, expect_pq=False)
+    check_activation_rejected("already has a PQ identity", pq_cert)
+
+    LOG.info("Renewal uses the committed ML-DSA key")
+    network.consortium.set_pq_service_certificate_validity(
+        primary,
+        valid_from=str(datetime.now(UTC)),
+        validity_period_days=validity_days + 1,
+    )
+    network.verify_pq_service_certificate_validity_period(validity_days + 1)
+    check_service_receipts(network, primary, pq_txid, expect_pq=True)
 
 
 @reqs.description("Binding proposal to service identity")
@@ -1924,13 +1912,6 @@ if __name__ == "__main__":
         package="samples/apps/logging/logging",
         nodes=infra.e2e_args.min_nodes(cr.args, f=0),
         authenticate_session="COSE",
-    )
-
-    cr.add(
-        "pq_activation",
-        pq_service_identity_activation,
-        package="samples/apps/logging/logging",
-        nodes=infra.e2e_args.min_nodes(cr.args, f=0),
     )
 
     cr.add(

@@ -2044,6 +2044,15 @@ TEST_CASE("create_service rejects invalid or missing PQ certificates")
   auto* signing_identities =
     tx.rw<ccf::SigningIdentities>(Tables::SIGNING_IDENTITIES);
 
+  SUBCASE("New services require PQ")
+  {
+    REQUIRE_THROWS_WITH_AS(
+      InternalTablesAccess::create_service(
+        tx, identity.cert, std::nullopt, {1, 1}),
+      "An ML-DSA service certificate is required",
+      std::logic_error);
+  }
+
   SUBCASE("An existing PQ entry cannot be silently retained or discarded")
   {
     const auto previous =
@@ -2125,11 +2134,12 @@ TEST_CASE("A service created without a PQ identity can activate one")
 
   {
     auto tx = store.create_tx();
-    InternalTablesAccess::create_service(
-      tx, identity.cert, std::nullopt, {1, 1});
-    REQUIRE_FALSE(tx.ro<ccf::Service>(Tables::SERVICE)->get()->pq_cert);
-    REQUIRE_FALSE(
-      ccf::get_service_signing_identity(tx, IdentityType::PQ).has_value());
+    // A live upgrade preserves the 7.x service and its empty signing table.
+    tx.wo<ccf::Service>(Tables::SERVICE)
+      ->put(ccf::ServiceInfo{
+        .cert = identity.cert,
+        .status = ServiceStatus::OPEN,
+        .current_service_create_txid = ccf::TxID{1, 1}});
     REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
   }
 

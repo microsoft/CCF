@@ -273,11 +273,6 @@
                     "default": "ML-DSA-65",
                     "description": "ML-DSA parameter set of the ML-DSA service certificate."
                   },
-                  "without_pq_service_identity": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Testing only. Start a classical service without generating an ML-DSA key. The single-node ``activate_pq_service_identity`` governance action generates the key and enables ML-DSA ledger signing. No nodes can join after activation."
-                  },
                   "cose_signatures": {
                     "type": "object",
                     "description": "If specified, both ``issuer`` and ``subject`` are required",

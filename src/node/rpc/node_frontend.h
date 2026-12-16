@@ -642,11 +642,16 @@ namespace ccf
       // Endorsement bootstrap cannot yet replay a live activation.
       if (active_service->pq_cert.has_value())
       {
-        const auto config =
-          this->context.get_subsystem<NodeConfigurationStateInterface>();
+        auto* endorsements =
+          args.tx.ro<ccf::PreviousServiceIdentityEndorsement>(
+            ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
+        const auto pq_version =
+          endorsements->get_version_of_previous_write(IdentityType::PQ);
         if (
-          config &&
-          config->get().node_config.command.start.without_pq_service_identity)
+          pq_version.has_value() &&
+          pq_version !=
+            endorsements->get_version_of_previous_write(
+              IdentityType::CLASSICAL))
         {
           const std::string payload =
             "Cannot join after live ML-DSA activation.";

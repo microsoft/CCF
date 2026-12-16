@@ -413,13 +413,8 @@ namespace ccf
       }
       const auto signing_identity = signing_identity_from_key(service_key);
 
-      // A service never loses its PQ identity. A new service has one unless it
-      // starts without, to be published later by activate_pq_service_identity.
-      if (
-        !pq_service_cert.has_value() &&
-        ((prev_service_info.has_value() &&
-          prev_service_info->pq_cert.has_value()) ||
-         signing_identities->has(IdentityType::PQ)))
+      // Every node holds a PQ identity for the service it creates.
+      if (!pq_service_cert.has_value())
       {
         throw std::logic_error("An ML-DSA service certificate is required");
       }

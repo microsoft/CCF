@@ -296,7 +296,7 @@ Public keys for verifying service COSE signatures, published as ``COSE_KEY`` val
 A service created before this table existed has no ``CLASSICAL`` entry until its next recovery, so ``CLASSICAL`` falls back to the key of ``service.info.cert``, and older entries may hold DER certificates or public keys.
 ``PQ`` never falls back: an incomplete or mismatched pair is rejected, and a service holding a PQ identity only accepts nodes with ML-DSA support.
 
-For testing only, a single-node service started with ``command.start.without_pq_service_identity`` can add the ``PQ`` entry with the ``activate_pq_service_identity`` proposal.
+For testing only, a classical-only service upgraded from 7.x to a single 8.x node can add the ``PQ`` entry with the ``activate_pq_service_identity`` proposal.
 It writes the public key, service certificate and PQ self-endorsement in one transaction.
 Signatures covering that transaction include ML-DSA.
 The network identity exposes the key for certificate renewal only once activation commits.

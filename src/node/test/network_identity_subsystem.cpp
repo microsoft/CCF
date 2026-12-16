@@ -2254,12 +2254,11 @@ TEST_CASE("NetworkIdentity exposes a pending key only after activation commits")
 {
   const std::string valid_from = "20260101000000Z";
   const auto parameter_set = ccf::crypto::MLDSAParameterSet::ML_DSA_44;
-  ccf::NetworkIdentity identity(
-    "CN=Test Service",
-    ccf::crypto::CurveID::SECP384R1,
-    std::nullopt,
-    valid_from,
-    365);
+  ccf::NetworkIdentity identity;
+  const auto key = ccf::crypto::make_ec_key_pair();
+  identity.priv_key = key->private_key_pem();
+  identity.cert =
+    key->self_sign("CN=Test Service", valid_from, "20270101000000Z");
   REQUIRE(identity.get_pending_pq_key() == nullptr);
   REQUIRE(identity.get_pq_key_pair() == nullptr);
   const auto pending = identity.get_or_create_pending_pq_key(parameter_set);

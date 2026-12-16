@@ -1734,7 +1734,8 @@ namespace ccf
         config.attestation.snp_endorsements_servers);
     }
 
-    // Recovery and normal startup create an ML-DSA service identity.
+    // Start and Recover must create an ML-DSA service identity; joiners
+    // install the primary's.
     void check_pq_service_identity() const
     {
       if (!network.identity->locked_certs().pq_cert.has_value())
@@ -1793,26 +1794,13 @@ namespace ccf
             "member(s) required for recovery)",
             config.command.start.members.size(),
             config.command.start.service_configuration.recovery_threshold);
-          const bool without_pq =
-            config.command.start.without_pq_service_identity;
           network.identity = std::make_unique<ccf::NetworkIdentity>(
             config.command.start.service_subject_name,
             curve_id,
-            without_pq ?
-              std::nullopt :
-              std::optional(config.command.start.service_mldsa_parameter_set),
+            config.command.start.service_mldsa_parameter_set,
             startup_time,
             config.command.start.initial_service_certificate_validity_days);
-          if (without_pq)
-          {
-            LOG_INFO_FMT(
-              "Starting without an ML-DSA service identity, until it is "
-              "activated");
-          }
-          else
-          {
-            check_pq_service_identity();
-          }
+          check_pq_service_identity();
 
           network.ledger_secrets->init();
 
@@ -3327,15 +3315,8 @@ namespace ccf
         }
       }
 
-      if (
-        start_type != StartType::Start ||
-        !config.command.start.without_pq_service_identity)
-      {
-        throw std::logic_error(
-          "Live activation requires a service started without a PQ identity");
-      }
       const auto pending_key = network.identity->get_or_create_pending_pq_key(
-        config.command.start.service_mldsa_parameter_set);
+        ccf::crypto::MLDSAParameterSet::ML_DSA_65);
       InternalTablesAccess::activate_pq_service_identity(
         tx, pending_key, valid_from, validity_period_days);
       // Holding the key survives retries and rollback. Only the KV write
