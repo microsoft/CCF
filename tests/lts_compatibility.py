@@ -639,14 +639,16 @@ def run_code_upgrade_from(
             LOG.info("Service is now made of new nodes only")
             primary, _ = network.find_nodes()
 
-            test_old_node_joins_from_new_snapshot(
-                network,
-                args,
-                from_binary_dir,
-                from_library_dir,
-                from_version,
-                node_container_image=from_container_image,
-            )
+            # Only for a cross-platform upgrade, which starts from the previous LTS
+            if from_container_image:
+                test_old_node_joins_from_new_snapshot(
+                    network,
+                    args,
+                    from_binary_dir,
+                    from_library_dir,
+                    from_version,
+                    node_container_image=from_container_image,
+                )
 
             old_measurement = infra.utils.get_measurement(
                 infra.platform_detection.get_platform(),
