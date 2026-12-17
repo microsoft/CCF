@@ -89,69 +89,73 @@ namespace programmabilityapp
     void install(ccf::js::core::Context& ctx) override;
   };
 
-  // This is the signature for a function exposed to JS, interacting directly
-  // with JS interpreter state
-  JSValue js_has_role_permitting_action(
-    JSContext* ctx,
-    [[maybe_unused]] JSValueConst this_val,
-    int argc,
-    JSValueConst* argv)
+  namespace
   {
-    // Check correct number of args were passed, to avoid unsafe accesses to
-    // argv
-    if (argc != 2)
+    // This is the signature for a function exposed to JS, interacting directly
+    // with JS interpreter state
+    JSValue js_has_role_permitting_action(
+      JSContext* ctx,
+      [[maybe_unused]] JSValueConst this_val,
+      int argc,
+      JSValueConst* argv)
     {
-      return JS_ThrowTypeError(ctx, "Passed %d arguments but expected 2", argc);
-    }
+      // Check correct number of args were passed, to avoid unsafe accesses to
+      // argv
+      if (argc != 2)
+      {
+        return JS_ThrowTypeError(
+          ctx, "Passed %d arguments but expected 2", argc);
+      }
 
-    // Retrieve the CCF context object from QuickJS's opaque pointer
-    ccf::js::core::Context& jsctx =
-      *reinterpret_cast<ccf::js::core::Context*>(JS_GetContextOpaque(ctx));
+      // Retrieve the CCF context object from QuickJS's opaque pointer
+      ccf::js::core::Context& jsctx =
+        *reinterpret_cast<ccf::js::core::Context*>(JS_GetContextOpaque(ctx));
 
-    // Get the extension (by type), and the Tx* stashed on it
-    auto* extension = jsctx.get_extension<MyExtension>();
-    if (extension == nullptr)
-    {
-      return JS_ThrowInternalError(ctx, "Failed to get extension object");
-    }
+      // Get the extension (by type), and the Tx* stashed on it
+      auto* extension = jsctx.get_extension<MyExtension>();
+      if (extension == nullptr)
+      {
+        return JS_ThrowInternalError(ctx, "Failed to get extension object");
+      }
 
-    auto* tx_ptr = extension->tx;
-    if (tx_ptr == nullptr)
-    {
-      return JS_ThrowInternalError(ctx, "No transaction available");
-    }
+      auto* tx_ptr = extension->tx;
+      if (tx_ptr == nullptr)
+      {
+        return JS_ThrowInternalError(ctx, "No transaction available");
+      }
 
-    ccf::kv::ReadOnlyTx& tx = *tx_ptr;
+      ccf::kv::ReadOnlyTx& tx = *tx_ptr;
 
-    // Process the arguments passed to the JS function, confirming they're both
-    // strings
-    std::optional<std::string> user_id = jsctx.to_str(argv[0]);
-    if (!user_id.has_value())
-    {
-      return JS_ThrowTypeError(ctx, "user_id argument is not a string");
-    }
+      // Process the arguments passed to the JS function, confirming they're
+      // both strings
+      std::optional<std::string> user_id = jsctx.to_str(argv[0]);
+      if (!user_id.has_value())
+      {
+        return JS_ThrowTypeError(ctx, "user_id argument is not a string");
+      }
 
-    std::optional<std::string> action = jsctx.to_str(argv[1]);
-    if (!action.has_value())
-    {
-      return JS_ThrowTypeError(ctx, "action argument is not a string");
-    }
+      std::optional<std::string> action = jsctx.to_str(argv[1]);
+      if (!action.has_value())
+      {
+        return JS_ThrowTypeError(ctx, "action argument is not a string");
+      }
 
-    try
-    {
-      // Call function containing shared implementation
-      const bool permitted =
-        has_role_permitting_action(tx, user_id.value(), action.value());
+      try
+      {
+        // Call function containing shared implementation
+        const bool permitted =
+          has_role_permitting_action(tx, user_id.value(), action.value());
 
-      // Return result (converting C++ type to QuickJS value)
-      return JS_NewBool(ctx, static_cast<int>(permitted));
-    }
-    catch (const std::exception& exc)
-    {
-      // Catch any exceptions from C++ function, report them to the JS layer as
-      // error
-      return JS_ThrowInternalError(
-        ctx, "Error checking for role permissions: %s", exc.what());
+        // Return result (converting C++ type to QuickJS value)
+        return JS_NewBool(ctx, static_cast<int>(permitted));
+      }
+      catch (const std::exception& exc)
+      {
+        // Catch any exceptions from C++ function, report them to the JS layer
+        // as error
+        return JS_ThrowInternalError(
+          ctx, "Error checking for role permissions: %s", exc.what());
+      }
     }
   }
 

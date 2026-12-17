@@ -77,7 +77,7 @@ namespace ccf
     static void set_last_recovered_signed_idx(
       NodeState& ns, ::consensus::Index idx)
     {
-      ns.last_recovered_signed_idx = idx;
+      ns.progress.set_last_recovered_signed_idx(idx);
     }
 
     static void set_self_signed_cert(

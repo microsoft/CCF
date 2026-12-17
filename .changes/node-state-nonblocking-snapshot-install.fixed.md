@@ -1,0 +1,1 @@
+`GET /node/state` now remains responsive throughout snapshot installation and ledger recovery; see [Establishing a Recovered Public Network](doc/operations/recovery.rst#establishing-a-recovered-public-network).

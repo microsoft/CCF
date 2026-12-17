@@ -95,6 +95,44 @@ TEST_CASE("base64 explicit")
     Vec{0xfb, 0xff, 0xbf, 0xfb, 0xef, 0xff});
 }
 
+TEST_CASE("base64url strict")
+{
+  using Vec = std::vector<uint8_t>;
+
+  REQUIRE(ccf::ds::raw_from_b64url_strict("") == Vec{});
+  REQUIRE(ccf::ds::raw_from_b64url_strict("AQ") == Vec{1});
+  REQUIRE(ccf::ds::raw_from_b64url_strict("AQI") == Vec{1, 2});
+  REQUIRE(ccf::ds::raw_from_b64url_strict("AQID") == Vec{1, 2, 3});
+  REQUIRE(
+    ccf::ds::raw_from_b64url_strict("-_-_--__") ==
+    Vec{0xfb, 0xff, 0xbf, 0xfb, 0xef, 0xff});
+
+  // Each of these is accepted by raw_from_b64url()
+  for (const auto* accepted_when_lax : {
+         "AQ==", // padding
+         "AQI=",
+         "+/+/++//", // base64 alphabet
+         "AQ ID", // whitespace
+         "AQID\n",
+         "AR", // unused bits set in the last character
+         "AQJ",
+       })
+  {
+    CAPTURE(accepted_when_lax);
+    REQUIRE_NOTHROW(ccf::ds::raw_from_b64url(accepted_when_lax));
+    REQUIRE_THROWS_AS(
+      ccf::ds::raw_from_b64url_strict(accepted_when_lax),
+      std::invalid_argument);
+  }
+
+  REQUIRE_THROWS_AS(
+    ccf::ds::raw_from_b64url_strict("A"), std::invalid_argument);
+  REQUIRE_THROWS_AS(
+    ccf::ds::raw_from_b64url_strict("AQIDB"), std::invalid_argument);
+  REQUIRE_THROWS_AS(
+    ccf::ds::raw_from_b64url_strict("AQ!D"), std::invalid_argument);
+}
+
 TEST_CASE("base64 random")
 {
   for (size_t length = 0; length < MAX_LEN; ++length)

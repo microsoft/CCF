@@ -6,6 +6,9 @@
 #include "ds/internal_logger.h"
 #include "openssl/base64.h"
 
+#include <algorithm>
+#include <stdexcept>
+
 namespace ccf::ds
 {
   using Base64Impl = ccf::crypto::Base64_openssl;
@@ -43,6 +46,30 @@ namespace ccf::ds
                                                 0;
     b64_string += std::string(padding, '=');
     return raw_from_b64(b64_string);
+  }
+
+  std::vector<uint8_t> raw_from_b64url_strict(std::string_view b64url_string)
+  {
+    const auto is_b64url = [](char c) {
+      return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_';
+    };
+    // Checked before decoding, as raw_from_b64url() also accepts the base64
+    // alphabet, padding and whitespace
+    if (
+      b64url_string.size() % 4 == 1 ||
+      !std::ranges::all_of(b64url_string, is_b64url))
+    {
+      throw std::invalid_argument("Not unpadded base64url");
+    }
+    auto raw = raw_from_b64url(b64url_string);
+    // Reject unused bits set in the last character, so that a byte string
+    // has a single encoding
+    if (b64url_from_raw(raw, false /* with_padding */) != b64url_string)
+    {
+      throw std::invalid_argument("Not canonical base64url");
+    }
+    return raw;
   }
 
   std::string b64_from_raw(const uint8_t* data, size_t size)
