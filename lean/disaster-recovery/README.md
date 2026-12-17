@@ -128,7 +128,7 @@ Additional bundled checkers are not enabled.
 
 ### CI package isolation
 
-The [Lean workflow](../../.github/workflows/lean.yml) checks `consensus`, `common`, `consistency`, `disaster-recovery`, and `kv` in one matrix with fail-fast disabled, using the same [package workflow](../../.github/workflows/lean-package.yml).
+The [Lean workflow](../../.github/workflows/lean.yml) checks `consensus`, `common`, `consistency`, `disaster-recovery`, `kv`, and `replay` in one matrix with fail-fast disabled, using the same [package workflow](../../.github/workflows/lean-package.yml).
 Each invocation has its own checkout and writable build directories, including `common/.lake`, because the packages reference `../common` without copying it.
 Kernel and axiom checking precedes import/architecture checking, formatting, linting, and package-specific fixtures.
 Common receives its own kernel, import, and lint checks; the disaster-recovery formatting selector also covers common and tracked Lean files outside `lean/`.
