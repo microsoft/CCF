@@ -462,7 +462,7 @@ def becomePrimary (caps : Caps) (self : NodeID) (state : NodeState)
 def electIfQuorum (caps : Caps) (self : NodeID) (state : NodeState)
     : NodeEffect NodeState :=
   if state.role = .candidate
-      /\ hasQuorum state.activeConfigurations state.votesGranted
+      /\ hasQuorum state.signedActiveConfigurations state.votesGranted
       /\ Not (state.isRetiredCommitted self) then
     becomePrimary caps self state
   else
@@ -471,7 +471,7 @@ def electIfQuorum (caps : Caps) (self : NodeID) (state : NodeState)
 def broadcastToOthers (caps : Caps) (self : NodeID) (state : NodeState)
     (message : Message)
     : NodeEffect Unit := do
-  for destination in (state.activeMembers.erase self).sort do
+  for destination in (state.signedActiveMembers.erase self).sort do
     caps.send message destination
 
 /--
@@ -505,7 +505,7 @@ def becomePreVoteCandidate (caps : Caps) (state : NodeState) (self : NodeID)
       state with
         role := .preVoteCandidate, primaryKnown := false, preVotesGranted := {self}
     }
-  if hasQuorum state.activeConfigurations state.preVotesGranted then
+  if hasQuorum state.signedActiveConfigurations state.preVotesGranted then
     becomeCandidate caps state self
   else
     broadcastToOthers caps self state
@@ -543,7 +543,7 @@ def handleRequestPreVoteResponse
       /\ response.term = state.currentTerm
       /\ response.voteGranted then
     let state := { state with preVotesGranted := insert source state.preVotesGranted }
-    if hasQuorum state.activeConfigurations state.preVotesGranted then
+    if hasQuorum state.signedActiveConfigurations state.preVotesGranted then
       becomeCandidate caps state self
     else
       return state

@@ -320,7 +320,7 @@ private def Wins (self : NodeID) (before : NodeState) (event : Event) (after : N
     : Prop :=
   exists candidate,
     Campaign self before event candidate
-    /\ hasQuorum (candidate.activeConfigurations) candidate.votesGranted
+    /\ hasQuorum (candidate.signedActiveConfigurations) candidate.votesGranted
     /\ Advance self (primaryState candidate) after
 
 /-- The follower accepted AppendEntries `request`. -/
@@ -509,7 +509,7 @@ private def CampaignResult (self : NodeID) (before candidate after : NodeState)
     /\ e.payload = .requestVoteRequest (makeRequestVoteRequest candidate)
     /\ before.currentTerm < candidate.currentTerm
   (after = candidate /\ forall e, e ∈ sent -> request e)
-  \/ (hasQuorum (candidate.activeConfigurations) candidate.votesGranted
+  \/ (hasQuorum (candidate.signedActiveConfigurations) candidate.votesGranted
       /\ Advance self (primaryState candidate) after
       /\ forall e,
           e ∈ sent -> LeaderStart self candidate.currentTerm after e \/ request e)
@@ -648,7 +648,10 @@ private def ElectStep (after before : Model.State) (rest : History)
     /\ log.take (maxCommittableIndex log) <+: leader.log
     /\ 3 <= term
     /\ exists voters,
-        hasQuorum (activeConfigurations log commit) voters
+        hasQuorum
+          ((activeConfigurations log commit).filter
+            fun configuration => configuration.index <= maxCommittableIndex log)
+          voters
         /\ forall voter,
             voter ∈ voters
             -> Granted (after :: before :: rest) voter node term (vals term log commit)
@@ -686,6 +689,7 @@ private def CommitStep (history : History) (leader : NodeID) (state : NodeState)
     : Prop :=
   CanonNow history leader state term
   /\ base <= index
+  /\ (0 < base -> isSignatureAt state.log base = true)
   /\ index <= state.log.length
   /\ isSignatureAt state.log index = true
   /\ termAt state.log index = term
@@ -2632,16 +2636,6 @@ private theorem Rooted.head {root : Entry} {log : List Entry} (rooted : Rooted r
   · exact absurd empty nonempty
   · exact head
 
-private theorem hasQuorum_nonempty {log : List Entry} {commit : Nat}
-    {voters : Finset NodeID} (quorum : hasQuorum (activeConfigurations log commit) voters)
-    : log ≠ [] := by
-  apply ne_nil_of_configurationHistory
-  intro empty
-  apply quorum.1
-  have := activeConfigurations_sublist log commit
-  rw [empty] at this
-  exact List.sublist_nil.mp this
-
 /-- Two nonempty rooted logs agreeing on both committed prefixes share an active
 configuration within both commit indices or at the root's index; a
 configuration-bearing root supplies it. -/
@@ -2680,58 +2674,90 @@ private theorem rooted_overlap {root : Entry}
       simp [configurationHistory, some]
     exact Nat.le_trans (first _ genesis) (Nat.le_max_right _ _)
 
-/-- Quorums for two rooted logs agreeing on both committed prefixes share a
-voter; a configuration-bearing root supplies a common configuration. -/
-private theorem quorums_intersect {root : Entry}
-    (configured : root.content.metadata.configuration.isSome)
-    {left right : List Entry} {leftCommit rightCommit k : Nat}
-    (leftRooted : Rooted root left) (rightRooted : Rooted root right)
-    (agree : left.take k = right.take k) (leftLe : leftCommit <= k)
-    (rightLe : rightCommit <= k) {leftVoters rightVoters : Finset NodeID}
-    (leftQuorum : hasQuorum (activeConfigurations left leftCommit) leftVoters)
-    (rightQuorum : hasQuorum (activeConfigurations right rightCommit) rightVoters)
-    : exists node, node ∈ leftVoters /\ node ∈ rightVoters := by
-  obtain ⟨configuration, leftMember, rightMember, _⟩ :=
-    rooted_overlap configured leftRooted rightRooted (hasQuorum_nonempty leftQuorum)
-      (hasQuorum_nonempty rightQuorum) agree leftLe rightLe
-  exact majorities_intersect (hasQuorum_majority leftQuorum leftMember)
-    (hasQuorum_majority rightQuorum rightMember)
+private theorem hasQuorum_filtered_nonempty {log : List Entry} {commit bound : Nat}
+    {voters : Finset NodeID}
+    (quorum
+      : hasQuorum
+          ((activeConfigurations log commit).filter
+            fun configuration => configuration.index <= bound)
+          voters)
+    : log ≠ [] /\ 0 < bound := by
+  obtain ⟨cfg, cfgMem⟩ := List.exists_mem_of_ne_nil _ quorum.1
+  have ⟨active, le⟩ := List.mem_filter.mp cfgMem
+  have inHist := (activeConfigurations_sublist log commit).mem active
+  have logNe : log ≠ [] := by
+    apply ne_nil_of_configurationHistory
+    intro empty
+    rw [empty] at inHist
+    cases inHist
+  have posIdx : 0 < cfg.index := by
+    unfold configurationHistory at inHist
+    obtain ⟨⟨entry, idx⟩, memZip, someEq⟩ := List.mem_filterMap.mp inHist
+    obtain ⟨nodes, _, eqCfg⟩ := Option.map_eq_some_iff.mp someEq
+    have ⟨geOne, _, _⟩ := List.mem_zipIdx memZip
+    rw [← eqCfg]
+    exact geOne
+  exact ⟨logNe, Nat.lt_of_lt_of_le posIdx (of_decide_eq_true le)⟩
 
-/-- As `quorums_intersect`, with the left quorum taken over the active
-configurations no later than a positive `bound` covering both commit indices. -/
-private theorem quorums_intersect_bounded {root : Entry}
+/-- Quorums for two rooted logs agreeing on both committed prefixes share a
+voter, when each quorum covers the active configurations up to a bound that
+covers both commit indices. -/
+private theorem quorums_intersect_both_bounded {root : Entry}
     (configured : root.content.metadata.configuration.isSome)
-    {left right : List Entry} {leftCommit rightCommit k bound : Nat}
+    {left right : List Entry} {leftCommit rightCommit k leftBound rightBound : Nat}
     (leftRooted : Rooted root left) (rightRooted : Rooted root right)
     (agree : left.take k = right.take k) (leftLe : leftCommit <= k)
-    (rightLe : rightCommit <= k) (leftBound : leftCommit <= bound)
-    (rightBound : rightCommit <= bound) (positive : 0 < bound)
+    (rightLe : rightCommit <= k)
+    (leftL : leftCommit <= leftBound) (rightL : rightCommit <= leftBound)
+    (leftR : leftCommit <= rightBound) (rightR : rightCommit <= rightBound)
     {leftVoters rightVoters : Finset NodeID}
     (leftQuorum
       : hasQuorum
           ((activeConfigurations left leftCommit).filter
-            fun configuration => configuration.index <= bound)
+            fun configuration => configuration.index <= leftBound)
           leftVoters)
-    (rightQuorum : hasQuorum (activeConfigurations right rightCommit) rightVoters)
+    (rightQuorum
+      : hasQuorum
+          ((activeConfigurations right rightCommit).filter
+            fun configuration => configuration.index <= rightBound)
+          rightVoters)
     : exists node, node ∈ leftVoters /\ node ∈ rightVoters := by
-  have leftNonempty : left ≠ [] := by
-    apply ne_nil_of_configurationHistory
-    intro empty
-    apply leftQuorum.1
-    have := activeConfigurations_sublist left leftCommit
-    rw [empty] at this
-    rw [List.sublist_nil.mp this, List.filter_nil]
+  obtain ⟨leftNonempty, leftPos⟩ := hasQuorum_filtered_nonempty leftQuorum
+  obtain ⟨rightNonempty, rightPos⟩ := hasQuorum_filtered_nonempty rightQuorum
   obtain ⟨configuration, leftMember, rightMember, within⟩ :=
-    rooted_overlap configured leftRooted rightRooted leftNonempty
-      (hasQuorum_nonempty rightQuorum) agree leftLe rightLe
-  have filtered : configuration
+    rooted_overlap configured leftRooted rightRooted leftNonempty rightNonempty
+      agree leftLe rightLe
+  have leftFiltered : configuration
       ∈ (activeConfigurations left leftCommit).filter
-          fun configuration => configuration.index <= bound := by
+          fun configuration => configuration.index <= leftBound := by
     refine List.mem_filter.mpr ⟨leftMember, ?_⟩
     simp only [decide_eq_true_eq]
-    exact Nat.le_trans within (Nat.max_le.mpr ⟨Nat.max_le.mpr ⟨leftBound, rightBound⟩, positive⟩)
-  exact majorities_intersect (hasQuorum_majority leftQuorum filtered)
-    (hasQuorum_majority rightQuorum rightMember)
+    exact Nat.le_trans within (Nat.max_le.mpr ⟨Nat.max_le.mpr ⟨leftL, rightL⟩, leftPos⟩)
+  have rightFiltered : configuration
+      ∈ (activeConfigurations right rightCommit).filter
+          fun configuration => configuration.index <= rightBound := by
+    refine List.mem_filter.mpr ⟨rightMember, ?_⟩
+    simp only [decide_eq_true_eq]
+    exact Nat.le_trans within (Nat.max_le.mpr ⟨Nat.max_le.mpr ⟨leftR, rightR⟩, rightPos⟩)
+  exact majorities_intersect (hasQuorum_majority leftQuorum leftFiltered)
+    (hasQuorum_majority rightQuorum rightFiltered)
+
+private theorem le_maxCommittable_of_sig {log : List Entry} {idx : Nat}
+    (sig : 0 < idx -> isSignatureAt log idx = true)
+    : idx <= maxCommittableIndex log := by
+  rcases Nat.eq_zero_or_pos idx with rfl | pos
+  · exact Nat.zero_le _
+  · exact Ledger.signatureIndex_le_maxCommittableIndex (sig pos)
+
+private theorem sig_of_agree {left right : List Entry} {k idx : Nat}
+    (agree : left.take k = right.take k) (le : idx <= k)
+    (sig : 0 < idx -> isSignatureAt left idx = true)
+    : 0 < idx -> isSignatureAt right idx = true := by
+  intro pos
+  have h1 : isSignatureAt (left.take k) idx = true :=
+    Ledger.isSignatureAt_take_of_le le (sig pos)
+  rw [agree] at h1
+  exact Ledger.isSignatureAt_of_prefix (List.take_prefix k right) h1
 
 end Consensus.Proofs.Safety
 
@@ -3663,7 +3689,7 @@ private theorem electIfQuorum_sends (candidate : NodeState)
         (fun state sent =>
           (state = candidate /\ sent = [])
           \/ (candidate.role = .candidate
-              /\ hasQuorum (candidate.activeConfigurations) candidate.votesGranted
+              /\ hasQuorum (candidate.signedActiveConfigurations) candidate.votesGranted
               /\ Advance self (primaryState candidate) state
               /\ forall e, e ∈ sent -> LeaderStart self candidate.currentTerm state e))
         (electIfQuorum (Capabilities.record self : Caps) self candidate) := by
@@ -3682,7 +3708,7 @@ private theorem becomeCandidate_sends (state : NodeState)
                       /\ e.payload
                           = .requestVoteRequest
                               (makeRequestVoteRequest (freshCandidate self state)))
-            \/ (hasQuorum ((freshCandidate self state).activeConfigurations) {self}
+            \/ (hasQuorum ((freshCandidate self state).signedActiveConfigurations) {self}
                 /\ Advance self (primaryState (freshCandidate self state)) next
                 /\ forall e,
                     e ∈ sent
@@ -4148,7 +4174,7 @@ private theorem elect_result {before candidate after : NodeState}
     (elected
       : (after = candidate /\ sent = [])
         \/ (candidate.role = .candidate
-            /\ hasQuorum (candidate.activeConfigurations) candidate.votesGranted
+            /\ hasQuorum (candidate.signedActiveConfigurations) candidate.votesGranted
             /\ Advance self (primaryState candidate) after
             /\ forall e, e ∈ sent -> LeaderStart self candidate.currentTerm after e))
     : CampaignResult self before candidate after sent := by
@@ -5280,7 +5306,7 @@ private theorem Committed.signature {history : History} {term : Nat}
     : isSignatureAt part part.length = true
       /\ termAt part part.length = term
       /\ 2 <= term := by
-  obtain ⟨_, _, _, state, _, index, _, ⟨⟨_, _, _, led⟩, _, _, signature, termEq, _⟩, rfl,
+  obtain ⟨_, _, _, state, _, index, _, ⟨⟨_, _, _, led⟩, _, _, _, signature, termEq, _⟩, rfl,
     _⟩ := committed.shape
   refine ⟨take_signature signature, ?_, led.two_le⟩
   rw [List.length_take, Nat.min_eq_left (signature_bound signature),
@@ -5417,7 +5443,8 @@ private theorem Wins.facts {self : NodeID} {before' : NodeState} {event : Event}
     : exists candidate,
         Campaign self before' event candidate
         /\ hasQuorum
-            (activeConfigurations before'.log before'.commitIndex)
+            ((activeConfigurations before'.log before'.commitIndex).filter
+              fun configuration => configuration.index <= maxCommittableIndex before'.log)
             candidate.votesGranted
         /\ after'.log = (primaryState candidate).log
         /\ after'.currentTerm = candidate.currentTerm
@@ -5428,10 +5455,11 @@ private theorem Wins.facts {self : NodeID} {before' : NodeState} {event : Event}
   obtain ⟨candidate, campaign, quorum, advance⟩ := wins
   have ⟨_, logEq, commitEq, _⟩ := campaign
   refine ⟨candidate, campaign, ?_, ?_⟩
-  · have : candidate.activeConfigurations
-        = activeConfigurations before'.log before'.commitIndex := by
+  · have : candidate.signedActiveConfigurations
+        = (activeConfigurations before'.log before'.commitIndex).filter
+            fun configuration => configuration.index <= maxCommittableIndex before'.log := by
+      unfold NodeState.signedActiveConfigurations NodeState.activeConfigurations
       rw [← logEq, ← commitEq]
-      rfl
     rw [← this]
     exact quorum
   rcases advance with rfl | ⟨log, term, voted, matchEq, _, _, lt, _, role⟩
@@ -6066,10 +6094,13 @@ private theorem doomed_absurd {term commit : Nat} {log : List Entry}
     : False := by
   obtain ⟨_, preLog, preCommit, termCase, _, _, _, three⟩ := c.electStep step
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, voters, quorum, granted⟩ := step
-  obtain ⟨⟨leaderNow, _, _, _⟩, baseIndex, indexLe, signature, termAtIndex, ackers, ackQuorum,
+  obtain ⟨⟨leaderNow, _, _, _⟩, baseIndex, _, indexLe, signature, termAtIndex, ackers, ackQuorum,
     acked⟩ := commitStep
   have commitLe : commit <= log.length := by
     rw [← preLog, ← preCommit]; exact c.frontier_pre
+  have commitMax : commit <= maxCommittableIndex log := by
+    rw [← preLog, ← preCommit]
+    exact le_maxCommittable_of_sig (c.pre_seen.frontier c.prior).2
   have lengthEq : (log.take commit).length = commit := List.length_take_of_le commitLe
   have commitIndex : commit <= index := by
     have := within.length_le
@@ -6083,8 +6114,10 @@ private theorem doomed_absurd {term commit : Nat} {log : List Entry}
   have leaderRooted := c.all Inv.rooted _ suffix nonempty leader leaderState leaderNow
   have rooted : Rooted Config.GENESIS log := preLog ▸ c.inv.rooted c.actor c.pre c.pre_now
   obtain ⟨voter, inAckers, inVoters⟩ :=
-    quorums_intersect_bounded Config.GENESIS_configured leaderRooted rooted agree baseLe Nat.le.refl
-      (Nat.le_trans baseLe commitIndex) commitIndex (signature_pos signature) ackQuorum quorum
+    quorums_intersect_both_bounded Config.GENESIS_configured leaderRooted rooted agree
+      baseLe Nat.le.refl
+      (Nat.le_trans baseLe commitIndex) commitIndex
+      (Nat.le_trans baseLe commitMax) commitMax ackQuorum quorum
   obtain ⟨acker, ackerSeen, ackerTerm, ackerPrefix⟩ := acked voter inAckers
   have takeSignature : isSignatureAt (leaderState.log.take index) index = true :=
     isSignatureAt_take_of_le Nat.le.refl signature
@@ -6337,6 +6370,7 @@ private theorem core {small large : History} (within : small <:+ large)
     (persist : Everywhere Persist (b :: r)) (anchor : Everywhere Anchor (b :: r))
     (terms : Everywhere Terms (b :: r)) (lt : term < later) {k : Nat}
     (agree : state.log.take k = log.take k) (baseLe : base <= k) (commitLe : commit <= k)
+    (commitSig : 0 < commit -> isSignatureAt log commit = true)
     (clean
       : forall later' log',
           term < later'
@@ -6344,7 +6378,7 @@ private theorem core {small large : History} (within : small <:+ large)
           -> Canon (b :: r) later' log'
           -> state.log.take index <+: log')
     : state.log.take index <+: log := by
-  obtain ⟨⟨leaderNow, leaderTerm, leaderRole, leaderLed⟩, baseIndex, indexLe, signature,
+  obtain ⟨⟨leaderNow, leaderTerm, leaderRole, leaderLed⟩, baseIndex, baseSig, indexLe, signature,
     termAtIndex, ackers, ackQuorum, acked⟩ := step
   obtain ⟨candidate, _, candidateMem, _, candidateLog, _, frontier, termCase, _, _, _, _,
     voters, voteQuorum, granted⟩ := elect
@@ -6355,12 +6389,16 @@ private theorem core {small large : History} (within : small <:+ large)
       rwa [List.take_take, List.take_take, Nat.min_eq_left (Nat.le_trans covered commitLe)] at this
     rw [agreeIndex]
     exact List.take_prefix _ _
+  have baseMax : base <= maxCommittableIndex log :=
+    le_maxCommittable_of_sig (sig_of_agree agree baseLe baseSig)
+  have commitMax : commit <= maxCommittableIndex log :=
+    le_maxCommittable_of_sig commitSig
   obtain ⟨voter, ackMem, voteMem⟩ :=
-    quorums_intersect_bounded GENESIS_configured
+    quorums_intersect_both_bounded GENESIS_configured
       (rooted _ commitSuffix (List.cons_ne_nil _ _) leader state leaderNow)
       (candidateLog ▸ rooted _ electInner (List.cons_ne_nil _ _) node candidate candidateMem)
       agree baseLe commitLe baseIndex (Nat.le_of_lt (Nat.lt_of_not_le covered))
-      (Nat.lt_of_le_of_lt (Nat.zero_le _) (Nat.lt_of_not_le covered)) ackQuorum voteQuorum
+      baseMax commitMax ackQuorum voteQuorum
   obtain ⟨acker, ackerSeen, ackerTerm, ackerLog⟩ := acked voter ackMem
   obtain ⟨a', b', r', grantSuffix, ⟨granting, grantedState, grantingMem, grantedMem,
     grantingTerm, grantedTerm, _, upToDate⟩, _⟩ := granted voter voteMem
@@ -6566,7 +6604,7 @@ private theorem old_step_in_new {node : NodeID} {later commit : Nat} {log : List
     (committed : Committed (current :: past) term (state.log.take index))
     (lt : term < later) (low : commit <= base -> state.log.take base <+: log)
     : state.log.take index <+: log := by
-  have ⟨_, _, _, _, _, _, frontier, _⟩ := elect
+  have ⟨candidate, _, candidateMem, _, candidateLog, candidateCommit, frontier, _⟩ := elect
   have committedH := committed.mono suffix
   have high : base < commit
       -> exists part,
@@ -6577,13 +6615,16 @@ private theorem old_step_in_new {node : NodeID} {later commit : Nat} {log : List
       zero | ⟨_, part, committedE, _, inPart⟩
     · exact (Nat.not_lt_zero base (zero ▸ above)).elim
     · exact ⟨part, inPart, committed_comparable c.inv.completeness c.monos committedH committedE⟩
-  rcases agree_or_contained step.2.1 step.2.2.1 frontier low high with
+  rcases agree_or_contained step.2.1 step.2.2.2.1 frontier low high with
     done | ⟨k, agree, baseLe, commitLe⟩
   · exact done
-  · exact core c.suffix_tail c.termMonos c.monos (c.all Inv.sorted) (c.all Inv.rooted) suffix
+  · have commitSig : 0 < commit -> isSignatureAt log commit = true := by
+      rw [← candidateLog, ← candidateCommit]
+      exact (Seen.frontier c.prior ⟨before, List.mem_cons_self, candidateMem⟩).2
+    exact core c.suffix_tail c.termMonos c.monos (c.all Inv.sorted) (c.all Inv.rooted) suffix
       step
       (List.suffix_refl _) (List.suffix_refl _) elect (c.all Inv.persist) c.anchors
-      (c.all Inv.terms) lt agree baseLe commitLe
+      (c.all Inv.terms) lt agree baseLe commitLe commitSig
       fun _ _ above _ canon => committed_in_canon c.inv.completeness c.monos committedH canon above
 
 /-- A part committed before the step is in the log of a new election. -/
@@ -6617,12 +6658,12 @@ private theorem new_old_unique {node other : NodeID} {term commit : Nat}
     (elect : ElectStep after before rest node term log commit)
     (led : Led (before :: rest) other term)
     : node = other := by
-  have ⟨candidate, _, candidateMem, _, candidateLog, _, frontier, _, _, _, _, three, voters,
-    quorum, granted⟩ := elect
+  have ⟨candidate, _, candidateMem, _, candidateLog, candidateCommit, frontier, _, _, _, _, three,
+    voters, quorum, granted⟩ := elect
   rcases led with ⟨rfl, _⟩ | ⟨log', commit', a, b, r, suffix, elect'⟩
   · simp [BOOTSTRAP_TERM] at three
-  have ⟨candidate', _, candidateMem', _, candidateLog', _, frontier', _, _, _, _, _, voters',
-    quorum', granted'⟩ := elect'
+  have ⟨candidate', _, candidateMem', _, candidateLog', candidateCommit', frontier', _, _, _, _, _,
+    voters', quorum', granted'⟩ := elect'
   have agreement : exists k, log.take k = log'.take k /\ commit <= k /\ commit' <= k := by
     rcases Nat.le_total commit' commit with le | le
     · refine ⟨commit, ?_, Nat.le.refl, le⟩
@@ -6643,11 +6684,23 @@ private theorem new_old_unique {node other : NodeID} {term commit : Nat}
             Nat.one_pos))
         exact (take_of_prefix_length (inPart.trans this) (List.length_take_of_le frontier')).symm
   obtain ⟨k, agree, le, le'⟩ := agreement
-  obtain ⟨voter, mem, mem'⟩ := quorums_intersect GENESIS_configured
+  have sigLeft : 0 < commit -> isSignatureAt log commit = true := by
+    rw [← candidateLog, ← candidateCommit]
+    exact (Seen.frontier c.prior ⟨before, List.mem_cons_self, candidateMem⟩).2
+  have sigRight : 0 < commit' -> isSignatureAt log' commit' = true := by
+    rw [← candidateLog', ← candidateCommit']
+    exact (Seen.frontier c.prior
+      (Seen.mono ((List.suffix_cons _ _).trans suffix) ⟨b, List.mem_cons_self, candidateMem'⟩)).2
+  obtain ⟨voter, mem, mem'⟩ := quorums_intersect_both_bounded GENESIS_configured
     (candidateLog ▸ c.inv.rooted node candidate candidateMem)
     (candidateLog' ▸ c.all Inv.rooted _ ((List.suffix_cons _ _).trans suffix)
       (List.cons_ne_nil _ _) other candidate' candidateMem')
-    agree le le' quorum quorum'
+    agree le le'
+    (le_maxCommittable_of_sig sigLeft)
+    (le_maxCommittable_of_sig (sig_of_agree agree.symm le' sigRight))
+    (le_maxCommittable_of_sig (sig_of_agree agree le sigLeft))
+    (le_maxCommittable_of_sig sigRight)
+    quorum quorum'
   exact vote_unique c.exec c.votes (granted voter mem)
     ((granted' voter mem').mono (suffix.trans c.suffix_tail))
 
@@ -6701,7 +6754,7 @@ private theorem leader_logs : LeaderLogs (after :: before :: rest) := by
       exact nonempty (List.prefix_nil.mp keep)
     · obtain ⟨candidate, campaign, quorum, logEq, _⟩ := Wins.facts wins
       have ⟨_, candidateLog, _, _⟩ := campaign
-      have nonempty := hasQuorum_nonempty quorum
+      have nonempty := (hasQuorum_filtered_nonempty quorum).1
       rw [logEq]
       simp only [primaryState, lastCommittableIndex]
       split
@@ -6832,7 +6885,7 @@ private theorem new_in_elected {leader : NodeID} {state : NodeState}
         -> state.log.take index <+: log := by
   have safety := c.election_safety
   have canonMonos := c.canonMonos
-  obtain ⟨⟨leaderNow, rfl, leaderRole, leaderLed⟩, baseLe, indexLe, signature, _⟩ := step
+  obtain ⟨⟨leaderNow, rfl, leaderRole, leaderLed⟩, baseLe, baseSig, indexLe, signature, _⟩ := step
   have partSignature := take_signature signature
   have two : 2 <= state.currentTerm := leaderLed.two_le
   intro later
@@ -6840,7 +6893,8 @@ private theorem new_in_elected {leader : NodeID} {state : NodeState}
   | _ later ih =>
       intro node log commit elected lt
       obtain ⟨a, b, r, electSuffix, elect⟩ := elected
-      have ⟨candidate, _, candidateMem, _, _, _, frontier, termCase, _⟩ := elect
+      have ⟨candidate, _, candidateMem, _, candidateLog, candidateCommit, frontier, termCase, _⟩ :=
+        elect
       have electInner : b :: r <:+ after :: before :: rest :=
         (List.suffix_cons _ _).trans electSuffix
       have innerH : b :: r <:+ before :: rest := suffix_of_cons_suffix electSuffix
@@ -6919,12 +6973,16 @@ private theorem new_in_elected {leader : NodeID} {state : NodeState}
       rcases agree_or_contained baseLe indexLe frontier low high with
         done | ⟨k, agree, baseLe', commitLe⟩
       · exact done
-      · exact core (List.suffix_refl _) c.termMonos canonMonos c.sortedAll c.rootedAll
+      · have commitSig : 0 < commit -> isSignatureAt log commit = true := by
+          rw [← candidateLog, ← candidateCommit]
+          exact (Seen.frontier c.exec
+            (Seen.mono electInner ⟨b, List.mem_cons_self, candidateMem⟩)).2
+        exact core (List.suffix_refl _) c.termMonos canonMonos c.sortedAll c.rootedAll
           (List.suffix_refl _)
-          ⟨⟨leaderNow, rfl, leaderRole, leaderLed⟩, baseLe, indexLe, signature, ‹_›⟩
+          ⟨⟨leaderNow, rfl, leaderRole, leaderLed⟩, baseLe, baseSig, indexLe, signature, ‹_›⟩
           electSuffix electInner elect ((c.all Inv.persist).suffix innerH)
           (c.anchors.suffix innerH) ((c.all Inv.terms).suffix innerH) lt agree baseLe'
-          commitLe clean
+          commitLe commitSig clean
 
 /-- A chained part is complete once its backing is, even when the step made both. -/
 private theorem completeness : Completeness (after :: before :: rest) := by
@@ -7020,6 +7078,8 @@ before it and the first by the earlier commit index.
 private theorem advance_backed {middle : NodeState}
     (advance : Advance c.actor middle c.post)
     (old : Backed (before :: rest) c.post.log middle.commitIndex c.post.currentTerm)
+    (middleSig
+      : 0 < middle.commitIndex -> isSignatureAt c.post.log middle.commitIndex = true)
     (led : Led (after :: before :: rest) c.actor c.post.currentTerm)
     (role : middle.role = .primary)
     (acks
@@ -7044,9 +7104,13 @@ private theorem advance_backed {middle : NodeState}
       cases h
   rw [eq]
   dsimp only [highestCommittableIndex]
-  refine Direct.foldl_select_step _
-    (fun commit => Backed (after :: before :: rest) c.post.log commit c.post.currentTerm)
-    _ _ (old.mono c.suffix_tail) fun commit index member backed selected => ?_
+  refine (Direct.foldl_select_step _
+            (fun commit =>
+              Backed (after :: before :: rest) c.post.log commit c.post.currentTerm
+              /\ (0 < commit -> isSignatureAt c.post.log commit = true))
+            _ _ ⟨old.mono c.suffix_tail, middleSig⟩
+            fun commit index member state selected => ?_).1
+  obtain ⟨backed, commitSig⟩ := state
   obtain ⟨above, signature, termEq, quorum⟩ := selected
   have bound : index <= middle.log.length := Nat.lt_succ_iff.mp (List.mem_range.mp member)
   obtain ⟨voters, quorum, members⟩
@@ -7060,7 +7124,8 @@ private theorem advance_backed {middle : NodeState}
     ⟨_, quorum, fun _ mem => (Finset.mem_filter.mp mem).2⟩
   have step : CommitStep (after :: before :: rest) c.actor c.post c.post.currentTerm
       commit index := by
-    refine ⟨⟨c.post_now, rfl, notCandidate, led⟩, Nat.le_of_lt above, ?_, ?_, ?_, voters, ?_, ?_⟩
+    refine ⟨⟨c.post_now, rfl, notCandidate, led⟩, Nat.le_of_lt above, commitSig, ?_, ?_, ?_,
+      voters, ?_, ?_⟩
     · rw [log]
       exact bound
     · rw [log]
@@ -7082,7 +7147,10 @@ private theorem advance_backed {middle : NodeState}
     · rw [zero] at step
       exact .fresh step
     · exact .chained step backing le within
-  exact Or.inr ⟨_, _, committed, Nat.le.refl, List.prefix_refl _⟩
+  exact ⟨
+    Or.inr ⟨_, _, committed, Nat.le.refl, List.prefix_refl _⟩,
+    fun _ => by rw [log]; exact signature
+  ⟩
 
 private theorem pre_backed
     (agree : c.post.log.take c.pre.commitIndex = c.pre.log.take c.pre.commitIndex)
@@ -7207,11 +7275,14 @@ private theorem commit_backed : CommitBacked (after :: before :: rest) := by
     | append entries sent leader _ advance =>
         have logEq : c.post.log = c.pre.log ++ entries := (Advance.facts advance).1
         have termEq : c.post.currentTerm = c.pre.currentTerm := (Advance.facts advance).2.1
+        have agree : c.post.log.take c.pre.commitIndex = c.pre.log.take c.pre.commitIndex := by
+          rw [logEq]
+          exact List.take_append_of_le_length c.frontier_pre
         refine strong
           (c.advance_backed advance
-            (c.pre_backed ?_ (by rw [leader]; simp) (c.pre_led leader)) ?_ leader ?_)
-        · rw [logEq]
-          exact List.take_append_of_le_length c.frontier_pre
+            (c.pre_backed agree (by rw [leader]; simp) (c.pre_led leader))
+            (sig_of_agree agree.symm Nat.le.refl (c.pre_seen.frontier c.prior).2) ?_
+            leader ?_)
         · rw [termEq]
           exact (c.pre_led leader).mono c.suffix_tail
         · intro voter different positive
@@ -7223,12 +7294,13 @@ private theorem commit_backed : CommitBacked (after :: before :: rest) := by
     | ack source response received leader success responseTerm advance =>
         have logEq : c.post.log = c.pre.log := (Advance.facts advance).1
         have termEq : c.post.currentTerm = c.pre.currentTerm := (Advance.facts advance).2.1
+        have agree : c.post.log.take c.pre.commitIndex = c.pre.log.take c.pre.commitIndex := by
+          rw [logEq]
         refine strong
           (c.advance_backed advance
-            (c.pre_backed
-              (by rw [logEq])
-              (by rw [leader]; simp)
-              (c.pre_led leader)) ?_ leader ?_)
+            (c.pre_backed agree (by rw [leader]; simp) (c.pre_led leader))
+            (sig_of_agree agree.symm Nat.le.refl (c.pre_seen.frontier c.prior).2) ?_
+            leader ?_)
         · rw [termEq]
           exact (c.pre_led leader).mono c.suffix_tail
         · intro voter different positive
@@ -7271,12 +7343,15 @@ private theorem commit_backed : CommitBacked (after :: before :: rest) := by
           rw [take_eq_of_prefix winning
               (by rw [List.length_take]; exact Nat.le_min.mpr ⟨committable, c.frontier_pre⟩),
             List.take_take, Nat.min_eq_left committable]
-        refine strong (c.advance_backed advance ?_ (Or.inr ⟨_, _, after, before, rest,
+        refine strong (c.advance_backed advance ?_ ?_ (Or.inr ⟨_, _, after, before, rest,
           List.suffix_refl _, elect⟩) rfl ?_)
         · show Backed _ _ candidate.commitIndex _
           rw [candidateCommit]
           exact ((c.elect_backed after before rest c.actor _ _ _ (List.suffix_refl _)
             elect).weaken (Nat.sub_le _ _)).transfer agree
+        · show 0 < candidate.commitIndex -> isSignatureAt c.post.log candidate.commitIndex = true
+          rw [candidateCommit]
+          exact sig_of_agree agree.symm Nat.le.refl (c.pre_seen.frontier c.prior).2
         · intro voter _ positive
           exact absurd positive (Nat.lt_irrefl 0)
     | install entries initialized positive signature _ log commit _ role =>
