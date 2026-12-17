@@ -23,10 +23,10 @@ if ! command -v lake >/dev/null 2>&1; then
   exit 1
 fi
 
-declare -A LIBRARIES=([disaster-recovery]=DisasterRecovery [consensus]=Consensus [consistency]=consistency [kv]=Kv [mathlib-equivalence]=MathlibEquivalence)
+declare -A LIBRARIES=([disaster-recovery]=DisasterRecovery [consensus]=Consensus [consistency]=consistency [kv]=Kv [pq-identity]=PqIdentity [mathlib-equivalence]=MathlibEquivalence)
 PACKAGES=("$@")
 if [ ${#PACKAGES[@]} -eq 0 ]; then
-  PACKAGES=(disaster-recovery consensus consistency kv)
+  PACKAGES=(disaster-recovery consensus consistency kv pq-identity)
 fi
 
 for package in "${PACKAGES[@]}"; do
@@ -38,7 +38,7 @@ for package in "${PACKAGES[@]}"; do
   # The disaster recovery package also checks Lean files outside lean/.
   # The consensus package checks the model driver, which imports its model.
   if [ "$package" == "disaster-recovery" ]; then
-    PATHSPEC=("*.lean" ":(exclude)lean/consensus/*" ":(exclude)lean/consistency/*" ":(exclude)lean/kv/*" ":(exclude)lean/mathlib-equivalence/*" ":(exclude)tests/cft_model/*")
+    PATHSPEC=("*.lean" ":(exclude)lean/consensus/*" ":(exclude)lean/consistency/*" ":(exclude)lean/kv/*" ":(exclude)lean/pq-identity/*" ":(exclude)lean/mathlib-equivalence/*" ":(exclude)tests/cft_model/*")
   elif [ "$package" == "consensus" ]; then
     PATHSPEC=("lean/consensus/*.lean" "tests/cft_model/*.lean")
   else

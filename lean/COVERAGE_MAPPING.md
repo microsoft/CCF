@@ -8,6 +8,8 @@ Two packages under `lean/` are support libraries rather than protocol specificat
 - [`lean/common/`](common/README.md) (`ccf_common`): protocol-independent Lean transition-system, execution, finset, sequence, function, and parser infrastructure shared across specifications (only `CCF.TxID` mirrors the primitive type in `include/ccf/tx_id.h`).
 - [`lean/mathlib-equivalence/`](mathlib-equivalence/README.md): proofs that the lightweight definitions in `lean/common/` are equivalent to their Mathlib counterparts.
 
+[`lean/pq-identity/`](pq-identity/README.md) models a design that is not implemented, so it has no C++ implementation mapping either.
+
 ## Scope methodology and taxonomy
 
 The mapping partitions the modeled C++ surface strictly across the four specifications: every C++ line belongs to at most one specification (`scripts/lean_coverage_report.py` enforces cross-spec disjointness), so per-specification counts sum directly to the unique total without double-counting.

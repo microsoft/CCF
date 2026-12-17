@@ -183,7 +183,7 @@ File: `codeql-analysis.yml`
 # Lean
 
 Runs Lean verification for the repository, with each package checked in an isolated reusable-workflow job.
-All five packages (consensus, common, consistency, disaster-recovery, and kv) run in one matrix.
+All six packages (consensus, common, consistency, disaster-recovery, kv, and pq-identity) run in one matrix.
 Package checks and trace replays run directly on GitHub-hosted Ubuntu 26.04 runners, as does the lightweight final gate.
 Native trace captures build CCF, so they remain on `gha-vmss-d16av7-ci-c-azl4` with Azure Linux 4 containers.
 Each matrix job caches its third-party dependency checkouts and build outputs, leanfmt and (for disaster-recovery and kv) Batteries, using GitHub Actions caching.
