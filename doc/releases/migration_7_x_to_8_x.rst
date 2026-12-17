@@ -7,6 +7,17 @@ This page describes how application developers and operators can prepare for the
 
     This guide is being developed ahead of 8.0. The removals described below are planned for 8.0; deprecated features remain available in 7.x.
 
+Proposal replay protection
+--------------------------
+
+When upgrading or recovering a service with a non-empty legacy replay window, the first successful proposal submission on an 8.x primary must have a ``ccf.gov.msg.created_at`` strictly greater than every timestamp in both replay windows.
+If the request returns ``ProposalCreatedTooLongAgo``, sign it again with a timestamp greater than the bound in the error message.
+
+That submission clears both windows and records only the new proposal in ``public:ccf.gov.cose_recent_proposals_v2`` in the same transaction.
+No governance action is required and existing proposal IDs remain valid.
+Subsequent proposals use only the v2 window, even if a transition 7.x node becomes primary again.
+The normal timestamp rule applies: the timestamp must be greater than or equal to the median of the v2 window.
+
 Request Forwarding
 ------------------
 

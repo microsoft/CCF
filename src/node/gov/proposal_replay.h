@@ -16,13 +16,21 @@
 
 namespace ccf::gov::endpoints::detail
 {
+  // The transition release uses DualIndex; 8.x initiates the cutover.
+  enum class ReplayMode : uint8_t
+  {
+    DualIndex,
+    Cutover
+  };
+
   struct ProposalSubmissionResult
   {
     enum class Status : uint8_t
     {
       Acceptable,
       DuplicateInWindow,
-      TooOld
+      TooOld,
+      TooOldForCutover
     } status;
 
     // Colliding proposal ID or timestamp bound, depending on status.
@@ -31,6 +39,7 @@ namespace ccf::gov::endpoints::detail
 
   inline ProposalSubmissionResult validate_proposal_submission_time(
     kv::Tx& tx,
+    ReplayMode mode,
     const std::string& created_at,
     const crypto::Sha256Hash& tbs_digest,
     std::span<const uint8_t> signature,
@@ -38,13 +47,15 @@ namespace ccf::gov::endpoints::detail
   {
     using Status = ProposalSubmissionResult::Status;
     auto* v2 = tx.rw<COSERecentProposals>(Tables::COSE_RECENT_PROPOSALS_V2);
+    auto* legacy = tx.rw<COSERecentProposals>(Tables::COSE_RECENT_PROPOSALS);
     const auto tbs_key = std::format("{}:{}", created_at, tbs_digest.hex_str());
-    if (const auto id = v2->get(tbs_key))
+    // During cutover even a duplicate must report the strict timestamp bound.
+    if (const auto id = v2->get(tbs_key); id.has_value() &&
+        (mode == ReplayMode::DualIndex || legacy->size() == 0))
     {
       return {.status = Status::DuplicateInWindow, .info = *id};
     }
 
-    auto* legacy = tx.rw<COSERecentProposals>(Tables::COSE_RECENT_PROPOSALS);
     std::vector<std::string> keys;
     const auto collect = [&keys](const std::string& key) {
       keys.push_back(key);
@@ -54,8 +65,25 @@ namespace ccf::gov::endpoints::detail
     const auto timestamp = [](const std::string& key) {
       return key.substr(0, key.find(':'));
     };
+    if (mode == ReplayMode::Cutover && !keys.empty())
+    {
+      // Seeding v2 above both maxima keeps every prior entry below the
+      // new median, including requests for which we only have a signature.
+      v2->foreach_key(collect);
+      const auto latest = timestamp(*std::ranges::max_element(keys));
+      if (created_at <= latest)
+      {
+        return {.status = Status::TooOldForCutover, .info = latest};
+      }
+      legacy->clear();
+      v2->clear();
+      v2->put(tbs_key, proposal_id);
+      return {.status = Status::Acceptable, .info = {}};
+    }
+
     // A 7.x primary must not recreate the legacy window after cutover.
-    const bool dual = !keys.empty() || v2->size() == 0;
+    const bool dual =
+      mode == ReplayMode::DualIndex && (!keys.empty() || v2->size() == 0);
     std::string sig_key;
     if (dual)
     {

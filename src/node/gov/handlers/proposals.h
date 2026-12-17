@@ -617,6 +617,7 @@ namespace ccf::gov::endpoints
             const auto subtime_result =
               detail::validate_proposal_submission_time(
                 ctx.tx,
+                detail::ReplayMode::Cutover,
                 created_at_str,
                 tbs_digest,
                 cose_ident.signature,
@@ -624,14 +625,17 @@ namespace ccf::gov::endpoints
             switch (subtime_result.status)
             {
               case Status::TooOld:
+              case Status::TooOldForCutover:
               {
                 detail::set_gov_error(
                   ctx.rpc_ctx,
                   HTTP_STATUS_BAD_REQUEST,
                   ccf::errors::ProposalCreatedTooLongAgo,
                   std::format(
-                    "Proposal created too long ago, created_at must be at "
-                    "least {}",
+                    "Proposal created too long ago, created_at must be {} {}",
+                    subtime_result.status == Status::TooOldForCutover ?
+                      "greater than" :
+                      "at least",
                     subtime_result.info));
                 return;
               }
