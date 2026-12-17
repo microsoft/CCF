@@ -6,6 +6,7 @@
 #include "ccf/js/checks.h"
 #include "ccf/js/core/context.h"
 #include "ccf/kv/tx.h"
+#include "js/extensions/ccf/compaction_conflict.h"
 #include "js/extensions/ccf/kv_helpers.h"
 #include "js/global_class_ids.h"
 #include "js/permissions_checks.h"
@@ -168,7 +169,7 @@ namespace ccf::js::extensions
     CCF_JS_CHECK_OR_THROW(ccf.set("kv", std::move(kv)));
   }
 
-  JSValue KvExtension::trap_compaction_conflict(
+  JSValue trap_compaction_conflict(
     JSContext* ctx, const ccf::kv::CompactedVersionConflict& e)
   {
     auto* jsctx = static_cast<js::core::Context*>(JS_GetContextOpaque(ctx));

@@ -5,9 +5,9 @@
 
 #include "ccf/js/checks.h"
 #include "ccf/js/core/context.h"
-#include "ccf/js/extensions/ccf/kv.h"
 #include "ccf/service/tables/service.h"
 #include "ds/gov_logging.h"
+#include "js/extensions/ccf/compaction_conflict.h"
 #include "kv/compacted_version_conflict.h"
 
 #include <quickjs/quickjs.h>
@@ -132,7 +132,7 @@ namespace ccf::js::extensions
       }
       catch (const ccf::kv::CompactedVersionConflict& e)
       {
-        return KvExtension::trap_compaction_conflict(ctx, e);
+        return trap_compaction_conflict(ctx, e);
       }
       catch (const std::exception& e)
       {
