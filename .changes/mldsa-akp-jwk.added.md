@@ -1,0 +1,2 @@
+`ccf::crypto::MLDSAPublicKey::public_key_jwk()` and `ccf::crypto::make_mldsa_public_key(const JsonWebKeyAKPPublic&)` convert ML-DSA public keys to and from RFC 9964 `AKP` JSON Web Keys, so that applications can serve the [ML-DSA trusted keys](doc/build_apps/crypto.rst) of a service as a JWKS; the logging sample does so in `GET /app/log/public/trusted_keys?identity_type=PQ`.
+`ccf::ds::raw_from_b64url_strict()` decodes only the canonical unpadded base64url encoding of a byte string.

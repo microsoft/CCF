@@ -257,6 +257,7 @@ namespace ccf
         break;
       }
       case ccf::crypto::JsonWebKeyType::OKP:
+      case ccf::crypto::JsonWebKeyType::AKP:
       {
         throw std::logic_error(std::format(
           "Unsupported public key type ({}) for DID {}",

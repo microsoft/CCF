@@ -1,0 +1,1 @@
+Added ML-DSA support (using FIPS 204 Section 6.2 `external_mu`) and unpadded base64url signature decoding to `ccf.cose.create_cose_sign1_prepare`, `ccf.cose.create_cose_sign1_finish`, and the `ccf_cose_sign1_prepare` / `ccf_cose_sign1_finish` CLI scripts. See [Identity IDs](doc/architecture/cryptography.rst#identity-ids) for details.

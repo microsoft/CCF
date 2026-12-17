@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ccf/crypto/curve.h"
+#include "ccf/crypto/mldsa_parameter_set.h"
 #include "ccf/ds/json.h"
 #include "ccf/ds/logger.h"
 
@@ -16,13 +17,15 @@ namespace ccf::crypto
   {
     EC = 0,
     RSA = 1,
-    OKP = 2
+    OKP = 2,
+    AKP = 3
   };
   DECLARE_JSON_ENUM(
     JsonWebKeyType,
     {{JsonWebKeyType::EC, "EC"},
      {JsonWebKeyType::RSA, "RSA"},
-     {JsonWebKeyType::OKP, "OKP"}});
+     {JsonWebKeyType::OKP, "OKP"},
+     {JsonWebKeyType::AKP, "AKP"}});
 
   struct JsonWebKey
   {
@@ -230,4 +233,16 @@ namespace ccf::crypto
 
   DECLARE_JSON_TYPE_WITH_BASE(JsonWebKeyEdDSAPrivate, JsonWebKeyEdDSAPublic);
   DECLARE_JSON_REQUIRED_FIELDS(JsonWebKeyEdDSAPrivate, d);
+
+  /// RFC 9964 Algorithm Key Pair public key, for ML-DSA.
+  struct JsonWebKeyAKPPublic : JsonWebKey
+  {
+    MLDSAParameterSet alg = MLDSAParameterSet::ML_DSA_65;
+    std::string pub; // base64url, FIPS 204 encoded public key
+
+    bool operator==(const JsonWebKeyAKPPublic&) const = default;
+  };
+
+  DECLARE_JSON_TYPE_WITH_BASE(JsonWebKeyAKPPublic, JsonWebKey);
+  DECLARE_JSON_REQUIRED_FIELDS(JsonWebKeyAKPPublic, alg, pub);
 }
