@@ -1372,9 +1372,8 @@ namespace
       ccf::TxID{2, tree.end_index() + 1}.to_str(),
       root_bytes);
 
-    const auto receipt = ccf::build_and_serialise_receipt(
+    const auto receipt = ccf::build_and_serialise_receipts(
       cose_sigs,
-      ccf::IdentityType::CLASSICAL,
       tree.serialise(),
       evidence_seqno,
       write_set_digest,
