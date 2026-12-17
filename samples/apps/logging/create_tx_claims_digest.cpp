@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 License.
 #include <ccf/kv/tx.h>
 #include <ccf/receipt.h>
+#include <ccf/research/create_tx_claims_digest.h>
 #include <ccf/service/tables/constitution.h>
 #include <optional>
 

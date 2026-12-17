@@ -7,6 +7,7 @@
 #include "crypto/cose.h"
 #include "crypto/openssl/cose_verifier.h"
 #include "crypto/openssl/ec_public_key.h"
+#include "crypto/openssl/mldsa.h"
 
 #include <algorithm>
 #include <bit>
@@ -71,30 +72,6 @@ namespace
   [[noreturn]] void invalid(std::string_view reason)
   {
     throw std::invalid_argument(std::format("Invalid COSE_Key: {}", reason));
-  }
-
-  // FIPS 204 public key sizes, RFC 9964 Section 5
-  size_t mldsa_public_key_size(MLDSAParameterSet parameter_set)
-  {
-    switch (parameter_set)
-    {
-      case MLDSAParameterSet::ML_DSA_44:
-      {
-        return 1312;
-      }
-      case MLDSAParameterSet::ML_DSA_65:
-      {
-        return 1952;
-      }
-      case MLDSAParameterSet::ML_DSA_87:
-      {
-        return 2592;
-      }
-      default:
-      {
-        throw std::logic_error("Unknown ML-DSA parameter set");
-      }
-    }
   }
 
   // An Ed25519 public key is the little-endian y coordinate, with the sign of
@@ -578,7 +555,7 @@ namespace
       invalid(std::format("unsupported alg {} for AKP keys", alg.value()));
     }
     const auto pub = require_bytes(map, LABEL_AKP_PUB, "pub");
-    const auto size = mldsa_public_key_size(parameter_set.value());
+    const auto size = mldsa::public_key_size(parameter_set.value());
     if (pub.size() != size)
     {
       invalid(

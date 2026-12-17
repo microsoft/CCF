@@ -112,6 +112,17 @@ namespace ccf::jwt_management_detail
       throw std::logic_error("Missing kid for JWT signing key");
     }
     const auto& kid = *jwk.kid;
+    // Only RSA and EC keys can verify JWTs. The parsers below select a key by
+    // the fields present, so keys of other types are rejected here.
+    if (
+      jwk.kty != ccf::crypto::JsonWebKeyType::RSA &&
+      jwk.kty != ccf::crypto::JsonWebKeyType::EC)
+    {
+      throw std::logic_error(std::format(
+        "JWKS kid {} has unsupported key type {}",
+        kid,
+        nlohmann::json(jwk.kty).dump()));
+    }
     auto key = try_parse_raw_rsa(jwk);
     if (!key.empty())
     {

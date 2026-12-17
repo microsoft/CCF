@@ -8,7 +8,7 @@ For convenience, CCF provides access to commonly used cryptographic primitives t
 Hashing
 -------
 
-.. doxygenfunction:: ccf::crypto::sha256(const std::vector<uint8_t> &data)
+.. doxygenfunction:: ccf::crypto::sha256(const std::span<uint8_t const> &data)
   :project: CCF
 
 .. doxygenfunction:: ccf::crypto::hmac(MDType, const std::span<const uint8_t>&, const std::span<const uint8_t>&)

@@ -4,6 +4,8 @@
 
 #include "ccf/crypto/ec_key_pair.h"
 #include "ccf/crypto/ecdsa.h"
+#include "ccf/crypto/mldsa_key_pair.h"
+#include "ccf/crypto/rsa_key_pair.h"
 #include "ccf/ds/base64.h"
 #include "ccf/endpoints/authentication/jwt_auth.h"
 #include "kv/null_encryptor.h"
@@ -211,4 +213,37 @@ TEST_CASE("Check JWT issuer constraint")
   REQUIRE(check_issuer_constraint(
     "https://subdomain.issuer.com/more/paths",
     "https://issuer.com/even/more/paths"));
+}
+
+TEST_CASE("JWT signing keys of unsupported types are rejected")
+{
+  const auto rsa_jwk = ccf::crypto::make_rsa_key_pair()->public_key_jwk("kid");
+  ccf::crypto::JsonWebKeyData rsa;
+  rsa.kty = ccf::crypto::JsonWebKeyType::RSA;
+  rsa.kid = rsa_jwk.kid;
+  rsa.n = rsa_jwk.n;
+  rsa.e = rsa_jwk.e;
+  REQUIRE_FALSE(ccf::jwt_management_detail::try_parse_jwk(rsa).empty());
+
+  const auto mldsa_cert =
+    ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_44)
+      ->self_sign("CN=issuer", "20260101000000Z", "20270101000000Z");
+  ccf::crypto::JsonWebKeyData x5c;
+  x5c.kid = "kid";
+  x5c.x5c = {ccf::ds::b64_from_raw(ccf::crypto::cert_pem_to_der(mldsa_cert))};
+
+  for (const auto kty :
+       {ccf::crypto::JsonWebKeyType::AKP, ccf::crypto::JsonWebKeyType::OKP})
+  {
+    // Neither usable key material nor an ML-DSA certificate admits the key
+    auto with_rsa_fields = rsa;
+    with_rsa_fields.kty = kty;
+    REQUIRE_THROWS_AS(
+      ccf::jwt_management_detail::try_parse_jwk(with_rsa_fields),
+      std::logic_error);
+
+    x5c.kty = kty;
+    REQUIRE_THROWS_AS(
+      ccf::jwt_management_detail::try_parse_jwk(x5c), std::logic_error);
+  }
 }
