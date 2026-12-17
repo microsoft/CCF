@@ -118,6 +118,7 @@ namespace
     };
 
     std::shared_ptr<TestStore> store;
+    size_t identity_reads = 0;
     // Unused by the reader, but a service record must have one.
     ccf::crypto::Pem service_cert;
 
@@ -139,6 +140,7 @@ namespace
 
     ccf::CurrentServiceIdentity get_current_service_identity() override
     {
+      ++identity_reads;
       return ccf::read_current_service_identity(*store);
     }
 
@@ -2195,8 +2197,28 @@ TEST_CASE("PQ trust begins at committed activation, including during replay")
     auto read = store.create_read_only_tx();
     const auto service = read.ro<ccf::Service>(ccf::Tables::SERVICE)->get();
     identity.set_committed_certificates(service->cert, service->pq_cert);
+    const auto reads = services.node_state->identity_reads;
+    const auto queued = services.f.scheduler->pending_delayed_count();
+    live->on_pq_service_commit();
+    live->on_pq_service_commit();
+    REQUIRE(services.f.scheduler->pending_delayed_count() == queued + 1);
+    during->on_pq_service_commit();
+    REQUIRE_THROWS_AS(
+      (void)live->get_trusted_identity_for_pq(activation),
+      ccf::IdentityHistoryNotFetched);
+    REQUIRE_THROWS_AS(
+      (void)live->get_cose_endorsements_chain_pq(activation),
+      ccf::IdentityHistoryNotFetched);
+    REQUIRE_THROWS_AS(
+      (void)live->get_trusted_keys_pq(), ccf::IdentityHistoryNotFetched);
+    REQUIRE(live->get_trusted_identity_for(activation));
+    REQUIRE(services.node_state->identity_reads == reads);
     services.f.scheduler->fire_delayed_once();
+    REQUIRE(services.node_state->identity_reads == reads + 2);
+    live->on_pq_service_commit();
+    REQUIRE(services.f.scheduler->pending_delayed_count() == 0);
     auto replayed = services.fetch();
+    const auto published_reads = services.node_state->identity_reads;
     for (const auto* sub : {live.get(), during.get(), replayed.get()})
     {
       REQUIRE(
@@ -2206,7 +2228,31 @@ TEST_CASE("PQ trust begins at committed activation, including during replay")
       REQUIRE(sub->get_trusted_identity_for_pq(activation));
       REQUIRE(sub->get_cose_endorsements_chain_pq(activation)->empty());
     }
+    REQUIRE(services.node_state->identity_reads == published_reads);
   }
+}
+
+TEST_CASE("PQ publication retries unavailable reads but rejects bad evidence")
+{
+  SubsystemFixture f;
+  ChainBuilder cb;
+  cb.add_self({2, 1});
+  f.use_identity_key(cb.current_key_pair());
+  f.node_state->current_service_from = ccf::TxID{2, 1};
+  f.node_state->topmost = cb.topmost_entry();
+  auto sub = f.make_subsystem();
+  REQUIRE(sub->endorsements_fetching_status() == ccf::FetchStatus::Done);
+  sub->on_pq_service_commit();
+  f.node_state->current_service_from.reset();
+  REQUIRE(f.scheduler->fire_delayed_once() == 1);
+  REQUIRE_THROWS_AS(
+    (void)sub->get_trusted_keys_pq(), ccf::IdentityHistoryNotFetched);
+  f.node_state->identity_error = "Invalid PQ endorsement";
+  REQUIRE_THROWS_WITH_AS(
+    f.scheduler->fire_delayed_once(),
+    doctest::Contains("Invalid PQ endorsement"),
+    std::runtime_error);
+  REQUIRE(sub->endorsements_fetching_status() == ccf::FetchStatus::Failed);
 }
 
 TEST_CASE("Endorsements written by consecutive services are fetched")

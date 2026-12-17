@@ -120,7 +120,7 @@ namespace ccf
     /// sequence number.
     ///
     /// @throws IdentityHistoryNotFetched if identity history fetching has not
-    /// completed.
+    /// completed or the committed PQ key is still being validated.
     [[nodiscard]] virtual std::optional<CoseEndorsementsChain>
     get_cose_endorsements_chain_pq(ccf::SeqNo seqno) const = 0;
 
@@ -143,7 +143,7 @@ namespace ccf
     /// nullptr means that no PQ key was fetched for the sequence number.
     ///
     /// @throws IdentityHistoryNotFetched if identity history fetching has not
-    /// completed.
+    /// completed or the committed PQ key is still being validated.
     [[nodiscard]] virtual ccf::crypto::MLDSAPublicKeyPtr
     get_trusted_identity_for_pq(ccf::SeqNo seqno) const = 0;
 
@@ -160,7 +160,7 @@ namespace ccf
     /// settled as partial, holds only the fetched keys.
     ///
     /// @throws IdentityHistoryNotFetched if identity history fetching has not
-    /// completed.
+    /// completed or the committed PQ key is still being validated.
     [[nodiscard]] virtual TrustedKeysPQ get_trusted_keys_pq() const = 0;
   };
 }

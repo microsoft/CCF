@@ -56,6 +56,7 @@
 #include "node/retry_on_compacted_version_conflict.h"
 #include "node/rpc/abstract_rpc_sessions.h"
 #include "node/rpc/ledger_interface.h"
+#include "node/rpc/network_identity_subsystem.h"
 #include "node/runtime_control.h"
 #include "node/signature_cache_subsystem.h"
 #include "node/snapshotter.h"
@@ -504,6 +505,7 @@ namespace ccf
     std::shared_ptr<Forwarder<NodeToNode>> cmd_forwarder;
     std::shared_ptr<ccf::CommitCallbackSubsystem> commit_callbacks = nullptr;
     std::shared_ptr<ccf::SignatureCacheSubsystem> signature_cache = nullptr;
+    std::shared_ptr<NetworkIdentitySubsystem> identity_subsystem;
     std::shared_ptr<AbstractRPCSessions> rpcsessions;
 
     std::shared_ptr<ccf::kv::TxHistory> history;
@@ -1344,6 +1346,7 @@ namespace ccf
       std::shared_ptr<AbstractRPCResponder> rpc_sessions_,
       std::shared_ptr<ccf::CommitCallbackSubsystem> commit_callbacks_,
       std::shared_ptr<ccf::SignatureCacheSubsystem> signature_cache_,
+      std::shared_ptr<NetworkIdentitySubsystem> identity_subsystem_,
       size_t sig_tx_interval_,
       size_t sig_ms_interval_,
       ccf::tasks::JobBoard& job_board_,
@@ -1357,6 +1360,7 @@ namespace ccf
 
       commit_callbacks = commit_callbacks_;
       signature_cache = signature_cache_;
+      identity_subsystem = std::move(identity_subsystem_);
 
       sig_tx_interval = sig_tx_interval_;
       sig_ms_interval = sig_ms_interval_;
@@ -3918,6 +3922,10 @@ namespace ccf
       network.identity->set_committed_certificates(w->cert, w->pq_cert);
       if (w->status == ServiceStatus::OPEN)
       {
+        if (w->pq_cert)
+        {
+          identity_subsystem->on_pq_service_commit();
+        }
         recovered_service_opening = RecoveredServiceOpening::Committed;
         open_frontend_async(ActorsType::users);
 

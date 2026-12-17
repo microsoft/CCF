@@ -245,6 +245,7 @@ namespace ccf
         rpcsessions,
         context->get_subsystem<ccf::CommitCallbackSubsystem>(),
         context->get_subsystem<ccf::SignatureCacheSubsystem>(),
+        context->get_subsystem<ccf::NetworkIdentitySubsystem>(),
         ccf_config_.ledger_signatures.tx_count,
         ccf_config_.ledger_signatures.delay.count_ms(),
         job_board,

@@ -63,7 +63,8 @@ namespace ccf
     std::optional<SeqNo> historical_activation;
     // Bootstrap state is immutable once published. A classical-only prefix
     // can subsequently gain one committed PQ key, but never a predecessor.
-    mutable std::atomic<std::shared_ptr<const TrustedKeysPQ>> pq_trusted_keys;
+    std::atomic<std::shared_ptr<const TrustedKeysPQ>> pq_trusted_keys;
+    std::atomic<bool> pq_fetch_pending{false};
 
   public:
     NetworkIdentitySubsystem(
@@ -98,6 +99,17 @@ namespace ccf
       retry_interval_ms =
         static_cast<int64_t>(config.retry_interval.count_ms());
       fetch_first();
+    }
+
+    // The service commit hook holds the store lock. Defer the KV read even
+    // on joiners, which can already hold the key before replay reaches it.
+    void on_pq_service_commit()
+    {
+      if (!pq_trusted_keys.load() && !pq_fetch_pending.exchange(true))
+      {
+        scheduler->add_delayed_task(
+          [this]() { fetch_activation(); }, std::chrono::milliseconds(0));
+      }
     }
 
     [[nodiscard]] FetchStatus endorsements_fetching_status() const override
@@ -253,33 +265,55 @@ namespace ccf
   protected:
     std::shared_ptr<const TrustedKeysPQ> trusted_pq_keys() const
     {
-      if (auto keys = pq_trusted_keys.load())
+      const auto pending = pq_fetch_pending.load();
+      auto keys = pq_trusted_keys.load();
+      if (pending && !keys)
       {
-        return keys;
+        throw IdentityHistoryNotFetched("PQ key activation is in progress");
       }
-      if (!network_identity->locked_certs().pq_cert)
-      {
-        return nullptr;
-      }
-
-      // The service hook promotes the pending key under the store lock.
-      // Read the committed endorsement on first use, outside that hook.
-      const auto current = node_state_accessor->get_current_service_identity();
-      if (!current.pq_activation || current.create_txid != current_service_from)
-      {
-        return nullptr;
-      }
-      return publish_activation(current);
+      return keys;
     }
 
-    std::shared_ptr<const TrustedKeysPQ> publish_activation(
-      const CurrentServiceIdentity& current) const
+    void fetch_activation()
+    {
+      // Bootstrap may have read a classical-only prefix just before the
+      // commit. Wait for it to settle before reading its service epoch.
+      const auto status = fetch_status.load();
+      if (status == FetchStatus::Failed || pq_trusted_keys.load())
+      {
+        pq_fetch_pending.store(false);
+        return;
+      }
+      if (status != FetchStatus::Retry)
+      {
+        try
+        {
+          const auto current =
+            node_state_accessor->get_current_service_identity();
+          if (current.create_txid)
+          {
+            publish_activation(current);
+            pq_fetch_pending.store(false);
+            return;
+          }
+        }
+        catch (const std::exception& e)
+        {
+          fail_pq_fetching(e.what());
+        }
+      }
+      scheduler->add_delayed_task(
+        [this]() { fetch_activation(); },
+        std::chrono::milliseconds(retry_interval_ms));
+    }
+
+    void publish_activation(const CurrentServiceIdentity& current)
     {
       if (
-        !current_service_from || !current.pq_endorsement ||
-        !current.pq_activation)
+        !current_service_from || current.create_txid != current_service_from ||
+        !current.pq_endorsement || !current.pq_activation)
       {
-        throw std::logic_error("Incomplete PQ activation record");
+        throw std::logic_error("Invalid PQ activation for the current service");
       }
       const auto key = network_identity->get_pq_key_pair();
       if (!key)
@@ -292,7 +326,6 @@ namespace ccf
       auto keys = std::make_shared<TrustedKeysPQ>();
       keys->emplace(*current.pq_activation, crypto::make_mldsa_public_key(der));
       pq_trusted_keys.store(keys);
-      return keys;
     }
 
     void check_fetched(const std::string& request) const
@@ -527,8 +560,9 @@ namespace ccf
         (current.pq_activation && network_identity->get_pending_pq_key()))
       {
         LOG_INFO_FMT(
-          "Retrying fetching network identity until service opening and "
-          "key promotion complete");
+          "Retrying network identity fetch: waiting for {}",
+          current.create_txid ? "local PQ key activation" :
+                                "an open service with a committed identity");
         scheduler->add_delayed_task(
           [this]() { this->fetch_first(); },
           std::chrono::milliseconds(retry_interval_ms));
