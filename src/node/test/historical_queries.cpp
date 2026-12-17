@@ -31,6 +31,8 @@
 #include <unistd.h>
 #include <utility>
 #define DOCTEST_CONFIG_IMPLEMENT
+#include "node/test/service_fixture.h"
+
 #include <doctest/doctest.h>
 
 using NumToString = ccf::kv::Map<size_t, std::string>;
@@ -4802,16 +4804,17 @@ TEST_CASE("A PQ signature can cover a transaction preceding activation")
 {
   auto state = create_and_init_state();
   auto& store = *state.kv_store;
+  const ccf::test::ServiceKeys keys{.key = state.service_kp};
+  ccf::test::create_and_open_service(
+    store,
+    keys,
+    {store.current_txid().view, store.current_version() + 1},
+    false /* with_pq */);
   const auto leaf = write_transactions(store, 1);
-  const auto key =
-    ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_65);
-  store.get_history()->set_pq_service_signing_key(key);
+  store.get_history()->set_pq_service_signing_key(keys.pq_key);
   auto activation = store.create_tx();
-  activation.rw<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
-    ->put(
-      ccf::IdentityType::PQ,
-      ccf::signing_identity_from_cert(
-        key->self_sign("CN=Service", valid_from, valid_to)));
+  ccf::InternalTablesAccess::activate_pq_service_identity(
+    activation, keys.pq_key, valid_from, certificate_validity_period_days);
   REQUIRE(activation.commit() == ccf::kv::CommitResult::SUCCESS);
   const auto signature = write_transactions_and_signature(store, 0);
   REQUIRE(signature == leaf + 2);

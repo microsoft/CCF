@@ -22,6 +22,8 @@
 #include <utility>
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "node/test/service_fixture.h"
+
 #include <chrono>
 #include <deque>
 #include <doctest/doctest.h>
@@ -2047,14 +2049,7 @@ namespace
   // and opens them, with the fetcher reading what each opening wrote
   struct WrittenServices
   {
-    struct Keys
-    {
-      std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> key =
-        std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(
-          ccf::crypto::CurveID::SECP384R1);
-      ccf::crypto::MLDSAKeyPairPtr pq_key = ccf::crypto::make_mldsa_key_pair(
-        ccf::crypto::MLDSAParameterSet::ML_DSA_65);
-    };
+    using Keys = ccf::test::ServiceKeys;
 
     SubsystemFixture f;
     std::shared_ptr<StoreNodeStateAccessor> node_state =
@@ -2062,52 +2057,17 @@ namespace
     ccf::MerkleTreeHistory tree;
     size_t count = 0;
 
-    // A service with_pq = false has no PQ identity, as one created by a
-    // release without ML-DSA
-    void create(const Keys& keys, const ccf::TxID& create_txid, bool with_pq)
+    void create_and_open(
+      const Keys& keys, const ccf::TxID& create_txid, bool with_pq = true)
     {
-      const std::string valid_from = "20240101000000Z";
-      const std::string valid_to = "20250101000000Z";
-      const auto cert = keys.key->self_sign("CN=test", valid_from, valid_to);
-      const auto pq_cert =
-        keys.pq_key->self_sign("CN=test", valid_from, valid_to);
-
-      auto tx = node_state->store->create_tx();
-      ccf::InternalTablesAccess::create_service(
-        tx,
-        cert,
-        pq_cert,
+      const auto cert = ccf::test::create_and_open_service(
+        *node_state->store,
+        keys,
         create_txid,
-        nullptr,
-        count != 0,
+        with_pq,
         count != 0 ? std::make_optional(tree.get_root()) : std::nullopt);
-      if (!with_pq)
-      {
-        auto* service = tx.rw<ccf::Service>(ccf::Tables::SERVICE);
-        auto info = service->get().value();
-        info.pq_cert.reset();
-        service->put(info);
-        tx.rw<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
-          ->remove(ccf::IdentityType::PQ);
-      }
-      REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
       tree.append(ccf::crypto::Sha256Hash(cert.str()));
       ++count;
-    }
-
-    // Opens the service created last, and gives its keys to the node
-    void open(const Keys& keys, bool with_pq)
-    {
-      {
-        auto tx = node_state->store->create_tx();
-        REQUIRE(ccf::InternalTablesAccess::endorse_previous_identity(
-          tx, *keys.key, with_pq ? keys.pq_key : nullptr));
-        auto* service = tx.rw<ccf::Service>(ccf::Tables::SERVICE);
-        auto info = service->get().value();
-        info.status = ccf::ServiceStatus::OPEN;
-        service->put(info);
-        REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
-      }
 
       // The historical state at a version holds what that transaction wrote
       auto tx = node_state->store->create_read_only_tx();
@@ -2129,13 +2089,6 @@ namespace
 
       f.use_identity_key(keys.key);
       f.use_pq_identity_key(with_pq ? keys.pq_key : nullptr);
-    }
-
-    void create_and_open(
-      const Keys& keys, const ccf::TxID& create_txid, bool with_pq = true)
-    {
-      create(keys, create_txid, with_pq);
-      open(keys, with_pq);
     }
 
     std::unique_ptr<ccf::NetworkIdentitySubsystem> fetch()
