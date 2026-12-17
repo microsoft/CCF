@@ -30,6 +30,7 @@
 #include <doctest/doctest.h>
 #include <iostream>
 #include <latch>
+#include <set>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -1012,6 +1013,30 @@ TEST_CASE("Proposal replay across a rolling upgrade")
     CHECK_FALSE(recent->has(stale_key));
     CHECK(recent->size() == 1);
     CHECK(old->size() == 2);
+  }
+  SUBCASE("Equal timestamps use legacy ordering for eviction in both windows")
+  {
+    auto tx = store.create_tx();
+    ServiceConfiguration config;
+    config.recent_cose_proposals_window_size = 2;
+    tx.rw<Configuration>(Tables::CONFIGURATION)->put(config);
+
+    // Signature 1 hashes below 2, but "first" hashes above "second".
+    REQUIRE(submit(tx, 8, "first", 1).status == Status::Acceptable);
+    REQUIRE(submit(tx, 8, "second", 2).status == Status::Acceptable);
+    REQUIRE(submit(tx, 8, "third", 3).status == Status::Acceptable);
+
+    const std::set<ProposalId> expected = {"second", "third"};
+    for (const auto* table : {legacy, v2})
+    {
+      std::set<ProposalId> retained;
+      tx.ro<COSERecentProposals>(table)->foreach_value([&](const auto& id) {
+        retained.insert(id);
+        return true;
+      });
+      CHECK(retained == expected);
+    }
+    CHECK(submit(tx, 8, "second", 4).status == Status::DuplicateInWindow);
   }
   SUBCASE("A legacy-only proposal still participates in replay checks")
   {

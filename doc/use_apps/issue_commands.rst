@@ -74,7 +74,9 @@ To make governance commands idempotent, and to prevent potential replay attacks 
 
 CCF keeps a bounded window of recent proposals.
 It rejects requests older than the median timestamp and requests that repeat a signed proposal in the window.
-Signing the same protected header bytes and payload again does not make a distinct proposal, even if the signature changes.
+When the replay window contains the digest of the signed bytes, signing the same protected header bytes and payload again does not make a distinct proposal, even if the signature changes.
+During a rolling upgrade, older primaries record only the signature digest.
+If a proposal has only that legacy entry, a different signature can pass the replay check if the timestamp is at least the median.
 To intentionally submit the same proposal again, use a new ``ccf.gov.msg.created_at`` timestamp.
 The size of the window is defined in :ref:`audit/builtin_maps:``service.config```.
 

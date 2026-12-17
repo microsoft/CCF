@@ -37,10 +37,14 @@ namespace ccf::gov::endpoints::detail
     const ProposalId& proposal_id)
   {
     using Status = ProposalSubmissionResult::Status;
-    auto* legacy = tx.rw<COSERecentProposals>(Tables::COSE_RECENT_PROPOSALS);
     auto* v2 = tx.rw<COSERecentProposals>(Tables::COSE_RECENT_PROPOSALS_V2);
     const auto tbs_key = std::format("{}:{}", created_at, tbs_digest.hex_str());
+    if (const auto id = v2->get(tbs_key))
+    {
+      return {.status = Status::DuplicateInWindow, .info = *id};
+    }
 
+    auto* legacy = tx.rw<COSERecentProposals>(Tables::COSE_RECENT_PROPOSALS);
     std::vector<std::string> keys;
     const auto collect = [&keys](const std::string& key) {
       keys.push_back(key);
@@ -50,11 +54,6 @@ namespace ccf::gov::endpoints::detail
     const auto timestamp = [](const std::string& key) {
       return key.substr(0, key.find(':'));
     };
-    if (const auto id = v2->get(tbs_key))
-    {
-      return {Status::DuplicateInWindow, *id};
-    }
-
     // A 7.x primary must not recreate the legacy window after cutover.
     const bool dual = !keys.empty() || v2->size() == 0;
     std::string sig_key;
@@ -64,7 +63,7 @@ namespace ccf::gov::endpoints::detail
       sig_key = std::format("{}:{}", created_at, sig_digest.hex_str());
       if (const auto id = legacy->get(sig_key))
       {
-        return {Status::DuplicateInWindow, *id};
+        return {.status = Status::DuplicateInWindow, .info = *id};
       }
     }
     else
@@ -78,7 +77,7 @@ namespace ccf::gov::endpoints::detail
       const auto median = timestamp(keys[keys.size() / 2]);
       if (created_at < median)
       {
-        return {Status::TooOld, median};
+        return {.status = Status::TooOld, .info = median};
       }
     }
 
@@ -113,6 +112,6 @@ namespace ccf::gov::endpoints::detail
       legacy->put(sig_key, proposal_id);
     }
     v2->put(tbs_key, proposal_id);
-    return {Status::Acceptable, {}};
+    return {.status = Status::Acceptable, .info = {}};
   }
 }

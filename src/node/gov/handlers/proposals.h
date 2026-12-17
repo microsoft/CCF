@@ -433,7 +433,16 @@ namespace ccf::gov::endpoints
               "Proposal failed to bind to state.");
             return;
           }
-          const auto& tbs_digest = cose_ident.proposal_tbs_digest.value();
+          if (!cose_ident.proposal_tbs_digest.has_value())
+          {
+            detail::set_gov_error(
+              ctx.rpc_ctx,
+              HTTP_STATUS_INTERNAL_SERVER_ERROR,
+              ccf::errors::InternalError,
+              "Missing verified proposal digest.");
+            return;
+          }
+          const auto& tbs_digest = *cose_ident.proposal_tbs_digest;
           const ProposalId proposal_id =
             crypto::Sha256Hash(*root_at_read, tbs_digest).hex_str();
 
