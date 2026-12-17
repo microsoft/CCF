@@ -29,5 +29,7 @@ namespace ccf
   {
     static constexpr auto COSE_RECENT_PROPOSALS =
       "public:ccf.gov.cose_recent_proposals";
+    static constexpr auto COSE_RECENT_PROPOSALS_V2 =
+      "public:ccf.gov.cose_recent_proposals_v2";
   }
 }

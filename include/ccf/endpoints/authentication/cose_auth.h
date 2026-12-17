@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ccf/crypto/pem.h"
+#include "ccf/crypto/sha256_hash.h"
 #include "ccf/endpoints/authentication/authentication_types.h"
 #include "ccf/entity_id.h"
 #include "ccf/service/signed_req.h"
@@ -67,6 +68,9 @@ namespace ccf
 
     /** COSE Protected Header */
     GovernanceProtectedHeader protected_header;
+
+    /** SHA-256 of the verified Sig_structure for proposal creation. */
+    std::optional<crypto::Sha256Hash> proposal_tbs_digest;
 
     MemberCOSESign1AuthnIdentity(
       const std::span<const uint8_t>& content_,

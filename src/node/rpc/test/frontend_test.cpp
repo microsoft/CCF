@@ -19,6 +19,7 @@
 #include "frontend_test_infra.h"
 #include "kv/null_encryptor.h"
 #include "kv/test/stub_consensus.h"
+#include "node/gov/proposal_replay.h"
 #include "node/internal_tables_access.h"
 #include "node/network_state.h"
 #include "node/rpc/member_frontend.h"
@@ -980,6 +981,84 @@ TEST_CASE("process with caller")
   }
 }
 
+TEST_CASE("Proposal replay across a rolling upgrade")
+{
+  using namespace ccf::gov::endpoints::detail;
+  using Status = ProposalSubmissionResult::Status;
+  ccf::kv::Store store;
+  store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+  const auto submit = [](
+                        ccf::kv::Tx& tx,
+                        size_t time,
+                        const std::string& tbs,
+                        uint8_t sig) {
+    return validate_proposal_submission_time(
+      tx, std::format("{:010}", time), crypto::Sha256Hash(tbs), {&sig, 1}, tbs);
+  };
+  constexpr auto legacy = Tables::COSE_RECENT_PROPOSALS;
+  constexpr auto v2 = Tables::COSE_RECENT_PROPOSALS_V2;
+  SUBCASE("An older primary evicts only from the legacy window")
+  {
+    auto tx = store.create_tx();
+    auto* old = tx.rw<COSERecentProposals>(legacy);
+    auto* recent = tx.rw<COSERecentProposals>(v2);
+    old->put("0000000005:aa", "legacy");
+    const auto stale_key =
+      "0000000008:" + crypto::Sha256Hash("evicted").hex_str();
+    recent->put(stale_key, "evicted");
+    CHECK(submit(tx, 8, "evicted", 1).status == Status::DuplicateInWindow);
+    CHECK(recent->has(stale_key));
+    CHECK(submit(tx, 6, "distinct", 2).status == Status::Acceptable);
+    CHECK_FALSE(recent->has(stale_key));
+    CHECK(recent->size() == 1);
+    CHECK(old->size() == 2);
+  }
+  SUBCASE("A legacy-only proposal still participates in replay checks")
+  {
+    {
+      auto tx = store.create_tx();
+      REQUIRE(submit(tx, 8, "first", 1).status == Status::Acceptable);
+      CHECK(submit(tx, 8, "first", 2).status == Status::DuplicateInWindow);
+      CHECK(tx.ro<COSERecentProposals>(legacy)->size() == 1);
+      CHECK(tx.ro<COSERecentProposals>(v2)->size() == 1);
+      REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    }
+    // Simulate an old primary inserting a signature-only proposal.
+    {
+      auto tx = store.create_tx();
+      const uint8_t sig = 3;
+      tx.rw<COSERecentProposals>(legacy)->put(
+        "0000000010:" + crypto::Sha256Hash(&sig, 1).hex_str(), "old");
+      REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    }
+    {
+      auto tx = store.create_tx();
+      CHECK(submit(tx, 10, "old", 3).status == Status::DuplicateInWindow);
+      CHECK(submit(tx, 9, "early", 4).status == Status::TooOld);
+      CHECK(tx.ro<COSERecentProposals>(legacy)->size() == 2);
+      CHECK(tx.ro<COSERecentProposals>(v2)->size() == 1);
+      CHECK(submit(tx, 10, "equal", 5).status == Status::Acceptable);
+    }
+  }
+  SUBCASE("A returning bridge primary preserves a v2-only window")
+  {
+    {
+      auto tx = store.create_tx();
+      tx.rw<COSERecentProposals>(v2)->put(
+        "0000000011:" + crypto::Sha256Hash("new").hex_str(), "new");
+      REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    }
+    {
+      auto tx = store.create_tx();
+      CHECK(submit(tx, 8, "first", 2).status == Status::TooOld);
+      CHECK(submit(tx, 11, "new", 7).status == Status::DuplicateInWindow);
+      CHECK(submit(tx, 11, "distinct", 8).status == Status::Acceptable);
+      CHECK(tx.ro<COSERecentProposals>(legacy)->size() == 0);
+      CHECK(tx.ro<COSERecentProposals>(v2)->size() == 2);
+    }
+  }
+}
+
 TEST_CASE("DID COSE authentication needs no certificate")
 {
   using namespace tav::cbor;
@@ -1014,6 +1093,8 @@ TEST_CASE("DID COSE authentication needs no certificate")
     headers.emplace_back(
       make_signed(ccf::cose::header::iana::KID), make_bytes(kid));
     headers.emplace_back(make_string("ccf.gov.msg.created_at"), make_signed(1));
+    headers.emplace_back(
+      make_string("ccf.gov.msg.type"), make_string("proposal"));
     const auto phdr = make_map(std::move(headers)).det_serialize();
     const auto tbs = ccf::cose::make_cose_sign1_tbs(phdr, payload);
     const auto signature =
@@ -1030,7 +1111,7 @@ TEST_CASE("DID COSE authentication needs no certificate")
     std::unique_ptr<AuthnPolicy> policy;
     if (member)
     {
-      policy = std::make_unique<MemberCOSESign1AuthnPolicy>();
+      policy = std::make_unique<MemberCOSESign1AuthnPolicy>("proposal");
     }
     else
     {
@@ -1046,6 +1127,7 @@ TEST_CASE("DID COSE authentication needs no certificate")
       REQUIRE(identity != nullptr);
       CHECK(identity->member_id == did);
       CHECK(identity->member_cert.empty());
+      CHECK(identity->proposal_tbs_digest == ccf::crypto::Sha256Hash(tbs));
       ActiveMemberCOSESign1AuthnPolicy active_policy;
       CHECK(active_policy.authenticate(tx, ctx, error) == nullptr);
       CHECK(error == "Signer is not an ACTIVE member");
@@ -1224,6 +1306,24 @@ TEST_CASE("ML-DSA COSE authentication")
             dynamic_cast<MemberCOSESign1AuthnIdentity*>(caller.get());
           REQUIRE(identity != nullptr);
           CHECK(identity->member_id == id);
+          CHECK_FALSE(identity->proposal_tbs_digest.has_value());
+          crypto::Sha256Hash expected;
+          const auto proposal = make_cose_request(
+            id,
+            alg,
+            payload,
+            [&](std::span<const uint8_t> tbs) {
+              expected = crypto::Sha256Hash(tbs.data(), tbs.size());
+              return sign(tbs);
+            },
+            "proposal");
+          MemberCOSESign1AuthnPolicy proposal_policy("proposal");
+          const auto proposer =
+            proposal_policy.authenticate(tx, make_ctx(proposal), error);
+          const auto* proposal_identity =
+            dynamic_cast<MemberCOSESign1AuthnIdentity*>(proposer.get());
+          REQUIRE(proposal_identity != nullptr);
+          CHECK(proposal_identity->proposal_tbs_digest == expected);
           if (use_did)
           {
             CHECK(identity->member_cert.empty());

@@ -429,6 +429,16 @@ namespace ccf::crypto
     std::span<const uint8_t> sig,
     int64_t alg) const
   {
+    return verify_decomposed(phdr, payload, sig, alg, nullptr);
+  }
+
+  bool COSEVerifier_OpenSSL::verify_decomposed(
+    std::span<const uint8_t> phdr,
+    std::span<const uint8_t> payload,
+    std::span<const uint8_t> sig,
+    int64_t alg,
+    Sha256Hash* tbs_digest) const
+  {
     try
     {
       const auto required_alg = verify_key.alg();
@@ -486,6 +496,10 @@ namespace ccf::crypto
       if (!verified)
       {
         LOG_DEBUG_FMT("COSE Sign1 verification failed: signature mismatch");
+      }
+      else if (tbs_digest != nullptr)
+      {
+        *tbs_digest = Sha256Hash(tbs);
       }
       return verified;
     }

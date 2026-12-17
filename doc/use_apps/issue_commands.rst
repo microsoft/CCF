@@ -72,9 +72,13 @@ Idempotence
 
 To make governance commands idempotent, and to prevent potential replay attacks where old signed requests are submitted again, a creation timestamp must be set in the ``ccf.gov.msg.created_at`` protected header parameter.
 
-A fixed-sized window of proposal request digests is kept by CCF, and newly submitted proposal requests must not collide with existing entries nor be older than the median proposal request in the window. The size of the window is defined in :ref:`audit/builtin_maps:``service.config```.
+CCF keeps a bounded window of recent proposals.
+It rejects requests older than the median timestamp and requests that repeat a signed proposal in the window.
+Signing the same protected header bytes and payload again does not make a distinct proposal, even if the signature changes.
+To intentionally submit the same proposal again, use a new ``ccf.gov.msg.created_at`` timestamp.
+The size of the window is defined in :ref:`audit/builtin_maps:``service.config```.
 
-The timestamp must be submitted as a integer number of seconds since Unix epoch (Thursday 1 January 1970 00:00:00 UT).
+The timestamp must be submitted as an integer number of seconds since the Unix epoch (Thursday 1 January 1970 00:00:00 UT).
 
 COSE Schemas
 ^^^^^^^^^^^^
