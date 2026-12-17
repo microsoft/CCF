@@ -21,6 +21,7 @@
 #include <format>
 #include <future>
 #include <poll.h>
+#include <set>
 #include <string_view>
 #include <sys/socket.h>
 #include <thread>
@@ -1060,17 +1061,29 @@ TEST_CASE("NodeTLS requires PQ key exchange with existing service credentials")
     CHECK_FALSE(peer.connect());
     CHECK(f.received->snapshot().empty());
   }
-  SUBCASE("outgoing stream uses PQ key exchange")
+  SUBCASE("outgoing ClientHello offers only approved hybrid groups")
   {
-    f.node.set_identity(f.service.cert, f.alice.key, f.alice.cert);
+    StalledServer peer{f.alice};
+    const auto message =
+      frame(f.bob.id(), ccf::consensus_msg, consensus_payload());
     REQUIRE(send_frame(
-      strict,
-      std::format("127.0.0.1:{}", f.node.port()),
-      f.alice.id(),
-      ccf::consensus_msg,
-      frame(f.bob.id(), ccf::consensus_msg, consensus_payload())));
-    REQUIRE(f.received->wait(1));
-    CHECK(f.received->snapshot().front().from == f.bob.id());
+      strict, peer.address(), f.alice.id(), ccf::consensus_msg, message));
+    peer.accept();
+    const auto group_count = SSL_get1_groups(peer.ssl, nullptr);
+    REQUIRE(group_count == 3);
+    std::vector<int> groups(static_cast<size_t>(group_count));
+    REQUIRE(SSL_get1_groups(peer.ssl, groups.data()) == group_count);
+    std::set<std::string> offered;
+    for (const auto group : groups)
+    {
+      const auto* name = SSL_group_to_name(peer.ssl, group);
+      REQUIRE(name != nullptr);
+      offered.emplace(name);
+    }
+    const std::set<std::string> expected{
+      "SecP384r1MLKEM1024", "SecP256r1MLKEM768", "X25519MLKEM768"};
+    CHECK(offered == expected);
+    CHECK(peer.read_exact(message.size()) == message);
   }
   strict.stop();
 }
