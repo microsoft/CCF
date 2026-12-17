@@ -1247,7 +1247,7 @@ TEST_CASE("Add a node to an opening service")
   }
 }
 
-TEST_CASE("Historical snapshot joins wait for identity history")
+TEST_CASE("Joins wait for the identity history they need")
 {
   class TestIdentityHistory : public NetworkIdentitySubsystem
   {
@@ -1297,6 +1297,33 @@ TEST_CASE("Historical snapshot joins wait for identity history")
   JoinNetworkNodeToNode::In in;
   in.public_encryption_key = ccf::crypto::make_ec_key_pair()->public_key_pem();
   in.mldsa_supported = true;
+
+  SUBCASE("Transparent statement verification waits for service identity keys")
+  {
+    in.code_transparent_statement = std::vector<uint8_t>{1};
+    context.node_operation->quote_result =
+      QuoteVerificationResult::IdentityNotReady;
+    const auto waiting = frontend_process(frontend, in, "join", caller);
+    check_error(waiting, HTTP_STATUS_SERVICE_UNAVAILABLE);
+    CHECK(
+      json::parse(waiting.body)["error"]["code"] ==
+      ccf::errors::NodeCannotHandleRequest);
+    {
+      auto tx = network.tables->create_read_only_tx();
+      CHECK_FALSE(tx.ro(network.nodes)->has(joining_node_id));
+    }
+
+    context.node_operation->quote_result =
+      QuoteVerificationResult::FailedInvalidHostData;
+    const auto invalid = frontend_process(frontend, in, "join", caller);
+    check_error(invalid, HTTP_STATUS_UNAUTHORIZED);
+    CHECK(
+      json::parse(invalid.body)["error"]["code"] == ccf::errors::InvalidQuote);
+
+    context.node_operation->quote_result = QuoteVerificationResult::Verified;
+    REQUIRE(
+      frontend_process(frontend, in, "join", caller).status == HTTP_STATUS_OK);
+  }
 
   SUBCASE("Historical snapshot")
   {

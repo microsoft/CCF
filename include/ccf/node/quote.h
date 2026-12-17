@@ -25,7 +25,8 @@ namespace ccf
     FailedInvalidQuotedPublicKey,
     FailedUVMEndorsementsNotFound,
     FailedInvalidCPUID,
-    FailedInvalidTcbVersion
+    FailedInvalidTcbVersion,
+    IdentityNotReady
   };
 
   class AttestationProvider

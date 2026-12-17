@@ -69,14 +69,15 @@ namespace ccf::node
         args.tx, info.quote_info, cert_der, measurement, std::nullopt, nullptr);
       if (verify_result != QuoteVerificationResult::Verified)
       {
-        const auto [code, message] = quote_verification_error(verify_result);
+        const auto [status, code, message] =
+          quote_verification_error(verify_result);
         LOG_FAIL_FMT(
           "Recovery-decision-protocol message from {} has an invalid quote: {} "
           "({})",
           info.location.name,
-          std::to_underlying(code),
+          std::to_underlying(status),
           message);
-        return make_error(code, ccf::errors::InvalidQuote, message);
+        return make_error(status, code, message);
       }
 
       LOG_TRACE_FMT(

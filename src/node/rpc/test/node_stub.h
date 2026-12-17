@@ -18,6 +18,7 @@ namespace ccf
   public:
     bool is_public = false;
     bool can_replicate_result = true;
+    QuoteVerificationResult quote_result = QuoteVerificationResult::Verified;
     ccf::COSESignaturesConfig cose_signatures_config = {};
     ExtendedState extended_state = {NodeStartupState::partOfNetwork, {}, {}};
     ccf::kv::Version last_recovered_signed_idx = ccf::kv::NoVersion;
@@ -102,7 +103,7 @@ namespace ccf
       std::shared_ptr<NetworkIdentitySubsystemInterface>
         network_identity_subsystem) override
     {
-      return QuoteVerificationResult::Verified;
+      return quote_result;
     }
 
     ccf::kv::Version get_startup_snapshot_seqno() override

@@ -695,6 +695,24 @@ def test_add_node_via_code_policy(network, args):
     )
     transparent_statement = register_signed_statement(primary, signed_statement)
 
+    # Join with valid evidence first, while the primary may still be fetching
+    # identity history. The same joiner must retry rather than shut down.
+    network.consortium.set_node_join_policy(
+        primary,
+        make_node_join_policy(
+            issuer,
+            min_svn=500,
+            receipt_issuer=receipt_issuer,
+            receipt_subject=receipt_subject,
+        ),
+    )
+    joiner_args = prepare_joiner_with_statement(args, network, transparent_statement)
+    new_node = network.create_node()
+    network.join_node(
+        new_node, joiner_args.package, joiner_args, timeout=20, from_snapshot=False
+    )
+    network.trust_node(new_node, joiner_args)
+
     # --- Statement IAT is outside the signing certificate validity period ---
     invalid_iat_statement, invalid_iat_issuer = create_signed_statement(
         payload=bytes.fromhex(host_data),
@@ -769,22 +787,6 @@ def test_add_node_via_code_policy(network, args):
         ),
     )
     assert_node_join_fails(network, joiner_args)
-
-    # --- Policy 5: correct policy, join succeeds ---
-    network.consortium.set_node_join_policy(
-        primary,
-        make_node_join_policy(
-            issuer,
-            min_svn=500,
-            receipt_issuer=receipt_issuer,
-            receipt_subject=receipt_subject,
-        ),
-    )
-    new_node = network.create_node()
-    network.join_node(
-        new_node, joiner_args.package, joiner_args, timeout=3, from_snapshot=False
-    )
-    network.trust_node(new_node, joiner_args)
 
     # Cleanup: restore host data and remove code update policy.
     network.consortium.add_host_data(
@@ -1279,7 +1281,8 @@ def run_node_join_policy(args):
     with infra.network.network(
         args.nodes, args.binary_dir, args.debug_nodes, pdb=args.pdb
     ) as network:
-        network.start_and_open(args)
+        # Delay the first bootstrap retry so receipt verification can race it.
+        network.start_and_open(args, identity_history_fetch_retry_interval="10s")
 
         test_add_node_via_code_policy(network, args)
 

@@ -296,3 +296,6 @@ When a node joins the network, it can present a transparent statement by setting
     }
 
 If the joining node's host data is not in the trusted list (i.e. not registered via ``add_snp_host_data``), CCF falls back to evaluating the transparent statement against the code update policy. If no transparent statement is provided, or the policy rejects it, the node will not be allowed to join. If the host data is already explicitly trusted, the node joins without evaluating the policy, regardless of whether a transparent statement is provided.
+
+If the receiving node is still loading the service identity keys needed to verify a receipt, it returns HTTP 503 (``NodeCannotHandleRequest``).
+The joining node retries automatically at the configured ``join.retry_timeout`` interval.

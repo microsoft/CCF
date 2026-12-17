@@ -4,6 +4,7 @@
 
 #include "ccf/http_status.h"
 #include "ccf/node/quote.h"
+#include "ccf/odata_error.h"
 
 #include <format>
 #include <stdexcept>
@@ -11,9 +12,12 @@
 
 namespace ccf
 {
-  static std::pair<http_status, std::string> quote_verification_error(
-    QuoteVerificationResult result)
+  static ErrorDetails quote_verification_error(QuoteVerificationResult result)
   {
+    const auto invalid_quote = [](const char* message) {
+      return ErrorDetails{
+        HTTP_STATUS_UNAUTHORIZED, errors::InvalidQuote, message};
+    };
     switch (result)
     {
       case QuoteVerificationResult::Verified:
@@ -21,48 +25,48 @@ namespace ccf
         throw std::invalid_argument(
           "quote_verification_error should not be called with Verified result");
       }
+      case QuoteVerificationResult::IdentityNotReady:
+      {
+        return {
+          HTTP_STATUS_SERVICE_UNAVAILABLE,
+          errors::NodeCannotHandleRequest,
+          "Waiting for service identity keys to verify the transparent "
+          "statement."};
+      }
       case QuoteVerificationResult::Failed:
       {
-        return std::make_pair(
-          HTTP_STATUS_UNAUTHORIZED, "Quote could not be verified");
+        return invalid_quote("Quote could not be verified");
       }
       case QuoteVerificationResult::FailedMeasurementNotFound:
       {
-        return std::make_pair(
-          HTTP_STATUS_UNAUTHORIZED,
+        return invalid_quote(
           "Quote does not contain known enclave measurement");
       }
       case QuoteVerificationResult::FailedInvalidQuotedPublicKey:
       {
-        return std::make_pair(
-          HTTP_STATUS_UNAUTHORIZED,
+        return invalid_quote(
           "Quote report data does not match the hash of the public key for "
           "this node");
       }
       case QuoteVerificationResult::FailedHostDataDigestNotFound:
       {
-        return std::make_pair(
-          HTTP_STATUS_UNAUTHORIZED, "Quote does not contain trusted host data");
+        return invalid_quote("Quote does not contain trusted host data");
       }
       case QuoteVerificationResult::FailedInvalidHostData:
       {
-        return std::make_pair(
-          HTTP_STATUS_UNAUTHORIZED, "Quote host data is not authorised");
+        return invalid_quote("Quote host data is not authorised");
       }
       case QuoteVerificationResult::FailedUVMEndorsementsNotFound:
       {
-        return std::make_pair(
-          HTTP_STATUS_UNAUTHORIZED, "UVM endorsements are not authorised");
+        return invalid_quote("UVM endorsements are not authorised");
       }
       case QuoteVerificationResult::FailedInvalidCPUID:
       {
-        return std::make_pair(
-          HTTP_STATUS_UNAUTHORIZED, "Quote CPUID is unknown");
+        return invalid_quote("Quote CPUID is unknown");
       }
       case QuoteVerificationResult::FailedInvalidTcbVersion:
       {
-        return std::make_pair(
-          HTTP_STATUS_UNAUTHORIZED, "Quote TCB version is too low");
+        return invalid_quote("Quote TCB version is too low");
       }
       default:
       {

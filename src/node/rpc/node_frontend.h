@@ -341,8 +341,9 @@ namespace ccf
         network_identity_subsystem);
       if (verify_result != QuoteVerificationResult::Verified)
       {
-        const auto [code, message] = quote_verification_error(verify_result);
-        return make_error(code, ccf::errors::InvalidQuote, message);
+        const auto [status, code, message] =
+          quote_verification_error(verify_result);
+        return make_error(status, code, message);
       }
 
       // Check if the joining node's signing mode is acceptable

@@ -576,6 +576,17 @@ namespace ccf
 
       apply_code_update_policy(tx, phdr, std::move(receipt_inputs));
     }
+    catch (const IdentityHistoryNotFetched& e)
+    {
+      if (
+        network_identity_subsystem->endorsements_fetching_status() ==
+        FetchStatus::Failed)
+      {
+        LOG_FAIL_FMT("Cannot verify receipt: {}", e.what());
+        return QuoteVerificationResult::Failed;
+      }
+      return QuoteVerificationResult::IdentityNotReady;
+    }
     catch (const std::exception& e)
     {
       LOG_FAIL_FMT("Failed to verify code transparent statement: {}", e.what());
