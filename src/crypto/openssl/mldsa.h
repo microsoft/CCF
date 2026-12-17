@@ -43,6 +43,30 @@ namespace ccf::crypto::mldsa
     }
   }
 
+  /// FIPS 204 public key sizes, RFC 9964 Section 5
+  inline size_t public_key_size(MLDSAParameterSet parameter_set)
+  {
+    switch (parameter_set)
+    {
+      case MLDSAParameterSet::ML_DSA_44:
+      {
+        return 1312;
+      }
+      case MLDSAParameterSet::ML_DSA_65:
+      {
+        return 1952;
+      }
+      case MLDSAParameterSet::ML_DSA_87:
+      {
+        return 2592;
+      }
+      default:
+      {
+        throw std::invalid_argument("Unknown ML-DSA parameter set");
+      }
+    }
+  }
+
   /// The key's parameter set, or nullopt when it is not an ML-DSA key.
   /// Matches any registered name of the key type, whatever order the provider
   /// lists its aliases in, and never throws.
