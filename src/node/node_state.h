@@ -1121,9 +1121,9 @@ namespace ccf
       // Import the service keys before updating any node state, so a
       // response with an unreadable key leaves the join retryable.
       auto identity =
-        std::make_unique<ccf::NetworkIdentity>(resp.network_info->identity);
+        ccf::NetworkIdentity::from_join_response(resp.network_info->identity);
       auto service_kp = identity->get_key_pair();
-      auto pq_service_kp = identity->get_pq_key_pair();
+      auto pq_service_kp = identity->get_held_pq_key();
 
       network.identity = std::move(identity);
       network.ledger_secrets->init_from_map(
@@ -1201,6 +1201,13 @@ namespace ccf
 
           auto tx = network.tables->create_read_only_tx_at_replicated_state();
           view = resolve_latest_sig_view(tx);
+          // The verified snapshot is our initial committed prefix. Its
+          // service write may not be replayed before the next compaction.
+          if (const auto service = tx.ro(network.service)->get())
+          {
+            std::ignore = network.identity->set_committed_certificates(
+              service->cert, service->pq_cert);
+          }
 
           if (!resp.network_info->public_only)
           {
@@ -1801,7 +1808,7 @@ namespace ccf
 
           history->set_service_signing_identity(
             network.identity->get_key_pair(),
-            network.identity->get_pq_key_pair(),
+            network.identity->get_held_pq_key(),
             config.command.start.cose_signatures);
 
           setup_consensus(false);
@@ -2474,7 +2481,7 @@ namespace ccf
 
       history->set_service_signing_identity(
         network.identity->get_key_pair(),
-        network.identity->get_pq_key_pair(),
+        network.identity->get_held_pq_key(),
         cs_cfg);
 
       auto* h = dynamic_cast<MerkleTxHistory*>(history.get());
@@ -3310,13 +3317,13 @@ namespace ccf
         }
       }
 
-      const auto pending_key = network.identity->get_or_create_pending_pq_key(
+      const auto held_key = network.identity->get_or_create_held_pq_key(
         ccf::crypto::MLDSAParameterSet::ML_DSA_65);
       InternalTablesAccess::activate_pq_service_identity(
-        tx, pending_key, valid_from, validity_period_days);
+        tx, held_key, valid_from, validity_period_days);
       // Holding the key survives retries and rollback. Only the KV write
       // makes it active for signing.
-      history->set_pq_service_signing_key(pending_key);
+      history->set_pq_service_signing_key(held_key);
     }
 
     [[nodiscard]] NodeId get_node_id() const
@@ -3897,13 +3904,7 @@ namespace ccf
         throw std::logic_error("Unexpected deletion in service value");
       }
 
-      // Service open on historical service has no effect
-      auto hook_pubk_pem = ccf::crypto::public_key_pem_from_cert(
-        ccf::crypto::cert_pem_to_der(w->cert));
-      auto current_pubk_pem =
-        ccf::crypto::make_ec_key_pair(network.identity->priv_key)
-          ->public_key_pem();
-      if (hook_pubk_pem != current_pubk_pem)
+      if (!network.identity->set_committed_certificates(w->cert, w->pq_cert))
       {
         LOG_TRACE_FMT(
           "Ignoring historical service open at seqno {} for {}",
@@ -3919,7 +3920,6 @@ namespace ccf
         std::to_underlying(w->status),
         w->cert.str());
 
-      network.identity->set_committed_certificates(w->cert, w->pq_cert);
       if (w->status == ServiceStatus::OPEN)
       {
         if (w->pq_cert)

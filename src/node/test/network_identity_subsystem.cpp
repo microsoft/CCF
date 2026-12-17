@@ -464,14 +464,8 @@ namespace
 
     SubsystemFixture()
     {
-      identity = std::make_unique<ccf::NetworkIdentity>(
-        "CN=Test Service",
-        ccf::crypto::CurveID::SECP384R1,
-        ccf::crypto::MLDSAParameterSet::ML_DSA_65,
-        "20240101000000Z",
-        365);
-      // Services have no PQ identity unless a test wires a PQ chain
-      use_pq_identity_key(nullptr);
+      identity = std::make_unique<ccf::NetworkIdentity>();
+      identity->priv_key = ccf::crypto::make_ec_key_pair()->private_key_pem();
     }
 
     // Replace the identity's key pair so its public key matches the chain
@@ -2090,6 +2084,7 @@ namespace
       }
 
       f.use_identity_key(keys.key);
+      f.identity->cert = cert;
       f.use_pq_identity_key(with_pq ? keys.pq_key : nullptr);
     }
 
@@ -2133,6 +2128,56 @@ TEST_CASE("A published PQ identity requires its endorsement")
     std::logic_error);
 }
 
+TEST_CASE("A joiner selects its serving keys from the committed service")
+{
+  WrittenServices services;
+  const WrittenServices::Keys first;
+  services.create_and_open(first, {2, 1});
+  auto tx = services.node_state->store->create_read_only_tx();
+  const auto service = tx.ro<ccf::Service>(ccf::Tables::SERVICE)->get().value();
+  services.f.identity->pq_cert = service.pq_cert;
+  services.f.identity =
+    ccf::NetworkIdentity::from_join_response(*services.f.identity);
+  auto& identity = *services.f.identity;
+  REQUIRE(identity.get_held_pq_key());
+  REQUIRE_FALSE(identity.renew_pq_certificate("20240101000000Z", 365));
+  REQUIRE_FALSE(nlohmann::json(identity).contains("pq_priv_key"));
+
+  const ccf::NetworkIdentity previous(
+    "CN=previous",
+    ccf::crypto::CurveID::SECP384R1,
+    ccf::crypto::MLDSAParameterSet::ML_DSA_65,
+    "20240101000000Z",
+    365);
+  REQUIRE_FALSE(
+    identity.set_committed_certificates(previous.cert, previous.pq_cert));
+  REQUIRE_FALSE(identity.get_pq_key_pair());
+
+  SUBCASE("Replay sees a paired opening before its service hook")
+  {
+    auto sub = std::make_unique<ccf::NetworkIdentitySubsystem>(
+      services.node_state,
+      services.f.historical,
+      services.f.identity,
+      services.f.scheduler);
+    sub->start_with_config();
+    REQUIRE(sub->endorsements_fetching_status() == ccf::FetchStatus::Retry);
+    REQUIRE(identity.set_committed_certificates(service.cert, service.pq_cert));
+    services.f.scheduler->run_to_completion();
+    REQUIRE(sub->get_trusted_identity_for_pq(1));
+  }
+  SUBCASE("Verified snapshot already includes the opening")
+  {
+    REQUIRE(identity.set_committed_certificates(service.cert, service.pq_cert));
+    REQUIRE(services.fetch()->get_trusted_identity_for_pq(1));
+  }
+  REQUIRE(identity.get_pq_key_pair());
+  REQUIRE(
+    identity.get_pq_key_pair()->public_key_der() ==
+    first.pq_key->public_key_der());
+  REQUIRE(nlohmann::json(identity).contains("pq_priv_key"));
+}
+
 TEST_CASE("PQ trust begins at committed activation, including during replay")
 {
   for (bool joining : {false, true})
@@ -2143,19 +2188,22 @@ TEST_CASE("PQ trust begins at committed activation, including during replay")
     services.create_and_open(first, {.view = 2, .seqno = 1}, false);
     auto& store = *services.node_state->store;
     store.compact(store.current_version());
-    auto& identity = *services.f.identity;
-    auto key = first.pq_key;
     if (joining)
     {
-      services.f.use_pq_identity_key(key);
-      identity.set_pq_certificate(
-        key->self_sign("CN=test", "20240101000000Z", "20250101000000Z"));
+      services.f.use_pq_identity_key(first.pq_key);
+      services.f.identity->pq_cert = first.pq_key->self_sign(
+        "CN=test", "20240101000000Z", "20250101000000Z");
+      services.f.identity =
+        ccf::NetworkIdentity::from_join_response(*services.f.identity);
     }
-    else
-    {
-      key = identity.get_or_create_pending_pq_key(
-        ccf::crypto::MLDSAParameterSet::ML_DSA_65);
-    }
+    auto& identity = *services.f.identity;
+    const auto key = joining ? identity.get_held_pq_key() :
+                               identity.get_or_create_held_pq_key(
+                                 ccf::crypto::MLDSAParameterSet::ML_DSA_65);
+    REQUIRE(key);
+    REQUIRE(identity.set_committed_certificates(identity.cert, std::nullopt));
+    REQUIRE_FALSE(identity.get_pq_key_pair());
+    REQUIRE_FALSE(nlohmann::json(identity).contains("pq_priv_key"));
     auto live = services.fetch();
     REQUIRE(live->get_trusted_keys_pq().empty());
     const auto prefix = store.current_txid();
@@ -2187,6 +2235,7 @@ TEST_CASE("PQ trust begins at committed activation, including during replay")
       REQUIRE(retry.commit_version() == tx.commit_version());
     }
     store.compact(activation);
+    REQUIRE_FALSE(identity.get_pq_key_pair());
     if (!joining)
     {
       services.f.scheduler->fire_delayed_once();
@@ -2196,7 +2245,10 @@ TEST_CASE("PQ trust begins at committed activation, including during replay")
     }
     auto read = store.create_read_only_tx();
     const auto service = read.ro<ccf::Service>(ccf::Tables::SERVICE)->get();
-    identity.set_committed_certificates(service->cert, service->pq_cert);
+    REQUIRE(
+      identity.set_committed_certificates(service->cert, service->pq_cert));
+    REQUIRE(
+      identity.get_pq_key_pair()->public_key_der() == key->public_key_der());
     const auto reads = services.node_state->identity_reads;
     const auto queued = services.f.scheduler->pending_delayed_count();
     live->on_pq_service_commit();
@@ -2427,7 +2479,7 @@ TEST_CASE("NetworkIdentity carries an ML-DSA identity when the build has one")
   REQUIRE(key_pair->public_key_der() == pq->public_key_der());
 }
 
-TEST_CASE("NetworkIdentity exposes a pending key only after activation commits")
+TEST_CASE("NetworkIdentity exposes a held key only after activation commits")
 {
   const std::string valid_from = "20260101000000Z";
   const auto parameter_set = ccf::crypto::MLDSAParameterSet::ML_DSA_44;
@@ -2436,17 +2488,17 @@ TEST_CASE("NetworkIdentity exposes a pending key only after activation commits")
   identity.priv_key = key->private_key_pem();
   identity.cert =
     key->self_sign("CN=Test Service", valid_from, "20270101000000Z");
-  REQUIRE(identity.get_pending_pq_key() == nullptr);
+  REQUIRE(identity.get_held_pq_key() == nullptr);
   REQUIRE(identity.get_pq_key_pair() == nullptr);
-  const auto pending = identity.get_or_create_pending_pq_key(parameter_set);
+  const auto pending = identity.get_or_create_held_pq_key(parameter_set);
   REQUIRE(pending != nullptr);
   REQUIRE(pending->get_parameter_set() == parameter_set);
-  identity.set_committed_certificates(identity.cert, std::nullopt);
-  REQUIRE(identity.get_or_create_pending_pq_key(parameter_set) == pending);
+  REQUIRE(identity.set_committed_certificates(identity.cert, std::nullopt));
+  REQUIRE(identity.get_or_create_held_pq_key(parameter_set) == pending);
   REQUIRE(identity.get_pq_key_pair() == nullptr);
   REQUIRE_FALSE(identity.renew_pq_certificate(valid_from, 30).has_value());
   const ccf::NetworkIdentity before(identity);
-  REQUIRE(before.get_pending_pq_key() == nullptr);
+  REQUIRE(before.get_held_pq_key() == nullptr);
   REQUIRE(before == identity);
   const auto json = nlohmann::json(identity);
   REQUIRE_FALSE(json.contains("pq_priv_key"));
@@ -2455,19 +2507,19 @@ TEST_CASE("NetworkIdentity exposes a pending key only after activation commits")
 
   const auto other = ccf::crypto::make_mldsa_key_pair(parameter_set);
   REQUIRE_THROWS_AS(
-    identity.set_committed_certificates(
+    (void)identity.set_committed_certificates(
       identity.cert,
       other->self_sign("CN=Test Service", valid_from, "20270101000000Z")),
     std::logic_error);
   REQUIRE(identity == before);
-  REQUIRE(identity.get_pending_pq_key() == pending);
+  REQUIRE(identity.get_held_pq_key() == pending);
 
   const auto cert =
     pending->self_sign("CN=Test Service", valid_from, "20270101000000Z");
-  identity.set_committed_certificates(identity.cert, cert);
-  REQUIRE(identity.get_pending_pq_key() == nullptr);
+  REQUIRE(identity.set_committed_certificates(identity.cert, cert));
+  REQUIRE(identity.get_held_pq_key() == pending);
   REQUIRE_THROWS_AS(
-    static_cast<void>(identity.get_or_create_pending_pq_key(parameter_set)),
+    static_cast<void>(identity.get_or_create_held_pq_key(parameter_set)),
     std::logic_error);
   REQUIRE(
     identity.get_pq_key_pair()->public_key_der() == pending->public_key_der());

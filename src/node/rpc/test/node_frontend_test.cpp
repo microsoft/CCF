@@ -1069,7 +1069,9 @@ TEST_CASE("Add a node to an opening service")
   REQUIRE(network.identity->pq_cert.has_value());
   SUBCASE("Join waits for the committed ML-DSA identity")
   {
-    network.identity->set_pq_certificate(std::nullopt);
+    network.identity = NetworkIdentity::from_join_response(*network.identity);
+    REQUIRE(network.identity->get_held_pq_key());
+    REQUIRE_FALSE(network.identity->get_pq_key_pair());
     JoinNetworkNodeToNode::In in;
     in.public_encryption_key = node_public_encryption_key;
     in.mldsa_supported = true;

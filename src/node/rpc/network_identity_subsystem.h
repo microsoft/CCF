@@ -553,11 +553,11 @@ namespace ccf
       {
         fail_fetching(e.what());
       }
-      // Compaction makes the endorsement visible before the service hook
-      // promotes this node's pending key.
+      // A joiner can see a paired opening or a standalone activation before
+      // the service hook selects the held key for serving.
       if (
         !current.create_txid ||
-        (current.pq_activation && network_identity->get_pending_pq_key()))
+        (current.pq_endorsement && network_identity->awaiting_pq_activation()))
       {
         LOG_INFO_FMT(
           "Retrying network identity fetch: waiting for {}",

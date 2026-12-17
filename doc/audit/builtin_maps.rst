@@ -299,8 +299,10 @@ A service created before this table existed has no ``CLASSICAL`` entry until its
 For testing only, a classical-only service upgraded from 7.x to a single 8.x node can add the ``PQ`` entry with the ``activate_pq_service_identity`` proposal.
 It writes the public key, service certificate and PQ self-endorsement in one transaction.
 Signatures covering that transaction include ML-DSA.
-The network identity exposes the key for certificate renewal only once activation commits.
+Holding a private key does not enable signing: each signature uses the identities active at the end of the ledger prefix it covers.
+The network identity exposes the key for certificate renewal and distribution to other nodes only when the matching certificate is in the locally committed service state.
 After activation commits, nodes with ML-DSA support can join by replaying the ledger from the beginning or from a snapshot taken before or after activation.
+A joining node holds the keys from its join response, but selects the serving ML-DSA key from its verified snapshot or subsequent committed service writes.
 
 **Key** Identity type as a little-endian 64-bit unsigned integer.
 
