@@ -864,7 +864,7 @@ class LedgerValidator:
             else:
                 self.merkle.add_leaf(transaction.get_tx_digest(), False)
 
-    def _check_signing_identities(self, tables: dict) -> None:
+    def _check_signing_identities(self, tables: dict[str, Any]) -> None:
         """Verify that every COSE signature of a signature transaction has a
         published service signing identity."""
         pq = signatures.IdentityType.PQ

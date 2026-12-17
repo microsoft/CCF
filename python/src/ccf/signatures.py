@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable, Container, Mapping
 from dataclasses import dataclass
 from enum import Enum, IntEnum
-from typing import Any
+from typing import Any, cast
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
@@ -190,9 +190,10 @@ _COSE_AKP_KEYS: dict[int, Any] = {
 
 
 def _public_key_from_cose_key(cose_key: bytes) -> Any:
-    key = ccf.cose.decode_cbor(cose_key, name="COSE_Key")
-    if type(key) is not dict:
+    decoded = ccf.cose.decode_cbor(cose_key, name="COSE_Key")
+    if type(decoded) is not dict:
         raise ValueError("COSE_Key must be a map")
+    key = cast(dict[Any, Any], decoded)
     kty = key.get(_COSE_KEY_KTY)
     try:
         if kty == _COSE_KTY_EC2:
@@ -438,7 +439,7 @@ def _verify_cose_roots(
         else:
             continue
 
-        alg = phdr.get(_COSE_HEADER_ALG)
+        alg: Any = phdr.get(_COSE_HEADER_ALG)
         if (identity_type == IdentityType.PQ) != (alg in _MLDSA_SCHEMES):
             raise ValueError(
                 f"{identity_type.name} COSE root signature has an unexpected algorithm"
