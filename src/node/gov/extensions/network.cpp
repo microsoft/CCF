@@ -113,14 +113,13 @@ namespace ccf::js::extensions
 
       try
       {
-        const ccf::crypto::Pem service_cert =
-          network->identity->locked_certs().cert;
+        const auto serving = network->identity->locked_serving();
         auto endorsed_cert = create_endorsed_cert(
           csr,
           valid_from,
           validity_period_days,
-          network->identity->priv_key,
-          service_cert);
+          serving.priv_key,
+          serving.cert);
 
         return JS_NewString(ctx, endorsed_cert.str().c_str());
       }

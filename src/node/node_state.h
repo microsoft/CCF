@@ -3488,15 +3488,18 @@ namespace ccf
       create_params.node_id = self;
       create_params.certificate_signing_request = node_sign_kp->create_csr(
         config.node_certificate.subject_name, subject_alt_names);
-      const ccf::crypto::Pem service_cert =
-        network.identity->locked_certs().cert;
-      create_params.node_endorsed_certificate =
-        ccf::crypto::create_endorsed_cert(
-          create_params.certificate_signing_request,
-          startup_time,
-          config.node_certificate.initial_validity_days,
-          network.identity->priv_key,
-          service_cert);
+      {
+        const auto serving = network.identity->locked_serving();
+        create_params.node_endorsed_certificate =
+          ccf::crypto::create_endorsed_cert(
+            create_params.certificate_signing_request,
+            startup_time,
+            config.node_certificate.initial_validity_days,
+            serving.priv_key,
+            serving.cert);
+        create_params.service_cert = serving.cert;
+        create_params.pq_service_cert = serving.pq_cert;
+      }
 
       // Even though endorsed certificate is updated on (global) hook, history
       // requires it to generate signatures
@@ -3504,8 +3507,6 @@ namespace ccf
         create_params.node_endorsed_certificate);
 
       create_params.public_key = node_sign_kp->public_key_pem();
-      create_params.service_cert = service_cert;
-      create_params.pq_service_cert = network.identity->locked_certs().pq_cert;
       create_params.quote_info = quote_info;
       create_params.public_encryption_key = node_encrypt_kp->public_key_pem();
       create_params.measurement = node_measurement;
@@ -3923,7 +3924,7 @@ namespace ccf
 
       if (w->status == ServiceStatus::OPEN)
       {
-        if (w->pq_cert)
+        if (w->pq_cert.has_value())
         {
           identity_subsystem->on_pq_service_commit();
         }

@@ -430,14 +430,13 @@ namespace ccf
           // node certificate and use it verbatim in endorsed certificate
           auto [valid_from, valid_to] =
             ccf::crypto::make_verifier(node_der)->validity_period();
-          const ccf::crypto::Pem service_cert =
-            this->network.identity->locked_certs().cert;
+          const auto serving = this->network.identity->locked_serving();
           endorsed_certificate = ccf::crypto::create_endorsed_cert(
             in.certificate_signing_request.value(),
             valid_from,
             valid_to,
-            this->network.identity->priv_key,
-            service_cert);
+            serving.priv_key,
+            serving.cert);
 
           node_endorsed_certificates->put(
             joining_node_id, {endorsed_certificate.value()});
@@ -643,7 +642,9 @@ namespace ccf
       // The service table can be ahead of key activation on global commit.
       {
         const auto certs = network.identity->locked_certs();
-        if (certs.cert.empty() || (!certs.pq_cert && active_service->pq_cert))
+        if (
+          certs.cert.empty() ||
+          (!certs.pq_cert.has_value() && active_service->pq_cert.has_value()))
         {
           return make_error(
             HTTP_STATUS_SERVICE_UNAVAILABLE,

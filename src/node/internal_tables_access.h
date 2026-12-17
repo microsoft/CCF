@@ -741,7 +741,7 @@ namespace ccf
             IdentityType::CLASSICAL);
         // An older PQ entry belongs to a service before a classical-only
         // recovery and must not be linked across that gap.
-        const bool continue_pq_chain = previous_classical_version &&
+        const bool continue_pq_chain = previous_classical_version.has_value() &&
           previous_pq_version >= previous_classical_version;
 
         pq_endorsement = sign_previous_identity_endorsement(

@@ -179,12 +179,17 @@ namespace ccf
         if (!cached)
         {
           const auto& service_identity = network_identity_subsystem.get();
-          if (!service_identity || service_identity->get_key_pair() == nullptr)
+          if (service_identity == nullptr)
+          {
+            return std::nullopt;
+          }
+          const auto serving = service_identity->locked_serving();
+          if (serving.priv_key.empty())
           {
             return std::nullopt;
           }
           endorsement = create_service_endorsement(
-            identity, service_identity->priv_key, service_cert);
+            identity, serving.priv_key, service_cert);
         }
 
         // Check the chain which a client verifies, from the node certificate
@@ -382,10 +387,15 @@ namespace ccf
                   find_cached_service_endorsement(identity, service_cert);
                 if (!endorsement.has_value())
                 {
+                  const auto serving = network_identity->locked_serving();
+                  if (serving.priv_key.empty())
+                  {
+                    return false;
+                  }
                   endorsement = cache_service_endorsement(
                     identity,
                     create_service_endorsement(
-                      identity, network_identity->priv_key, service_cert),
+                      identity, serving.priv_key, service_cert),
                     service_cert);
                 }
               }

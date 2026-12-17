@@ -90,6 +90,47 @@ namespace ccf
       return {certs_lock, cert, pq_cert};
     }
 
+    class CCF_SCOPED_CAPABILITY LockedServing
+    {
+    private:
+      ccf::ds::Mutex& lock;
+
+    public:
+      const ccf::crypto::Pem& priv_key;
+      const ccf::crypto::Pem& cert;
+      const std::optional<ccf::crypto::Pem>& pq_priv_key;
+      const std::optional<ccf::crypto::Pem>& pq_cert;
+
+      LockedServing(
+        ccf::ds::Mutex& lock_,
+        const ccf::crypto::Pem& priv_key_,
+        const ccf::crypto::Pem& cert_,
+        const std::optional<ccf::crypto::Pem>& pq_priv_key_,
+        const std::optional<ccf::crypto::Pem>& pq_cert_) CCF_ACQUIRE(lock_) :
+        lock(lock_),
+        priv_key(priv_key_),
+        cert(cert_),
+        pq_priv_key(pq_priv_key_),
+        pq_cert(pq_cert_)
+      {
+        lock.lock();
+      }
+
+      ~LockedServing() CCF_RELEASE()
+      {
+        lock.unlock();
+      }
+
+      LockedServing(const LockedServing&) = delete;
+      LockedServing& operator=(const LockedServing&) = delete;
+    };
+
+    /// Serving keys and certificates, locked for reading.
+    [[nodiscard]] LockedServing locked_serving() const CCF_ACQUIRE(certs_lock)
+    {
+      return {certs_lock, priv_key, cert, pq_priv_key, pq_cert};
+    }
+
     /// Service CA certificate for authenticating peers over TLS, falling back
     /// to the certificate from the join response while catching up.
     [[nodiscard]] ccf::crypto::Pem service_ca_cert() const
@@ -183,7 +224,7 @@ namespace ccf
       // them for serving. Keep the CA cert only for authenticating peers over
       // TLS while catching up.
       identity->held_key = received.get_key_pair();
-      if (!identity->held_key)
+      if (identity->held_key == nullptr)
       {
         throw std::logic_error(
           "Join response is missing the classical service key");
@@ -247,18 +288,11 @@ namespace ccf
     void set_committed_certificates(
       ccf::crypto::Pem new_cert, std::optional<ccf::crypto::Pem> new_pq_cert)
     {
-      std::scoped_lock guard(certs_lock);
-      if (!held_key && !priv_key.empty())
-      {
-        held_key = std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(priv_key);
-      }
-      if (!held_pq_key && pq_priv_key)
-      {
-        held_pq_key = ccf::crypto::make_mldsa_key_pair(*pq_priv_key);
-      }
+      ccf::ds::MutexGuard guard(certs_lock);
+      seed_held_keys_locked();
 
       const auto clear_pq_serving = [&]() {
-        if (pq_priv_key)
+        if (pq_priv_key.has_value())
         {
           OPENSSL_cleanse(pq_priv_key->data(), pq_priv_key->size());
           pq_priv_key.reset();
@@ -267,7 +301,7 @@ namespace ccf
       };
 
       if (
-        !held_key ||
+        held_key == nullptr ||
         ccf::crypto::make_verifier(new_cert)->public_key_der() !=
           held_key->public_key_der())
       {
@@ -284,17 +318,17 @@ namespace ccf
       }
       cert = std::move(new_cert);
 
-      if (new_pq_cert)
+      if (new_pq_cert.has_value())
       {
         if (
-          !held_pq_key ||
+          held_pq_key == nullptr ||
           ccf::crypto::make_verifier(*new_pq_cert)->public_key_der() !=
             held_pq_key->public_key_der())
         {
           throw std::logic_error(
             "No held key matches the committed ML-DSA certificate");
         }
-        if (!pq_priv_key)
+        if (!pq_priv_key.has_value())
         {
           pq_priv_key = held_pq_key->private_key_pem();
         }
@@ -344,19 +378,19 @@ namespace ccf
     [[nodiscard]] bool awaiting_pq_activation() const
     {
       std::scoped_lock guard(certs_lock);
-      return held_pq_key && !pq_priv_key;
+      return held_pq_key != nullptr && !pq_priv_key.has_value();
     }
 
     [[nodiscard]] ccf::crypto::MLDSAKeyPairPtr get_or_create_held_pq_key(
       ccf::crypto::MLDSAParameterSet parameter_set)
     {
       std::scoped_lock guard(certs_lock);
-      if (pq_priv_key)
+      if (pq_priv_key.has_value())
       {
         throw std::logic_error("The service already has a PQ identity");
       }
       // Concurrent proposals and retries must prepare the same signing key.
-      if (!held_pq_key)
+      if (held_pq_key == nullptr)
       {
         held_pq_key = ccf::crypto::make_mldsa_key_pair(parameter_set);
       }
@@ -364,6 +398,18 @@ namespace ccf
     }
 
   private:
+    void seed_held_keys_locked() CCF_REQUIRES(certs_lock)
+    {
+      if (held_key == nullptr && !priv_key.empty())
+      {
+        held_key = std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(priv_key);
+      }
+      if (held_pq_key == nullptr && pq_priv_key.has_value())
+      {
+        held_pq_key = ccf::crypto::make_mldsa_key_pair(*pq_priv_key);
+      }
+    }
+
     template <typename SubjectName>
     void create_pq_identity(
       const SubjectName& subject_name,

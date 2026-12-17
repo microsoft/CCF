@@ -105,7 +105,7 @@ namespace ccf
     // on joiners, which can already hold the key before replay reaches it.
     void on_pq_service_commit()
     {
-      if (!pq_trusted_keys.load() && !pq_fetch_pending.exchange(true))
+      if (pq_trusted_keys.load() == nullptr && !pq_fetch_pending.exchange(true))
       {
         scheduler->add_delayed_task(
           [this]() { fetch_activation(); }, std::chrono::milliseconds(0));
@@ -209,7 +209,9 @@ namespace ccf
         "PQ COSE endorsements chain requested for seqno {}", seqno));
 
       const auto keys = trusted_pq_keys();
-      if (!keys || !current_service_from || seqno < keys->begin()->first)
+      if (
+        keys == nullptr || !current_service_from.has_value() ||
+        seqno < keys->begin()->first)
       {
         return std::nullopt;
       }
@@ -243,7 +245,7 @@ namespace ccf
         std::format("Trusted PQ key requested for seqno {}", seqno));
 
       const auto keys = trusted_pq_keys();
-      if (!keys)
+      if (keys == nullptr)
       {
         return nullptr;
       }
@@ -259,7 +261,7 @@ namespace ccf
     {
       check_fetched("Trusted PQ keys requested");
       const auto keys = trusted_pq_keys();
-      return keys ? *keys : TrustedKeysPQ{};
+      return keys != nullptr ? *keys : TrustedKeysPQ{};
     }
 
   protected:
@@ -267,7 +269,7 @@ namespace ccf
     {
       const auto pending = pq_fetch_pending.load();
       auto keys = pq_trusted_keys.load();
-      if (pending && !keys)
+      if (pending && keys == nullptr)
       {
         throw IdentityHistoryNotFetched("PQ key activation is in progress");
       }
@@ -279,7 +281,7 @@ namespace ccf
       // Bootstrap may have read a classical-only prefix just before the
       // commit. Wait for it to settle before reading its service epoch.
       const auto status = fetch_status.load();
-      if (status == FetchStatus::Failed || pq_trusted_keys.load())
+      if (status == FetchStatus::Failed || pq_trusted_keys.load() != nullptr)
       {
         pq_fetch_pending.store(false);
         return;
@@ -290,7 +292,7 @@ namespace ccf
         {
           const auto current =
             node_state_accessor->get_current_service_identity();
-          if (current.create_txid)
+          if (current.create_txid.has_value())
           {
             publish_activation(current);
             pq_fetch_pending.store(false);
@@ -310,13 +312,15 @@ namespace ccf
     void publish_activation(const CurrentServiceIdentity& current)
     {
       if (
-        !current_service_from || current.create_txid != current_service_from ||
-        !current.pq_endorsement || !current.pq_activation)
+        !current_service_from.has_value() ||
+        current.create_txid != current_service_from ||
+        !current.pq_endorsement.has_value() ||
+        !current.pq_activation.has_value())
       {
         throw std::logic_error("Invalid PQ activation for the current service");
       }
       const auto key = network_identity->get_pq_key_pair();
-      if (!key)
+      if (key == nullptr)
       {
         throw std::logic_error("No key for committed PQ activation");
       }
@@ -457,14 +461,15 @@ namespace ccf
     void validate_pair(
       const CoseEndorsement& ec, const CoseEndorsement& endorsement)
     {
-      if (!endorsement.previous_version)
+      if (!endorsement.previous_version.has_value())
       {
         return;
       }
       if (
         endorsement.endorsement_epoch_begin != ec.endorsement_epoch_begin ||
         endorsement.endorsement_epoch_end != ec.endorsement_epoch_end ||
-        !endorsement.endorsement_epoch_end || !ec.previous_version ||
+        !endorsement.endorsement_epoch_end.has_value() ||
+        !ec.previous_version.has_value() ||
         endorsement.previous_version < ec.previous_version)
       {
         fail_pq_fetching(std::format(
@@ -557,14 +562,16 @@ namespace ccf
       // the service hook selects the held keys for serving.
       const auto key_pair = network_identity->get_key_pair();
       if (
-        !current.create_txid || !key_pair ||
-        (current.pq_endorsement && network_identity->awaiting_pq_activation()))
+        !current.create_txid.has_value() || key_pair == nullptr ||
+        (current.pq_endorsement.has_value() &&
+         network_identity->awaiting_pq_activation()))
       {
         LOG_INFO_FMT(
           "Retrying network identity fetch: waiting for {}",
-          !current.create_txid ? "an open service with a committed identity" :
-            !key_pair          ? "local service key activation" :
-                                 "local PQ key activation");
+          !current.create_txid.has_value() ?
+            "an open service with a committed identity" :
+            (key_pair == nullptr ? "local service key activation" :
+                                   "local PQ key activation"));
         scheduler->add_delayed_task(
           [this]() { this->fetch_first(); },
           std::chrono::milliseconds(retry_interval_ms));
@@ -607,7 +614,7 @@ namespace ccf
 
       current_service_from = current.create_txid;
       advance(IdentityType::CLASSICAL, *endorsement);
-      if (current.pq_activation)
+      if (current.pq_activation.has_value())
       {
         try
         {
@@ -618,7 +625,7 @@ namespace ccf
           fail_pq_fetching(e.what());
         }
       }
-      else if (current.pq_endorsement)
+      else if (current.pq_endorsement.has_value())
       {
         start_pq_chain(*current.pq_endorsement);
         advance(IdentityType::PQ, *current.pq_endorsement);
@@ -634,19 +641,20 @@ namespace ccf
       {
         validate_fetched_endorsement(endorsement);
         const auto from = endorsement.endorsement_epoch_begin.seqno;
-        if (!current_service_from)
+        if (!current_service_from.has_value())
         {
           throw std::logic_error(
             "Missing current service creation transaction");
         }
         const auto oldest = chain.oldest(current_service_from.value().seqno);
-        if (chain.next && endorsement.previous_version >= chain.next)
+        if (
+          chain.next.has_value() && endorsement.previous_version >= chain.next)
         {
           throw std::logic_error(
             "Previous endorsement must precede its successor");
         }
         chain.next = endorsement.previous_version;
-        if (!chain.next)
+        if (!chain.next.has_value())
         {
           if (from != oldest)
           {
@@ -829,19 +837,20 @@ namespace ccf
       if (classical.next != seq)
       {
         if (
-          written.classical || !written.pq || !is_self_endorsement(*written.pq))
+          written.classical.has_value() || !written.pq.has_value() ||
+          !is_self_endorsement(*written.pq))
         {
           fail_pq_fetching(std::format(
             "Expected a standalone PQ self-endorsement at {}", seq));
         }
         return;
       }
-      if (!written.classical)
+      if (!written.classical.has_value())
       {
         fail_fetching(std::format("Missing classical endorsement at {}", seq));
       }
       const auto& ec = *written.classical;
-      if (pq.next == seq && !written.pq)
+      if (pq.next == seq && !written.pq.has_value())
       {
         fail_pq_fetching(std::format(
           "no PQ endorsement was written with the classical endorsement "
@@ -849,17 +858,18 @@ namespace ccf
           ec.endorsement_epoch_begin.to_str(),
           format_epoch(ec.endorsement_epoch_end)));
       }
-      if (pq.next != seq && written.pq)
+      if (pq.next != seq && written.pq.has_value())
       {
         fail_pq_fetching(std::format(
           "a PQ endorsement was written with the classical endorsement for "
           "{} - {}, {}",
           ec.endorsement_epoch_begin.to_str(),
           format_epoch(ec.endorsement_epoch_end),
-          pq.self ? std::format(
-                      "which is older than the PQ self-endorsement at {}",
-                      pq.self->endorsement_epoch_begin.to_str()) :
-                    "but the current service has no PQ identity"));
+          pq.self.has_value() ?
+            std::format(
+              "which is older than the PQ self-endorsement at {}",
+              pq.self->endorsement_epoch_begin.to_str()) :
+            "but the current service has no PQ identity"));
       }
     }
 
@@ -900,22 +910,23 @@ namespace ccf
         else
         {
           validate_write(seq, *written);
-          if (written->classical)
+          if (written->classical.has_value())
           {
             advance(IdentityType::CLASSICAL, *written->classical);
           }
-          if (written->pq)
+          if (written->pq.has_value())
           {
             advance(IdentityType::PQ, *written->pq);
           }
-          if (written->classical && written->pq)
+          if (written->classical.has_value() && written->pq.has_value())
           {
             validate_pair(*written->classical, *written->pq);
           }
         }
         fetch_attempts = 0;
       }
-      const bool complete = classical.self && (!current_pq_key_der || pq.self);
+      const bool complete = classical.self.has_value() &&
+        (!current_pq_key_der.has_value() || pq.self.has_value());
       complete_fetching(complete ? FetchStatus::Done : FetchStatus::Partial);
     }
   };

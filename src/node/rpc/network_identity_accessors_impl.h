@@ -64,7 +64,9 @@ namespace ccf
       endorsements->get_version_of_previous_write(ccf::IdentityType::CLASSICAL);
     const auto pq_version =
       endorsements->get_version_of_previous_write(ccf::IdentityType::PQ);
-    if (pq_version && (!classical_version || pq_version < classical_version))
+    if (
+      pq_version.has_value() &&
+      (!classical_version.has_value() || pq_version < classical_version))
     {
       const auto err = std::format(
         "The PQ previous service identity endorsement was written at {}, and "
@@ -76,9 +78,9 @@ namespace ccf
       LOG_FATAL_FMT("{}", err);
       throw std::logic_error(err);
     }
-    if (!result.pq_endorsement)
+    if (!result.pq_endorsement.has_value())
     {
-      if (service_info->pq_cert)
+      if (service_info->pq_cert.has_value())
       {
         throw std::logic_error(
           "Missing endorsement for the PQ service identity");
@@ -87,17 +89,18 @@ namespace ccf
     }
     const auto& pq = *result.pq_endorsement;
     if (
-      !service_info->pq_cert ||
+      !service_info->pq_cert.has_value() ||
       pq.endorsing_key !=
         crypto::make_verifier(*service_info->pq_cert)->public_key_der())
     {
       throw std::logic_error(
         "PQ endorsement does not match the published identity");
     }
-    if (pq_version && pq_version > classical_version)
+    if (pq_version.has_value() && pq_version > classical_version)
     {
       if (
-        pq.previous_version || pq.endorsement_epoch_begin != result.create_txid)
+        pq.previous_version.has_value() ||
+        pq.endorsement_epoch_begin != result.create_txid)
       {
         throw std::logic_error("Invalid standalone PQ service endorsement");
       }
