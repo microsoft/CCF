@@ -93,6 +93,8 @@ namespace ccf
       Tables::COSE_GOV_HISTORY};
     const COSERecentProposals cose_recent_proposals = {
       Tables::COSE_RECENT_PROPOSALS};
+    const COSERecentProposals cose_recent_proposals_v2 = {
+      Tables::COSE_RECENT_PROPOSALS_V2};
 
     const jsgov::ProposalMap proposals = {jsgov::Tables::PROPOSALS};
     const jsgov::ProposalInfoMap proposal_info = {

@@ -500,13 +500,23 @@ To verify a detached entry, supply the proposal body from the ``proposals`` tabl
 ``cose_recent_proposals``
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Window of recent COSE signed proposals, kept for the purpose of avoiding potential replay. Submitted proposals must be newer than the timestamp of the median, and not collide with any entry.
+Legacy replay window, cleared by the first successful proposal on an 8.x primary.
 
-The window size is set to 100 by default, but can be overridden by setting `recent_cose_proposals_window_size` in ``public:ccf.gov.service.config``.
-
-**Key** ccf.gov.msg.created_at field from COSE protect header, as a string zero-padded to 10 characters, followed by SHA-256 digest of the COSE Sign1, represented as a hex-encoded string and separated by a ':'.
+**Key** The ``ccf.gov.msg.created_at`` protected header as a zero-padded 10-digit decimal string, a colon, and the hex-encoded SHA-256 digest of the COSE Sign1 signature bytes.
 
 **Value** Proposal ID as a string.
+
+``cose_recent_proposals_v2``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Replay window for COSE signed proposals, containing up to ``recent_cose_proposals_window_size`` entries (default 100).
+The transition release of 7.x maintains both windows until the first successful proposal on an 8.x primary.
+
+**Key** Same format as ``cose_recent_proposals``, but the digest is SHA-256 of the verified COSE Sign1 ``Sig_structure`` (the bytes to be signed).
+This includes the original protected header bytes, empty external AAD and proposal payload, not the signature or unprotected headers.
+
+**Value** Proposal ID as a string.
+For these entries the ID is the hex-encoded SHA-256 digest of the ledger root at the transaction's read version followed by the request digest, both in raw bytes.
 
 ``recovery_decision_protocol.nodes``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -32,31 +32,30 @@ structure State where
 structure Action where
   version : Version
   proposal : Proposal
-  /-- Window size minus one: the new entry always has a slot. -/
-  retain : Nat
 
-def sorted (digest : Proposal → Nat) (w : List Proposal) :=
+def sorted (key : Proposal → Nat × Nat) (w : List Proposal) :=
   w.mergeSort
     fun a b =>
-      decide
-        (a.createdAt < b.createdAt ∨ (a.createdAt = b.createdAt ∧ digest a ≤ digest b))
+      let (t, d) := key a
+      let (u, e) := key b
+      decide (t < u ∨ (t = u ∧ d ≤ e))
 
 def median (w : List Proposal) : Nat :=
   (w[w.length / 2]?.map Proposal.createdAt).getD 0
 
 def keep (w : List Proposal) (n : Nat) := w.drop (w.length - n)
 
-/-- `none` rejects the proposal. -/
-def submit (s : State) (a : Action) : Option State :=
+/-- `retain` is the fixed window size minus one, reserving a slot for the new proposal. -/
+def submit (retain : Nat) (s : State) (a : Action) : Option State :=
   let p := a.proposal
   if s.legacy = [] ∧ s.v2 ≠ [] then
     -- After cutover, only the TBS window matters.
-    let w := sorted Proposal.tbs s.v2
+    let w := sorted Proposal.tbsKey s.v2
     -- We assume pre-transition binaries cannot become primary after cutover.
     if a.version ≠ .old
         ∧ median w ≤ p.createdAt
         ∧ p.tbsKey ∉ s.v2.map Proposal.tbsKey then
-      some { v2 := p :: keep w a.retain }
+      some { v2 := p :: keep w retain }
     else
       none
   else if a.version = .eight then
@@ -67,9 +66,9 @@ def submit (s : State) (a : Action) : Option State :=
       none
   else
     -- Before cutover, both 7.0 versions use the legacy window for freshness.
-    let w := sorted Proposal.sig s.legacy
+    let w := sorted Proposal.sigKey s.legacy
     if median w ≤ p.createdAt ∧ p.sigKey ∉ s.legacy.map Proposal.sigKey then
-      let rest := keep w a.retain
+      let rest := keep w retain
       if a.version = .old then
         some { s with legacy := p :: rest }
       else if p.tbsKey ∉ s.v2.map Proposal.tbsKey then
@@ -80,10 +79,10 @@ def submit (s : State) (a : Action) : Option State :=
       none
 
 /-- Rejected attempts leave the committed maps unchanged. -/
-def transitionSystem : CCF.TransitionSystem where
+def transitionSystem (retain : Nat) : CCF.TransitionSystem where
   State := State
   Action := Action
   init s := s = {}
-  step s a := some ((submit s a).getD s)
+  step s a := some ((submit retain s a).getD s)
 
 end Replay.Model

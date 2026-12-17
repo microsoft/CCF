@@ -4,6 +4,7 @@
 
 #include "ccf/crypto/cose_key.h"
 #include "ccf/crypto/cose_verifier.h"
+#include "ccf/crypto/sha256_hash.h"
 
 #include <chrono>
 #include <optional>
@@ -49,6 +50,13 @@ namespace ccf::crypto
       std::span<const uint8_t> payload,
       std::span<const uint8_t> sig,
       int64_t alg) const override;
+    /// If requested, return SHA-256 of the exact Sig_structure on success.
+    [[nodiscard]] bool verify_decomposed(
+      std::span<const uint8_t> phdr,
+      std::span<const uint8_t> payload,
+      std::span<const uint8_t> sig,
+      int64_t alg,
+      Sha256Hash* tbs_digest) const;
   };
 
   class COSECertVerifier_OpenSSL : public COSEVerifier_OpenSSL

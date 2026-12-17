@@ -505,11 +505,18 @@ def test_proposal_replay_protection(network, args):
 
         # Re-submitting the last proposal is detected as a replay
         last_index = window_size - 1
+        last_id = r.body.json()["proposalId"]
         c.set_created_at_override((now + last_index).moment())
         r = c.repeat_last_request()
         assert (
             r.status_code == 400 and r.body.json()["error"]["code"] == "ProposalReplay"
         ), r.body.text()
+
+        # Sign the same protected headers and payload again, not just a retry.
+        r = c.post("/gov/members/proposals:create", submitted[last_index])
+        assert r.status_code == 400, r.body.text()
+        assert r.body.json()["error"]["code"] == "ProposalReplay", r.body.text()
+        assert last_id in r.body.json()["error"]["message"], r.body.text()
 
         # Submitting proposals earlier than, or in the first half of the window is rejected
         c.set_created_at_override((now - 1).moment())
