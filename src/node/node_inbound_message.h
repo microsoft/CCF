@@ -24,7 +24,7 @@
 namespace ccf
 {
   inline bool can_process_node_inbound_message(
-    ::ds::StateMachine<NodeStartupState>& sm)
+    const ::ds::StateMachine<NodeStartupState>& sm)
   {
     static const std::set<NodeStartupState> active_states{
       NodeStartupState::partOfNetwork,
