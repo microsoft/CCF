@@ -201,87 +201,91 @@ namespace ccf
 
   namespace historical
   {
-    std::optional<ServiceInfo> find_previous_service_identity(
-      ccf::kv::ReadOnlyTx& tx,
-      ccf::historical::StatePtr& state,
-      AbstractStateCache& state_cache,
-      const ccf::crypto::Pem& current_service_cert)
+    namespace
     {
-      SeqNo target_seqno = state->transaction_id.seqno;
-
-      // We start at the previous write to the latest (current) service info.
-      auto* service = tx.template ro<Service>(Tables::SERVICE);
-
-      // Iterate until we find the most recent write to the service info that
-      // precedes the target seqno.
-      std::optional<ServiceInfo> hservice_info = service->get();
-      SeqNo i = -1;
-
-      do
+      std::optional<ServiceInfo> find_previous_service_identity(
+        ccf::kv::ReadOnlyTx& tx,
+        ccf::historical::StatePtr& state,
+        AbstractStateCache& state_cache,
+        const ccf::crypto::Pem& current_service_cert)
       {
+        SeqNo target_seqno = state->transaction_id.seqno;
+
+        // We start at the previous write to the latest (current) service info.
+        auto* service = tx.template ro<Service>(Tables::SERVICE);
+
+        // Iterate until we find the most recent write to the service info that
+        // precedes the target seqno.
+        std::optional<ServiceInfo> hservice_info = service->get();
+        SeqNo i = -1;
+
+        do
+        {
+          if (!hservice_info)
+          {
+            throw std::runtime_error("Failed to locate service identity");
+          }
+
+          if (!hservice_info->previous_service_identity_version)
+          {
+            // Pre 2.0 we did not record the versions of previous identities in
+            // the service table.
+            throw std::runtime_error(
+              "The service identity that signed the receipt cannot be found "
+              "because it is in a pre-2.0 part of the ledger.");
+          }
+          i = hservice_info->previous_service_identity_version.value_or(i - 1);
+          LOG_TRACE_FMT("historical service identity search at: {}", i);
+
+          {
+            // Steps already taken by earlier requests do not need to be fetched
+            // again, so that only the first request pays for a long walk.
+            std::scoped_lock guard(service_endorsement_lock);
+            const auto& known_infos =
+              caches_of_unsafe(current_service_cert).previous_service_infos;
+            const auto known = known_infos.find(i);
+            if (known != known_infos.end())
+            {
+              hservice_info = known->second;
+              continue;
+            }
+          }
+
+          const auto system_handle = make_system_handle(i);
+          auto* cache_impl =
+            dynamic_cast<ccf::historical::StateCacheImpl*>(&state_cache);
+          if (cache_impl == nullptr)
+          {
+            throw std::logic_error(
+              "StateCacheImpl required to access cache as "
+              "RequestNamespace::System");
+          }
+
+          auto hstate = cache_impl->get_state_at(system_handle, i);
+          if (!hstate)
+          {
+            return std::nullopt; // Not available yet - retry later.
+          }
+
+          auto htx = hstate->store->create_read_only_tx();
+          auto* hservice = htx.ro<Service>(Tables::SERVICE);
+          hservice_info = hservice->get();
+          if (hservice_info)
+          {
+            std::scoped_lock guard(service_endorsement_lock);
+            caches_of_unsafe(current_service_cert)
+              .previous_service_infos.insert_or_assign(i, *hservice_info);
+          }
+        } while (i > target_seqno || (i > 1 && !hservice_info));
+
         if (!hservice_info)
         {
-          throw std::runtime_error("Failed to locate service identity");
-        }
-
-        if (!hservice_info->previous_service_identity_version)
-        {
-          // Pre 2.0 we did not record the versions of previous identities in
-          // the service table.
           throw std::runtime_error(
-            "The service identity that signed the receipt cannot be found "
-            "because it is in a pre-2.0 part of the ledger.");
-        }
-        i = hservice_info->previous_service_identity_version.value_or(i - 1);
-        LOG_TRACE_FMT("historical service identity search at: {}", i);
-
-        {
-          // Steps already taken by earlier requests do not need to be fetched
-          // again, so that only the first request pays for a long walk.
-          std::scoped_lock guard(service_endorsement_lock);
-          const auto& known_infos =
-            caches_of_unsafe(current_service_cert).previous_service_infos;
-          const auto known = known_infos.find(i);
-          if (known != known_infos.end())
-          {
-            hservice_info = known->second;
-            continue;
-          }
+            "Failed to locate previous service identity");
         }
 
-        const auto system_handle = make_system_handle(i);
-        auto* cache_impl =
-          dynamic_cast<ccf::historical::StateCacheImpl*>(&state_cache);
-        if (cache_impl == nullptr)
-        {
-          throw std::logic_error(
-            "StateCacheImpl required to access cache as "
-            "RequestNamespace::System");
-        }
-
-        auto hstate = cache_impl->get_state_at(system_handle, i);
-        if (!hstate)
-        {
-          return std::nullopt; // Not available yet - retry later.
-        }
-
-        auto htx = hstate->store->create_read_only_tx();
-        auto* hservice = htx.ro<Service>(Tables::SERVICE);
-        hservice_info = hservice->get();
-        if (hservice_info)
-        {
-          std::scoped_lock guard(service_endorsement_lock);
-          caches_of_unsafe(current_service_cert)
-            .previous_service_infos.insert_or_assign(i, *hservice_info);
-        }
-      } while (i > target_seqno || (i > 1 && !hservice_info));
-
-      if (!hservice_info)
-      {
-        throw std::runtime_error("Failed to locate previous service identity");
+        return hservice_info;
       }
-
-      return hservice_info;
     }
 
     bool populate_service_endorsements(
