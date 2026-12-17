@@ -3264,7 +3264,7 @@ namespace ccf
       const std::string& valid_from,
       size_t validity_period_days) override
     {
-      sm.expect(NodeStartupState::partOfNetwork);
+      progress.expect(NodeStartupState::partOfNetwork);
 
       const auto service_status = InternalTablesAccess::get_service_status(tx);
       if (
