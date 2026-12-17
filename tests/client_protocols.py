@@ -80,6 +80,11 @@ def test_tls(network, args, interface_name, golden_filename):
     endpoint = f"https://{node.get_public_rpc_address(interface_name)}"
     app_name = os.path.basename(args.package)
     report_basename = f"tls_report_{app_name}_{interface_name}"
+    if (
+        app_name == "logging"
+        and interface_name == infra.interfaces.PRIMARY_RPC_INTERFACE
+    ):
+        report_basename = "tls_report"
     report_csv = f"{report_basename}.csv"
     for extension in ("csv", "html", "json", "log"):
         cond_removal(f"{report_basename}.{extension}")
@@ -129,7 +134,8 @@ def run(args):
 
 if __name__ == "__main__":
     args = infra.e2e_args.cli_args()
+    label = args.label
     for app_name in ("logging", "logging_pq"):
         args.package = f"samples/apps/logging/{app_name}"
-        args.label = f"{app_name}_client_protocols"
+        args.label = f"{label}_{app_name}"
         run(args)
