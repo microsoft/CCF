@@ -1943,8 +1943,8 @@ TEST_CASE("NodeTransport retains immutable TLS endpoints across reconnects")
           message.payload ==
           (message.purpose == ccf::consensus_msg ? consensus : forwarding));
       }
-      transport.stop_tls();
     }
+    transport.stop_tls();
     peer_node.stop();
     uv_run(uv_default_loop(), UV_RUN_NOWAIT);
   }
