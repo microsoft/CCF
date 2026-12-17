@@ -151,16 +151,14 @@ namespace ccf
       context->install_subsystem(lfs_access);
 
       context->install_subsystem(std::make_shared<ccf::NodeOperation>(*node));
+      auto identity = std::make_shared<ccf::NetworkIdentitySubsystem>(
+        std::make_shared<ccf::NodeStateAccessor>(*node),
+        std::make_shared<ccf::HistoricalStateAccessor>(historical_state_cache),
+        network.identity,
+        std::make_shared<ccf::TaskSchedulerImpl>());
+      context->install_subsystem(identity);
       context->install_subsystem(
         std::make_shared<ccf::GovernanceEffects>(*node));
-
-      context->install_subsystem(
-        std::make_shared<ccf::NetworkIdentitySubsystem>(
-          std::make_shared<ccf::NodeStateAccessor>(*node),
-          std::make_shared<ccf::HistoricalStateAccessor>(
-            historical_state_cache),
-          network.identity,
-          std::make_shared<ccf::TaskSchedulerImpl>()));
 
       context->install_subsystem(
         std::make_shared<ccf::NodeConfigurationSubsystem>(

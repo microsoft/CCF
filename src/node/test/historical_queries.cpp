@@ -72,7 +72,7 @@ TestState create_and_init_state(
     std::make_shared<ccf::MerkleTxHistory>(*ts.kv_store, node_id, *ts.node_kp);
   h->set_endorsed_certificate({});
   h->set_service_signing_identity(
-    ts.service_kp, std::move(pq_service_kp), ccf::COSESignaturesConfig{});
+    ts.service_kp, pq_service_kp, ccf::COSESignaturesConfig{});
   ts.kv_store->set_history(h);
   ts.kv_store->initialise_term(2);
 
@@ -85,6 +85,15 @@ TestState create_and_init_state(
     ni.status = ccf::NodeStatus::TRUSTED;
     ni.encryption_pub_key = ts.node_kp->public_key_pem();
     nodes->put(node_id, ni);
+    if (pq_service_kp != nullptr)
+    {
+      // Signatures carry an ML-DSA signature once its identity is published
+      tx.rw<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+        ->put(
+          ccf::IdentityType::PQ,
+          ccf::signing_identity_from_cert(
+            pq_service_kp->self_sign("CN=Service", valid_from, valid_to)));
+    }
     REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
   }
 
@@ -1795,6 +1804,8 @@ TEST_CASE("Historical receipts preserve the transaction view across signatures")
   const auto emit_signature = [&]() {
     const auto txid = store.next_txid().value();
     auto history = store.get_history();
+    const ccf::ServiceSigningIdentity identity(
+      state.service_kp, history->get_cose_signatures_config(), signing_mode);
     auto cert = std::make_shared<const ccf::crypto::Pem>(
       state.node_kp->self_sign("CN=Test node", valid_from, valid_to));
     REQUIRE(
@@ -1807,11 +1818,9 @@ TEST_CASE("Historical receipts preserve the transaction view across signatures")
           *history,
           ccf::NodeId{"node_id"},
           *state.node_kp,
-          *state.service_kp,
-          nullptr,
-          cert,
-          history->get_cose_signatures_config(),
-          signing_mode),
+          identity,
+          std::make_shared<const ccf::SigningIdState>(),
+          cert),
         true) == ccf::kv::CommitResult::SUCCESS);
     REQUIRE(store.get_consensus()->get_committed_seqno() == txid.seqno);
     store.compact(txid.seqno);
@@ -4787,6 +4796,75 @@ namespace
     return ccf::crypto::make_ec_public_key(
       ccf::crypto::make_unique_verifier(id.cert)->public_key_pem());
   }
+}
+
+TEST_CASE("A PQ signature can cover a transaction preceding activation")
+{
+  auto state = create_and_init_state();
+  auto& store = *state.kv_store;
+  const auto leaf = write_transactions(store, 1);
+  const auto key =
+    ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_65);
+  store.get_history()->set_pq_service_signing_key(key);
+  auto activation = store.create_tx();
+  activation.rw<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+    ->put(
+      ccf::IdentityType::PQ,
+      ccf::signing_identity_from_cert(
+        key->self_sign("CN=Service", valid_from, valid_to)));
+  REQUIRE(activation.commit() == ccf::kv::CommitResult::SUCCESS);
+  const auto signature = write_transactions_and_signature(store, 0);
+  REQUIRE(signature == leaf + 2);
+
+  auto ledger = construct_host_ledger(store.get_consensus());
+  ccf::historical::StateCache cache(
+    store,
+    state.ledger_secrets,
+    std::make_shared<consensus::test::StubLedgerReader>());
+  REQUIRE(cache.get_state_range(0, leaf, signature).empty());
+  cache.tick(0ms);
+  for (auto seq = leaf; seq <= signature; ++seq)
+  {
+    REQUIRE(cache.handle_ledger_entry(seq, ledger.at(seq)));
+  }
+  auto states = cache.get_state_range(0, leaf, signature);
+  REQUIRE(states.size() == 3);
+
+  struct Recovered : StubNetworkIdentitySubsystem
+  {
+    ccf::SeqNo pq_from = 0;
+
+    std::optional<ccf::CoseEndorsementsChain> get_cose_endorsements_chain(
+      ccf::SeqNo) const override
+    {
+      return ccf::CoseEndorsementsChain{{1}};
+    }
+
+    std::optional<ccf::CoseEndorsementsChain> get_cose_endorsements_chain_pq(
+      ccf::SeqNo seq) const override
+    {
+      if (seq < pq_from)
+      {
+        return std::nullopt;
+      }
+      return ccf::CoseEndorsementsChain{{2}};
+    }
+  };
+
+  auto recovered = std::make_shared<Recovered>();
+  recovered->pq_from = activation.commit_version();
+  auto recovery = store.create_tx();
+  ccf::ServiceInfo service;
+  service.cert = make_test_service_identity("CN=Recovered")->cert;
+  service.current_service_create_txid =
+    ccf::TxID{.view = 4, .seqno = signature + 1};
+  recovery.rw<ccf::Service>(ccf::Tables::SERVICE)->put(service);
+  REQUIRE(recovery.commit() == ccf::kv::CommitResult::SUCCESS);
+  auto tx = store.create_read_only_tx();
+  REQUIRE(ccf::historical::populate_cose_service_endorsements(
+    tx, states.front(), recovered));
+  REQUIRE(
+    states.front()->receipt->cose_endorsements.contains(ccf::IdentityType::PQ));
 }
 
 TEST_CASE("Service endorsements use the fetched identity history")

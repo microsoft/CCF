@@ -639,6 +639,15 @@ namespace ccf
           HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, payload);
       }
 
+      // The service table can be ahead of key promotion on global commit.
+      if (!network.identity->locked_certs().pq_cert && active_service->pq_cert)
+      {
+        return make_error(
+          HTTP_STATUS_SERVICE_UNAVAILABLE,
+          ccf::errors::NodeCannotHandleRequest,
+          "Waiting for ML-DSA activation to commit.");
+      }
+
       auto* current_consensus = get_consensus();
       const auto should_redirect_to_primary =
         current_consensus != nullptr && !this->node_operation.can_replicate();

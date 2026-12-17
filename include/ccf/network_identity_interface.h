@@ -111,7 +111,8 @@ namespace ccf
     /// Returns the COSE endorsements chain of the PQ network identities for
     /// the given sequence number, newest endorsement first.
     ///
-    /// The chain is empty for a sequence number of the current service.
+    /// The chain is empty for a sequence number of the current service
+    /// at or after PQ activation.
     /// Returns std::nullopt if the service has no PQ identity, or if the
     /// sequence number precedes the fetched PQ chain. When fetching settled
     /// as partial, the fetched PQ chain covers only the validated newest
@@ -153,8 +154,10 @@ namespace ccf
     /// completed.
     [[nodiscard]] virtual TrustedKeys get_trusted_keys() const = 0;
     /// Returns all trusted PQ network identity keys as a map from sequence
-    /// number to ML-DSA public key. Empty for a service without a PQ identity.
-    /// When fetching settled as partial, holds only the fetched keys.
+    /// number to ML-DSA public key. A key activated after service opening
+    /// starts at the committed activation sequence number, not service
+    /// creation. Empty for a service without a PQ identity. When fetching
+    /// settled as partial, holds only the fetched keys.
     ///
     /// @throws IdentityHistoryNotFetched if identity history fetching has not
     /// completed.

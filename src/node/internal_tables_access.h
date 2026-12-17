@@ -19,6 +19,7 @@
 #include "ccf/service/tables/uvm_endorsements.h"
 #include "ccf/service/tables/virtual_measurements.h"
 #include "consensus/aft/cft_types.h"
+#include "crypto/certs.h"
 #include "crypto/cose.h"
 #include "node/history.h"
 #include "node/ledger_secrets.h"
@@ -489,6 +490,69 @@ namespace ccf
       service->put(service_info);
     }
 
+    // Publishes the PQ identity of a service which has none, issuing a PQ
+    // certificate for pq_service_key with the service certificate's subject,
+    // and writing it with its signing identity and PQ self-endorsement in the
+    // same transaction.
+    // Signing follows from the next signature after this transaction.
+    static void activate_pq_service_identity(
+      ccf::kv::Tx& tx,
+      const ccf::crypto::MLDSAKeyPairPtr& pq_service_key,
+      const std::string& valid_from,
+      size_t validity_period_days)
+    {
+      auto* service = tx.rw<ccf::Service>(Tables::SERVICE);
+      auto service_info = service->get();
+      if (!service_info.has_value())
+      {
+        throw std::logic_error("No service to activate a PQ identity for");
+      }
+      if (
+        service_info->pq_cert.has_value() ||
+        tx.ro<SigningIdentities>(Tables::SIGNING_IDENTITIES)
+          ->has(IdentityType::PQ))
+      {
+        throw std::logic_error("The service already has a PQ identity");
+      }
+      if (!pq_service_key)
+      {
+        throw std::logic_error(
+          "This node holds no ML-DSA service key to activate");
+      }
+      // Opening and activating in one proposal would look like a service
+      // that had a PQ key from creation, backdating the start of trust.
+      auto* endorsements = tx.rw<PreviousServiceIdentityEndorsement>(
+        Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
+      if (!endorsements->get_version_of_previous_write(IdentityType::CLASSICAL))
+      {
+        throw std::logic_error(
+          "PQ activation must follow the service opening transaction");
+      }
+
+      const auto pq_service_cert = ccf::crypto::create_self_signed_cert(
+        pq_service_key,
+        ccf::crypto::make_verifier(service_info->cert)->subject_der(),
+        {} /* SAN */,
+        valid_from,
+        validity_period_days);
+      tx.wo<SigningIdentities>(Tables::SIGNING_IDENTITIES)
+        ->put(IdentityType::PQ, signing_identity_from_cert(pq_service_cert));
+      service_info->pq_cert = pq_service_cert;
+      service->put(service_info.value());
+
+      // Starts the PQ chain as if the current service had opened with it
+      const auto iat = std::chrono::duration_cast<std::chrono::seconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+      const auto pq_endorsement = sign_previous_identity_endorsement(
+        tx, IdentityType::PQ, *pq_service_key, false /* back_endorse */, iat);
+      if (!pq_endorsement.has_value())
+      {
+        throw std::logic_error("Failed to endorse the PQ service identity");
+      }
+      endorsements->put(IdentityType::PQ, pq_endorsement.value());
+    }
+
     static bool is_service_created(
       ccf::kv::ReadOnlyTx& tx, const ccf::crypto::Pem& expected_service_cert)
     {
@@ -667,25 +731,18 @@ namespace ccf
       std::optional<ccf::CoseEndorsement> pq_endorsement = std::nullopt;
       if (pq_service_key != nullptr)
       {
-        // The PQ chain continues only from a PQ endorsement written with the
-        // previous CLASSICAL one, by the opening of the previous service, so
-        // that the PQ back-endorsement has the same epochs and previous root
-        // as the CLASSICAL one. Otherwise the previous service, if any, had no
-        // PQ identity, and the PQ chain starts with a self-endorsement.
+        // The previous service either opened with PQ or activated it later.
+        // Each back-endorsement links to its own previous write.
         const auto previous_pq_version =
           previous_identity_endorsement->get_version_of_previous_write(
             IdentityType::PQ);
-        const bool continue_pq_chain = previous_pq_version.has_value() &&
-          previous_pq_version ==
-            previous_identity_endorsement->get_version_of_previous_write(
-              IdentityType::CLASSICAL);
-        if (previous_pq_version.has_value() && !continue_pq_chain)
-        {
-          LOG_INFO_FMT(
-            "Previous PQ service identity endorsement at {} was not written by "
-            "the previous service, starting a new PQ endorsement chain",
-            previous_pq_version.value());
-        }
+        const auto previous_classical_version =
+          previous_identity_endorsement->get_version_of_previous_write(
+            IdentityType::CLASSICAL);
+        // An older PQ entry belongs to a service before a classical-only
+        // recovery and must not be linked across that gap.
+        const bool continue_pq_chain = previous_classical_version &&
+          previous_pq_version >= previous_classical_version;
 
         pq_endorsement = sign_previous_identity_endorsement(
           tx, IdentityType::PQ, *pq_service_key, continue_pq_chain, iat);

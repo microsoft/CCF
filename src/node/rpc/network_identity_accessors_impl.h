@@ -20,9 +20,7 @@ namespace ccf
 {
   // Read the service record and the previous-identity endorsements from the
   // same read-only transaction (one KV snapshot), and only report the
-  // create-txid when the service is OPEN. The endorsements are written in the
-  // same transaction that opens the service, so this guarantees they belong to
-  // the same service.
+  // create-txid when the service is OPEN.
   inline CurrentServiceIdentity read_current_service_identity(
     ccf::kv::ReadOnlyTx& tx)
   {
@@ -61,14 +59,12 @@ namespace ccf
     auto* endorsements = tx.ro<ccf::PreviousServiceIdentityEndorsement>(
       ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
     result.endorsement = endorsements->get(ccf::IdentityType::CLASSICAL);
-    // The transaction which opens a service with a PQ identity writes the PQ
-    // endorsement with the CLASSICAL one, and a service which has a PQ
-    // identity never loses it
+    result.pq_endorsement = endorsements->get(ccf::IdentityType::PQ);
     const auto classical_version =
       endorsements->get_version_of_previous_write(ccf::IdentityType::CLASSICAL);
     const auto pq_version =
       endorsements->get_version_of_previous_write(ccf::IdentityType::PQ);
-    if (pq_version.has_value() && pq_version != classical_version)
+    if (pq_version && (!classical_version || pq_version < classical_version))
     {
       const auto err = std::format(
         "The PQ previous service identity endorsement was written at {}, and "
@@ -80,8 +76,59 @@ namespace ccf
       LOG_FATAL_FMT("{}", err);
       throw std::logic_error(err);
     }
-    result.pq_endorsement = endorsements->get(ccf::IdentityType::PQ);
+    if (!result.pq_endorsement)
+    {
+      if (service_info->pq_cert)
+      {
+        throw std::logic_error(
+          "Missing endorsement for the PQ service identity");
+      }
+      return result;
+    }
+    const auto& pq = *result.pq_endorsement;
+    if (
+      !service_info->pq_cert ||
+      pq.endorsing_key !=
+        crypto::make_verifier(*service_info->pq_cert)->public_key_der())
+    {
+      throw std::logic_error(
+        "PQ endorsement does not match the published identity");
+    }
+    if (pq_version && pq_version > classical_version)
+    {
+      if (
+        pq.previous_version || pq.endorsement_epoch_begin != result.create_txid)
+      {
+        throw std::logic_error("Invalid standalone PQ service endorsement");
+      }
+      // Never publish speculative activation, even on a joiner which
+      // already holds the key. Compaction also runs the key promotion hook.
+      if (
+        endorsements->get_globally_committed(IdentityType::PQ) !=
+        result.pq_endorsement)
+      {
+        return {};
+      }
+      result.pq_activation = pq_version;
+    }
     return result;
+  }
+
+  inline CurrentServiceIdentity read_current_service_identity(kv::Store& store)
+  {
+    CurrentServiceIdentity identity;
+    if (!ccf::retry_on_compacted_version_conflict(
+          "Current service identity lookup", [&] {
+            auto tx = store.create_read_only_tx_at_replicated_state();
+            identity = read_current_service_identity(tx);
+          }))
+    {
+      // Reported as not yet available, which the caller retries later
+      LOG_FAIL_FMT(
+        "Could not read current service identity after repeated compaction "
+        "conflicts");
+    }
+    return identity;
   }
 
   class NodeStateAccessor : public INodeStateAccessor
@@ -100,20 +147,7 @@ namespace ccf
 
     CurrentServiceIdentity get_current_service_identity() override
     {
-      auto store = node_state.get_store();
-      CurrentServiceIdentity identity;
-      if (!ccf::retry_on_compacted_version_conflict(
-            "Current service identity lookup", [&] {
-              auto tx = store->create_read_only_tx();
-              identity = read_current_service_identity(tx);
-            }))
-      {
-        // Reported as not yet available, which the caller retries later
-        LOG_FAIL_FMT(
-          "Could not read current service identity after repeated compaction "
-          "conflicts");
-      }
-      return identity;
+      return read_current_service_identity(*node_state.get_store());
     }
   };
 
@@ -150,16 +184,8 @@ namespace ccf
       auto* endorsements =
         htx.template ro<ccf::PreviousServiceIdentityEndorsement>(
           ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
-      auto endorsement = endorsements->get(ccf::IdentityType::CLASSICAL);
-      if (!endorsement.has_value())
-      {
-        throw std::runtime_error(std::format(
-          "COSE endorsement entry for seqno {} is missing from its "
-          "historical state",
-          seq));
-      }
       return IdentityEndorsements{
-        .classical = std::move(endorsement.value()),
+        .classical = endorsements->get(ccf::IdentityType::CLASSICAL),
         .pq = endorsements->get(ccf::IdentityType::PQ)};
     }
   };

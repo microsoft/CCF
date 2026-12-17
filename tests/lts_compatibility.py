@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) Microsoft Corporation. All rights reserved.
 # Licensed under the Apache 2.0 License.
+import base64
 import copy
 import datetime
 import json
@@ -9,6 +10,7 @@ import platform
 import re
 import shutil
 
+import ccf.cose
 import ccf.ledger
 import infra.crypto
 import infra.e2e_args
@@ -24,9 +26,22 @@ import infra.utils
 import suite.test_requirements as reqs
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
+from cryptography.hazmat.primitives.serialization import load_der_public_key
 from e2e_logging import test_random_receipts
-from governance import test_all_nodes_cert_renewal, test_service_cert_renewal
+from governance import (
+    check_receipts_with_keys,
+    check_service_receipts,
+    committed_txid,
+    test_all_nodes_cert_renewal,
+    test_pq_service_identity_activation,
+    test_service_cert_renewal,
+)
 from loguru import logger as LOG
+from recovery import (
+    CLASSICAL_IDENTITY_KEY,
+    PQ_IDENTITY_KEY,
+    PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT_TABLE,
+)
 
 # Assumption:
 # By default, this assumes that the local checkout is not a non-release branch (e.g. main)
@@ -662,6 +677,132 @@ def run_code_upgrade_from(
                     log_capture=[],
                 )
             network.create_and_wait_for_ledger_chunk()
+
+            if old_nodes[0].major_version == 7 and primary.major_version == 8:
+                # A primary booted from a snapshot cannot admit a joiner
+                # replaying from genesis. Keep the full-ledger upgrade node.
+                def startup_seqno(node):
+                    with node.client() as client:
+                        return client.get("/node/state").body.json()["startup_seqno"]
+
+                upgraded = network.get_joined_nodes()
+                original_size = len(upgraded)
+                replay_node = next(n for n in upgraded if startup_seqno(n) == 0)
+                for node in upgraded:
+                    if node == replay_node:
+                        continue
+                    primary, _ = network.find_primary()
+                    network.retire_node(primary, node)
+                    node.stop()
+                primary, _ = network.find_primary()
+                network.wait_for_all_nodes_to_commit(primary)
+                before_activation = network.get_committed_snapshots(primary)
+                pending = create_and_join_node(
+                    network,
+                    args,
+                    to_binary_dir,
+                    to_library_dir,
+                    to_version,
+                    node_container_image=to_container_image,
+                    from_snapshot=False,
+                )
+                classical_txid, pq_txid = test_pq_service_identity_activation(
+                    network, args, pending
+                )
+
+                # The network defaults still refer to the 7.x install.
+                def join_upgraded(snapshots_dir=None):
+                    node = create_and_join_node(
+                        network,
+                        args,
+                        to_binary_dir,
+                        to_library_dir,
+                        to_version,
+                        node_container_image=to_container_image,
+                        from_snapshot=snapshots_dir is not None,
+                        snapshots_dir=snapshots_dir,
+                        fetch_recent_snapshot=False,
+                        copy_ledger=True,
+                    )
+                    network.trust_node(node, args)
+                    expected = 0
+                    if snapshots_dir:
+                        name = ccf.ledger.latest_snapshot(snapshots_dir)
+                        assert name is not None
+                        expected, _ = ccf.ledger.snapshot_index_from_filename(name)
+                    assert startup_seqno(node) == expected
+                    check_service_receipts(
+                        network, node, classical_txid, expect_pq=False
+                    )
+                    check_service_receipts(network, node, pq_txid, expect_pq=True)
+
+                join_upgraded()
+                join_upgraded(before_activation)
+                join_upgraded(network.get_committed_snapshots(primary))
+                while len(network.get_joined_nodes()) < original_size:
+                    join_upgraded()
+                if len(network.get_joined_nodes()) > original_size:
+                    network.resize(original_size, args)
+                primary, _ = network.find_primary()
+                network.save_service_identity(args)
+            else:
+                return
+
+        LOG.info("Recover the upgraded, ML-DSA-activated service from its ledger")
+        ledger_dir, committed_dirs = primary.get_ledger()
+        with infra.network.network(
+            args.nodes,
+            binary_directory=to_binary_dir,
+            library_directory=to_library_dir,
+            version=to_version,
+            existing_network=network,
+        ) as recovered:
+            disable_openapi_validation(recovered)
+            recovered.start_in_recovery(
+                args,
+                ledger_dir,
+                committed_dirs,
+                set_authenticate_session="COSE",
+                node_container_image=to_container_image,
+            )
+            recovered.recover(args)
+            primary, _ = recovered.find_primary()
+            recovered.txs.issue(recovered, number_txs=1, wait_for_sync=True)
+            recovered.txs.verify(network=recovered)
+            check_service_receipts(
+                recovered, primary, committed_txid(recovered, primary), expect_pq=True
+            )
+
+            # COSE receipts omit endorsements. Authenticate each old signing
+            # key with its recovered identity before checking historical receipts.
+            recovered.create_and_wait_for_ledger_chunk(primary)
+            ledger = ccf.ledger.Ledger(primary.remote.ledger_paths())
+            tables, _ = ledger.get_latest_public_state()
+            writes = tables[PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT_TABLE]
+
+            def endorsed_key(identity, cert):
+                entry = json.loads(writes[identity])
+                previous = ledger.get_transaction(entry["previous_version"])
+                previous_writes = previous.get_public_domain().get_tables()[
+                    PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT_TABLE
+                ]
+                assert set(previous_writes) == {identity}
+                _, _, key = ccf.cose.verify_cose_sign1_with_cert(
+                    cert.encode(), base64.b64decode(entry["endorsement"])
+                )
+                assert key == base64.b64decode(
+                    json.loads(previous_writes[identity])["endorsing_key"]
+                )
+                return load_der_public_key(key)
+
+            classical_key = endorsed_key(
+                CLASSICAL_IDENTITY_KEY, recovered.get_service_identity()
+            )
+            pq_key = endorsed_key(
+                PQ_IDENTITY_KEY, recovered.get_pq_service_certificate()
+            )
+            check_receipts_with_keys(primary, classical_txid, classical_key, None)
+            check_receipts_with_keys(primary, pq_txid, classical_key, pq_key)
 
 
 @reqs.description("Run live compatibility with latest LTS")

@@ -11,10 +11,11 @@
 #include "crypto/certs.h"
 #include "crypto/openssl/ec_key_pair.h"
 
+#include <mutex>
 #include <openssl/crypto.h>
 #include <optional>
+#include <stdexcept>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -28,13 +29,10 @@ namespace ccf
     std::optional<ccf::crypto::Pem> pq_cert = std::nullopt;
 
   private:
-    // The certificates are replaced when a write to the service table
-    // commits, while requests on other threads read them. Once the identity
-    // is shared between threads they are accessed through locked_certs() or
-    // locked_certs_mut(). The keys do not change by then.
+    // A pending key is local to this node, never copied or serialised.
+    ccf::crypto::MLDSAKeyPairPtr pending_pq_key;
+    // Protects the certificates and the transition from pending to active.
     mutable ccf::ds::Mutex certs_lock;
-
-    using Certs = std::pair<ccf::crypto::Pem, std::optional<ccf::crypto::Pem>>;
 
     // Renewal reads the subject of the current certificate, without holding
     // the lock while the new certificate is signed
@@ -42,12 +40,6 @@ namespace ccf
     {
       const ccf::crypto::Pem current = locked_certs().cert;
       return ccf::crypto::make_verifier(current)->subject_der();
-    }
-
-    [[nodiscard]] Certs copy_certs() const
-    {
-      const auto certs = locked_certs();
-      return {certs.cert, certs.pq_cert};
     }
 
   public:
@@ -103,11 +95,13 @@ namespace ccf
 
     bool operator==(const NetworkIdentity& other) const
     {
-      // The certificates are copied one identity at a time, so that no two
-      // locks are held together
-      return this == &other ||
-        (priv_key == other.priv_key && pq_priv_key == other.pq_priv_key &&
-         copy_certs() == other.copy_certs());
+      if (this == &other)
+      {
+        return true;
+      }
+      std::scoped_lock guard(certs_lock, other.certs_lock);
+      return priv_key == other.priv_key && pq_priv_key == other.pq_priv_key &&
+        cert == other.cert && pq_cert == other.pq_cert;
     }
 
     NetworkIdentity(
@@ -152,23 +146,21 @@ namespace ccf
         subject_name_der, pq_parameter_set, valid_from, validity_period_days);
     }
 
-    NetworkIdentity(const NetworkIdentity& other) :
-      priv_key(other.priv_key),
-      pq_priv_key(other.pq_priv_key)
+    NetworkIdentity(const NetworkIdentity& other)
     {
-      std::tie(cert, pq_cert) = other.copy_certs();
+      *this = other;
     }
 
     NetworkIdentity& operator=(const NetworkIdentity& other)
     {
       if (this != &other)
       {
+        std::scoped_lock guard(certs_lock, other.certs_lock);
+        pending_pq_key.reset();
         priv_key = other.priv_key;
         pq_priv_key = other.pq_priv_key;
-        auto other_certs = other.copy_certs();
-        auto certs = locked_certs_mut();
-        certs.cert = std::move(other_certs.first);
-        certs.pq_cert = std::move(other_certs.second);
+        cert = other.cert;
+        pq_cert = other.pq_cert;
       }
       return *this;
     }
@@ -218,6 +210,26 @@ namespace ccf
       locked_certs_mut().cert = new_cert;
     }
 
+    void set_committed_certificates(
+      ccf::crypto::Pem new_cert, std::optional<ccf::crypto::Pem> new_pq_cert)
+    {
+      std::scoped_lock guard(certs_lock);
+      if (new_pq_cert && pending_pq_key)
+      {
+        if (
+          ccf::crypto::make_verifier(*new_pq_cert)->public_key_der() !=
+          pending_pq_key->public_key_der())
+        {
+          throw std::logic_error(
+            "Committed ML-DSA certificate does not match the pending key");
+        }
+        pq_priv_key = pending_pq_key->private_key_pem();
+        pending_pq_key.reset();
+      }
+      cert = std::move(new_cert);
+      pq_cert = std::move(new_pq_cert);
+    }
+
     void set_pq_certificate(const std::optional<ccf::crypto::Pem>& new_pq_cert)
     {
       locked_certs_mut().pq_cert = new_pq_cert;
@@ -231,11 +243,34 @@ namespace ccf
     /// The ML-DSA service key, or nullptr for a classical-only service.
     [[nodiscard]] ccf::crypto::MLDSAKeyPairPtr get_pq_key_pair() const
     {
+      std::scoped_lock guard(certs_lock);
       if (!pq_priv_key.has_value())
       {
         return nullptr;
       }
       return ccf::crypto::make_mldsa_key_pair(pq_priv_key.value());
+    }
+
+    [[nodiscard]] ccf::crypto::MLDSAKeyPairPtr get_pending_pq_key() const
+    {
+      std::scoped_lock guard(certs_lock);
+      return pending_pq_key;
+    }
+
+    [[nodiscard]] ccf::crypto::MLDSAKeyPairPtr get_or_create_pending_pq_key(
+      ccf::crypto::MLDSAParameterSet parameter_set)
+    {
+      std::scoped_lock guard(certs_lock);
+      if (pq_priv_key)
+      {
+        throw std::logic_error("The service already has a PQ identity");
+      }
+      // Concurrent proposals and retries must prepare the same signing key.
+      if (!pending_pq_key)
+      {
+        pending_pq_key = ccf::crypto::make_mldsa_key_pair(parameter_set);
+      }
+      return pending_pq_key;
     }
 
   private:

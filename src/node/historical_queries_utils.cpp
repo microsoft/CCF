@@ -23,6 +23,17 @@ namespace
 {
   using Endorsements = std::vector<std::vector<uint8_t>>;
 
+  ccf::SeqNo signature_seqno(const ccf::cose::CcfCoseReceipt& receipt)
+  {
+    const auto tx_id = ccf::TxID::from_str(receipt.phdr.ccf.txid);
+    if (!tx_id.has_value())
+    {
+      throw std::logic_error(std::format(
+        "Failed to convert txid {} to ccf::TxID", receipt.phdr.ccf.txid));
+    }
+    return tx_id->seqno;
+  }
+
   struct FetchResult
   {
     std::optional<Endorsements> endorsements{std::nullopt};
@@ -454,11 +465,15 @@ namespace ccf
       chains.emplace(
         IdentityType::CLASSICAL, std::move(cose_endorsements.value()));
 
-      if (state->receipt->cose_signatures.contains(IdentityType::PQ))
+      const auto& signatures = state->receipt->cose_signatures;
+      if (const auto pq = signatures.find(IdentityType::PQ);
+          pq != signatures.end())
       {
+        // The first PQ signature can also cover leaves before activation.
+        const auto seqno =
+          signature_seqno(cose::decode_ccf_receipt(pq->second, false));
         auto pq_endorsements =
-          network_identity_subsystem->get_cose_endorsements_chain_pq(
-            state->transaction_id.seqno);
+          network_identity_subsystem->get_cose_endorsements_chain_pq(seqno);
         if (pq_endorsements.has_value())
         {
           chains.emplace(IdentityType::PQ, std::move(pq_endorsements.value()));
@@ -482,12 +497,7 @@ namespace ccf
       auto receipt =
         cose::decode_ccf_receipt(cose_receipt, /* recompute_root */ true);
 
-      const auto tx_id = ccf::TxID::from_str(receipt.phdr.ccf.txid);
-      if (!tx_id.has_value())
-      {
-        throw std::logic_error(std::format(
-          "Failed to convert txid {} to ccf::TxID", receipt.phdr.ccf.txid));
-      }
+      const auto seqno = signature_seqno(receipt);
 
       const bool is_pq_alg =
         ccf::cose::parameter_set_for_algorithm(receipt.phdr.alg).has_value();
@@ -495,13 +505,13 @@ namespace ccf
       if (is_pq_alg)
       {
         const auto trusted_key =
-          network_identity_subsystem->get_trusted_identity_for_pq(tx_id->seqno);
+          network_identity_subsystem->get_trusted_identity_for_pq(seqno);
         if (!trusted_key)
         {
           throw std::logic_error(std::format(
             "Verifying receipt for seqno {} failed due to trusted PQ key "
             "absence",
-            tx_id->seqno));
+            seqno));
         }
         const auto trusted_key_der = trusted_key->public_key_der();
         verifier = ccf::crypto::make_cose_verifier_from_key(
@@ -510,12 +520,12 @@ namespace ccf
       else
       {
         const auto trusted_key =
-          network_identity_subsystem->get_trusted_identity_for(tx_id->seqno);
+          network_identity_subsystem->get_trusted_identity_for(seqno);
         if (!trusted_key)
         {
           throw std::logic_error(std::format(
             "Verifying receipt for seqno {} failed due to trusted key absence",
-            tx_id->seqno));
+            seqno));
         }
         verifier = ccf::crypto::make_cose_verifier_from_key(
           trusted_key->public_key_pem());

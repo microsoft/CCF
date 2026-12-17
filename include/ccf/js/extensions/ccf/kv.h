@@ -6,9 +6,11 @@
 #include "ccf/js/namespace_restrictions.h"
 
 #include <memory>
+#include <quickjs/quickjs.h>
 
 namespace ccf::kv
 {
+  class CompactedVersionConflict;
   class Tx;
 }
 
@@ -33,6 +35,10 @@ namespace ccf::js::extensions
 
     void install(js::core::Context& ctx) override;
 
+    // Return the JS exception from the callback. The frontend can retry once
+    // QuickJS has returned and rethrow_trapped_exceptions() runs.
+    [[nodiscard]] static JSValue trap_compaction_conflict(
+      JSContext* ctx, const ccf::kv::CompactedVersionConflict& e);
     void rethrow_trapped_exceptions() const;
   };
 }
