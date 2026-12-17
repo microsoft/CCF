@@ -561,6 +561,9 @@ class LedgerValidator:
 
         self.service_status: str | None = None
         self.service_cert: str | None = None
+        self.service_has_pq_cert = False
+        # PEM public keys published in the signing identities table
+        self.signing_keys: dict[signatures.IdentityType, bytes] = {}
 
     def last_verified_txid(self) -> TxID:
         return TxID(self.last_verified_view, self.last_verified_seqno)
@@ -782,6 +785,16 @@ class LedgerValidator:
                 assert self.service_status is None, self.service_status
             self.service_status = updated_status
             self.service_cert = updated_service_json["cert"]
+            self.service_has_pq_cert = updated_service_json.get("pq_cert") is not None
+
+        if self.verification_level >= VerificationLevel.FULL:
+            for identity_type, key in signatures.parse_signing_identities_from_tx(
+                tables
+            ).items():
+                if key is None:
+                    self.signing_keys.pop(identity_type, None)
+                else:
+                    self.signing_keys[identity_type] = key
 
         is_signature_tx = signatures.is_signature_transaction(tables)
         if is_signature_tx:
@@ -790,8 +803,10 @@ class LedgerValidator:
         if is_signature_tx and self.verification_level >= VerificationLevel.MERKLE:
             assert transaction.gcm_header is not None
             if self.verification_level >= VerificationLevel.FULL:
+                self._check_signing_identities(tables)
                 collateral = signatures.RootSignatureCollateral(
                     service_cert_pem=self.service_cert,
+                    signing_keys=self.signing_keys,
                     node_certificates=self.node_certificates,
                     check_signing_node=self._verify_signing_node_status,
                 )
@@ -848,6 +863,22 @@ class LedgerValidator:
                     self.merkle.add_leaf(transaction.get_tx_digest(), False)
             else:
                 self.merkle.add_leaf(transaction.get_tx_digest(), False)
+
+    def _check_signing_identities(self, tables: dict) -> None:
+        """Verify that every COSE signature of a signature transaction has a
+        published service signing identity."""
+        pq = signatures.IdentityType.PQ
+        if self.service_has_pq_cert and pq not in self.signing_keys:
+            raise ValueError(
+                "Service has a PQ certificate but no PQ signing identity is published"
+            )
+        if (
+            pq in signatures.parse_cose_signatures_from_tx(tables)
+            and pq not in self.signing_keys
+        ):
+            raise ValueError(
+                "Transaction has a PQ signature but no PQ signing identity is published"
+            )
 
     def _verify_signing_node_status(self, signing_node: str) -> None:
         """Verify that ``signing_node`` is a known, non-pending member of the network.

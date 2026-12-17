@@ -60,6 +60,10 @@ To verify ledger integrity, pass each transaction to a ``LedgerValidator``:
         for transaction in chunk:
             validator.add_transaction(transaction)
 
+At the default ``FULL`` verification level, ``LedgerValidator`` requires and verifies, in every signature transaction, a COSE signature of each service signing identity published in the ledger so far, including the ML-DSA identity.
+
+To verify a single signature transaction, call ``ccf.signatures.verify_all_root_signatures`` with the service public keys in ``RootSignatureCollateral.signing_keys``: each key given must have signed the transaction, and a signature of an identity type with no key is not verified.
+
 ``LedgerValidator`` automatically prunes its Merkle tree to limit memory use when verifying large ledgers.
 
 For trees used directly, ``ccf.merkletree.MerkleTree.flush(index)`` discards leaves before ``index`` without changing the root.

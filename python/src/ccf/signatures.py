@@ -11,8 +11,8 @@ from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, utils
-from cryptography.x509 import load_pem_x509_certificate
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa, utils
+from cryptography.x509 import load_der_x509_certificate, load_pem_x509_certificate
 
 import ccf.cose
 from ccf.merkletree import MerkleTree
@@ -29,8 +29,13 @@ SIGNATURE_TX_TABLE_NAME: str = "public:ccf.internal.signatures"
 COSE_SIGNATURE_TX_TABLE_NAME: str = "public:ccf.internal.cose_signatures"
 """KV table carrying the COSE Sign1 signature over the Merkle root."""
 
+SIGNING_IDENTITIES_TABLE_NAME: str = "public:ccf.gov.service.signing_identities"
+"""KV table carrying the service signing public keys, by identity type."""
+
 WELL_KNOWN_SINGLETON_TABLE_KEY: bytes = bytes(bytearray(8))
 """Key used by CCF to record entries in single-row KV tables."""
+
+_IDENTITY_TYPE_KEY_SIZE = 8
 
 
 class IdentityType(IntEnum):
@@ -142,6 +147,103 @@ def parse_cose_signature_from_tx(tx_tables: Mapping[str, Any]) -> bytes | None:
     return base64.b64decode(json.loads(encoded))
 
 
+def _identity_type_from_table_key(key: bytes) -> IdentityType:
+    if len(key) != _IDENTITY_TYPE_KEY_SIZE:
+        raise ValueError(f"Invalid identity type table key: {key.hex()}")
+    return IdentityType(int.from_bytes(key, "little"))
+
+
+def _by_identity_type(table: Mapping[bytes, Any] | None) -> dict[IdentityType, Any]:
+    entries = {
+        _identity_type_from_table_key(key): value
+        for key, value in (table or {}).items()
+    }
+    return dict(sorted(entries.items()))
+
+
+def parse_cose_signatures_from_tx(
+    tx_tables: Mapping[str, Any],
+) -> dict[IdentityType, bytes]:
+    """Return the COSE Sign1 bytes written by this tx, by identity type."""
+    table = _by_identity_type(tx_tables.get(COSE_SIGNATURE_TX_TABLE_NAME))
+    return {
+        identity_type: base64.b64decode(json.loads(encoded))
+        for identity_type, encoded in table.items()
+        if encoded is not None
+    }
+
+
+_COSE_KEY_KTY, _COSE_KEY_ALG = 1, 3
+_COSE_KTY_EC2, _COSE_KTY_AKP = 2, 7
+_COSE_EC2_CRV, _COSE_EC2_X, _COSE_EC2_Y = -1, -2, -3
+_COSE_AKP_PUB = -1
+_COSE_EC2_CURVES: dict[int, type[ec.EllipticCurve]] = {
+    1: ec.SECP256R1,
+    2: ec.SECP384R1,
+    3: ec.SECP521R1,
+}
+_COSE_AKP_KEYS: dict[int, Any] = {
+    ccf.cose.COSE_ALG_ML_DSA_44: mldsa.MLDSA44PublicKey,
+    ccf.cose.COSE_ALG_ML_DSA_65: mldsa.MLDSA65PublicKey,
+    ccf.cose.COSE_ALG_ML_DSA_87: mldsa.MLDSA87PublicKey,
+}
+
+
+def _public_key_from_cose_key(cose_key: bytes) -> Any:
+    key = ccf.cose.decode_cbor(cose_key, name="COSE_Key")
+    if type(key) is not dict:
+        raise ValueError("COSE_Key must be a map")
+    kty = key.get(_COSE_KEY_KTY)
+    try:
+        if kty == _COSE_KTY_EC2:
+            return ec.EllipticCurvePublicNumbers(
+                int.from_bytes(key[_COSE_EC2_X], "big"),
+                int.from_bytes(key[_COSE_EC2_Y], "big"),
+                _COSE_EC2_CURVES[key[_COSE_EC2_CRV]](),
+            ).public_key()
+        if kty == _COSE_KTY_AKP:
+            return _COSE_AKP_KEYS[key[_COSE_KEY_ALG]].from_public_bytes(
+                key[_COSE_AKP_PUB]
+            )
+    except (KeyError, TypeError) as exc:
+        raise ValueError("Malformed COSE_Key") from exc
+    raise ValueError(f"Unsupported COSE_Key kty: {kty!r}")
+
+
+def public_key_from_signing_identity(encoded: bytes) -> bytes:
+    """Return the PEM public key of a service signing identity table value."""
+    identity = json.loads(encoded)
+    kind = identity["kind"]
+    value = base64.b64decode(identity["value"], validate=True)
+    if kind == "X509_CERT_DER":
+        key = load_der_x509_certificate(value).public_key()
+    elif kind == "X509_SPKI_DER":
+        key = serialization.load_der_public_key(value)
+    elif kind == "COSE_KEY":
+        key = _public_key_from_cose_key(value)
+    else:
+        raise ValueError(f"Unknown signing identity kind: {kind!r}")
+    return key.public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+
+
+def parse_signing_identities_from_tx(
+    tx_tables: Mapping[str, Any],
+) -> dict[IdentityType, bytes | None]:
+    """Return the PEM service public keys written by this tx, by identity type.
+
+    A removed identity maps to ``None``.
+    """
+    table = _by_identity_type(tx_tables.get(SIGNING_IDENTITIES_TABLE_NAME))
+    keys: dict[IdentityType, bytes | None] = {}
+    for identity_type, encoded in table.items():
+        key = None if encoded is None else public_key_from_signing_identity(encoded)
+        keys[identity_type] = key
+    return keys
+
+
 # ---------------------------------------------------------------------------
 # Primitive verifiers: pure crypto / comparison, take direct inputs
 # ---------------------------------------------------------------------------
@@ -241,7 +343,12 @@ class RootSignatureCollateral:
     """Signing identities needed to verify a transaction's root signatures."""
 
     service_cert_pem: str | None = None
-    """PEM service certificate."""
+    """PEM service certificate, verifying the CLASSICAL COSE signature when
+    ``signing_keys`` has no CLASSICAL key."""
+
+    signing_keys: Mapping[IdentityType, bytes] | None = None
+    """PEM service public keys by identity type. The transaction must carry a
+    COSE signature of each; a signature of any other type is not verified."""
 
     node_certificates: Mapping[str, bytes] | None = None
     """PEM certificates of known nodes, by node id."""
@@ -255,6 +362,17 @@ class RootSignature(Enum):
 
     RAW = "raw"
     COSE_EC384 = "cose_ec384"
+    COSE_MLDSA44 = "cose_mldsa44"
+    COSE_MLDSA65 = "cose_mldsa65"
+    COSE_MLDSA87 = "cose_mldsa87"
+
+
+_COSE_HEADER_ALG = 1
+_MLDSA_SCHEMES: dict[int, RootSignature] = {
+    ccf.cose.COSE_ALG_ML_DSA_44: RootSignature.COSE_MLDSA44,
+    ccf.cose.COSE_ALG_ML_DSA_65: RootSignature.COSE_MLDSA65,
+    ccf.cose.COSE_ALG_ML_DSA_87: RootSignature.COSE_MLDSA87,
+}
 
 
 def _verify_raw_root(
@@ -287,25 +405,47 @@ def _verify_raw_root(
     return RootSignature.RAW, TxID(payload.view, payload.seqno)
 
 
-def _verify_cose_root(
+def _verify_cose_roots(
     tx_tables: Mapping[str, Any],
     computed_root: bytes,
     collateral: RootSignatureCollateral,
-) -> tuple[RootSignature, TxID] | None:
-    """Verify the COSE Sign1 root signature, and return the scheme and the
-    transaction it attests, or ``None`` if absent."""
-    cose_sign1 = parse_cose_signature_from_tx(tx_tables)
-    if cose_sign1 is None:
-        return None
+) -> list[tuple[RootSignature, TxID]]:
+    """Verify the COSE Sign1 root signatures, and return the scheme and the
+    attested transaction of each one verified."""
+    cose_signatures = parse_cose_signatures_from_tx(tx_tables)
+    signing_keys = collateral.signing_keys or {}
+    for identity_type in signing_keys:
+        if identity_type not in cose_signatures:
+            raise ValueError(
+                f"Transaction has no {identity_type.name} COSE root signature"
+            )
 
-    if collateral.service_cert_pem is None:
-        raise ValueError(
-            "Cannot verify COSE root signature without a known service certificate"
-        )
-    phdr, _, _ = verify_cose_root_signature(
-        collateral.service_cert_pem, computed_root, cose_sign1
-    )
-    return RootSignature.COSE_EC384, TxID.from_str(phdr["ccf.v1"]["txid"])
+    verified: list[tuple[RootSignature, TxID]] = []
+    for identity_type, cose_sign1 in cose_signatures.items():
+        signing_key = signing_keys.get(identity_type)
+        if signing_key is not None:
+            phdr, _, _ = verify_cose_root_signature_with_key(
+                signing_key, computed_root, cose_sign1
+            )
+        elif identity_type == IdentityType.CLASSICAL:
+            if collateral.service_cert_pem is None:
+                raise ValueError(
+                    "Cannot verify COSE root signature without a known service certificate"
+                )
+            phdr, _, _ = verify_cose_root_signature(
+                collateral.service_cert_pem, computed_root, cose_sign1
+            )
+        else:
+            continue
+
+        alg = phdr.get(_COSE_HEADER_ALG)
+        if (identity_type == IdentityType.PQ) != (alg in _MLDSA_SCHEMES):
+            raise ValueError(
+                f"{identity_type.name} COSE root signature has an unexpected algorithm"
+            )
+        scheme = _MLDSA_SCHEMES.get(alg, RootSignature.COSE_EC384)
+        verified.append((scheme, TxID.from_str(phdr["ccf.v1"]["txid"])))
+    return verified
 
 
 SIGNATURE_TABLE_NAMES: frozenset[str] = frozenset(
@@ -329,20 +469,16 @@ def verify_all_root_signatures(
     computed_root: bytes,
     collateral: RootSignatureCollateral,
 ) -> tuple[list[RootSignature], TxID]:
-    """Verify every root signature this transaction carries, and return the
-    schemes verified and the transaction they attest.
+    """Verify the root signatures of this transaction which the collateral
+    covers, and return the schemes verified and the transaction they attest.
 
-    Raises if a signature fails to verify, if there is none to verify, or if the
-    signatures disagree on which transaction they cover.
+    Raises if a signature fails to verify, if there is none to verify, if a key
+    in ``collateral.signing_keys`` has no signature, or if the signatures
+    disagree on which transaction they cover.
     """
-    verified = [
-        result
-        for result in (
-            _verify_raw_root(tx_tables, computed_root, collateral),
-            _verify_cose_root(tx_tables, computed_root, collateral),
-        )
-        if result is not None
-    ]
+    raw = _verify_raw_root(tx_tables, computed_root, collateral)
+    verified = [] if raw is None else [raw]
+    verified += _verify_cose_roots(tx_tables, computed_root, collateral)
     if not verified:
         raise ValueError("Transaction contained no verifiable signature blob")
 
