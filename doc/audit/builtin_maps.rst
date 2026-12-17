@@ -501,8 +501,8 @@ To verify a detached entry, supply the proposal body from the ``proposals`` tabl
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Legacy replay window for COSE signed proposals.
-While both windows are in use, CCF checks for duplicates in both and uses this window to determine the median timestamp and which proposals to evict.
-Proposals recorded by older primaries may have only a legacy entry.
+While both windows are in use, an upgraded primary checks for duplicates in both and uses this window to determine the median timestamp and which proposals to evict.
+Older primaries read and write only the legacy window, even when a matching v2 entry exists.
 
 **Key** The ``ccf.gov.msg.created_at`` protected header as a zero-padded 10-digit decimal string, a colon, and the hex-encoded SHA-256 digest of the COSE Sign1 signature bytes.
 
@@ -512,6 +512,8 @@ Proposals recorded by older primaries may have only a legacy entry.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Replay window for COSE signed proposals, containing up to ``recent_cose_proposals_window_size`` entries (default 100).
+Only a primary that checks this window can detect a re-signed proposal, and only if the proposal has a v2 entry.
+Proposals recorded solely by older primaries have no such entry.
 When maintaining both windows, CCF removes entries whose proposal IDs are no longer in the legacy window on each successful submission.
 If only the v2 window contains entries, CCF uses it alone for replay checks and eviction.
 

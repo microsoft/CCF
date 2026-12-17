@@ -6,7 +6,10 @@ import os
 import tempfile
 import uuid
 from contextlib import contextmanager
+from pathlib import Path
 
+import cbor2
+import ccf.cose
 import ccf.ledger
 import infra.clients
 import infra.e2e_args
@@ -17,6 +20,8 @@ import infra.path
 import infra.proc
 import infra.proposal
 import suite.test_requirements as reqs
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ec
 from loguru import logger as LOG
 
 
@@ -495,28 +500,54 @@ def test_proposal_replay_protection(network, args):
         # Fill window size with proposals
         window_size = 100
         now = infra.clients.get_clock()
-        submitted = []
-        for i in range(window_size):
+        for i in range(window_size - 1):
             c.set_created_at_override((now + i).moment())
             proposal = unique_always_accept_noop()
             r = c.post("/gov/members/proposals:create", proposal)
             assert r.status_code == 200, r.body.text()
-            submitted.append(proposal)
 
-        # Re-submitting the last proposal is detected as a replay
-        last_index = window_size - 1
-        last_id = r.body.json()["proposalId"]
-        c.set_created_at_override((now + last_index).moment())
-        r = c.repeat_last_request()
-        assert (
-            r.status_code == 400 and r.body.json()["error"]["code"] == "ProposalReplay"
-        ), r.body.text()
+        # Fill the last slot with two valid signatures over identical COSE bytes.
+        path = "/gov/members/proposals:create"
+        member = node.identity("member0")
+        cert = Path(member.cert).read_text()
+        key = Path(member.key).read_text()
+        payload = json.dumps(always_accept_noop).encode()
+        phdr = infra.clients.cose_protected_headers_api_v1(
+            path, int((now + (window_size - 1)).moment().timestamp())
+        )
+        original = ccf.cose.create_cose_sign1(payload, key, cert, phdr)
+        tag = cbor2.loads(original)
+        protected, unprotected, body, signature = tag.value
+        public_key = x509.load_pem_x509_certificate(cert.encode()).public_key()
+        if isinstance(public_key, ec.EllipticCurvePublicKey):
+            # Use the other valid ECDSA signature even with deterministic signers.
+            width = len(signature) // 2
+            s = int.from_bytes(signature[width:], "big")
+            other = signature[:width] + (public_key.curve.group_order - s).to_bytes(
+                width, "big"
+            )
+            resigned = cbor2.dumps(
+                cbor2.CBORTag(tag.tag, [protected, unprotected, body, other])
+            )
+        else:
+            resigned = ccf.cose.create_cose_sign1(payload, key, cert, phdr)
 
-        # Sign the same protected headers and payload again, not just a retry.
-        r = c.post("/gov/members/proposals:create", submitted[last_index])
-        assert r.status_code == 400, r.body.text()
-        assert r.body.json()["error"]["code"] == "ProposalReplay", r.body.text()
-        assert last_id in r.body.json()["error"]["message"], r.body.text()
+        for envelope in (original, resigned):
+            ccf.cose.verify_cose_sign1_with_cert(cert.encode(), envelope, use_key=False)
+        protected2, _, body2, signature2 = cbor2.loads(resigned).value
+        assert protected2 == protected and body2 == body
+        assert signature2 != signature
+
+        headers = {"content-type": infra.clients.CONTENT_TYPE_COSE}
+        with node.api_versioned_client(api_version=args.gov_api_version) as raw:
+            r = raw.post(path, original, headers=headers)
+            assert r.status_code == 200, r.body.text()
+            last_id = r.body.json()["proposalId"]
+            for envelope in (original, resigned):
+                r = raw.post(path, envelope, headers=headers)
+                assert r.status_code == 400, r.body.text()
+                assert r.body.json()["error"]["code"] == "ProposalReplay", r.body.text()
+                assert last_id in r.body.json()["error"]["message"], r.body.text()
 
         # Submitting proposals earlier than, or in the first half of the window is rejected
         c.set_created_at_override((now - 1).moment())

@@ -1,2 +1,2 @@
-Governance proposal IDs and [replay checks](doc/use_apps/issue_commands.rst#idempotence) now use the COSE Sign1 bytes to be signed, so re-signing an identical request no longer makes it distinct.
-This replay protection does not cover re-signed requests for which an older primary recorded only the signature digest.
+Governance proposal IDs now use the COSE Sign1 bytes to be signed, and upgraded primaries [reject re-signed requests](doc/use_apps/issue_commands.rst#idempotence) when the v2 replay window contains the corresponding digest.
+Older primaries check and record only signature digests, so they ignore v2 entries and leave no v2 record for upgraded primaries to check.
