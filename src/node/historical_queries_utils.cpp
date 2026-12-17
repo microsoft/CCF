@@ -178,8 +178,13 @@ namespace ccf
         const bool cached = endorsement.has_value();
         if (!cached)
         {
+          const auto& service_identity = network_identity_subsystem.get();
+          if (!service_identity || service_identity->get_key_pair() == nullptr)
+          {
+            return std::nullopt;
+          }
           endorsement = create_service_endorsement(
-            identity, network_identity_subsystem.get()->priv_key, service_cert);
+            identity, service_identity->priv_key, service_cert);
         }
 
         // Check the chain which a client verifies, from the node certificate

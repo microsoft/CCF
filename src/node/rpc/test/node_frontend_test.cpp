@@ -1067,17 +1067,29 @@ TEST_CASE("Add a node to an opening service")
 
   INFO("A service with an ML-DSA identity only admits ML-DSA capable nodes");
   REQUIRE(network.identity->pq_cert.has_value());
-  SUBCASE("Join waits for the committed ML-DSA identity")
+  SUBCASE("Join waits for the committed service identities")
   {
+    const auto classical_cert = network.identity->cert;
     network.identity = NetworkIdentity::from_join_response(*network.identity);
+    REQUIRE(network.identity->get_held_key());
     REQUIRE(network.identity->get_held_pq_key());
+    REQUIRE_FALSE(network.identity->get_key_pair());
     REQUIRE_FALSE(network.identity->get_pq_key_pair());
     JoinNetworkNodeToNode::In in;
     in.public_encryption_key = node_public_encryption_key;
     in.mldsa_supported = true;
-    const auto response = frontend_process(frontend, in, "join", caller);
-    check_error(response, HTTP_STATUS_SERVICE_UNAVAILABLE);
-    check_error_message(response, "Waiting for ML-DSA activation to commit");
+    const auto waiting_classical =
+      frontend_process(frontend, in, "join", caller);
+    check_error(waiting_classical, HTTP_STATUS_SERVICE_UNAVAILABLE);
+    check_error_message(
+      waiting_classical, "Waiting for service identity to commit");
+
+    network.identity->set_committed_certificates(classical_cert, std::nullopt);
+    REQUIRE(network.identity->get_key_pair());
+    REQUIRE_FALSE(network.identity->get_pq_key_pair());
+    const auto waiting_pq = frontend_process(frontend, in, "join", caller);
+    check_error(waiting_pq, HTTP_STATUS_SERVICE_UNAVAILABLE);
+    check_error_message(waiting_pq, "Waiting for ML-DSA activation to commit");
     return;
   }
   {

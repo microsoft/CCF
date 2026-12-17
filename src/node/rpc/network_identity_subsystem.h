@@ -554,15 +554,17 @@ namespace ccf
         fail_fetching(e.what());
       }
       // A joiner can see a paired opening or a standalone activation before
-      // the service hook selects the held key for serving.
+      // the service hook selects the held keys for serving.
+      const auto key_pair = network_identity->get_key_pair();
       if (
-        !current.create_txid ||
+        !current.create_txid || !key_pair ||
         (current.pq_endorsement && network_identity->awaiting_pq_activation()))
       {
         LOG_INFO_FMT(
           "Retrying network identity fetch: waiting for {}",
-          current.create_txid ? "local PQ key activation" :
-                                "an open service with a committed identity");
+          !current.create_txid ? "an open service with a committed identity" :
+            !key_pair          ? "local service key activation" :
+                                 "local PQ key activation");
         scheduler->add_delayed_task(
           [this]() { this->fetch_first(); },
           std::chrono::milliseconds(retry_interval_ms));
@@ -585,8 +587,7 @@ namespace ccf
       // network identity public key. During join from a stale snapshot, the
       // live KV may initially expose an older endorsement until ledger replay
       // catches up.
-      const auto& current_pkey =
-        network_identity->get_key_pair()->public_key_der();
+      const auto& current_pkey = key_pair->public_key_der();
       if (endorsement->endorsing_key != current_pkey)
       {
         // Unbounded retry (like the other pre-bootstrap waits above), logging

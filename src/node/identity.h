@@ -30,8 +30,10 @@ namespace ccf
     std::optional<ccf::crypto::Pem> pq_cert = std::nullopt;
 
   private:
-    // History shares this key. Only the serving PEMs above are copied or
-    // serialised, never a key held ahead of the committed prefix.
+    // History shares these keys. Only the serving PEMs above are copied or
+    // serialised, never keys held ahead of the committed prefix.
+    std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> held_key;
+    ccf::crypto::Pem held_cert;
     ccf::crypto::MLDSAKeyPairPtr held_pq_key;
     mutable ccf::ds::Mutex certs_lock;
 
@@ -88,6 +90,14 @@ namespace ccf
       return {certs_lock, cert, pq_cert};
     }
 
+    /// Service CA certificate for authenticating peers over TLS, falling back
+    /// to the certificate from the join response while catching up.
+    [[nodiscard]] ccf::crypto::Pem service_ca_cert() const
+    {
+      std::scoped_lock guard(certs_lock);
+      return cert.empty() ? held_cert : cert;
+    }
+
     /// The certificates, locked for replacing them
     [[nodiscard]] MutLockedCerts locked_certs_mut() CCF_ACQUIRE(certs_lock)
     {
@@ -112,16 +122,11 @@ namespace ccf
       const std::string& valid_from,
       size_t validity_period_days)
     {
-      auto identity_key_pair =
-        std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(curve_id);
-      priv_key = identity_key_pair->private_key_pem();
+      held_key = std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(curve_id);
+      priv_key = held_key->private_key_pem();
 
       cert = ccf::crypto::create_self_signed_cert(
-        identity_key_pair,
-        subject_name,
-        {} /* SAN */,
-        valid_from,
-        validity_period_days);
+        held_key, subject_name, {} /* SAN */, valid_from, validity_period_days);
       create_pq_identity(
         subject_name, pq_parameter_set, valid_from, validity_period_days);
     }
@@ -133,12 +138,11 @@ namespace ccf
       const std::string& valid_from,
       size_t validity_period_days)
     {
-      auto identity_key_pair =
-        std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(curve_id);
-      priv_key = identity_key_pair->private_key_pem();
+      held_key = std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(curve_id);
+      priv_key = held_key->private_key_pem();
 
       cert = ccf::crypto::create_self_signed_cert(
-        identity_key_pair,
+        held_key,
         subject_name_der,
         {} /* SAN */,
         valid_from,
@@ -157,6 +161,8 @@ namespace ccf
       if (this != &other)
       {
         std::scoped_lock guard(certs_lock, other.certs_lock);
+        held_key.reset();
+        held_cert = {};
         held_pq_key.reset();
         priv_key = other.priv_key;
         pq_priv_key = other.pq_priv_key;
@@ -172,9 +178,17 @@ namespace ccf
       const NetworkIdentity& received)
     {
       auto identity = std::make_unique<NetworkIdentity>();
-      identity->priv_key = received.priv_key;
-      identity->cert = received.cert;
       // The sender's committed prefix may be ahead of our snapshot or replay.
+      // Import both keys as held only until committed service state selects
+      // them for serving. Keep the CA cert only for authenticating peers over
+      // TLS while catching up.
+      identity->held_key = received.get_key_pair();
+      if (!identity->held_key)
+      {
+        throw std::logic_error(
+          "Join response is missing the classical service key");
+      }
+      identity->held_cert = received.locked_certs().cert;
       identity->held_pq_key = received.get_pq_key_pair();
       return identity;
     }
@@ -191,8 +205,13 @@ namespace ccf
     ccf::crypto::Pem renew_certificate(
       const std::string& valid_from, size_t validity_period_days)
     {
+      const auto key_pair = get_key_pair();
+      if (key_pair == nullptr)
+      {
+        throw std::logic_error("No classical service key is active");
+      }
       return ccf::crypto::create_self_signed_cert(
-        get_key_pair(),
+        key_pair,
         subject_der(),
         {} /* SAN */,
         valid_from,
@@ -222,21 +241,49 @@ namespace ccf
       locked_certs_mut().cert = new_cert;
     }
 
-    // Replay may still be in a previous service, whose keys we do not hold.
-    [[nodiscard]] bool set_committed_certificates(
+    // Derive serving state from held keys and the committed service record.
+    // Replay may still be in a previous service whose keys we do not hold, in
+    // which case serving remains empty.
+    void set_committed_certificates(
       ccf::crypto::Pem new_cert, std::optional<ccf::crypto::Pem> new_pq_cert)
     {
-      if (
-        ccf::crypto::make_verifier(new_cert)->public_key_der() !=
-        get_key_pair()->public_key_der())
-      {
-        return false;
-      }
       std::scoped_lock guard(certs_lock);
+      if (!held_key && !priv_key.empty())
+      {
+        held_key = std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(priv_key);
+      }
       if (!held_pq_key && pq_priv_key)
       {
         held_pq_key = ccf::crypto::make_mldsa_key_pair(*pq_priv_key);
       }
+
+      const auto clear_pq_serving = [&]() {
+        if (pq_priv_key)
+        {
+          OPENSSL_cleanse(pq_priv_key->data(), pq_priv_key->size());
+          pq_priv_key.reset();
+        }
+        pq_cert.reset();
+      };
+
+      if (
+        !held_key ||
+        ccf::crypto::make_verifier(new_cert)->public_key_der() !=
+          held_key->public_key_der())
+      {
+        OPENSSL_cleanse(priv_key.data(), priv_key.size());
+        priv_key = {};
+        cert = {};
+        clear_pq_serving();
+        return;
+      }
+
+      if (priv_key.empty())
+      {
+        priv_key = held_key->private_key_pem();
+      }
+      cert = std::move(new_cert);
+
       if (new_pq_cert)
       {
         if (
@@ -251,19 +298,22 @@ namespace ccf
         {
           pq_priv_key = held_pq_key->private_key_pem();
         }
+        pq_cert = std::move(new_pq_cert);
       }
-      else if (pq_priv_key)
+      else
       {
-        OPENSSL_cleanse(pq_priv_key->data(), pq_priv_key->size());
-        pq_priv_key.reset();
+        clear_pq_serving();
       }
-      cert = std::move(new_cert);
-      pq_cert = std::move(new_pq_cert);
-      return true;
     }
 
-    std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> get_key_pair()
+    [[nodiscard]] std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> get_key_pair()
+      const
     {
+      std::scoped_lock guard(certs_lock);
+      if (priv_key.empty())
+      {
+        return nullptr;
+      }
       return std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(priv_key);
     }
 
@@ -276,6 +326,13 @@ namespace ccf
         return nullptr;
       }
       return ccf::crypto::make_mldsa_key_pair(pq_priv_key.value());
+    }
+
+    [[nodiscard]] std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> get_held_key()
+      const
+    {
+      std::scoped_lock guard(certs_lock);
+      return held_key;
     }
 
     [[nodiscard]] ccf::crypto::MLDSAKeyPairPtr get_held_pq_key() const

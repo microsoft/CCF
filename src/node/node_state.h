@@ -359,7 +359,7 @@ namespace ccf
             return;
           }
 
-          service_cert = owner->network.identity->locked_certs().cert.raw();
+          service_cert = owner->network.identity->service_ca_cert().raw();
         }
 
         LOG_INFO_FMT(
@@ -1122,7 +1122,7 @@ namespace ccf
       // response with an unreadable key leaves the join retryable.
       auto identity =
         ccf::NetworkIdentity::from_join_response(resp.network_info->identity);
-      auto service_kp = identity->get_key_pair();
+      auto service_kp = identity->get_held_key();
       auto pq_service_kp = identity->get_held_pq_key();
 
       network.identity = std::move(identity);
@@ -1205,7 +1205,7 @@ namespace ccf
           // service write may not be replayed before the next compaction.
           if (const auto service = tx.ro(network.service)->get())
           {
-            std::ignore = network.identity->set_committed_certificates(
+            network.identity->set_committed_certificates(
               service->cert, service->pq_cert);
           }
 
@@ -1807,7 +1807,7 @@ namespace ccf
           network.ledger_secrets->init();
 
           history->set_service_signing_identity(
-            network.identity->get_key_pair(),
+            network.identity->get_held_key(),
             network.identity->get_held_pq_key(),
             config.command.start.cose_signatures);
 
@@ -2480,7 +2480,7 @@ namespace ccf
       }
 
       history->set_service_signing_identity(
-        network.identity->get_key_pair(),
+        network.identity->get_held_key(),
         network.identity->get_held_pq_key(),
         cs_cfg);
 
@@ -3904,7 +3904,8 @@ namespace ccf
         throw std::logic_error("Unexpected deletion in service value");
       }
 
-      if (!network.identity->set_committed_certificates(w->cert, w->pq_cert))
+      network.identity->set_committed_certificates(w->cert, w->pq_cert);
+      if (network.identity->locked_certs().cert.empty())
       {
         LOG_TRACE_FMT(
           "Ignoring historical service open at seqno {} for {}",
@@ -4059,8 +4060,7 @@ namespace ccf
       // consensus/node-to-node channels are initialised, use it (i.e. join).
       // Otherwise, specify it later, on endorsed certificate table hook (i.e.
       // start or recover).
-      const ccf::crypto::Pem service_cert =
-        network.identity->locked_certs().cert;
+      const ccf::crypto::Pem service_cert = network.identity->service_ca_cert();
       n2n_channels->initialize(
         self, service_cert, node_sign_kp, endorsed_node_certificate_);
     }
