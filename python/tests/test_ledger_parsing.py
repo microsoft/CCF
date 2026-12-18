@@ -1404,25 +1404,49 @@ class TestRootSignatureIdentities:
             with pytest.raises(error, match=match):
                 ccf.signatures.verify_all_root_signatures(tables, self.ROOT, collateral)
 
-    @pytest.mark.parametrize("identity_type", BOTH_IDENTITIES)
-    def test_signing_identity_encodings(self, keys, identity_type):
-        key = keys[identity_type]
+    @staticmethod
+    def cose_key(key) -> dict:
         public_key = key.public_key()
-        if identity_type == IdentityType.CLASSICAL:
+        if isinstance(key, ec.EllipticCurvePrivateKey):
             numbers = public_key.public_numbers()
-            cose_key = {
+            return {
                 1: 2,
                 3: -35,
                 -1: 2,
                 -2: numbers.x.to_bytes(48, "big"),
                 -3: numbers.y.to_bytes(48, "big"),
             }
-        else:
-            cose_key = {
-                1: 7,
-                3: ccf.cose.COSE_ALG_ML_DSA_65,
-                -1: public_key.public_bytes_raw(),
-            }
+        return {
+            1: 7,
+            3: ccf.cose.COSE_ALG_ML_DSA_65,
+            -1: public_key.public_bytes_raw(),
+        }
+
+    @pytest.mark.parametrize("identity_type", BOTH_IDENTITIES)
+    def test_cose_key_restrictions(self, keys, identity_type):
+        key = keys[identity_type]
+        cose_key = self.cose_key(key)
+        classical = identity_type == IdentityType.CLASSICAL
+        # ES512 or ML-DSA-87, neither of which is the algorithm of the key
+        other_alg = {3: -36 if classical else -50}
+        for restriction, match in [
+            ({4: [1, 2]}, None),
+            ({4: [1]}, "key_ops does not allow verify"),
+            ({4: 2}, "key_ops does not allow verify"),
+            (other_alg, "COSE_Key alg" if classical else "bytes long"),
+        ]:
+            identity = signing_identity("COSE_KEY", cbor2.dumps(cose_key | restriction))
+            if match is None:
+                pem = ccf.signatures.public_key_from_signing_identity(identity)
+                assert pem == public_key_pem(key)
+            else:
+                with pytest.raises(ValueError, match=match):
+                    ccf.signatures.public_key_from_signing_identity(identity)
+
+    @pytest.mark.parametrize("identity_type", BOTH_IDENTITIES)
+    def test_signing_identity_encodings(self, keys, identity_type):
+        key = keys[identity_type]
+        cose_key = self.cose_key(key)
         cert_der = x509.load_pem_x509_certificate(
             _self_signed_cert_pem(key).encode("ascii")
         ).public_bytes(Encoding.DER)

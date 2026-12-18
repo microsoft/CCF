@@ -173,14 +173,16 @@ def parse_cose_signatures_from_tx(
     }
 
 
-_COSE_KEY_KTY, _COSE_KEY_ALG = 1, 3
+_COSE_KEY_KTY, _COSE_KEY_ALG, _COSE_KEY_OPS = 1, 3, 4
+_COSE_KEY_OP_VERIFY = 2
 _COSE_KTY_EC2, _COSE_KTY_AKP = 2, 7
 _COSE_EC2_CRV, _COSE_EC2_X, _COSE_EC2_Y = -1, -2, -3
 _COSE_AKP_PUB = -1
-_COSE_EC2_CURVES: dict[int, type[ec.EllipticCurve]] = {
-    1: ec.SECP256R1,
-    2: ec.SECP384R1,
-    3: ec.SECP521R1,
+# Curve and ECDSA algorithm (RFC 9053) of each COSE elliptic curve
+_COSE_EC2_CURVES: dict[int, tuple[type[ec.EllipticCurve], int]] = {
+    1: (ec.SECP256R1, -7),
+    2: (ec.SECP384R1, -35),
+    3: (ec.SECP521R1, -36),
 }
 _COSE_AKP_KEYS: dict[int, Any] = {
     ccf.cose.COSE_ALG_ML_DSA_44: mldsa.MLDSA44PublicKey,
@@ -194,13 +196,21 @@ def _public_key_from_cose_key(cose_key: bytes) -> Any:
     if type(decoded) is not dict:
         raise ValueError("COSE_Key must be a map")
     key = cast(dict[Any, Any], decoded)
+    key_ops = key.get(_COSE_KEY_OPS)
+    if key_ops is not None and (
+        type(key_ops) is not list or _COSE_KEY_OP_VERIFY not in key_ops
+    ):
+        raise ValueError("COSE_Key key_ops does not allow verify")
     kty = key.get(_COSE_KEY_KTY)
     try:
         if kty == _COSE_KTY_EC2:
+            curve, alg = _COSE_EC2_CURVES[key[_COSE_EC2_CRV]]
+            if key.get(_COSE_KEY_ALG, alg) != alg:
+                raise ValueError("COSE_Key alg is not the ECDSA algorithm of its curve")
             return ec.EllipticCurvePublicNumbers(
                 int.from_bytes(key[_COSE_EC2_X], "big"),
                 int.from_bytes(key[_COSE_EC2_Y], "big"),
-                _COSE_EC2_CURVES[key[_COSE_EC2_CRV]](),
+                curve(),
             ).public_key()
         if kty == _COSE_KTY_AKP:
             return _COSE_AKP_KEYS[key[_COSE_KEY_ALG]].from_public_bytes(
