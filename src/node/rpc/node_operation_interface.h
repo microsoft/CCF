@@ -49,7 +49,8 @@ namespace ccf
     virtual ccf::kv::Version get_last_recovered_signed_idx() = 0;
     virtual ccf::kv::Version get_startup_snapshot_seqno() = 0;
     virtual std::optional<SnapshotVerificationInfo>
-    get_recovery_snapshot_verification_info() = 0;
+    get_recovery_snapshot_verification_info(
+      std::optional<ccf::kv::Version> startup_seqno) = 0;
 
     virtual SessionMetrics get_session_metrics() = 0;
 

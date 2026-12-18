@@ -127,6 +127,15 @@ def run(args):
                 LOG.warning(f"Storing previous service's cert at {backup_location}")
                 shutil.copy(previous_service_cert, backup_location)
                 args.previous_service_identity_file = backup_location
+                previous_pq_service_cert = os.path.join(
+                    args.common_dir, "pq_service_cert.pem"
+                )
+                if os.path.exists(previous_pq_service_cert):
+                    pq_backup_location = os.path.join(
+                        args.common_dir, "predecessor_pq_service_cert.pem"
+                    )
+                    shutil.copy(previous_pq_service_cert, pq_backup_location)
+                    args.previous_pq_service_identity_file = pq_backup_location
 
                 network.start_in_recovery(
                     args,

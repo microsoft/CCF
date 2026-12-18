@@ -35,11 +35,18 @@ namespace ccf
     ccf::kv::Version version = 0;
     std::optional<ccf::CoseEndorsement> endorsement = std::nullopt;
     size_t endorsement_serialised_size = 0;
+    std::optional<ccf::CoseEndorsement> pq_endorsement = std::nullopt;
+    size_t pq_endorsement_serialised_size = 0;
   };
 
   struct RecoverySnapshotLedgerScan
   {
     std::vector<CollectedCoseEndorsement> endorsements;
+    // Endorsements of the PQ service identity written since the service which
+    // introduced it, whose self-endorsement is not part of the chain
+    std::vector<CollectedCoseEndorsement> pq_endorsements;
+    // That self-endorsement, if it was written after the snapshot
+    std::optional<ccf::CoseEndorsement> pq_self_endorsement = std::nullopt;
   };
 
   static RecoverySnapshotLedgerEntry parse_recovery_snapshot_ledger_entry(
@@ -80,16 +87,22 @@ namespace ccf
         {
           continue;
         }
-        // The surrounding code does not yet support multi-identity verification
-        // from the previous service, so only CLASSICAL is verified.
+        using KeySerialiser =
+          ccf::kv::serialisers::BlitSerialiser<ccf::IdentityType>;
+        const bool is_classical =
+          key == KeySerialiser::to_serialised(ccf::IdentityType::CLASSICAL);
         if (
-          key !=
-          ccf::kv::serialisers::BlitSerialiser<
-            ccf::IdentityType>::to_serialised(ccf::IdentityType::CLASSICAL))
+          !is_classical &&
+          key != KeySerialiser::to_serialised(ccf::IdentityType::PQ))
         {
           continue;
         }
-        if (result.endorsement.has_value())
+        auto& endorsement =
+          is_classical ? result.endorsement : result.pq_endorsement;
+        auto& endorsement_serialised_size = is_classical ?
+          result.endorsement_serialised_size :
+          result.pq_endorsement_serialised_size;
+        if (endorsement.has_value())
         {
           throw std::logic_error(
             "Invalid previous service identity endorsement table write");
@@ -102,9 +115,9 @@ namespace ccf
             value.size(),
             MAX_RECOVERY_SNAPSHOT_ENDORSEMENT_RECORD_SIZE));
         }
-        result.endorsement_serialised_size = value.size();
-        result.endorsement = ccf::PreviousServiceIdentityEndorsement::
-          ValueSerialiser::from_serialised(value);
+        endorsement_serialised_size = value.size();
+        endorsement = ccf::PreviousServiceIdentityEndorsement::ValueSerialiser::
+          from_serialised(value);
       }
 
       const auto remove_count = deserialiser.deserialise_remove_header();
@@ -392,32 +405,34 @@ namespace ccf
   }
 
   static void append_recovery_snapshot_endorsement(
-    RecoverySnapshotLedgerEntry&& parsed,
-    RecoverySnapshotLedgerScan& scan,
+    ccf::kv::Version version,
+    std::optional<ccf::CoseEndorsement>&& endorsement,
+    size_t endorsement_serialised_size,
+    std::vector<CollectedCoseEndorsement>& collected,
     size_t& endorsements_serialised_size)
   {
-    if (!parsed.endorsement.has_value())
+    if (!endorsement.has_value())
     {
       return;
     }
 
-    const auto endorsement_size = parsed.endorsement->endorsement.size();
+    const auto endorsement_size = endorsement->endorsement.size();
     if (endorsement_size > MAX_RECOVERY_SNAPSHOT_ENDORSEMENT_SIZE)
     {
       throw std::logic_error(std::format(
         "Ledger endorsement at {} is too large ({} bytes; maximum {} bytes)",
-        parsed.version,
+        version,
         endorsement_size,
         MAX_RECOVERY_SNAPSHOT_ENDORSEMENT_SIZE));
     }
-    if (scan.endorsements.size() >= MAX_RECOVERY_SNAPSHOT_ENDORSEMENTS_COUNT)
+    if (collected.size() >= MAX_RECOVERY_SNAPSHOT_ENDORSEMENTS_COUNT)
     {
       throw std::logic_error(std::format(
         "Ledger suffix contains too many endorsements (maximum {})",
         MAX_RECOVERY_SNAPSHOT_ENDORSEMENTS_COUNT));
     }
     if (
-      parsed.endorsement_serialised_size >
+      endorsement_serialised_size >
       MAX_RECOVERY_SNAPSHOT_ENDORSEMENTS_SERIALISED_SIZE -
         endorsements_serialised_size)
     {
@@ -426,9 +441,38 @@ namespace ccf
         MAX_RECOVERY_SNAPSHOT_ENDORSEMENTS_SERIALISED_SIZE));
     }
 
-    endorsements_serialised_size += parsed.endorsement_serialised_size;
-    scan.endorsements.push_back(
-      {parsed.version, std::move(*parsed.endorsement)});
+    endorsements_serialised_size += endorsement_serialised_size;
+    collected.push_back({version, std::move(*endorsement)});
+  }
+
+  static void append_recovery_snapshot_endorsements(
+    RecoverySnapshotLedgerEntry&& parsed,
+    RecoverySnapshotLedgerScan& scan,
+    size_t& endorsements_serialised_size)
+  {
+    append_recovery_snapshot_endorsement(
+      parsed.version,
+      std::move(parsed.endorsement),
+      parsed.endorsement_serialised_size,
+      scan.endorsements,
+      endorsements_serialised_size);
+
+    if (
+      parsed.pq_endorsement.has_value() &&
+      is_self_endorsement(*parsed.pq_endorsement))
+    {
+      // A service which introduces the PQ identity starts a new chain, which
+      // does not reach back to earlier snapshots
+      scan.pq_endorsements.clear();
+      scan.pq_self_endorsement = std::move(parsed.pq_endorsement);
+      return;
+    }
+    append_recovery_snapshot_endorsement(
+      parsed.version,
+      std::move(parsed.pq_endorsement),
+      parsed.pq_endorsement_serialised_size,
+      scan.pq_endorsements,
+      endorsements_serialised_size);
   }
 
   static void scan_recovery_snapshot_ledger_file(
@@ -486,7 +530,7 @@ namespace ccf
           parsed.version));
       }
 
-      append_recovery_snapshot_endorsement(
+      append_recovery_snapshot_endorsements(
         std::move(parsed), scan, endorsements_serialised_size);
 
       if (expected_seqno == std::numeric_limits<ccf::kv::Version>::max())
