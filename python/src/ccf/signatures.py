@@ -81,6 +81,16 @@ def spki_from_cert(cert: bytes) -> bytes:
     )
 
 
+@functools.lru_cache(maxsize=64)
+def public_key_from_cert(cert: bytes) -> bytes:
+    """Return the PEM public key of a PEM certificate."""
+    public_key = load_pem_x509_certificate(cert).public_key()
+    return public_key.public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Parsers: pure tx -> structured data, no validator state
 # ---------------------------------------------------------------------------
@@ -245,13 +255,21 @@ def parse_signing_identities_from_tx(
 ) -> dict[IdentityType, bytes | None]:
     """Return the PEM service public keys written by this tx, by identity type.
 
-    A removed identity maps to ``None``.
+    A removed identity maps to ``None``. Raises if the PQ identity is not
+    encoded as a COSE_Key.
     """
     table = _by_identity_type(tx_tables.get(SIGNING_IDENTITIES_TABLE_NAME))
     keys: dict[IdentityType, bytes | None] = {}
     for identity_type, encoded in table.items():
-        key = None if encoded is None else public_key_from_signing_identity(encoded)
-        keys[identity_type] = key
+        if encoded is None:
+            keys[identity_type] = None
+            continue
+        if (
+            identity_type == IdentityType.PQ
+            and json.loads(encoded)["kind"] != "COSE_KEY"
+        ):
+            raise ValueError("PQ signing identity must be an ML-DSA COSE_Key")
+        keys[identity_type] = public_key_from_signing_identity(encoded)
     return keys
 
 

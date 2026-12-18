@@ -561,7 +561,7 @@ class LedgerValidator:
 
         self.service_status: str | None = None
         self.service_cert: str | None = None
-        self.service_has_pq_cert = False
+        self.service_pq_cert: str | None = None
         # PEM public keys published in the signing identities table
         self.signing_keys: dict[signatures.IdentityType, bytes] = {}
 
@@ -785,7 +785,7 @@ class LedgerValidator:
                 assert self.service_status is None, self.service_status
             self.service_status = updated_status
             self.service_cert = updated_service_json["cert"]
-            self.service_has_pq_cert = updated_service_json.get("pq_cert") is not None
+            self.service_pq_cert = updated_service_json.get("pq_cert")
 
         if self.verification_level >= VerificationLevel.FULL:
             for identity_type, key in signatures.parse_signing_identities_from_tx(
@@ -865,13 +865,26 @@ class LedgerValidator:
                 self.merkle.add_leaf(transaction.get_tx_digest(), False)
 
     def _check_signing_identities(self, tables: dict[str, Any]) -> None:
-        """Verify that every COSE signature of a signature transaction has a
-        published service signing identity."""
+        """Verify that the published service signing identities match the
+        service certificates, and cover every COSE signature of a signature
+        transaction."""
         pq = signatures.IdentityType.PQ
-        if self.service_has_pq_cert and pq not in self.signing_keys:
+        if (pq in self.signing_keys) != (self.service_pq_cert is not None):
             raise ValueError(
-                "Service has a PQ certificate but no PQ signing identity is published"
+                "PQ signing identity and service certificate must both be present or absent"
             )
+        certs = {
+            signatures.IdentityType.CLASSICAL: self.service_cert,
+            pq: self.service_pq_cert,
+        }
+        for identity_type, key in self.signing_keys.items():
+            cert = certs[identity_type]
+            if cert is not None and key != signatures.public_key_from_cert(
+                cert.encode("ascii")
+            ):
+                raise ValueError(
+                    f"{identity_type.name} signing identity does not match its service certificate"
+                )
         if (
             pq in signatures.parse_cose_signatures_from_tx(tables)
             and pq not in self.signing_keys

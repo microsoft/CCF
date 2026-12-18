@@ -1458,21 +1458,54 @@ class TestRootSignatureIdentities:
             pem = ccf.signatures.public_key_from_signing_identity(identity)
             assert pem == public_key_pem(key)
 
+    def test_pq_signing_identity_must_be_a_cose_key(self, keys):
+        table = ccf.signatures.SIGNING_IDENTITIES_TABLE_NAME
+        for identity_type in BOTH_IDENTITIES:
+            identity = spki_signing_identity(keys[identity_type])
+            tables = {table: {identity_type_key(identity_type): identity}}
+            if identity_type == IdentityType.CLASSICAL:
+                assert ccf.signatures.parse_signing_identities_from_tx(tables) == {
+                    identity_type: public_key_pem(keys[identity_type])
+                }
+            else:
+                with pytest.raises(ValueError, match="ML-DSA COSE_Key"):
+                    ccf.signatures.parse_signing_identities_from_tx(tables)
+
     @pytest.mark.parametrize(
-        "published, pq_cert, signed, error",
+        "published, pq_cert, signed, mismatched, error",
         [
-            (BOTH_IDENTITIES, True, BOTH_IDENTITIES, None),
-            (CLASSICAL_ONLY, False, CLASSICAL_ONLY, None),
+            (BOTH_IDENTITIES, True, BOTH_IDENTITIES, [], None),
+            (CLASSICAL_ONLY, False, CLASSICAL_ONLY, [], None),
             # As written before the signing identities table existed
-            ([], False, CLASSICAL_ONLY, None),
-            (BOTH_IDENTITIES, True, CLASSICAL_ONLY, "no PQ COSE root signature"),
-            (CLASSICAL_ONLY, False, BOTH_IDENTITIES, "no PQ signing identity"),
-            (CLASSICAL_ONLY, True, CLASSICAL_ONLY, "has a PQ certificate"),
+            ([], False, CLASSICAL_ONLY, [], None),
+            (BOTH_IDENTITIES, True, CLASSICAL_ONLY, [], "no PQ COSE root signature"),
+            (CLASSICAL_ONLY, False, BOTH_IDENTITIES, [], "no PQ signing identity"),
+            (CLASSICAL_ONLY, True, CLASSICAL_ONLY, [], "both be present or absent"),
+            (BOTH_IDENTITIES, False, BOTH_IDENTITIES, [], "both be present or absent"),
+            (
+                BOTH_IDENTITIES,
+                True,
+                BOTH_IDENTITIES,
+                [IdentityType.CLASSICAL],
+                "CLASSICAL signing identity does not match",
+            ),
+            (
+                BOTH_IDENTITIES,
+                True,
+                BOTH_IDENTITIES,
+                [IdentityType.PQ],
+                "PQ signing identity does not match",
+            ),
         ],
     )
     def test_full_verification_follows_published_identities(
-        self, keys, published, pq_cert, signed, error
+        self, keys, published, pq_cert, signed, mismatched, error
     ):
+        other = {
+            IdentityType.CLASSICAL: ec.generate_private_key(ec.SECP384R1()),
+            IdentityType.PQ: mldsa.MLDSA65PrivateKey.generate(),
+        }
+        published_keys = keys | {t: other[t] for t in mismatched}
         info = {
             "status": "Opening",
             "cert": _self_signed_cert_pem(keys[IdentityType.CLASSICAL]),
@@ -1491,7 +1524,9 @@ class TestRootSignatureIdentities:
                 table_write_set(
                     ccf.signatures.SIGNING_IDENTITIES_TABLE_NAME,
                     {
-                        identity_type_key(t): spki_signing_identity(keys[t])
+                        identity_type_key(t): signing_identity(
+                            "COSE_KEY", cbor2.dumps(self.cose_key(published_keys[t]))
+                        )
                         for t in published
                     },
                     [],

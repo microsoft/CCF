@@ -61,6 +61,7 @@ To verify ledger integrity, pass each transaction to a ``LedgerValidator``:
             validator.add_transaction(transaction)
 
 At the default ``FULL`` verification level, ``LedgerValidator`` requires and verifies, in every signature transaction, a COSE signature of each service signing identity published in the ledger so far, including the ML-DSA identity.
+It rejects a published signing identity whose key is not that of the corresponding service certificate, and an ML-DSA identity published without an ML-DSA service certificate, or the reverse.
 
 To verify a single signature transaction, call ``ccf.signatures.verify_all_root_signatures`` with the service public keys in ``RootSignatureCollateral.signing_keys``: each key given must have signed the transaction, and a signature of an identity type with no key is not verified.
 
