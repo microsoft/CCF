@@ -54,6 +54,6 @@ Run it with `./scripts/clang-tidier.py -p build`; use `--all` for a full scan an
 
 The Lean formatting check runs in `.github/workflows/lean.yml`, not `scripts/ci-checks.sh`.
 It requires elan and the package's Lean toolchain.
-See [Lean formatting setup](../../../lean/disaster-recovery/README.md#formatting).
+See [Lean formatting setup](../../../lean/README.md#formatting).
 
 The ASCII check includes Rust, but exempts Lean source files (`*.lean`) and excludes `3rdparty/`. Vendored third-party dependencies are exempt from the authoring policy; preserve their upstream contents. In checked files, existing Unicode is grandfathered by exact line hashes, not file-wide exemptions. Do not extend the grandfathered hashes to accept new Unicode.

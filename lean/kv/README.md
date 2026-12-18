@@ -229,10 +229,10 @@ lake check --inadvisably-no-sandbox
 ./replayer/check-fixtures.sh
 ```
 
-These are the same checks as the [disaster-recovery validation](../disaster-recovery/README.md#validation), which describes each of them and the package's linter options.
+See the [shared validation settings](../README.md#validation) for details of the checks and linter options.
 The build runs the trace-validation self-tests in `Tests/Replay.lean`, and `check-fixtures.sh` replays the [fixtures](#fixtures) with the built `kv-replay`.
 The shared `lake exe check-imports` checks import coverage and layering, as described in the [common package](../common/README.md#architecture-checks).
 
 To check C++ traces against the model, build the replayer and pass it to CMake as described in [Reproducing a run](../../doc/build_apps/kv/semantics.rst).
 In the Lean CI workflow, the `KV trace captures` job builds the instrumented C++ tests and captures traces in Azure Linux 3, while the model job runs these checks and the fixtures in parallel and then replays the captured traces.
-See the disaster-recovery [Formatting](../disaster-recovery/README.md#formatting) section for the formatting check, and pass `lean/kv` to restrict it to this package.
+See the [formatting commands](../README.md#formatting) and pass `kv` to restrict the check to this package.
