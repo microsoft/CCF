@@ -347,15 +347,15 @@ class RootSignatureCollateral:
     """PEM service certificate, verifying the CLASSICAL COSE signature when
     ``signing_keys`` has no CLASSICAL key."""
 
-    signing_keys: Mapping[IdentityType, bytes] | None = None
-    """PEM service public keys by identity type. The transaction must carry a
-    COSE signature of each; a signature of any other type is not verified."""
-
     node_certificates: Mapping[str, bytes] | None = None
     """PEM certificates of known nodes, by node id."""
 
     check_signing_node: Callable[[str], None] | None = None
     """Raises if the given node was not entitled to sign."""
+
+    signing_keys: Mapping[IdentityType, bytes] | None = None
+    """PEM service public keys by identity type. The transaction must carry a
+    COSE signature of each; a signature of any other type is not verified."""
 
 
 class RootSignature(Enum):
