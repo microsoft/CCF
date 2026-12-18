@@ -639,6 +639,30 @@ namespace ccf
           HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, payload);
       }
 
+      // Endorsement bootstrap cannot yet replay a live activation.
+      if (active_service->pq_cert.has_value())
+      {
+        auto* endorsements =
+          args.tx.ro<ccf::PreviousServiceIdentityEndorsement>(
+            ccf::Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT);
+        const auto pq_version =
+          endorsements->get_version_of_previous_write(IdentityType::PQ);
+        if (
+          pq_version.has_value() &&
+          pq_version !=
+            endorsements->get_version_of_previous_write(
+              IdentityType::CLASSICAL))
+        {
+          const std::string payload =
+            "Cannot join after live ML-DSA activation.";
+          LOG_INFO_FMT("Join request rejected: {}", payload);
+          return make_error(
+            HTTP_STATUS_SERVICE_UNAVAILABLE,
+            ccf::errors::NodeCannotHandleRequest,
+            payload);
+        }
+      }
+
       auto* current_consensus = get_consensus();
       const auto should_redirect_to_primary =
         current_consensus != nullptr && !this->node_operation.can_replicate();

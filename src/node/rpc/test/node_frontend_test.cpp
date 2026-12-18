@@ -668,6 +668,12 @@ TEST_CASE("Node state is explicitly nontransactional metadata")
       throw std::logic_error("Unimplemented");
     }
 
+    void activate_pq_service_identity(
+      ccf::kv::Tx&, const std::string&, size_t) override
+    {
+      throw std::logic_error("Unimplemented");
+    }
+
     void trigger_recovery_shares_refresh(ccf::kv::Tx&) override
     {
       throw std::logic_error("Unimplemented");
@@ -1736,6 +1742,20 @@ TEST_CASE("Add a node to an opening service")
 
   INFO("A service with an ML-DSA identity only admits ML-DSA capable nodes");
   REQUIRE(network.identity->pq_cert.has_value());
+  SUBCASE("A service that activated ML-DSA after opening cannot admit nodes")
+  {
+    tx.wo<PreviousServiceIdentityEndorsement>(
+        Tables::PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT)
+      ->put(IdentityType::PQ, CoseEndorsement{});
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    JoinNetworkNodeToNode::In in;
+    in.public_encryption_key = node_public_encryption_key;
+    in.mldsa_supported = true;
+    const auto response = frontend_process(frontend, in, "join", caller);
+    check_error(response, HTTP_STATUS_SERVICE_UNAVAILABLE);
+    check_error_message(response, "Cannot join after live ML-DSA activation");
+    return;
+  }
   {
     auto pk_der = node_kp->public_key_der();
     const NodeId joiner_node_id = ccf::crypto::Sha256Hash(pk_der).hex_str();

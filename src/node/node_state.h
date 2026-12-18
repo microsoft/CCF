@@ -3256,6 +3256,69 @@ namespace ccf
       return true;
     }
 
+    // Additive live activation of the ML-DSA service identity, restricted to
+    // a single-node network: the only node holds the key, so it is the
+    // degenerate case of the unanimous acks the rollout protocol waits for.
+    void activate_pq_service_identity(
+      ccf::kv::Tx& tx,
+      const std::string& valid_from,
+      size_t validity_period_days) override
+    {
+      progress.expect(NodeStartupState::partOfNetwork);
+
+      const auto service_status = InternalTablesAccess::get_service_status(tx);
+      if (
+        !service_status.has_value() ||
+        service_status.value() != ServiceStatus::OPEN)
+      {
+        throw std::logic_error(
+          "Cannot activate a PQ service identity while the service is not "
+          "open");
+      }
+
+      const auto trusted_nodes = InternalTablesAccess::get_trusted_nodes(tx);
+      if (trusted_nodes.size() != 1 || !trusted_nodes.contains(self))
+      {
+        throw std::logic_error(std::format(
+          "Cannot activate a PQ service identity with {} trusted nodes: only "
+          "a single-node network is supported",
+          trusted_nodes.size()));
+      }
+      // Otherwise a later action could trust a node which cannot hold the key
+      tx.ro(network.nodes)->foreach([](const auto&, const auto& node_info) {
+        if (node_info.status == NodeStatus::PENDING)
+        {
+          throw std::logic_error(
+            "Cannot activate a PQ service identity with pending nodes: only a "
+            "single-node network is supported");
+        }
+        return true;
+      });
+      // Also covers configurations which are not yet committed
+      for (const auto& configuration : consensus->get_details().configs)
+      {
+        if (
+          configuration.nodes.size() != 1 ||
+          !configuration.nodes.contains(self))
+        {
+          throw std::logic_error(std::format(
+            "Cannot activate a PQ service identity with a consensus "
+            "configuration of {} nodes at {}: only a single-node network is "
+            "supported",
+            configuration.nodes.size(),
+            configuration.idx));
+        }
+      }
+
+      const auto pending_key = network.identity->get_or_create_pending_pq_key(
+        ccf::crypto::MLDSAParameterSet::ML_DSA_65);
+      InternalTablesAccess::activate_pq_service_identity(
+        tx, pending_key, valid_from, validity_period_days);
+      // Holding the key survives retries and rollback. Only the KV write
+      // makes it active for signing.
+      history->set_pq_service_signing_key(pending_key);
+    }
+
     [[nodiscard]] NodeId get_node_id() const
     {
       return self;
@@ -3858,13 +3921,7 @@ namespace ccf
         std::to_underlying(w->status),
         w->cert.str());
 
-      {
-        // Both certificates are replaced under one lock, so that a reader
-        // never sees those of two different renewals
-        auto certs = network.identity->locked_certs_mut();
-        certs.cert = w->cert;
-        certs.pq_cert = w->pq_cert;
-      }
+      network.identity->set_committed_certificates(w->cert, w->pq_cert);
       if (w->status == ServiceStatus::OPEN)
       {
         recovered_service_opening = RecoveredServiceOpening::Committed;

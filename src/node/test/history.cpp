@@ -52,10 +52,14 @@ public:
   {
     if (store)
     {
-      REQUIRE(entries.size() == 1);
-      const auto result = store->deserialize(*std::get<1>(entries[0]))->apply();
-      last_apply_result = result;
-      return result != ccf::kv::ApplyResult::FAIL;
+      for (const auto& entry : entries)
+      {
+        last_apply_result = store->deserialize(*std::get<1>(entry))->apply();
+        if (last_apply_result == ccf::kv::ApplyResult::FAIL)
+        {
+          return false;
+        }
+      }
     }
     return true;
   }
@@ -148,7 +152,21 @@ struct SigningFixture
   ccf::crypto::MLDSAKeyPairPtr pq_service_kp;
   std::optional<ccf::crypto::Pem> pq_service_cert = std::nullopt;
 
-  ccf::kv::Store primary_store;
+  struct PrimaryStore : public ccf::kv::Store
+  {
+    size_t signing_identity_lookups = 0;
+
+    std::shared_ptr<ccf::kv::AbstractMap> get_map(
+      ccf::kv::Version version, const std::string& name) override
+    {
+      if (name == ccf::Tables::SIGNING_IDENTITIES)
+      {
+        ++signing_identity_lookups;
+      }
+      return ccf::kv::Store::get_map(version, name);
+    }
+  } primary_store;
+
   ccf::kv::Store backup_store;
   std::shared_ptr<ccf::MerkleTxHistory> primary_history;
   std::shared_ptr<DummyConsensus> consensus;
@@ -416,6 +434,16 @@ TEST_CASE("Check signature verification with the signing identities table")
       consensus->last_apply_result == ccf::kv::ApplyResult::PASS_SIGNATURE);
   }
 
+  SUBCASE("A malformed public key prevents signing, not the write")
+  {
+    signing_identities->put(
+      ccf::IdentityType::CLASSICAL, {ccf::IdentityKind::COSE_KEY, {0xff}});
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    const auto version = primary_store.current_version();
+    primary_history->emit_signature();
+    REQUIRE(primary_store.current_version() == version);
+  }
+
   SUBCASE("A signing identity for another key fails verification")
   {
     const auto other_key = ccf::crypto::make_ec_key_pair();
@@ -425,8 +453,10 @@ TEST_CASE("Check signature verification with the signing identities table")
         other_key->self_sign("CN=Other", valid_from, valid_to)));
     REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
 
+    INFO("The primary does not hold the published key, so does not sign");
+    const auto version = primary_store.current_version();
     primary_history->emit_signature();
-    REQUIRE(consensus->last_apply_result == ccf::kv::ApplyResult::FAIL);
+    REQUIRE(primary_store.current_version() == version);
   }
 
   SUBCASE("A published signing identity verifies without service information")
@@ -604,7 +634,31 @@ TEST_CASE("Every COSE signature is verified with the identity of its type")
         ->put(
           ccf::IdentityType::PQ, ccf::signing_identity_from_cert(other_cert));
     });
-    REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::FAIL);
+
+    INFO("The primary does not hold the published key, so does not sign");
+    const auto version = f.primary_store.current_version();
+    f.primary_history->emit_signature();
+    REQUIRE(f.primary_store.current_version() == version);
+
+    REQUIRE(f.emit_signature([&](auto& tx, const auto& txid, const auto& root) {
+      sign_with(tx, txid, root, true);
+    }) == ccf::kv::ApplyResult::FAIL);
+  }
+
+  SUBCASE("A CLASSICAL signature by another key fails verification")
+  {
+    const auto other_cert = ccf::crypto::make_ec_key_pair()->self_sign(
+      "CN=Service", valid_from, valid_to);
+    f.commit([&](ccf::kv::Tx& tx) {
+      tx.wo<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+        ->put(
+          ccf::IdentityType::CLASSICAL,
+          ccf::signing_identity_from_cert(other_cert));
+    });
+
+    REQUIRE(f.emit_signature([&](auto& tx, const auto& txid, const auto& root) {
+      sign_with(tx, txid, root, true);
+    }) == ccf::kv::ApplyResult::FAIL);
   }
 
   SUBCASE("A PQ signature by a rotated key verifies")
@@ -644,7 +698,12 @@ TEST_CASE("Every COSE signature is verified with the identity of its type")
       tx.wo<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
         ->remove(ccf::IdentityType::PQ);
     });
-    REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::FAIL);
+    INFO("The primary stops signing with ML-DSA");
+    REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::PASS_SIGNATURE);
+
+    REQUIRE(f.emit_signature([&](auto& tx, const auto& txid, const auto& root) {
+      sign_with(tx, txid, root, true);
+    }) == ccf::kv::ApplyResult::FAIL);
   }
 
   SUBCASE("A PQ certificate requires a published PQ identity")
@@ -656,7 +715,10 @@ TEST_CASE("Every COSE signature is verified with the identity of its type")
 
     SUBCASE("With both signatures")
     {
-      REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::FAIL);
+      REQUIRE(
+        f.emit_signature([&](auto& tx, const auto& txid, const auto& root) {
+          sign_with(tx, txid, root, true);
+        }) == ccf::kv::ApplyResult::FAIL);
     }
 
     SUBCASE("With a CLASSICAL signature alone")
@@ -679,14 +741,62 @@ TEST_CASE("An unknown identity type fails signature verification")
 
   SUBCASE("Among the signing identities")
   {
+    using RawIdentities = ccf::ServiceMap<uint64_t, ccf::Identity>;
+    const auto before = f.primary_store.current_txid();
     f.commit([&](ccf::kv::Tx& tx) {
-      tx.wo<ccf::ServiceMap<uint64_t, ccf::Identity>>(
-          ccf::Tables::SIGNING_IDENTITIES)
+      tx.wo<RawIdentities>(ccf::Tables::SIGNING_IDENTITIES)
         ->put(
           unknown_identity_type,
           ccf::signing_identity_from_cert(f.service_cert));
     });
-    REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::FAIL);
+    const auto check_refusal = [&]() {
+      const auto version = f.primary_store.current_version();
+      f.primary_store.signing_identity_lookups = 0;
+      f.primary_history->emit_signature();
+      REQUIRE(f.primary_store.current_version() == version);
+      REQUIRE(f.primary_store.signing_identity_lookups == 0);
+    };
+    check_refusal();
+
+    SUBCASE("The backup still rejects a forced signature")
+    {
+      REQUIRE(
+        f.emit_signature([&](auto& tx, const auto& txid, const auto& root) {
+          tx.template wo<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES)
+            ->put(
+              ccf::IdentityType::CLASSICAL,
+              sign_root(*f.service_kp, txid, root));
+        }) == ccf::kv::ApplyResult::FAIL);
+    }
+
+    SUBCASE("Signing resumes after rollback")
+    {
+      f.primary_store.rollback(before, f.primary_store.commit_view());
+      f.backup_store.rollback(before, f.backup_store.commit_view());
+      REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::PASS_SIGNATURE);
+      REQUIRE(f.backup_store.current_version() == before.seqno + 1);
+    }
+
+    SUBCASE("Signing resumes only after the last unknown key is removed")
+    {
+      constexpr uint64_t other_type = 3;
+      f.commit([&](ccf::kv::Tx& tx) {
+        auto* ids = tx.wo<RawIdentities>(ccf::Tables::SIGNING_IDENTITIES);
+        const auto id = ccf::signing_identity_from_cert(f.service_cert);
+        ids->put(unknown_identity_type, id);
+        ids->put(other_type, id);
+      });
+      f.commit([&](ccf::kv::Tx& tx) {
+        tx.wo<RawIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+          ->remove(other_type);
+      });
+      check_refusal();
+      f.commit([&](ccf::kv::Tx& tx) {
+        tx.wo<RawIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+          ->remove(unknown_identity_type);
+      });
+      REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::PASS_SIGNATURE);
+    }
   }
 
   SUBCASE("Among the COSE signatures")
@@ -738,6 +848,140 @@ TEST_CASE("A published CLASSICAL identity requires a CLASSICAL COSE signature")
     REQUIRE(
       f.emit_signature(node_signature_only) == ccf::kv::ApplyResult::FAIL);
   }
+}
+
+TEST_CASE("Signatures on either side of activation in one replication batch")
+{
+  SigningFixture f;
+  f.publish_service_keys();
+
+  // Hold back one entry so both signatures execute after the KV write,
+  // but before the replicated version advances past it.
+  const auto gap = f.primary_store.next_txid().value();
+  f.primary_history->emit_signature();
+  const auto key =
+    ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_65);
+  f.primary_history->set_pq_service_signing_key(key);
+  f.pq_service_cert = key->self_sign("CN=Service", valid_from, valid_to);
+  f.publish_service_keys();
+  f.primary_history->emit_signature();
+  REQUIRE(f.backup_store.current_version() == gap.seqno - 1);
+  REQUIRE(f.primary_store.current_version() == gap.seqno + 3);
+
+  auto first = std::make_unique<CustomSignaturePendingTx>(
+    gap,
+    f.primary_store,
+    *f.primary_history,
+    [&](ccf::kv::Tx& tx, const ccf::TxID& txid, const auto& root) {
+      tx.wo<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES)
+        ->put(
+          ccf::IdentityType::CLASSICAL, sign_root(*f.service_kp, txid, root));
+    });
+  REQUIRE(
+    f.primary_store.commit(gap, std::move(first), true) ==
+    ccf::kv::CommitResult::SUCCESS);
+  REQUIRE(f.backup_store.current_version() == gap.seqno + 3);
+  REQUIRE(
+    f.consensus->last_apply_result == ccf::kv::ApplyResult::PASS_SIGNATURE);
+}
+
+TEST_CASE("Signing resumes when the active PQ key arrives after startup")
+{
+  SigningFixture f;
+  const auto key =
+    ccf::crypto::make_mldsa_key_pair(ccf::crypto::MLDSAParameterSet::ML_DSA_65);
+  f.pq_service_cert = key->self_sign("CN=Service", valid_from, valid_to);
+  f.publish_service_keys();
+  const auto version = f.primary_store.current_version();
+  f.primary_history->emit_signature();
+  REQUIRE(f.primary_store.current_version() == version);
+
+  f.primary_history->set_pq_service_signing_key(key);
+  f.primary_history->set_pq_service_signing_key(
+    ccf::crypto::make_mldsa_key_pair(key->private_key_pem()));
+  REQUIRE_THROWS_AS(
+    f.primary_history->set_pq_service_signing_key(
+      ccf::crypto::make_mldsa_key_pair(
+        ccf::crypto::MLDSAParameterSet::ML_DSA_65)),
+    std::logic_error);
+  f.primary_store.signing_identity_lookups = 0;
+  REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::PASS_SIGNATURE);
+  REQUIRE(f.backup_store.current_version() == version + 1);
+  REQUIRE(f.primary_store.signing_identity_lookups == 0);
+}
+
+TEST_CASE("Signing follows live PQ activation across rollback and compaction")
+{
+  INFO("A held key is not used before it is published");
+  SigningFixture f(ccf::crypto::make_mldsa_key_pair(
+    ccf::crypto::MLDSAParameterSet::ML_DSA_65));
+  const auto pq_service_cert = f.pq_service_cert.value();
+  f.pq_service_cert.reset();
+  f.publish_service_keys();
+
+  const auto check_signing = [&f](bool expect_pq) {
+    f.primary_store.signing_identity_lookups = 0;
+    const auto before = f.backup_store.current_version();
+    REQUIRE(f.emit_signature() == ccf::kv::ApplyResult::PASS_SIGNATURE);
+    REQUIRE(f.backup_store.current_version() == before + 1);
+    REQUIRE(f.primary_store.signing_identity_lookups == 0);
+    auto tx = f.backup_store.create_read_only_tx_at_replicated_state();
+    REQUIRE(
+      tx.ro<ccf::CoseSignatures>(ccf::Tables::COSE_SIGNATURES)
+        ->has(ccf::IdentityType::PQ) == expect_pq);
+  };
+  check_signing(false);
+
+  const auto compact = [&f]() {
+    const auto txid = f.primary_store.current_txid();
+    f.primary_store.compact(txid.seqno);
+    f.backup_store.compact(txid.seqno);
+    return txid;
+  };
+  const auto rollback = [&f](const ccf::TxID& txid) {
+    f.primary_store.rollback(txid, f.primary_store.commit_view());
+    f.backup_store.rollback(txid, f.backup_store.commit_view());
+  };
+  const auto before_activation = compact();
+
+  INFO("Activation publishes the PQ identity");
+  const auto activate = [&](ccf::kv::Tx& tx) {
+    tx.wo<ccf::Service>(ccf::Tables::SERVICE)
+      ->put(
+        ccf::ServiceInfo{.cert = f.service_cert, .pq_cert = pq_service_cert});
+    tx.wo<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+      ->put(
+        ccf::IdentityType::PQ,
+        ccf::signing_identity_from_cert(pq_service_cert));
+  };
+  f.commit(activate);
+  check_signing(true);
+  check_signing(true);
+
+  INFO("Rolling back the activation reverts to classical signatures");
+  rollback(before_activation);
+  // So that the signature follows the rolled back activation's seqno
+  f.commit([&](ccf::kv::Tx& tx) {
+    tx.wo<ccf::Service>(ccf::Tables::SERVICE)
+      ->put(ccf::ServiceInfo{.cert = f.service_cert});
+  });
+  check_signing(false);
+
+  INFO("Reactivation uses the retained key without another delivery");
+  f.commit(activate);
+  check_signing(true);
+
+  INFO("Compaction retains the PQ identity active at the rollback boundary");
+  const auto after_activation = compact();
+  // The next identity write prunes the version cache, not compact() itself.
+  f.commit([&](ccf::kv::Tx& tx) {
+    tx.wo<ccf::Service>(ccf::Tables::SERVICE)
+      ->put(ccf::ServiceInfo{.cert = f.service_cert});
+    tx.wo<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+      ->remove(ccf::IdentityType::PQ);
+  });
+  rollback(after_activation);
+  check_signing(true);
 }
 
 TEST_CASE("Check signing works across rollback")

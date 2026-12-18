@@ -72,7 +72,7 @@ TestState create_and_init_state(
     std::make_shared<ccf::MerkleTxHistory>(*ts.kv_store, node_id, *ts.node_kp);
   h->set_endorsed_certificate({});
   h->set_service_signing_identity(
-    ts.service_kp, std::move(pq_service_kp), ccf::COSESignaturesConfig{});
+    ts.service_kp, pq_service_kp, ccf::COSESignaturesConfig{});
   ts.kv_store->set_history(h);
   ts.kv_store->initialise_term(2);
 
@@ -85,6 +85,15 @@ TestState create_and_init_state(
     ni.status = ccf::NodeStatus::TRUSTED;
     ni.encryption_pub_key = ts.node_kp->public_key_pem();
     nodes->put(node_id, ni);
+    if (pq_service_kp != nullptr)
+    {
+      // Signatures carry an ML-DSA signature once its identity is published
+      tx.rw<ccf::SigningIdentities>(ccf::Tables::SIGNING_IDENTITIES)
+        ->put(
+          ccf::IdentityType::PQ,
+          ccf::signing_identity_from_cert(
+            pq_service_kp->self_sign("CN=Service", valid_from, valid_to)));
+    }
     REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
   }
 
@@ -1795,6 +1804,8 @@ TEST_CASE("Historical receipts preserve the transaction view across signatures")
   const auto emit_signature = [&]() {
     const auto txid = store.next_txid().value();
     auto history = store.get_history();
+    const ccf::ServiceSigningIdentity identity(
+      state.service_kp, history->get_cose_signatures_config(), signing_mode);
     auto cert = std::make_shared<const ccf::crypto::Pem>(
       state.node_kp->self_sign("CN=Test node", valid_from, valid_to));
     REQUIRE(
@@ -1807,11 +1818,9 @@ TEST_CASE("Historical receipts preserve the transaction view across signatures")
           *history,
           ccf::NodeId{"node_id"},
           *state.node_kp,
-          *state.service_kp,
-          nullptr,
-          cert,
-          history->get_cose_signatures_config(),
-          signing_mode),
+          identity,
+          std::make_shared<const ccf::SigningIdState>(),
+          cert),
         true) == ccf::kv::CommitResult::SUCCESS);
     REQUIRE(store.get_consensus()->get_committed_seqno() == txid.seqno);
     store.compact(txid.seqno);
