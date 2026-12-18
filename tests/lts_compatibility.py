@@ -256,6 +256,11 @@ def test_new_service(
     new_constitution = get_new_constitution_for_install(args, install_path)
     network.consortium.set_constitution(primary, new_constitution)
 
+    if install_path == args.local_install_path:
+        public_state, _ = network.get_latest_ledger_public_state()
+        assert not public_state.get("public:ccf.gov.cose_recent_proposals")
+        assert public_state.get("public:ccf.gov.cose_recent_proposals_v2")
+
     all_nodes = network.get_joined_nodes()
 
     # Note: Changes to constitution between versions should be tested here

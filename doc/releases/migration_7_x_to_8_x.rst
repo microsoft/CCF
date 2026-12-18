@@ -7,6 +7,23 @@ This page describes how application developers and operators can prepare for the
 
     This guide is being developed ahead of 8.0. The removals described below are planned for 8.0; deprecated features remain available in 7.x.
 
+Proposal replay protection
+--------------------------
+
+Before introducing an 8.x primary, ensure every remaining 7.x node runs a release with the proposal replay bridge.
+Node-to-node TLS support alone does not satisfy this requirement.
+
+Before upgrading or recovering, check ``ledger.max_transaction_size``.
+The per-key deletions from both replay windows and all writes for the new proposal must fit in one transaction.
+
+If the legacy replay window is non-empty, the first successful proposal submission on an 8.x primary must have a ``ccf.gov.msg.created_at`` strictly greater than every timestamp in both replay windows.
+If the request returns ``ProposalCreatedTooLongAgo``, sign it again with a timestamp greater than the bound in the error message.
+
+That submission clears both windows and records only the new proposal in ``public:ccf.gov.cose_recent_proposals_v2`` in the same transaction.
+No governance action is required and existing proposal IDs remain valid.
+Subsequent proposals use only the v2 window, even if a transition 7.x node becomes primary again.
+The normal timestamp rule applies: the timestamp must be greater than or equal to the median of the v2 window.
+
 Request Forwarding
 ------------------
 
