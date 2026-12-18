@@ -223,7 +223,7 @@ The dedicated replay job builds `kv-replay` separately to validate the captured 
 After the build, `scripts/lean-format-checks.sh` checks every tracked `.lean` file with the pinned leanfmt dependency.
 The workflow runs on pull requests that change `lean/` (except `lean/mathlib-equivalence/`), any `.lean` file, the formatter script, or the workflow.
 It also runs on changes to the C++ sources and trace runners checked against the CCF consensus and KV models: `src/consensus/aft/`, the CCF consensus scenario tests and model driver, `src/kv/`, the public KV and transaction headers, and the KV trace runner.
-See the [local formatting commands](../../lean/disaster-recovery/README.md#formatting) to apply fixes.
+See the [local formatting commands](../../lean/README.md#formatting) to apply fixes.
 
 File: `lean.yml`
 3rd party dependencies: leanfmt and Batteries (pinned in the Lake packages), and elan.
