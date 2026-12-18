@@ -150,7 +150,9 @@ Application TLS policy
 ~~~~~~~~~~~~~~~~~~~~~~
 
 Application code can define ``ccf::get_tls_policy()`` from ``ccf/node/tls_policy.h`` to select independent, static TLS policies for RPC interfaces and node-to-node traffic.
-The default is ``Compatible`` for every scope.
+Without an override, the framework default is ``Compatible`` for every scope.
+The supplied applications, including ``js_generic``, the C++ and Rust samples, and the logging ledger-signing variants, override both scopes to ``RequirePQ``.
+The ``logging_compatible`` test application retains the framework default for tests of classical fallback, plaintext, and UDP.
 For example:
 
 .. code-block:: cpp
@@ -163,6 +165,7 @@ For example:
     }
 
 ``RequirePQ`` currently requires TLS 1.3 with an approved hybrid ML-KEM key exchange.
+It does not require post-quantum certificates or signatures.
 ``node_to_node`` covers the dedicated consensus and forwarding transport and outbound join, snapshot, and recovery protocol HTTP requests.
 ``rpc`` covers every inbound RPC interface, regardless of the endpoints it serves.
 Startup configuration can strengthen the application's ``Compatible`` RPC policy by selecting ``tls_mode: "RequirePQ"`` independently for each interface.

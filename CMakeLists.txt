@@ -161,6 +161,7 @@ install(
   DESTINATION share/ccf/rust
   RENAME app_main.cpp
 )
+install(FILES ${CCF_DIR}/samples/apps/get_tls_policy.cpp DESTINATION share/ccf)
 
 add_library(ccf_rust_app_bridge OBJECT ${CCF_DIR}/src/rust/app_bridge.cpp)
 set_property(TARGET ccf_rust_app_bridge PROPERTY POSITION_INDEPENDENT_CODE ON)
@@ -400,6 +401,7 @@ add_ccf_app(
   js_generic
   SRCS
     ${CCF_DIR}/src/apps/js_generic/js_generic.cpp
+    ${CCF_DIR}/samples/apps/get_tls_policy.cpp
     ${CCF_DIR}/samples/apps/main.cpp
   INSTALL_LIBS ON
 )
@@ -1740,14 +1742,14 @@ if(BUILD_TESTS)
     NAME tls_stress_test
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/connections.py
     BUCKET bucket_c
-    BUILD_DEPENDS logging
+    BUILD_DEPENDS logging logging_compatible
   )
 
   add_e2e_test(
     NAME tls_groups_test
     PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/tls_groups.py
     BUCKET bucket_a
-    BUILD_DEPENDS logging
+    BUILD_DEPENDS logging_compatible
   )
 
   if(CLIENT_PROTOCOLS_TEST)
@@ -1756,7 +1758,7 @@ if(BUILD_TESTS)
       PYTHON_SCRIPT ${CMAKE_SOURCE_DIR}/tests/client_protocols.py
       LABEL protocolstest
       BUCKET bucket_c
-      BUILD_DEPENDS logging logging_pq testssl
+      BUILD_DEPENDS logging logging_compatible testssl
     )
   endif()
 
@@ -1764,6 +1766,7 @@ if(BUILD_TESTS)
     js_nobuiltins
     SRCS
       ${CCF_DIR}/src/js/test/registry_app.cpp
+      ${CCF_DIR}/samples/apps/get_tls_policy.cpp
       ${CCF_DIR}/samples/apps/main.cpp
   )
 
@@ -1773,7 +1776,7 @@ if(BUILD_TESTS)
     BUCKET bucket_b
     BUILD_DEPENDS
       logging
-      logging_pq
+      logging_compatible
       logging_cose_only
       logging_cose_only_allow_join_dual
       nobuiltins

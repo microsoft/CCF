@@ -59,6 +59,9 @@ Startup configuration can strengthen, but cannot weaken, the application's stati
 When the application's ``rpc`` policy is ``RequirePQ``, every RPC interface must explicitly select ``RequirePQ``.
 Selecting ``Compatible`` or omitting the setting is a configuration error under that policy.
 Both ``--check`` and early startup reject invalid configurations before listeners are created.
+The supplied applications, including the default ``js_generic`` binary and logging variants, require PQ TLS in both scopes.
+The sample configuration files and test/startup infrastructure explicitly configure ``RequirePQ`` on RPC interfaces to match.
+Clients must support TLS 1.3 and one of the approved hybrid ML-KEM groups; classical-only TLS clients cannot connect to these applications.
 See :ref:`architecture/tls_internals:Application TLS policy` for static application policies, outbound node HTTP, and auditability.
 
 Node-to-Node TLS
