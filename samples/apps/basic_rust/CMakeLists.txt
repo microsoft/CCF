@@ -17,3 +17,8 @@ add_ccf_rust_app(
   PACKAGE ccf-basic-rust
   LIB_NAME ccf_basic_rust_app
 )
+if(EXISTS "${CCF_DIR}/samples/apps/get_tls_policy.cpp")
+  target_sources(basic_rust PRIVATE ${CCF_DIR}/samples/apps/get_tls_policy.cpp)
+else()
+  target_sources(basic_rust PRIVATE ${CCF_DIR}/share/ccf/get_tls_policy.cpp)
+endif()

@@ -81,7 +81,7 @@ def test_tls(network, args, interface_name, golden_filename):
     app_name = os.path.basename(args.package)
     report_basename = f"tls_report_{app_name}_{interface_name}"
     if (
-        app_name == "logging"
+        app_name == "logging_compatible"
         and interface_name == infra.interfaces.PRIMARY_RPC_INTERFACE
     ):
         report_basename = "tls_report"
@@ -108,8 +108,8 @@ def test_tls(network, args, interface_name, golden_filename):
 def run(args):
     args.nodes = infra.e2e_args.nodes(args, 1)
     primary = args.nodes[0].get_primary_interface()
-    if args.package.endswith("/logging_pq"):
-        primary.tls_mode = "RequirePQ"
+    if args.package.endswith("/logging_compatible"):
+        primary.tls_mode = "Compatible"
     secondary = infra.interfaces.RPCInterface(
         host=primary.host,
         tls_mode="RequirePQ",
@@ -135,7 +135,7 @@ def run(args):
 if __name__ == "__main__":
     args = infra.e2e_args.cli_args()
     label = args.label
-    for app_name in ("logging", "logging_pq"):
+    for app_name in ("logging_compatible", "logging"):
         args.package = f"samples/apps/logging/{app_name}"
         args.label = f"{label}_{app_name}"
         run(args)
