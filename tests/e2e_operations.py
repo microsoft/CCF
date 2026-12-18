@@ -2566,6 +2566,68 @@ def run_configuration_file_checks(args):
                         ), result
 
 
+def run_rpc_tls_config_checks(args):
+    sample_path = os.path.join(args.config_samples_dir, "start_config.json")
+    with open(sample_path, encoding="utf-8") as sample:
+        base = json.load(sample)
+    policy_error = (
+        "RPC interface 'test' must set tls_mode to RequirePQ "
+        "to satisfy the application's static RPC TLS policy"
+    )
+    transport_error = (
+        "RPC interface 'test' requires PQ TLS and cannot use plaintext or UDP"
+    )
+    cases = (
+        ("default policy", "logging", {}, None),
+        ("compatible policy", "logging", {"tls_mode": "Compatible"}, None),
+        ("stricter configuration", "logging", {"tls_mode": "RequirePQ"}, None),
+        ("matching policy", "logging_pq", {"tls_mode": "RequirePQ"}, None),
+        ("missing required mode", "logging_pq", {}, policy_error),
+        (
+            "weaker configuration",
+            "logging_pq",
+            {"tls_mode": "Compatible"},
+            policy_error,
+        ),
+        (
+            "PQ with plaintext",
+            "logging",
+            {"tls_mode": "RequirePQ", "endorsement": {"authority": "Unsecured"}},
+            transport_error,
+        ),
+        (
+            "PQ with UDP",
+            "logging",
+            {"tls_mode": "RequirePQ", "protocol": "udp"},
+            transport_error,
+        ),
+    )
+    for name, package, settings, error in cases:
+        binary = os.path.join(args.binary_dir, "samples/apps/logging", package)
+        config = copy.deepcopy(base)
+        config["network"]["rpc_interfaces"] = {
+            "test": {"bind_address": "127.0.0.1:0", "protocol": "tcp", **settings}
+        }
+        invocations = [["--check"]]
+        if error is not None:
+            invocations.append([])
+        with tempfile.NamedTemporaryFile(mode="w+") as config_file:
+            json.dump(config, config_file)
+            config_file.flush()
+            for flags in invocations:
+                result = infra.proc.ccall(
+                    binary, f"--config={config_file.name}", *flags
+                )
+                if error is None:
+                    assert result.returncode == 0, (name, result)
+                else:
+                    assert result.returncode == 105, (name, result)
+                    assert error.encode() in result.stdout + result.stderr, (
+                        name,
+                        result,
+                    )
+
+
 def run_n2n_config_checks(args):
     with open(
         os.path.join(args.config_samples_dir, "minimal_config.json"), encoding="utf-8"
@@ -6006,6 +6068,7 @@ def run_node_config_checks(args):
     run_config_timeout_check(args)
     run_pending_node_expiration(args)
     run_configuration_file_checks(args)
+    run_rpc_tls_config_checks(args)
     run_n2n_config_checks(args)
     run_limit_config_checks(args)
     run_pid_file_check(args)

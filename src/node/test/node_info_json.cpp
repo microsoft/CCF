@@ -161,6 +161,23 @@ TEST_CASE("Multiple versions of NodeInfoNetwork")
   }
 }
 
+TEST_CASE("RPC TLS policy configuration")
+{
+  using Interface = ccf::NodeInfoNetwork::NetInterface;
+  const nlohmann::json legacy = {{"bind_address", "127.0.0.1:0"}};
+  const auto compatible = legacy.get<Interface>();
+  CHECK(compatible.tls_mode == ccf::TLSMode::Compatible);
+  CHECK(nlohmann::json(compatible) == legacy);
+  auto required = legacy;
+  required["tls_mode"] = "RequirePQ";
+  const auto pq = required.get<Interface>();
+  CHECK(pq.tls_mode == ccf::TLSMode::RequirePQ);
+  CHECK(pq != compatible);
+  CHECK(nlohmann::json(pq) == required);
+  required["tls_mode"] = "Unknown";
+  CHECK_THROWS_AS(required.get<Interface>(), ccf::JsonParseError);
+}
+
 TEST_CASE("Optional node-to-node TLS metadata")
 {
   using Json = nlohmann::json;

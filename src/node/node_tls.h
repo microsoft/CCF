@@ -2,9 +2,11 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
+#include "ccf/node/tls_policy.h"
 #include "ccf/service/tables/nodes.h"
 #include "ds/serialized.h"
 #include "node/node_transport.h"
+#include "tls/groups.h"
 #include "tls/openssl_client.h"
 #include "tls/openssl_server.h"
 
@@ -49,6 +51,7 @@ namespace ccf
     const size_t max_frame_size;
     const std::optional<std::chrono::milliseconds> tcp_timeout;
     const std::string source_host;
+    const TLSMode mode;
 
     static std::string_view alpn(NodeMsgType purpose)
     {
@@ -111,8 +114,8 @@ namespace ccf
         ctx, "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256"));
       CHECK1(SSL_CTX_set1_groups_list(
         ctx,
-        "?SecP384r1MLKEM1024:?SecP256r1MLKEM768:?X25519MLKEM768:"
-        "P-521:P-384:P-256"));
+        mode == TLSMode::RequirePQ ? tls::HYBRID_GROUPS :
+                                     tls::COMPATIBLE_GROUPS));
       SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET | SSL_OP_NO_RENEGOTIATION);
       SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
       CHECK1(SSL_CTX_set_num_tickets(ctx, 0));
@@ -357,10 +360,12 @@ namespace ccf
       std::chrono::milliseconds idle_timeout,
       std::optional<std::chrono::milliseconds> tcp_timeout_ = std::nullopt,
       std::string source_host_ = {},
-      tls::TrafficKeyPolicy key_policy = {}) :
+      tls::TrafficKeyPolicy key_policy = {},
+      TLSMode mode_ = tls_policy().node_to_node) :
       max_frame_size(max_frame_size_),
       tcp_timeout(tcp_timeout_),
-      source_host(std::move(source_host_))
+      source_host(std::move(source_host_)),
+      mode(mode_)
     {
       auto data = [this](
                     ::tcp::ConnID id,
