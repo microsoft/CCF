@@ -2593,6 +2593,368 @@ def run_recovery_with_incomplete_ledger(args):
         return network
 
 
+def run_recovery_with_different_signed_tails(args):
+    """One surviving history can end up with different committed boundaries for the same chunk start."""
+    with infra.network.network(
+        args.nodes,
+        args.binary_dir,
+        args.debug_nodes,
+        pdb=args.pdb,
+        txs=app.LoggingTxs("user0"),
+    ) as network:
+        network.start_and_open(args)
+        primary, backups = network.find_nodes()
+        network.create_and_wait_for_ledger_chunk(primary)
+
+        before_stop = network.txs.issue(network)
+        network.wait_for_all_nodes_to_commit(tx_id=before_stop)
+        network.save_service_identity(args)
+
+        # Freeze one backup's open tail at an earlier signed seqno while the
+        # remaining quorum keeps committing into the same open chunk.
+        lagging_backup = backups[0]
+        lagging_backup.stop()
+
+        after_stop = network.txs.issue(network)
+        network.wait_for_all_nodes_to_commit(tx_id=after_stop)
+        assert after_stop.seqno > before_stop.seqno
+
+    short_current_dir, short_committed_dirs = lagging_backup.get_ledger()
+    long_current_dir, long_committed_dirs = primary.get_ledger()
+
+    def inspect_open_tail(current_dir):
+        (tail,) = ccf.ledger.Ledger([current_dir], committed_only=False)
+        chunk_start, _ = tail.get_seqnos()
+        assert not tail.is_complete(), tail.filename()
+        entries = []
+        last_signed = None
+        for tx in tail:
+            txid = tx.get_txid()
+            entries.append((txid.seqno, tx.get_raw_tx()))
+            signature = ccf.signatures.parse_raw_signature_from_tx(
+                tx.get_public_domain().get_tables()
+            )
+            if signature is not None:
+                last_signed = (txid, signature.root)
+        assert last_signed is not None, f"Missing signature in {tail.filename()}"
+        return chunk_start, entries, last_signed
+
+    def load_committed_ledger(node):
+        chunks_by_start = {}
+        txs_by_seqno = {}
+        for ledger_dir in node.remote.ledger_paths():
+            if not os.path.isdir(ledger_dir):
+                continue
+            for filename in sorted(os.listdir(ledger_dir)):
+                if not ccf.ledger.is_ledger_chunk_committed(filename):
+                    continue
+                path = os.path.join(ledger_dir, filename)
+                chunk = ccf.ledger.LedgerChunk(path)
+                start_seqno, end_seqno = chunk.get_seqnos()
+                assert end_seqno is not None, filename
+                raw_txs = {tx.get_txid().seqno: tx.get_raw_tx() for tx in chunk}
+                if start_seqno in chunks_by_start:
+                    assert chunks_by_start[start_seqno] == (end_seqno, filename), (
+                        chunks_by_start[start_seqno],
+                        (end_seqno, filename),
+                    )
+                    for seqno, raw in raw_txs.items():
+                        assert txs_by_seqno[seqno] == raw, seqno
+                else:
+                    chunks_by_start[start_seqno] = (end_seqno, filename)
+                    for seqno, raw in raw_txs.items():
+                        assert seqno not in txs_by_seqno, seqno
+                        txs_by_seqno[seqno] = raw
+        return chunks_by_start, txs_by_seqno
+
+    short_start, short_entries, (short_cutoff, _) = inspect_open_tail(short_current_dir)
+    long_start, long_entries, (long_cutoff, long_signed_root) = inspect_open_tail(
+        long_current_dir
+    )
+
+    assert short_start == long_start
+    chunk_start = short_start
+    assert (
+        chunk_start
+        <= before_stop.seqno
+        < short_cutoff.seqno
+        < after_stop.seqno
+        < long_cutoff.seqno
+    )
+    assert [raw for seqno, raw in short_entries if seqno <= short_cutoff.seqno] == [
+        raw for seqno, raw in long_entries if seqno <= short_cutoff.seqno
+    ]
+
+    expected_short_chunk = f"ledger_{chunk_start}-{short_cutoff.seqno}.committed"
+    expected_long_chunk = f"ledger_{chunk_start}-{long_cutoff.seqno}.committed"
+
+    with tempfile.TemporaryDirectory(dir=args.workspace) as fixtures:
+        # 1. Start a short DR attempt and abort it before OPEN once its
+        # pre-recovery open tail has been promoted to a committed file.
+        aborted_args = copy.deepcopy(args)
+        aborted_args.label = f"{args.label}_aborted"
+        aborted_common_dir = os.path.join(fixtures, "aborted_common")
+        shutil.copytree(network.common_dir, aborted_common_dir)
+        aborted_network = infra.network.Network(
+            infra.e2e_args.min_nodes(aborted_args, f=0),
+            aborted_args.binary_dir,
+            aborted_args.debug_nodes,
+        )
+        try:
+            aborted_network.start_in_recovery(
+                aborted_args,
+                ledger_dir=short_current_dir,
+                committed_ledger_dirs=short_committed_dirs,
+                common_dir=aborted_common_dir,
+            )
+            aborted_primary, _ = aborted_network.find_primary()
+            aborted_network.consortium.force_ledger_chunk(aborted_primary)
+            aborted_primary.wait_for_ledger_chunk(chunk_start)
+            with aborted_primary.client() as c:
+                r = c.get("/node/network")
+                assert r.status_code == http.HTTPStatus.OK, r
+                assert r.body.json()["service_status"] == "Recovering", r.body.json()
+            with aborted_primary.client(
+                interface_name=infra.interfaces.FILE_SERVING_RPC_INTERFACE
+            ) as c:
+                loc = c.head(
+                    f"/node/ledger_chunk?since={chunk_start}",
+                    allow_redirects=False,
+                )
+                assert loc.status_code == http.HTTPStatus.PERMANENT_REDIRECT, loc
+                assert loc.headers["location"].endswith(
+                    f"/{expected_short_chunk}"
+                ), loc.headers
+        finally:
+            aborted_network.stop_all_nodes(
+                skip_verification=True,
+                check_file_invariants=False,
+                skip_verify_chunking=True,
+            )
+
+        aborted_current_path = aborted_primary.remote.current_ledger_path()
+        aborted_files = os.listdir(aborted_current_path)
+        assert expected_short_chunk in aborted_files, aborted_files
+        post_cutoff_files = [
+            f
+            for f in aborted_files
+            if not f.endswith(ccf.ledger.IGNORED_FILE_SUFFIX)
+            and ccf.ledger.get_range_from_file(os.path.join(aborted_current_path, f))[0]
+            > short_cutoff.seqno
+        ]
+        assert post_cutoff_files, aborted_files
+        assert all(
+            f.endswith(ccf.ledger.RECOVERY_FILE_SUFFIX) for f in post_cutoff_files
+        ), post_cutoff_files
+        aborted_ledger_dir, aborted_ro_dirs = aborted_primary.remote.get_ledger(
+            f"{aborted_primary.local_node_id}.aborted_ledger"
+        )
+
+        # 2. Complete the single surviving DR from the longer organic ledger,
+        # then rejoin a node with the aborted node's retained files via a
+        # post-DR snapshot and commit a shared post-join chunk on both.
+        long_args = copy.deepcopy(args)
+        long_args.label = f"{args.label}_surviving"
+        long_common_dir = os.path.join(fixtures, "surviving_common")
+        shutil.copytree(network.common_dir, long_common_dir)
+        with infra.network.network(
+            infra.e2e_args.min_nodes(long_args, f=0),
+            long_args.binary_dir,
+            long_args.debug_nodes,
+            pdb=long_args.pdb,
+            check_file_invariants=False,
+            skip_verify_chunking=True,
+        ) as recovered:
+            recovered.start_in_recovery(
+                long_args,
+                ledger_dir=long_current_dir,
+                committed_ledger_dirs=long_committed_dirs,
+                common_dir=long_common_dir,
+            )
+            recovered.recover(long_args)
+            surviving_primary, _ = recovered.find_primary()
+
+            with surviving_primary.client() as c:
+                response = c.get("/node/network")
+                assert response.status_code == http.HTTPStatus.OK, response
+                surviving_info = response.body.json()
+                create_txid = ccf.tx_id.TxID.from_str(
+                    surviving_info["current_service_create_txid"]
+                )
+            assert create_txid.seqno == long_cutoff.seqno + 1, (
+                long_cutoff,
+                create_txid,
+            )
+
+            with surviving_primary.client("user0") as c:
+                r = c.post("/app/log/public", {"id": 100, "msg": "Post-DR write"})
+                assert r.status_code == http.HTTPStatus.OK, r
+                post_dr_txid = ccf.tx_id.TxID(r.view, r.seqno)
+                recovered.wait_for_all_nodes_to_commit(tx_id=post_dr_txid)
+
+            snapshot_trigger_txid = surviving_primary.trigger_snapshot()
+            recovered.wait_for_all_nodes_to_commit(tx_id=snapshot_trigger_txid)
+            snapshots_dir = recovered.get_committed_snapshots(
+                surviving_primary,
+                target_seqno=post_dr_txid.seqno,
+                force_txs=False,
+                wait_for_target_seqno=True,
+            )
+            committed_snapshots = sorted(
+                [
+                    f
+                    for f in os.listdir(snapshots_dir)
+                    if f.startswith("snapshot_")
+                    and ccf.ledger.is_snapshot_file_committed(f)
+                ],
+                key=lambda f: ccf.ledger.snapshot_index_from_filename(f)[0],
+            )
+            assert committed_snapshots, f"No committed snapshots in {snapshots_dir}"
+            snapshot_seqno, _ = ccf.ledger.snapshot_index_from_filename(
+                committed_snapshots[-1]
+            )
+            assert snapshot_seqno > create_txid.seqno
+
+            rejoined = recovered.create_node()
+            recovered.join_node(
+                rejoined,
+                long_args.package,
+                long_args,
+                target_node=surviving_primary,
+                ledger_dir=aborted_ledger_dir,
+                read_only_ledger_dirs=aborted_ro_dirs,
+                snapshots_dir=snapshots_dir,
+                from_snapshot=True,
+                copy_ledger=False,
+            )
+            recovered.trust_node(rejoined, long_args)
+
+            with surviving_primary.client("user0") as c:
+                r = c.post("/app/log/public", {"id": 101, "msg": "Post-join write"})
+                assert r.status_code == http.HTTPStatus.OK, r
+                post_join_txid = ccf.tx_id.TxID(r.view, r.seqno)
+            recovered.wait_for_all_nodes_to_commit(tx_id=post_join_txid)
+            recovered.create_and_wait_for_ledger_chunk(surviving_primary)
+            end_time = time.time() + 10
+            while True:
+                with rejoined.client(
+                    interface_name=infra.interfaces.FILE_SERVING_RPC_INTERFACE
+                ) as c:
+                    loc = c.head(
+                        f"/node/ledger_chunk?since={post_join_txid.seqno}",
+                        allow_redirects=False,
+                    )
+                if (
+                    loc.status_code == http.HTTPStatus.PERMANENT_REDIRECT
+                    and loc.headers["location"].endswith(
+                        ccf.ledger.COMMITTED_FILE_SUFFIX
+                    )
+                ):
+                    break
+                assert time.time() < end_time, loc
+                time.sleep(0.1)
+
+            with surviving_primary.client(
+                interface_name=infra.interfaces.FILE_SERVING_RPC_INTERFACE
+            ) as c:
+                loc = c.head(
+                    f"/node/ledger_chunk?since={chunk_start}",
+                    allow_redirects=False,
+                )
+                assert loc.status_code == http.HTTPStatus.PERMANENT_REDIRECT, loc
+                assert loc.headers["location"].endswith(
+                    f"/{expected_long_chunk}"
+                ), loc.headers
+            with rejoined.client() as c:
+                info = c.get("/node/network")
+                assert info.status_code == http.HTTPStatus.OK, info
+                assert (
+                    info.body.json()["current_service_create_txid"]
+                    == surviving_info["current_service_create_txid"]
+                )
+                assert (
+                    info.body.json()["service_certificate"]
+                    == surviving_info["service_certificate"]
+                )
+            with rejoined.client(
+                interface_name=infra.interfaces.FILE_SERVING_RPC_INTERFACE
+            ) as c:
+                loc = c.head(
+                    f"/node/ledger_chunk?since={chunk_start}",
+                    allow_redirects=False,
+                )
+                assert loc.status_code == http.HTTPStatus.PERMANENT_REDIRECT, loc
+                assert loc.headers["location"].endswith(
+                    f"/{expected_short_chunk}"
+                ), loc.headers
+
+        primary_chunks, primary_txs = load_committed_ledger(surviving_primary)
+        rejoined_chunks, rejoined_txs = load_committed_ledger(rejoined)
+
+        assert primary_chunks[chunk_start] == (long_cutoff.seqno, expected_long_chunk)
+        assert rejoined_chunks[chunk_start] == (
+            short_cutoff.seqno,
+            expected_short_chunk,
+        )
+        assert primary_chunks[chunk_start][0] > rejoined_chunks[chunk_start][0]
+
+        assert [primary_txs[s] for s in range(chunk_start, long_cutoff.seqno + 1)] == [
+            raw for seqno, raw in long_entries if seqno <= long_cutoff.seqno
+        ]
+        assert [
+            rejoined_txs[s] for s in range(chunk_start, short_cutoff.seqno + 1)
+        ] == [raw for seqno, raw in short_entries if seqno <= short_cutoff.seqno]
+
+        primary_ledger = ccf.ledger.Ledger(
+            surviving_primary.remote.ledger_paths(), committed_only=True
+        )
+        creation = primary_ledger.get_transaction(create_txid.seqno)
+        assert creation.get_txid() == create_txid
+        tables = creation.get_public_domain().get_tables()
+        root_table = tables["public:ccf.internal.previous_service_last_signed_root"]
+        recovered_root = root_table[ccf.signatures.WELL_KNOWN_SINGLETON_TABLE_KEY]
+        assert json.loads(recovered_root) == long_signed_root.hex()
+
+        primary_seqnos = set(primary_txs)
+        rejoined_seqnos = set(rejoined_txs)
+        max_primary_seqno = max(primary_seqnos)
+        assert primary_seqnos == set(range(1, max_primary_seqno + 1))
+        assert not (rejoined_seqnos - primary_seqnos)
+
+        expected_snapshot_gap = set(range(short_cutoff.seqno + 1, snapshot_seqno + 1))
+        assert primary_seqnos - rejoined_seqnos == expected_snapshot_gap
+
+        shared_seqnos = sorted(primary_seqnos & rejoined_seqnos)
+        post_dr_shared = [s for s in shared_seqnos if s > snapshot_seqno]
+        assert post_dr_shared
+        assert post_join_txid.seqno in post_dr_shared
+        common_post_join_chunks = [
+            (start, primary_chunks[start][0])
+            for start in sorted(primary_chunks)
+            if start > snapshot_seqno
+            and start in rejoined_chunks
+            and primary_chunks[start] == rejoined_chunks[start]
+        ]
+        assert common_post_join_chunks
+
+        for seqno in shared_seqnos:
+            assert primary_txs[seqno] == rejoined_txs[seqno], seqno
+
+        LOG.info(
+            "Single surviving history {} has differing chunk boundaries for start {}: "
+            "primary={} vs rejoined={}, snapshot gap={}..{}, identical raw bytes across "
+            "{} shared committed seqnos ({} post-DR)",
+            create_txid,
+            chunk_start,
+            primary_chunks[chunk_start][1],
+            rejoined_chunks[chunk_start][1],
+            short_cutoff.seqno + 1,
+            snapshot_seqno,
+            len(shared_seqnos),
+            len(post_dr_shared),
+        )
+
+
 def run_recovery_with_stale_incomplete_ledger(args):
     txs = app.LoggingTxs("user0")
     recovered_networks = []
@@ -3869,6 +4231,15 @@ checked. Note that the key for each logging message is unique (per table).
         nodes=infra.e2e_args.min_nodes(cr.args, f=1),
         ledger_chunk_bytes="50KB",
         snapshot_tx_interval=10000,
+    )
+
+    cr.add(
+        "recovery_with_different_signed_tails",
+        run_recovery_with_different_signed_tails,
+        package="samples/apps/logging/logging",
+        nodes=infra.e2e_args.min_nodes(cr.args, f=1),
+        ledger_chunk_bytes="1GB",
+        snapshot_tx_interval=1000000,
     )
 
     cr.add(
