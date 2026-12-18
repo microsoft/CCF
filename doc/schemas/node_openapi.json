@@ -1001,7 +1001,7 @@
   "info": {
     "description": "This API provides public, uncredentialed access to service and node state.",
     "title": "CCF Public Node API",
-    "version": "5.0.11"
+    "version": "5.0.12"
   },
   "openapi": "3.0.0",
   "paths": {

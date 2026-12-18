@@ -172,7 +172,8 @@ When the application's ``rpc`` policy is ``RequirePQ``, every RPC interface must
 These constraints are checked by ``--check`` and during early startup, before listeners are created.
 Endpoint filtering and forwarding/redirection configuration are unchanged.
 
-Startup configuration can make a service PQ-only, but is not attested evidence that PQ is required.
+Startup configuration can make RPC interfaces PQ-only, but is not attested evidence that PQ is required.
+Service-wide enforcement also requires the application's static ``node_to_node`` policy to be ``RequirePQ``.
 For auditable enforcement, approve application binaries with the required static policies and replace or retire every node running binaries with ``Compatible`` policies.
 Verified code identities and service membership history establish the service state from which enforcement is complete; auditing subsequent admissions establishes whether the transition remained one-way.
 
