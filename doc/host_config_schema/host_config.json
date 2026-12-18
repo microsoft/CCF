@@ -121,7 +121,7 @@
                 "type": "string",
                 "enum": ["Compatible", "RequirePQ"],
                 "default": "Compatible",
-                "description": "TLS requirement for this RPC interface. RequirePQ requires TLS and currently restricts negotiation to TLS 1.3 with hybrid ML-KEM key exchange; Unsecured endorsement and UDP are configuration errors in this mode. Configuration can strengthen, but cannot weaken, the application's static RPC TLS policy. If that policy is RequirePQ, every RPC interface must explicitly set RequirePQ; Compatible (including the default when omitted) is rejected during --check and early startup."
+                "description": "TLS requirement for this RPC interface. RequirePQ requires TLS and currently restricts negotiation to TLS 1.3 with hybrid ML-KEM key exchange; Unsecured endorsement and UDP are configuration errors in this mode. Node configuration can strengthen, but cannot weaken, the application's static RPC TLS policy. If that policy is RequirePQ, every RPC interface must explicitly set RequirePQ; Compatible (including the default when omitted) is rejected during --check and early startup."
               },
               "max_open_sessions_soft": {
                 "type": "integer",
