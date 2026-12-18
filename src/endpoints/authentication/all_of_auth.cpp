@@ -24,20 +24,23 @@ namespace ccf
     return scheme_name;
   }
 
-  std::string get_combined_schema_name(
-    const AllOfAuthnPolicy::Policies& policies)
+  namespace
   {
-    std::string scheme_name;
-    for (const auto& [policy_name, _] : policies)
+    std::string get_combined_schema_name(
+      const AllOfAuthnPolicy::Policies& policies)
     {
-      if (!scheme_name.empty())
+      std::string scheme_name;
+      for (const auto& [policy_name, _] : policies)
       {
-        scheme_name += "+";
-      }
+        if (!scheme_name.empty())
+        {
+          scheme_name += "+";
+        }
 
-      scheme_name += policy_name;
+        scheme_name += policy_name;
+      }
+      return scheme_name;
     }
-    return scheme_name;
   }
 
   AllOfAuthnPolicy::AllOfAuthnPolicy(Policies _policies) :

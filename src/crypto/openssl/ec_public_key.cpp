@@ -71,21 +71,24 @@ namespace ccf::crypto
     }
   }
 
-  std::pair<Unique_BIGNUM, Unique_BIGNUM> get_components(
-    const JsonWebKeyECPublic& jwk)
+  namespace
   {
-    if (jwk.kty != JsonWebKeyType::EC)
+    std::pair<Unique_BIGNUM, Unique_BIGNUM> get_components(
+      const JsonWebKeyECPublic& jwk)
     {
-      throw std::logic_error("Cannot construct public key from non-EC JWK");
+      if (jwk.kty != JsonWebKeyType::EC)
+      {
+        throw std::logic_error("Cannot construct public key from non-EC JWK");
+      }
+
+      std::pair<Unique_BIGNUM, Unique_BIGNUM> xy;
+      auto x_raw = ccf::ds::raw_from_b64url(jwk.x);
+      auto y_raw = ccf::ds::raw_from_b64url(jwk.y);
+      xy.first = bn_from_bytes(x_raw);
+      xy.second = bn_from_bytes(y_raw);
+
+      return xy;
     }
-
-    std::pair<Unique_BIGNUM, Unique_BIGNUM> xy;
-    auto x_raw = ccf::ds::raw_from_b64url(jwk.x);
-    auto y_raw = ccf::ds::raw_from_b64url(jwk.y);
-    xy.first = bn_from_bytes(x_raw);
-    xy.second = bn_from_bytes(y_raw);
-
-    return xy;
   }
 
   std::vector<uint8_t> ECPublicKey_OpenSSL::ec_point_public_from_jwk(

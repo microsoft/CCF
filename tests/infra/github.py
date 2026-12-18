@@ -141,15 +141,6 @@ def get_release_branch_from_branch_name(branch_name):
     return branch_name.split(".")[0] + ".x"
 
 
-def get_major_version_from_branch_name(branch_name):
-    # Returns major version number from branch name, or None if the branch isn't a release branch
-    return (
-        get_major_version_from_release_branch_name(branch_name)
-        if is_release_branch(branch_name)
-        else None
-    )
-
-
 def get_devel_package_prefix_with_platform(tag_name, platform="snp"):
     tag_components = tag_name.split("-")
     if get_version_from_tag_name(tag_name) >= Version("7.0.0.dev1"):
@@ -252,13 +243,6 @@ class Repository:
                 break
 
         return tags[first_release_tag_idx + 1 :]
-
-    def get_latest_dev_tag(self):
-        local_branch = GitEnv.local_branch()
-        major_version = get_major_version_from_branch_name(local_branch)
-        tags = self.get_tags_for_major_version(major_version)
-        # Only consider tags that have releases as a release might be in progress
-        return self._filter_released_tags(tags)[0]
 
     def get_tags_for_major_version(self, major_version=None):
         version_re = f"{major_version}\\." if major_version else ""
@@ -439,20 +423,6 @@ class Repository:
             return self.get_latest_non_final_tag()
         return self.get_latest_tag(final_only=True)
 
-    def get_first_tag_for_next_release_branch(self, branch):
-        """
-        If the branch is a release branch, return first tag for the next release branch.
-        If no next branch/tag are found or the branch is not a release branch, return nothing.
-        """
-        branch = sanitise_branch_name(branch)
-        if is_release_branch(branch):
-            LOG.debug(f"{branch} is release branch")
-            branch_major_version = get_major_version_from_release_branch_name(branch)
-            return self.get_latest_tag_for_major_version(branch_major_version + 1)
-        else:
-            LOG.debug(f"{branch} is development branch")
-            return None
-
     def install_latest_lts_for_branch(self, branch, this_release_branch_only):
         latest_tag = self.get_latest_released_tag_for_branch(
             branch, this_release_branch_only
@@ -462,10 +432,6 @@ class Repository:
             return (None, None)
 
         return self.install_release(latest_tag)
-
-    def install_next_lts_for_branch(self, branch):
-        next_tag = self.get_first_tag_for_next_release_branch(branch)
-        return self.install_release(next_tag) if next_tag else (None, None)
 
 
 if __name__ == "__main__":

@@ -296,14 +296,6 @@ def format_log_record(record, include_thread=False):
     )
 
 
-def absolute_path_to_existing_file(arg):
-    if not os.path.isabs(arg):
-        raise argparse.ArgumentTypeError("Must provide absolute path")
-    if not os.path.isfile(arg):
-        raise argparse.ArgumentTypeError(f"{arg} is not a file")
-    return arg
-
-
 def nodes(args, n):
     return [infra.interfaces.HostSpec().with_args(args) for _ in range(n)]
 
@@ -326,10 +318,6 @@ def max_nodes(args, f):
 
 def max_f(args, number_nodes):
     return (number_nodes - 1) // 2
-
-
-def default_platform():
-    return "virtual"
 
 
 def cli_args(

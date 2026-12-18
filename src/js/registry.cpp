@@ -33,14 +33,17 @@
 
 namespace ccf::js
 {
-  std::string normalised_module_path(std::string_view sv)
+  namespace
   {
-    if (!sv.starts_with("/"))
+    std::string normalised_module_path(std::string_view sv)
     {
-      return std::format("/{}", sv);
-    }
+      if (!sv.starts_with("/"))
+      {
+        return std::format("/{}", sv);
+      }
 
-    return std::string(sv);
+      return std::string(sv);
+    }
   }
 
   namespace

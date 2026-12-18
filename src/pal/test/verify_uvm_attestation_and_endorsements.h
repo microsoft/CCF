@@ -16,6 +16,7 @@
 #include "ds/files.h"
 #include "ds/internal_logger.h"
 #include "node/env.h"
+#include "node/quote_verification.h"
 #include "pal/quote_generation.h"
 #include "pal/uvm_endorsements.h"
 
@@ -24,9 +25,3 @@
 #include <string>
 
 static std::vector<ccf::pal::UVMEndorsements> uvm_endorsements_roots_of_trust;
-
-namespace ccf
-{
-  QuoteVerificationResult verify_quoted_node_public_key(
-    const std::vector<uint8_t>&, const ccf::crypto::Sha256Hash&);
-}

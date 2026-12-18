@@ -162,6 +162,8 @@ The following public C++ headers and compatibility APIs, deprecated in 7.x or ea
      - ``ccf::historical::CheckHistoricalTxStatus``, ``ccf::OpenIDJWKMetadata``, and ``ccf::JwtPublicSigningKeysMetadata``
    * - Unused SGX symbols ``ccf::pal::sgx_attestation_report_data_size``, ``ccf::pal::SgxAttestationReportData``, ``ccf::pal::schema_name(const SgxAttestationMeasurement*)``, ``ccf::pal::Platform::SGX``, and ``ccf::JwtIssuerKeyFilter``
      - None; Intel SGX is no longer supported. Use SNP or Virtual attestation types instead.
+   * - ``ccf::crypto::ECKeyPair::derive_shared_secret()``
+     - None; use OpenSSL ``EVP_PKEY_derive()`` directly if ECDH shared-secret derivation is needed.
 
 Removed Deprecated Python SDK Compatibility APIs
 ------------------------------------------------
@@ -171,6 +173,9 @@ Use :py:func:`ccf.receipt.verify_cose` instead.
 
 The deprecated compatibility re-exports on ``ccf.ledger`` (``COSE_SIGNATURE_TX_TABLE_NAME``, ``SIGNATURE_TX_TABLE_NAME``, ``WELL_KNOWN_SINGLETON_TABLE_KEY``, ``InvalidRootException``, ``InvalidRootSignatureException``, ``InvalidRootCoseSignatureException``, ``UntrustedNodeException``, and ``spki_from_cert``) have also been removed.
 Import them from :py:mod:`ccf.signatures` instead.
+
+The unused ``ccf.ledger.CommitIdRangeException`` exception class (which was never raised) and ``ccf.read_ledger.fmt_hex`` helper function have been removed.
+Use ``bytes.hex()`` directly in place of ``ccf.read_ledger.fmt_hex``.
 
 ML-DSA Service Identity
 -----------------------
@@ -204,4 +209,4 @@ From CCF 8.0, ``public:ccf.internal.signatures``, ``public:ccf.internal.cose_sig
 Use historical KV views, :doc:`receipt APIs </use_apps/rpc_api>` or :doc:`offline ledger parsing </audit/python_library>` instead; see :ref:`audit/read_write_restrictions:Signature-Transaction Tables` and :ref:`build_apps/kv/kv_how_to:Signature Metadata`.
 
 - Custom constitutions based on releases before 7.0.17 that read ``public:ccf.internal.signatures`` or ``public:ccf.internal.cose_signatures`` when adding or resetting a member must remove those reads and use the :ref:`state-digest update and acknowledgement workflow <governance/adding_member:Activating a New Member>`.
-- :http:GET:`/node/state` is now non-transactional: it no longer returns the ``x-ms-ccf-transaction-id`` header, and it is served before the KV store is ready, including during public ledger recovery.
+- :http:GET:`/node/state` is now non-transactional: it no longer returns the ``x-ms-ccf-transaction-id`` header, and it is served before the KV store is ready, including throughout public ledger recovery and snapshot installation.

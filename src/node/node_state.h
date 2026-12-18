@@ -28,7 +28,6 @@
 #include "ds/ccf_assert.h"
 #include "ds/files.h"
 #include "ds/internal_logger.h"
-#include "ds/state_machine.h"
 #include "encryptor.h"
 #include "history.h"
 #include "http/http_parser.h"
@@ -46,6 +45,7 @@
 #include "node/ledger_secrets.h"
 #include "node/local_sealing.h"
 #include "node/node_inbound_message.h"
+#include "node/node_startup_progress.h"
 #include "node/node_to_node.h"
 #include "node/open_service.h"
 #include "node/pending_node_cleanup.h"
@@ -74,19 +74,14 @@
 #include "snapshots/filenames.h"
 #include "tasks/job_board.h"
 
-#include <arpa/inet.h>
-#include <format>
-#include <optional>
-
-#ifdef USE_NULL_ENCRYPTOR
-#  include "kv/null_encryptor.h"
-#endif
-
 #include <algorithm>
+#include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
+#include <format>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_set>
@@ -251,7 +246,7 @@ namespace ccf
 
           std::scoped_lock guard(owner->lock);
           if (
-            !owner->sm.check(NodeStartupState::pending) ||
+            !owner->progress.check(NodeStartupState::pending) ||
             owner->network.tables->get_readiness() ==
               ccf::kv::StoreReadiness::Failed)
           {
@@ -465,7 +460,7 @@ namespace ccf
     //
     // this node's core state
     //
-    ::ds::StateMachine<NodeStartupState> sm;
+    NodeStartupProgress progress;
     ds::Mutex lock;
     StartType start_type = StartType::Start;
 
@@ -525,7 +520,6 @@ namespace ccf
     ccf::kv::Version recovery_v = 0;
     ccf::crypto::Sha256Hash recovery_root;
     std::vector<ccf::kv::Version> view_history;
-    ::consensus::Index last_recovered_signed_idx = 0;
 
     // Dedicated mutex for the two recovery fields below, which are written
     // from KV hooks and read from governance paths which must not take the
@@ -583,9 +577,6 @@ namespace ccf
     // Set once private recovery has consumed the startup snapshot, whose
     // private domain is decrypted in place, so it cannot be used again
     bool startup_snapshot_consumed = false;
-    // Set to the snapshot seqno when a node starts from one and remembered for
-    // the lifetime of the node
-    ccf::kv::Version startup_seqno = 0;
 
     ccf::tasks::Task join_periodic_task;
     ccf::tasks::Task snapshot_fetch_task;
@@ -612,11 +603,7 @@ namespace ccf
 
     std::shared_ptr<ccf::kv::AbstractTxEncryptor> make_encryptor()
     {
-#ifdef USE_NULL_ENCRYPTOR
-      return std::make_shared<ccf::kv::NullTxEncryptor>();
-#else
       return std::make_shared<NodeEncryptor>(network.ledger_secrets);
-#endif
     }
 
     ccf::crypto::Sha256Hash verify_recovery_snapshot_receipt_unsafe(
@@ -843,9 +830,10 @@ namespace ccf
       LOG_INFO_FMT(
         "Setting startup snapshot seqno to {}", startup_snapshot_info->seqno);
 
-      startup_seqno = startup_snapshot_info->seqno;
-      last_recovered_idx = startup_seqno;
-      last_recovered_signed_idx = last_recovered_idx;
+      const auto snapshot_seqno = startup_snapshot_info->seqno;
+      last_recovered_idx = snapshot_seqno;
+      progress.set_last_recovered_signed_idx(last_recovered_idx);
+      progress.set_startup_seqno(snapshot_seqno);
 
       if (start_type == StartType::Join)
       {
@@ -886,7 +874,7 @@ namespace ccf
 
     void start_public_ledger_recovery_unsafe()
     {
-      sm.advance(NodeStartupState::readingPublicLedger);
+      progress.advance(NodeStartupState::readingPublicLedger);
       start_ledger_recovery_unsafe();
     }
 
@@ -1084,16 +1072,17 @@ namespace ccf
         try
         {
           const auto segments = separate_segments(startup_snapshot_info->raw);
+          const auto seqno = progress.get_startup_seqno();
           verify_snapshot(
             segments,
             resp.network_info->snapshot_verification_info.value(),
-            startup_seqno);
+            seqno);
           verify_snapshot_seqno(
-            segments, network.tables->get_encryptor(), startup_seqno);
+            segments, network.tables->get_encryptor(), seqno);
           LOG_INFO_FMT(
             "Verified startup snapshot at {} using join response "
             "endorsements",
-            startup_seqno);
+            seqno);
         }
         catch (const std::exception& e)
         {
@@ -1164,8 +1153,8 @@ namespace ccf
 
       if (resp.network_info->public_only)
       {
-        last_recovered_signed_idx =
-          resp.network_info->last_recovered_signed_idx;
+        progress.set_last_recovered_signed_idx(
+          resp.network_info->last_recovered_signed_idx);
         setup_recovery_hook();
         snapshotter->set_snapshot_generation(false);
       }
@@ -1247,7 +1236,7 @@ namespace ccf
         network.tables->current_version(),
         view,
         view_history_,
-        last_recovered_signed_idx);
+        progress.get_last_recovered_signed_idx());
 
       {
         auto snap_tx = network.tables->create_read_only_tx();
@@ -1265,13 +1254,13 @@ namespace ccf
       {
         snapshot_verification_info =
           std::move(resp.network_info->snapshot_verification_info);
-        sm.advance(NodeStartupState::partOfPublicNetwork);
+        progress.advance(NodeStartupState::partOfPublicNetwork);
       }
       else
       {
         reset_data(quote_info.quote);
         reset_data(quote_info.endorsements);
-        sm.advance(NodeStartupState::partOfNetwork);
+        progress.advance(NodeStartupState::partOfNetwork);
       }
 
       if (join_periodic_task != nullptr)
@@ -1297,7 +1286,7 @@ namespace ccf
       ccf::AbstractRuntimeControl& runtime_control_,
       std::shared_ptr<AbstractLedgerSubsystemInterface> ledger_subsystem_,
       IdentityIdFormat id_format = IdentityIdFormat::SHA256) :
-      sm("NodeState", NodeStartupState::uninitialized),
+      progress("NodeState", NodeStartupState::uninitialized),
       curve_id(curve_id_),
       node_sign_kp(std::make_shared<ccf::crypto::ECKeyPair_OpenSSL>(curve_id_)),
       self(compute_node_id_from_kp(node_sign_kp, id_format)),
@@ -1359,7 +1348,7 @@ namespace ccf
       std::chrono::milliseconds tick_interval_)
     {
       std::scoped_lock guard(lock);
-      sm.expect(NodeStartupState::uninitialized);
+      progress.expect(NodeStartupState::uninitialized);
 
       consensus_config = consensus_config_;
       rpc_map = rpc_map_;
@@ -1375,7 +1364,7 @@ namespace ccf
       cmd_forwarder = std::make_shared<Forwarder<NodeToNode>>(
         rpc_sessions_, n2n_channels, rpc_map);
 
-      sm.advance(NodeStartupState::initialized);
+      progress.advance(NodeStartupState::initialized);
 
       for (auto& [actor, fe] : rpc_map->frontends())
       {
@@ -1498,7 +1487,7 @@ namespace ccf
         {
           find_local_startup_snapshot();
 
-          sm.advance(NodeStartupState::pending);
+          progress.advance(NodeStartupState::pending);
           start_join_timer();
           return;
         }
@@ -1747,7 +1736,7 @@ namespace ccf
     NodeCreateInfo create(StartType start_type_, const ccf::CCFConfig& config_)
     {
       std::scoped_lock guard(lock);
-      sm.expect(NodeStartupState::initialized);
+      progress.expect(NodeStartupState::initialized);
       start_type = start_type_;
 
       config = config_;
@@ -1890,7 +1879,7 @@ namespace ccf
 
     void initiate_join_unsafe()
     {
-      sm.expect(NodeStartupState::pending);
+      progress.expect(NodeStartupState::pending);
 
       if (network.tables->get_readiness() == ccf::kv::StoreReadiness::Failed)
       {
@@ -1919,7 +1908,7 @@ namespace ccf
       join_params.node_info_network = config.network.node_info();
       join_params.public_encryption_key = node_encrypt_kp->public_key_pem();
       join_params.quote_info = quote_info;
-      join_params.startup_seqno = startup_seqno;
+      join_params.startup_seqno = progress.get_startup_seqno();
       if (config.command.join.fetch_recent_snapshot)
       {
         join_params.join_fetch_count = join_fetch_count;
@@ -2053,7 +2042,7 @@ namespace ccf
                                                             response_body]() {
             std::scoped_lock guard(lock);
             if (
-              !sm.check(NodeStartupState::pending) ||
+              !progress.check(NodeStartupState::pending) ||
               network.tables->get_readiness() ==
                 ccf::kv::StoreReadiness::Failed)
             {
@@ -2176,7 +2165,7 @@ namespace ccf
 
       join_periodic_task = ccf::tasks::make_basic_task([this]() {
         std::scoped_lock guard(this->lock);
-        if (this->sm.check(NodeStartupState::pending))
+        if (this->progress.check(NodeStartupState::pending))
         {
           this->initiate_join_unsafe();
         }
@@ -2221,7 +2210,7 @@ namespace ccf
     //
     void start_ledger_recovery_unsafe()
     {
-      if (!sm.check(NodeStartupState::readingPublicLedger))
+      if (!progress.check(NodeStartupState::readingPublicLedger))
       {
         throw std::logic_error(std::format(
           "Node should be in state {} to start reading ledger",
@@ -2238,7 +2227,7 @@ namespace ccf
     {
       std::scoped_lock guard(lock);
 
-      sm.expect(NodeStartupState::readingPublicLedger);
+      progress.expect(NodeStartupState::readingPublicLedger);
 
       const auto* data = entries.data();
       auto size = entries.size();
@@ -2305,7 +2294,7 @@ namespace ccf
             const auto version = endorsements->get_version_of_previous_write(
               IdentityType::CLASSICAL);
             if (
-              version.has_value() && *version > startup_seqno &&
+              version.has_value() && *version > progress.get_startup_seqno() &&
               (recovery_snapshot_endorsements.empty() ||
                *version > recovery_snapshot_endorsements.back().write_version))
             {
@@ -2330,15 +2319,16 @@ namespace ccf
           // the first node may start in an arbitrarily high view (it does not
           // necessarily start in view 1), it cannot _change_ view before a
           // valid signature.
-          const auto view_start_idx =
-            view_history.empty() ? 1 : last_recovered_signed_idx + 1;
+          const auto view_start_idx = view_history.empty() ?
+            1 :
+            progress.get_last_recovered_signed_idx() + 1;
           CCF_ASSERT_FMT(sig_view >= 0, "sig_view is invalid, {}", sig_view);
           for (auto i = view_history.size(); i < static_cast<size_t>(sig_view);
                ++i)
           {
             view_history.push_back(view_start_idx);
           }
-          last_recovered_signed_idx = last_recovered_idx;
+          progress.set_last_recovered_signed_idx(last_recovered_idx);
         }
       }
 
@@ -2349,25 +2339,25 @@ namespace ccf
     void advance_part_of_public_network()
     {
       std::scoped_lock guard(lock);
-      sm.expect(NodeStartupState::readingPublicLedger);
+      progress.expect(NodeStartupState::readingPublicLedger);
       history->start_signature_emit_timer();
-      sm.advance(NodeStartupState::partOfPublicNetwork);
+      progress.advance(NodeStartupState::partOfPublicNetwork);
     }
 
     void advance_part_of_network()
     {
       std::scoped_lock guard(lock);
-      sm.expect(NodeStartupState::initialized);
+      progress.expect(NodeStartupState::initialized);
       history->start_signature_emit_timer();
       auto_refresh_jwt_keys();
       reset_data(quote_info.quote);
       reset_data(quote_info.endorsements);
-      sm.advance(NodeStartupState::partOfNetwork);
+      progress.advance(NodeStartupState::partOfNetwork);
     }
 
     void recover_public_ledger_end_unsafe()
     {
-      sm.expect(NodeStartupState::readingPublicLedger);
+      progress.expect(NodeStartupState::readingPublicLedger);
 
       // When reaching the end of the public ledger, truncate to last signed
       // index
@@ -2375,21 +2365,23 @@ namespace ccf
       auto new_term = last_recovered_term + aft::starting_view_change;
       LOG_INFO_FMT("Setting term on public recovery store to {}", new_term);
 
+      const auto recovered_signed_idx =
+        progress.get_last_recovered_signed_idx();
+
       // Note: KV term must be set before the first Tx is committed
       network.tables->rollback(
-        {.view = last_recovered_term, .seqno = last_recovered_signed_idx},
-        new_term);
-      truncate_ledger(last_recovered_signed_idx, true);
-      snapshotter->rollback(last_recovered_signed_idx);
+        {.view = last_recovered_term, .seqno = recovered_signed_idx}, new_term);
+      truncate_ledger(recovered_signed_idx, true);
+      snapshotter->rollback(recovered_signed_idx);
 
       LOG_INFO_FMT(
         "End of public ledger recovery - Truncating ledger to last signed "
         "TxID: {}.{}",
         last_recovered_term,
-        last_recovered_signed_idx);
+        recovered_signed_idx);
 
       auto tx = network.tables->create_read_only_tx_at_replicated_state();
-      network.ledger_secrets->init(last_recovered_signed_idx + 1);
+      network.ledger_secrets->init(recovered_signed_idx + 1);
 
       // Initialise snapshotter after public recovery
       snapshotter->init_after_public_recovery();
@@ -2531,7 +2523,7 @@ namespace ccf
             "Failed to find sealed recovery data for location ({}) in ledger "
             "at {}",
             name,
-            last_recovered_signed_idx));
+            progress.get_last_recovered_signed_idx()));
         }
 
         {
@@ -2568,10 +2560,11 @@ namespace ccf
     void recover_private_ledger_entries(const std::vector<uint8_t>& entries)
     {
       std::scoped_lock guard(lock);
-      if (!sm.check(NodeStartupState::readingPrivateLedger))
+      if (!progress.check(NodeStartupState::readingPrivateLedger))
       {
         LOG_FAIL_FMT(
-          "Node in state {} cannot recover private ledger entries", sm.value());
+          "Node in state {} cannot recover private ledger entries",
+          progress.value());
         return;
       }
 
@@ -2607,6 +2600,8 @@ namespace ccf
             // about to be discarded
             recovery_store->rollback(
               {.view = 0, .seqno = last_recovered_idx}, 0);
+            progress.publish_private_recovery_progress(
+              recovery_store->current_version());
             recover_private_ledger_end_unsafe();
             return;
           }
@@ -2616,9 +2611,14 @@ namespace ccf
         {
           LOG_FAIL_FMT(
             "Failed to deserialise private ledger entry: {}", e.what());
+          progress.publish_private_recovery_progress(
+            recovery_store->current_version());
           recover_private_ledger_end_unsafe();
           return;
         }
+
+        progress.publish_private_recovery_progress(
+          recovery_store->current_version());
 
         if (result == ccf::kv::ApplyResult::PASS_SIGNATURE)
         {
@@ -2644,7 +2644,7 @@ namespace ccf
       // When reaching the end of the private ledger, make sure the same
       // ledger has been read and swap in private state
 
-      sm.expect(NodeStartupState::readingPrivateLedger);
+      progress.expect(NodeStartupState::readingPrivateLedger);
 
       LOG_INFO_FMT(
         "Try end private recovery at {}. Is primary: {}",
@@ -2698,7 +2698,7 @@ namespace ccf
       }
       reset_data(quote_info.quote);
       reset_data(quote_info.endorsements);
-      sm.advance(NodeStartupState::partOfNetwork);
+      progress.advance(NodeStartupState::partOfNetwork);
       if (recovered_service_opening.load() == RecoveredServiceOpening::Pending)
       {
         auto& board = ccf::tasks::get_main_job_board();
@@ -2764,7 +2764,7 @@ namespace ccf
         return false;
       }
       if (
-        !sm.check(NodeStartupState::partOfNetwork) ||
+        !progress.check(NodeStartupState::partOfNetwork) ||
         !consensus->can_replicate())
       {
         return true;
@@ -2818,7 +2818,7 @@ namespace ccf
       else
       {
         LOG_FAIL_FMT(
-          "Node in state {} cannot finalise ledger recovery", sm.value());
+          "Node in state {} cannot finalise ledger recovery", progress.value());
         return;
       }
     }
@@ -2857,7 +2857,7 @@ namespace ccf
           "Startup snapshot at {} was consumed by an earlier private "
           "recovery "
           "attempt. Restart the node to retry recovery.",
-          startup_seqno));
+          progress.get_startup_seqno()));
       }
 
       if (startup_snapshot_info)
@@ -3053,7 +3053,7 @@ namespace ccf
       }
 
       throw std::logic_error(
-        std::format("Node in state {} cannot open service", sm.value()));
+        std::format("Node in state {} cannot open service", progress.value()));
     }
 
   private:
@@ -3077,7 +3077,7 @@ namespace ccf
     void initiate_private_recovery(ccf::kv::Tx& tx) override
     {
       std::scoped_lock guard(lock);
-      sm.expect(NodeStartupState::partOfPublicNetwork);
+      progress.expect(NodeStartupState::partOfPublicNetwork);
       LedgerSecretsMap recovered_ledger_secrets =
         share_manager.restore_recovery_shares_info(
           tx, get_recovered_encrypted_ledger_secrets());
@@ -3087,7 +3087,7 @@ namespace ccf
     void initiate_private_recovery_unsealing(
       ccf::kv::Tx& tx, const LedgerSecretPtr& unsealed_ledger_secret)
     {
-      sm.expect(NodeStartupState::partOfPublicNetwork);
+      progress.expect(NodeStartupState::partOfPublicNetwork);
       LedgerSecretsMap recovered_ledger_secrets =
         share_manager.restore_ledger_secrets_map(
           tx, get_recovered_encrypted_ledger_secrets(), unsealed_ledger_secret);
@@ -3130,11 +3130,11 @@ namespace ccf
       const uint8_t* data,
       size_t size)
     {
-      if (!can_process_node_inbound_message(sm))
+      if (!can_process_node_inbound_message(progress.state_machine()))
       {
         LOG_DEBUG_FMT(
           "Ignoring node msg received too early - current state is {}",
-          sm.value());
+          progress.value());
         return;
       }
 
@@ -3148,18 +3148,18 @@ namespace ccf
     [[nodiscard]] bool is_primary() const override
     {
       return (
-        (sm.check(NodeStartupState::partOfNetwork) ||
-         sm.check(NodeStartupState::partOfPublicNetwork) ||
-         sm.check(NodeStartupState::readingPrivateLedger)) &&
+        (progress.check(NodeStartupState::partOfNetwork) ||
+         progress.check(NodeStartupState::partOfPublicNetwork) ||
+         progress.check(NodeStartupState::readingPrivateLedger)) &&
         consensus->is_primary());
     }
 
     bool can_replicate() override
     {
       return (
-        (sm.check(NodeStartupState::partOfNetwork) ||
-         sm.check(NodeStartupState::partOfPublicNetwork) ||
-         sm.check(NodeStartupState::readingPrivateLedger)) &&
+        (progress.check(NodeStartupState::partOfNetwork) ||
+         progress.check(NodeStartupState::partOfPublicNetwork) ||
+         progress.check(NodeStartupState::readingPrivateLedger)) &&
         consensus->can_replicate());
     }
 
@@ -3170,12 +3170,12 @@ namespace ccf
 
     [[nodiscard]] bool is_in_initialised_state() const override
     {
-      return sm.check(NodeStartupState::initialized);
+      return progress.check(NodeStartupState::initialized);
     }
 
     [[nodiscard]] bool is_part_of_network() const override
     {
-      return sm.check(NodeStartupState::partOfNetwork);
+      return progress.check(NodeStartupState::partOfNetwork);
     }
 
     // The TxID committed by consensus, once this node is part of the network.
@@ -3183,7 +3183,7 @@ namespace ccf
     // to consumers such as indexing strategies.
     [[nodiscard]] std::optional<ccf::TxID> get_committed_txid() const
     {
-      if (!sm.check(NodeStartupState::partOfNetwork))
+      if (!progress.check(NodeStartupState::partOfNetwork))
       {
         return std::nullopt;
       }
@@ -3194,22 +3194,22 @@ namespace ccf
 
     [[nodiscard]] bool is_reading_public_ledger() const override
     {
-      return sm.check(NodeStartupState::readingPublicLedger);
+      return progress.check(NodeStartupState::readingPublicLedger);
     }
 
     [[nodiscard]] bool is_reading_private_ledger() const override
     {
-      return sm.check(NodeStartupState::readingPrivateLedger);
+      return progress.check(NodeStartupState::readingPrivateLedger);
     }
 
     [[nodiscard]] bool is_part_of_public_network() const override
     {
-      return sm.check(NodeStartupState::partOfPublicNetwork);
+      return progress.check(NodeStartupState::partOfPublicNetwork);
     }
 
     [[nodiscard]] bool is_accessible_to_members() const override
     {
-      const auto val = sm.value();
+      const auto val = progress.value();
       return val == NodeStartupState::partOfNetwork ||
         val == NodeStartupState::partOfPublicNetwork ||
         val == NodeStartupState::readingPrivateLedger;
@@ -3217,20 +3217,15 @@ namespace ccf
 
     ExtendedState state() override
     {
-      std::scoped_lock guard(lock);
-      auto s = sm.value();
-      if (s == NodeStartupState::readingPrivateLedger)
-      {
-        return {s, recovery_v, recovery_store->current_version()};
-      }
-
-      return {s, std::nullopt, std::nullopt};
+      const auto snap = progress.snapshot();
+      return {
+        snap.state, snap.recovery_target_seqno, snap.last_recovered_seqno};
     }
 
     bool rekey_ledger(ccf::kv::Tx& tx) override
     {
       std::scoped_lock guard(lock);
-      sm.expect(NodeStartupState::partOfNetwork);
+      progress.expect(NodeStartupState::partOfNetwork);
 
       // The ledger should not be re-keyed when the service is not open
       // because:
@@ -3268,8 +3263,7 @@ namespace ccf
 
     ccf::kv::Version get_startup_snapshot_seqno() override
     {
-      std::scoped_lock guard(lock);
-      return startup_seqno;
+      return progress.get_startup_seqno();
     }
 
     std::optional<SnapshotVerificationInfo>
@@ -3452,7 +3446,8 @@ namespace ccf
       create_params.node_data = startup_inputs.node_data;
       create_params.service_data = startup_inputs.service_data;
       create_params.create_txid = {
-        .view = create_view, .seqno = last_recovered_signed_idx + 1};
+        .view = create_view,
+        .seqno = progress.get_last_recovered_signed_idx() + 1};
 
       if (config.sealing_recovery.has_value() && snp_tcb_version.has_value())
       {
@@ -3547,7 +3542,7 @@ namespace ccf
 
     void begin_private_recovery()
     {
-      sm.expect(NodeStartupState::partOfPublicNetwork);
+      progress.expect(NodeStartupState::partOfPublicNetwork);
 
       LOG_INFO_FMT("Beginning private recovery");
 
@@ -3561,8 +3556,10 @@ namespace ccf
         opening, RecoveredServiceOpening::Pending);
 
       // Start reading private security domain of ledger
-      sm.advance(NodeStartupState::readingPrivateLedger);
-      last_recovered_idx = recovery_store->current_version();
+      const auto initial_recovered_version = recovery_store->current_version();
+      progress.advance_to_reading_private_ledger(
+        recovery_v, initial_recovered_version);
+      last_recovered_idx = initial_recovered_version;
       read_ledger_entries(
         last_recovered_idx + 1, last_recovered_idx + recovery_batch_size);
     }
@@ -3943,8 +3940,7 @@ namespace ccf
       // from. If the primary changes while the network is public-only, the
       // new primary should also know at which version the new ledger secret
       // is applicable from.
-      std::scoped_lock guard(lock);
-      return last_recovered_signed_idx;
+      return progress.get_last_recovered_signed_idx();
     }
 
     void setup_recovery_hook()

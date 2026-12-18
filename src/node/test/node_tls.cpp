@@ -659,18 +659,12 @@ namespace
     std::optional<ccf::NodeId> enabled;
     std::vector<Receiver::Message> tls_messages;
     size_t identities = 0;
-    size_t tls_closes = 0;
     size_t tls_stops = 0;
     bool tls_send_result = true;
 
     void stop_tls() override
     {
       ++tls_stops;
-    }
-
-    void close_tls(const ccf::NodeId&) override
-    {
-      ++tls_closes;
     }
 
     void set_inbound_handler(std::shared_ptr<ccf::NodeInboundHandler>) override
@@ -763,7 +757,6 @@ TEST_CASE("NodeTLS accepts endorsed identities on separate purpose streams")
       (message.purpose == ccf::consensus_msg ? consensus : forwarding));
   }
   CHECK(messages[0].purpose != messages[1].purpose);
-  CHECK(f.node.has_authenticated_stream(alice_id));
   for (const auto purpose : {ccf::consensus_msg, ccf::forwarded_msg})
   {
     const auto payload = purpose == ccf::consensus_msg ? consensus : forwarding;
@@ -929,16 +922,13 @@ TEST_CASE("NodeTLS serializes submission before accepting a newer send")
   CHECK(submitted == std::vector<int>{1, 2});
 }
 
-TEST_CASE("NodeTLS discards pending callbacks on failed establishment or close")
+TEST_CASE("NodeTLS discards pending callbacks on failed establishment")
 {
-  const auto check_discarded = [](ccf::NodeMsgType purpose, bool local_close) {
+  const auto check_discarded = [](ccf::NodeMsgType purpose) {
     Fixture f;
     Identity unexpected;
     f.service.endorse(unexpected);
-    if (!local_close)
-    {
-      f.node.set_identity(f.service.cert, unexpected.key, unexpected.cert);
-    }
+    f.node.set_identity(f.service.cert, unexpected.key, unexpected.cert);
     TestNodeTLS sender{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 10s};
     sender.set_identity(f.service.cert, f.alice.key, f.alice.cert);
     const auto address = std::format("127.0.0.1:{}", f.node.port());
@@ -961,14 +951,6 @@ TEST_CASE("NodeTLS discards pending callbacks on failed establishment or close")
         }));
     }
     CHECK(callbacks == 0);
-    if (local_close)
-    {
-      sender.close(f.bob.id());
-      for (auto& callback : discarded)
-      {
-        CHECK(callback.wait_for(0s) == std::future_status::ready);
-      }
-    }
     {
       LoopRunner loop;
       // A broken promise observes destruction, not just lack of delivery.
@@ -1003,19 +985,11 @@ TEST_CASE("NodeTLS discards pending callbacks on failed establishment or close")
   };
   SUBCASE("consensus authentication failure")
   {
-    check_discarded(ccf::consensus_msg, false);
+    check_discarded(ccf::consensus_msg);
   }
   SUBCASE("forwarding authentication failure")
   {
-    check_discarded(ccf::forwarded_msg, false);
-  }
-  SUBCASE("consensus local close before authentication")
-  {
-    check_discarded(ccf::consensus_msg, true);
-  }
-  SUBCASE("forwarding local close before authentication")
-  {
-    check_discarded(ccf::forwarded_msg, true);
+    check_discarded(ccf::forwarded_msg);
   }
 }
 
@@ -1258,10 +1232,11 @@ TEST_CASE("NodeTLS accepts expired endorsements and preserves renewed streams")
   f.service.endorse(f.bob, true);
   f.node.set_identity(f.service.cert, f.bob.key, f.bob.cert);
   LoopRunner loop;
-  Peer peer(f.node.port(), f.service, &f.alice);
-  REQUIRE(peer.connect());
+  std::optional<Peer> peer;
+  peer.emplace(f.node.port(), f.service, &f.alice);
+  REQUIRE(peer->connect());
   const auto message = frame(alice_id, ccf::consensus_msg, consensus_payload());
-  peer.send(message);
+  peer->send(message);
   REQUIRE(f.received->wait(1));
   const auto old_id = f.bob.id();
   const auto old_cert = f.bob.cert;
@@ -1269,10 +1244,9 @@ TEST_CASE("NodeTLS accepts expired endorsements and preserves renewed streams")
   REQUIRE(f.bob.cert != old_cert);
   REQUIRE(f.bob.id() == old_id);
   f.node.set_identity(f.service.cert, f.bob.key, f.bob.cert);
-  peer.send(message);
+  peer->send(message);
   REQUIRE(f.received->wait(2));
-  f.node.close(alice_id);
-  CHECK(peer.closed());
+  peer.reset();
   Peer replacement(f.node.port(), f.service, &f.alice);
   REQUIRE(replacement.connect());
   CHECK_FALSE(f.received->wait(3, 50ms));
@@ -1318,26 +1292,17 @@ TEST_CASE("NodeTLS replaces only the incoming stream with the same purpose")
   CHECK(messages[3].purpose == ccf::forwarded_msg);
 }
 
-TEST_CASE("NodeTLS closes outgoing streams without replaying queued frames")
+TEST_CASE(
+  "NodeTLS handles remote close of outgoing streams without replaying queued "
+  "frames")
 {
   uint64_t record_budget = 2;
-  bool remote_close = false;
   auto format = ccf::IdentityIdFormat::SHA256;
-  SUBCASE("SHA256 peer, budget 2 and local close") {}
-  SUBCASE("SHA256 peer, budget 3 and remote close")
-  {
-    record_budget = 3;
-    remote_close = true;
-  }
-  SUBCASE("DID-key peer, budget 2 and local close")
-  {
-    format = ccf::IdentityIdFormat::DIDKey;
-  }
-  SUBCASE("DID-key peer, budget 3 and remote close")
+  SUBCASE("SHA256 peer, budget 2") {}
+  SUBCASE("DID-key peer, budget 3")
   {
     format = ccf::IdentityIdFormat::DIDKey;
     record_budget = 3;
-    remote_close = true;
   }
   Fixture f;
   const auto peer_id = f.bob.id(format);
@@ -1439,14 +1404,7 @@ TEST_CASE("NodeTLS closes outgoing streams without replaying queued frames")
   const auto abandoned =
     frame(f.alice.id(), ccf::consensus_msg, abandoned_payload);
   send_frame(sender, address, peer_id, ccf::consensus_msg, abandoned);
-  if (remote_close)
-  {
-    observer.close_connection(incoming_id);
-  }
-  else
-  {
-    sender.close(peer_id);
-  }
+  observer.close_connection(incoming_id);
   {
     LoopRunner loop;
     std::vector<uint8_t> before_reconnect;
@@ -1514,8 +1472,6 @@ TEST_CASE("NodeTLS breaks simultaneous-dial ties in favour of the lower key ID")
   CHECK(first[0].payload == tagged_payload(purpose, 1));
   REQUIRE(low_out_id.load() != 0);
   CHECK_FALSE(p.low_received->wait(1, 150ms));
-  CHECK(p.low.has_authenticated_stream(p.high_id));
-  CHECK(p.high.has_authenticated_stream(p.low_id));
 
   // low keeps its outgoing stream and rejects a competing incoming dial.
   {
@@ -1743,42 +1699,36 @@ TEST_CASE(
 
   std::atomic<::tcp::ConnID> outgoing_id = 0;
   std::atomic<::tcp::ConnID> incoming_id = 0;
-  {
-    LoopRunner loop;
-    REQUIRE(
-      send_msg(sender, address, f.alice.id(), f.bob.id(), 2, &outgoing_id));
-    REQUIRE(f.received->wait(1));
-    REQUIRE(send_msg(
-      f.node, std::nullopt, f.bob.id(), f.alice.id(), 3, &incoming_id));
-    REQUIRE(replies->wait(1));
-  }
+  LoopRunner loop;
+  REQUIRE(send_msg(sender, address, f.alice.id(), f.bob.id(), 2, &outgoing_id));
+  REQUIRE(f.received->wait(1));
+  REQUIRE(
+    send_msg(f.node, std::nullopt, f.bob.id(), f.alice.id(), 3, &incoming_id));
+  REQUIRE(replies->wait(1));
   REQUIRE(outgoing_id.load() != 0);
   REQUIRE(incoming_id.load() != 0);
 
-  // With the loop paused, close() marks connections rejected before closed()
-  // erases them.
-  sender.close(f.bob.id());
-  f.node.close(f.alice.id());
-  CHECK_FALSE(sender.send(f.bob.id(), ccf::consensus_msg, address, fail_cb));
-  CHECK_FALSE(called);
-  sender.send_frame(outgoing_id.load(), msg(f.alice.id(), 0xaa));
-  f.node.send_frame(incoming_id.load(), msg(f.bob.id(), 0xbb));
-
-  // A second send_frame() to each old ConnID after close completes must drop.
-  LoopRunner loop;
-  std::atomic<::tcp::ConnID> reconnected_id = 0;
-  bool reconnected = false;
-  for (const auto deadline = std::chrono::steady_clock::now() + 3s;
-       !reconnected && std::chrono::steady_clock::now() < deadline;)
-  {
-    reconnected =
-      send_msg(sender, address, f.alice.id(), f.bob.id(), 4, &reconnected_id);
-    if (!reconnected)
+  // An invalid frame triggers peer-side rejection and closes both ends.
+  sender.send_frame(outgoing_id.load(), bytes(uint32_t{0}));
+  const auto wait_closed = [](TestNodeTLS& tls, const ccf::NodeId& peer) {
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (tls.send(peer, ccf::consensus_msg, std::nullopt, [](::tcp::ConnID) {
+    }) && std::chrono::steady_clock::now() < deadline)
     {
       std::this_thread::sleep_for(10ms);
     }
-  }
-  REQUIRE(reconnected);
+    return !tls.send(
+      peer, ccf::consensus_msg, std::nullopt, [](::tcp::ConnID) {});
+  };
+  REQUIRE(wait_closed(f.node, f.alice.id()));
+  REQUIRE(wait_closed(sender, f.bob.id()));
+  CHECK_FALSE(
+    sender.send(f.bob.id(), ccf::consensus_msg, std::nullopt, fail_cb));
+  CHECK_FALSE(called);
+
+  std::atomic<::tcp::ConnID> reconnected_id = 0;
+  REQUIRE(
+    send_msg(sender, address, f.alice.id(), f.bob.id(), 4, &reconnected_id));
   REQUIRE(f.received->wait(2));
   CHECK(reconnected_id.load() != outgoing_id.load());
 
@@ -1846,7 +1796,6 @@ TEST_CASE(
   REQUIRE(stalled_client.connect());
   stalled_client.send(tagged_frame(p.high_id, ccf::consensus_msg, 1));
   REQUIRE(p.low_received->wait(1));
-  REQUIRE(p.low.has_authenticated_stream(p.high_id));
 
   const auto batch = stalled_batch(p.low_id, ccf::consensus_msg);
   REQUIRE(
@@ -1856,13 +1805,13 @@ TEST_CASE(
     std::vector<uint8_t>(batch.begin(), batch.begin() + prefix_size));
 
   const auto deadline = std::chrono::steady_clock::now() + 10s;
-  while (p.low.has_authenticated_stream(p.high_id) &&
+  while (p.low.send(
+           p.high_id, ccf::consensus_msg, std::nullopt, [](::tcp::ConnID) {}) &&
          std::chrono::steady_clock::now() < deadline)
   {
     std::this_thread::sleep_for(20ms);
   }
-  REQUIRE_FALSE(p.low.has_authenticated_stream(p.high_id));
-  CHECK_FALSE(p.low.send(
+  REQUIRE_FALSE(p.low.send(
     p.high_id, ccf::consensus_msg, std::nullopt, [](::tcp::ConnID) {}));
 
   // Next send with peer's address reconnects cleanly without replaying any
@@ -1897,13 +1846,12 @@ TEST_CASE("NodeTransport retains immutable TLS endpoints across reconnects")
   asynchost::NodeTransport transport(ledger, subsystem, tls);
   const ccf::NodeId tls_peer{std::string(64, '1')};
   const ccf::NodeId no_endpoint_peer{std::string(64, '2')};
-  SUBCASE("registered endpoints cannot change even after close")
+  SUBCASE("registered endpoints cannot change")
   {
     transport.associate_tls_address(tls_peer, "127.0.0.1:8082");
     transport.associate_tls_address(tls_peer, "127.0.0.1:8082");
     CHECK_FALSE(transport.send_tls(
       tls_peer, ccf::consensus_msg, no_endpoint_peer, {}, {}));
-    transport.close_tls(tls_peer);
     CHECK_THROWS_AS(
       transport.associate_tls_address(tls_peer, std::nullopt),
       std::logic_error);
@@ -1933,61 +1881,72 @@ TEST_CASE("NodeTransport retains immutable TLS endpoints across reconnects")
   }
   SUBCASE("registered endpoint reconnects using the same metadata")
   {
-    Fixture f;
-    transport.set_tls_identity(f.service.cert, f.alice.key, f.alice.cert);
-    const auto address = std::format("127.0.0.1:{}", f.node.port());
-    transport.associate_tls_address(f.bob.id(), address);
+    Service service;
+    Identity alice;
+    Identity bob;
+    service.endorse(alice);
+    service.endorse(bob);
+    auto received = std::make_shared<Receiver>();
+    TestNodeTLS peer_node{"127.0.0.1", 0, Fixture::MAX_FRAME_SIZE, 100ms};
+    peer_node.set_identity(service.cert, bob.key, bob.cert);
+    peer_node.set_handler(received);
+    uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+    transport.set_tls_identity(service.cert, alice.key, alice.cert);
+    const auto address = std::format("127.0.0.1:{}", peer_node.port());
+    transport.associate_tls_address(bob.id(), address);
     const auto consensus = consensus_payload();
     const auto forwarding = forwarding_payload();
     const auto send = [&](ccf::NodeMsgType purpose) {
       if (purpose == ccf::consensus_msg)
       {
-        return transport.send_tls(
-          f.bob.id(), purpose, f.alice.id(), {}, consensus);
+        return transport.send_tls(bob.id(), purpose, alice.id(), {}, consensus);
       }
       const auto payload = std::span<const uint8_t>(forwarding);
       return transport.send_tls(
-        f.bob.id(),
+        bob.id(),
         purpose,
-        f.alice.id(),
+        alice.id(),
         payload.first(sizeof(ccf::ForwardedCommandHeader_v3)),
         payload.subspan(sizeof(ccf::ForwardedCommandHeader_v3)));
     };
-    LoopRunner loop;
-    for (const auto purpose : {ccf::consensus_msg, ccf::forwarded_msg})
     {
-      REQUIRE(send(purpose));
-    }
-    REQUIRE(f.received->wait(2));
-    transport.close_tls(f.bob.id());
-    CHECK_NOTHROW(transport.associate_tls_address(f.bob.id(), address));
-    CHECK_THROWS_AS(
-      transport.associate_tls_address(f.bob.id(), std::nullopt),
-      std::logic_error);
-    for (const auto purpose : {ccf::consensus_msg, ccf::forwarded_msg})
-    {
-      // Sends remain rejected until the old stream's asynchronous close ends.
-      const auto deadline = std::chrono::steady_clock::now() + 3s;
-      bool accepted = false;
-      do
+      LoopRunner loop;
+      for (const auto purpose : {ccf::consensus_msg, ccf::forwarded_msg})
       {
-        accepted = send(purpose);
-        if (!accepted)
+        REQUIRE(send(purpose));
+      }
+      REQUIRE(received->wait(2));
+      for (const auto purpose : {ccf::consensus_msg, ccf::forwarded_msg})
+      {
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (tls->send(bob.id(), purpose, std::nullopt, [](::tcp::ConnID) {
+        }) && std::chrono::steady_clock::now() < deadline)
         {
-          std::this_thread::yield();
+          std::this_thread::sleep_for(10ms);
         }
-      } while (!accepted && std::chrono::steady_clock::now() < deadline);
-      REQUIRE(accepted);
-    }
-    REQUIRE(f.received->wait(4));
-    for (const auto& message : f.received->snapshot())
-    {
-      CHECK(message.from == f.alice.id());
-      CHECK(
-        message.payload ==
-        (message.purpose == ccf::consensus_msg ? consensus : forwarding));
+        REQUIRE_FALSE(
+          tls->send(bob.id(), purpose, std::nullopt, [](::tcp::ConnID) {}));
+      }
+      CHECK_NOTHROW(transport.associate_tls_address(bob.id(), address));
+      CHECK_THROWS_AS(
+        transport.associate_tls_address(bob.id(), std::nullopt),
+        std::logic_error);
+      for (const auto purpose : {ccf::consensus_msg, ccf::forwarded_msg})
+      {
+        REQUIRE(send(purpose));
+      }
+      REQUIRE(received->wait(4));
+      for (const auto& message : received->snapshot())
+      {
+        CHECK(message.from == alice.id());
+        CHECK(
+          message.payload ==
+          (message.purpose == ccf::consensus_msg ? consensus : forwarding));
+      }
     }
     transport.stop_tls();
+    peer_node.stop();
+    uv_run(uv_default_loop(), UV_RUN_NOWAIT);
   }
   SUBCASE("authenticated streams allow replies before metadata arrives")
   {
@@ -2006,22 +1965,32 @@ TEST_CASE("NodeTransport retains immutable TLS endpoints across reconnects")
     uv_run(uv_default_loop(), UV_RUN_NOWAIT);
     {
       LoopRunner loop;
-      Peer peer(tls->port(), service, &peer_identity);
-      REQUIRE(peer.connect());
-      peer.send(frame(peer_id, ccf::consensus_msg, consensus_payload()));
-      REQUIRE(received->wait(1));
-      const auto reply = frame(local.id(), ccf::consensus_msg, payload);
-      REQUIRE(transport.send_tls(
-        peer_id, ccf::consensus_msg, local.id(), {}, payload));
-      CHECK(peer.read_exact(reply.size()) == reply);
-      transport.associate_tls_address(peer_id, std::nullopt);
-      REQUIRE(transport.send_tls(
-        peer_id, ccf::consensus_msg, local.id(), {}, payload));
-      CHECK(peer.read_exact(reply.size()) == reply);
-      CHECK_FALSE(transport.send_tls(
-        peer_id, ccf::forwarded_msg, local.id(), {}, forwarding_payload()));
-      transport.close_tls(peer_id);
-      CHECK(peer.closed());
+      {
+        Peer peer(tls->port(), service, &peer_identity);
+        REQUIRE(peer.connect());
+        peer.send(frame(peer_id, ccf::consensus_msg, consensus_payload()));
+        REQUIRE(received->wait(1));
+        const auto reply = frame(local.id(), ccf::consensus_msg, payload);
+        REQUIRE(transport.send_tls(
+          peer_id, ccf::consensus_msg, local.id(), {}, payload));
+        CHECK(peer.read_exact(reply.size()) == reply);
+        transport.associate_tls_address(peer_id, std::nullopt);
+        REQUIRE(transport.send_tls(
+          peer_id, ccf::consensus_msg, local.id(), {}, payload));
+        CHECK(peer.read_exact(reply.size()) == reply);
+        CHECK_FALSE(transport.send_tls(
+          peer_id, ccf::forwarded_msg, local.id(), {}, forwarding_payload()));
+      }
+      const auto deadline = std::chrono::steady_clock::now() + 3s;
+      while (
+        tls->send(
+          peer_id, ccf::consensus_msg, std::nullopt, [](::tcp::ConnID) {}) &&
+        std::chrono::steady_clock::now() < deadline)
+      {
+        std::this_thread::sleep_for(10ms);
+      }
+      REQUIRE_FALSE(tls->send(
+        peer_id, ccf::consensus_msg, std::nullopt, [](::tcp::ConnID) {}));
     }
     CHECK_FALSE(
       transport.send_tls(peer_id, ccf::consensus_msg, local.id(), {}, payload));
@@ -2083,9 +2052,6 @@ TEST_CASE("NodeToNode sends consensus and forwarding exclusively over TLS")
   transport->tls_send_result = true;
   channels.set_endorsed_node_cert(alice.cert);
   CHECK(transport->identities == 2);
-  CHECK(transport->tls_closes == 0);
-  channels.close_channel(bob.id());
-  CHECK(transport->tls_closes == 1);
   channels.associate_node_tls_address(bob.id(), "127.0.0.1:1");
   CHECK(channels.send_consensus_message(
     bob.id(), consensus.data(), consensus.size()));

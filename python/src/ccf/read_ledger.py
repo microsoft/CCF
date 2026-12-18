@@ -47,11 +47,6 @@ def fmt_raw(data: bytes) -> str:
     return str(data)
 
 
-def fmt_hex(data: bytes) -> str:
-    """Format bytes as hexadecimal."""
-    return data.hex()
-
-
 def fmt_str(data: bytes) -> str:
     """Decode a UTF-8 string."""
     return data.decode()

@@ -43,7 +43,7 @@ That value must be set in the ``kid`` protected header.
 Additional protected headers may be necessary, for example governance endpoints require setting ``ccf.gov.msg.type``, ``ccf.gov.msg.created_at``, and optionally ``ccf.gov.msg.proposal_id`` on the message types where it applies.
 
 A signing script (``ccf_cose_sign1``) is provided as part of the `ccf Python package <https://pypi.org/project/ccf/>`_.
-It supports both elliptic curve and ML-DSA keys (while ``ccf_cose_sign1_prepare`` and ``ccf_cose_sign1_finish`` support elliptic curve keys only).
+It, along with the offline signing scripts ``ccf_cose_sign1_prepare`` and ``ccf_cose_sign1_finish``, supports both elliptic curve and ML-DSA keys.
 The output can be piped directly into curl, or any other HTTP client.
 
 For DID identities, pass ``--signing-did-key <did:key>`` instead of ``--signing-cert`` to ``ccf_cose_sign1``, ``ccf_cose_sign1_prepare``, and ``ccf_cose_sign1_finish``.
