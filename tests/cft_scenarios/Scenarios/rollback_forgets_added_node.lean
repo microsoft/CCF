@@ -6,10 +6,11 @@ open CftDriver
 
 -- A node forgets the node which a configuration added, when it rolls that
 -- configuration back. Node 0 replaces itself with node 2 in a configuration
--- which no signature follows. It hears nothing from node 2, and needs its vote
--- to be elected again. Once elected, it discards what follows its last
--- signature, and the configuration with it. No configuration of node 0 then
--- names node 2, so node 0 sends it nothing more.
+-- which no signature follows. It hears nothing from node 2 and stands down,
+-- then re-elects itself using its signed configuration {0} without needing
+-- node 2's vote. Once elected, it discards what follows its last signature,
+-- and the configuration with it. No configuration of node 0 then names node 2,
+-- so node 0 sends it nothing more.
 initialize scenario "rollback_forgets_added_node" do
   startNode 0
   replicate 2 [signature]
@@ -20,16 +21,16 @@ initialize scenario "rollback_forgets_added_node" do
   assertDetail 0 "membership_state" "Retired"
   assertConfig 0 3 [2]
 
-  -- 0 stands down for want of an acknowledgement, and calls an election
+  -- 0 stands down for want of an acknowledgement, then re-elects itself on
+  -- its signed configuration {0}
   periodicOne 0 100
   assertDetail 0 "leadership_state" "Follower"
   periodicOne 0 150
-  assertDetail 0 "leadership_state" "PreVoteCandidate"
-
-  -- 2 rejects the entries, which do not follow its empty ledger, and votes for 0
-  dispatchAll
   assertDetail 0 "leadership_state" "Leader"
   assertDetail 0 "current_view" 3
+
+  -- Deliver the earlier probe to 2, which rejects it against its empty ledger
+  dispatchAll
   assertLastTxid 2 "0.0"
 
   -- 0 rolled back to 2.2: it is active again, and the configuration is gone

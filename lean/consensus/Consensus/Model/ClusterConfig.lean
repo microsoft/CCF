@@ -111,6 +111,9 @@ def NodeState.signedActiveConfigurations (state : NodeState) : List Configuratio
 def NodeState.activeMembers (state : NodeState) : Finset NodeID :=
   configurationMembers state.activeConfigurations
 
+def NodeState.signedActiveMembers (state : NodeState) : Finset NodeID :=
+  configurationMembers state.signedActiveConfigurations
+
 /--
 Nodes removed by committed configurations but not retired-committed yet.
 Prior membership and absence from the latest committed configuration imply removal.

@@ -1534,7 +1534,7 @@ private theorem witness {nodes : List NodeID} {current : Model.State} {rest : Hi
     longest_committed inv monos (committed₀.mono suffix₀)
   -- The commit step behind the longest committed part.
   obtain ⟨c₁, r₁, leader, leaderState, base, idx, suffix₁, step, partEq, _⟩ := committed.shape
-  obtain ⟨canonNow, baseLe, idxLe, signature, _, voters, quorum, acks⟩ := step
+  obtain ⟨canonNow, baseLe, _, idxLe, signature, _, voters, quorum, acks⟩ := step
   have lenEq : part.length = idx := by rw [partEq, List.length_take, Nat.min_eq_left idxLe]
   have leaderOk : LogOK leaderState.log :=
     leader_logs_of_exec exec _ suffix₁ (List.cons_ne_nil _ _) leader leaderState term canonNow
