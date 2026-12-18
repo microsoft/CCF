@@ -321,7 +321,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [consensus, common, consistency, disaster-recovery, kv]
+        package: [consensus, common, consistency, disaster-recovery, kv, replay]
     uses: ./.github/workflows/lean-package.yml
     with:
       package: ${{ matrix.package }}
@@ -427,7 +427,7 @@ jobs:
           python3 - <<'PY'
           import pathlib
 
-          expected = {"consensus", "common", "consistency", "disaster-recovery", "kv"}
+          expected = {"consensus", "common", "consistency", "disaster-recovery", "kv", "replay"}
           # Checked by lean-mathlib-equivalence.yml.
           separate = {"mathlib-equivalence"}
           actual = {config.parent.name for config in pathlib.Path("lean").glob("*/lakefile.toml")} - separate

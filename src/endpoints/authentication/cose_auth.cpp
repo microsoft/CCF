@@ -13,6 +13,7 @@
 #include "crypto/cbor_helpers.h"
 #include "crypto/cbor_tags.h"
 #include "crypto/cose.h"
+#include "crypto/openssl/cose_verifier.h"
 
 #include <format>
 #include <tav/cbor.hpp>
@@ -284,15 +285,25 @@ namespace ccf
         error_reason = "Enrolled did:key does not match its public key";
         return nullptr;
       }
-      auto verifier = member_key.has_value() ?
-        ccf::crypto::make_cose_verifier_from_key(*member_key) :
-        ccf::crypto::make_cose_verifier_from_pem_cert(*member_cert);
+      std::unique_ptr<crypto::COSEVerifier_OpenSSL> verifier;
+      if (member_key.has_value())
+      {
+        verifier =
+          std::make_unique<crypto::COSEKeyVerifier_OpenSSL>(*member_key);
+      }
+      else
+      {
+        verifier = crypto::COSECertVerifier_OpenSSL::from_pem(*member_cert);
+      }
 
+      std::optional<crypto::Sha256Hash> proposal_tbs_digest;
       if (!verifier->verify_decomposed(
             decomposed.phdr_bytes,
             decomposed.payload,
             decomposed.sig,
-            decomposed.alg))
+            decomposed.alg,
+            gov_msg_type == "proposal" ? &proposal_tbs_digest.emplace() :
+                                         nullptr))
       {
         error_reason = std::format("Failed to validate COSE Sign1");
         return nullptr;
@@ -325,13 +336,15 @@ namespace ccf
         }
       }
 
-      return std::make_unique<MemberCOSESign1AuthnIdentity>(
+      auto identity = std::make_unique<MemberCOSESign1AuthnIdentity>(
         authned_content,
         body,
         decomposed.sig,
         phdr.kid,
         member_cert.value_or(ccf::crypto::Pem{}),
         phdr);
+      identity->proposal_tbs_digest = proposal_tbs_digest;
+      return identity;
     }
     error_reason = std::format("Signer is not a known member");
     return nullptr;

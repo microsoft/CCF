@@ -500,13 +500,28 @@ To verify a detached entry, supply the proposal body from the ``proposals`` tabl
 ``cose_recent_proposals``
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Window of recent COSE signed proposals, kept for the purpose of avoiding potential replay. Submitted proposals must be newer than the timestamp of the median, and not collide with any entry.
+Legacy replay window for COSE signed proposals.
+While both windows are in use, an upgraded primary checks for duplicates in both and uses this window to determine the median timestamp and which proposals to evict.
+Older primaries read and write only the legacy window, even when a matching v2 entry exists.
 
-The window size is set to 100 by default, but can be overridden by setting `recent_cose_proposals_window_size` in ``public:ccf.gov.service.config``.
-
-**Key** ccf.gov.msg.created_at field from COSE protect header, as a string zero-padded to 10 characters, followed by SHA-256 digest of the COSE Sign1, represented as a hex-encoded string and separated by a ':'.
+**Key** The ``ccf.gov.msg.created_at`` protected header as a zero-padded 10-digit decimal string, a colon, and the hex-encoded SHA-256 digest of the COSE Sign1 signature bytes.
 
 **Value** Proposal ID as a string.
+
+``cose_recent_proposals_v2``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Replay window for COSE signed proposals, containing up to ``recent_cose_proposals_window_size`` entries (default 100).
+Only a primary that checks this window can detect a re-signed proposal, and only if the proposal has a v2 entry.
+Proposals recorded solely by older primaries have no such entry.
+When maintaining both windows, CCF removes entries whose proposal IDs are no longer in the legacy window on each successful submission.
+If only the v2 window contains entries, CCF uses it alone for replay checks and eviction.
+
+**Key** Same format as ``cose_recent_proposals``, but the digest is SHA-256 of the verified COSE Sign1 ``Sig_structure`` (the bytes to be signed).
+This includes the original protected header bytes, empty external AAD and proposal payload, not the signature or unprotected headers.
+
+**Value** Proposal ID as a string.
+For these entries the ID is the hex-encoded SHA-256 digest of the ledger root at the transaction's read version followed by the request digest, both in raw bytes.
 
 ``recovery_decision_protocol.nodes``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

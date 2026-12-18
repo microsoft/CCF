@@ -13,6 +13,7 @@
 #include "node/gov/extensions/network.h"
 #include "node/gov/extensions/node.h"
 #include "node/gov/handlers/helpers.h"
+#include "node/gov/proposal_replay.h"
 
 #include <algorithm>
 #include <format>
@@ -66,92 +67,6 @@ namespace ccf::gov::endpoints
 
   namespace detail
   {
-    struct ProposalSubmissionResult
-    {
-      enum class Status : uint8_t
-      {
-        Acceptable,
-        DuplicateInWindow,
-        TooOld
-      } status;
-
-      // May be empty, a colliding proposal ID, or a min_created_at value,
-      // depending on status
-      std::string info;
-    };
-
-    inline ProposalSubmissionResult validate_proposal_submission_time(
-      ccf::kv::Tx& tx,
-      const std::string& created_at,
-      const std::vector<uint8_t>& request_digest,
-      const ccf::ProposalId& proposal_id)
-    {
-      auto* cose_recent_proposals =
-        tx.rw<ccf::COSERecentProposals>(ccf::Tables::COSE_RECENT_PROPOSALS);
-      auto key = std::format("{}:{}", created_at, ds::to_hex(request_digest));
-
-      if (cose_recent_proposals->has(key))
-      {
-        auto colliding_proposal_id = cose_recent_proposals->get(key);
-        if (colliding_proposal_id.has_value())
-        {
-          return {
-            .status = ProposalSubmissionResult::Status::DuplicateInWindow,
-            .info = *colliding_proposal_id};
-        }
-        throw std::logic_error(std::format(
-          "Failed to get value for existing key in {}",
-          ccf::Tables::COSE_RECENT_PROPOSALS));
-      }
-
-      std::vector<std::string> replay_keys;
-      cose_recent_proposals->foreach_key(
-        [&replay_keys](const std::string& replay_key) {
-          replay_keys.push_back(replay_key);
-          return true;
-        });
-
-      std::ranges::sort(replay_keys);
-
-      // New proposal must be more recent than median proposal kept
-      if (!replay_keys.empty())
-      {
-        const auto [min_created_at, _] =
-          ccf::nonstd::split_1(replay_keys[replay_keys.size() / 2], ":");
-        auto [key_ts, __] = ccf::nonstd::split_1(key, ":");
-        if (key_ts < min_created_at)
-        {
-          return {
-            .status = ProposalSubmissionResult::Status::TooOld,
-            .info = std::string(min_created_at)};
-        }
-      }
-
-      size_t window_size = ccf::default_recent_cose_proposals_window_size;
-      auto* config_handle =
-        tx.ro<ccf::Configuration>(ccf::Tables::CONFIGURATION);
-      auto config = config_handle->get();
-      if (
-        config.has_value() &&
-        config->recent_cose_proposals_window_size.has_value())
-      {
-        window_size = config->recent_cose_proposals_window_size.value();
-      }
-      cose_recent_proposals->put(key, proposal_id);
-      // Only keep the most recent window_size proposals, to avoid
-      // unbounded memory usage
-      if (replay_keys.size() >= (window_size - 1) /* We just added one */)
-      {
-        for (size_t i = 0; i < (replay_keys.size() - (window_size - 1)); i++)
-        {
-          cose_recent_proposals->remove(replay_keys[i]);
-        }
-      }
-      return {
-        .status = ProposalSubmissionResult::Status::Acceptable,
-        .info = {} /* reason */};
-    }
-
     inline void record_cose_governance_history(
       ccf::kv::Tx& tx,
       const MemberId& caller_id,
@@ -508,32 +423,28 @@ namespace ccf::gov::endpoints
           ccf::jsgov::ProposalInfo proposal_info;
           std::optional<std::string> constitution;
 
-          // Construct proposal_id, as digest of request and root
-          ProposalId proposal_id;
-          std::vector<uint8_t> request_digest;
+          const auto root_at_read = ctx.tx.get_root_at_read_version();
+          if (!root_at_read.has_value())
           {
-            auto root_at_read = ctx.tx.get_root_at_read_version();
-            if (!root_at_read.has_value())
-            {
-              detail::set_gov_error(
-                ctx.rpc_ctx,
-                HTTP_STATUS_INTERNAL_SERVER_ERROR,
-                ccf::errors::InternalError,
-                "Proposal failed to bind to state.");
-              return;
-            }
-
-            auto hasher = ccf::crypto::make_incremental_sha256();
-            hasher->update_hash(root_at_read.value().h);
-
-            request_digest = ccf::crypto::sha256(
-              cose_ident.signature.data(), cose_ident.signature.size());
-
-            hasher->update_hash(request_digest);
-
-            const ccf::crypto::Sha256Hash proposal_hash = hasher->finalise();
-            proposal_id = proposal_hash.hex_str();
+            detail::set_gov_error(
+              ctx.rpc_ctx,
+              HTTP_STATUS_INTERNAL_SERVER_ERROR,
+              ccf::errors::InternalError,
+              "Proposal failed to bind to state.");
+            return;
           }
+          if (!cose_ident.proposal_tbs_digest.has_value())
+          {
+            detail::set_gov_error(
+              ctx.rpc_ctx,
+              HTTP_STATUS_INTERNAL_SERVER_ERROR,
+              ccf::errors::InternalError,
+              "Missing verified proposal digest.");
+            return;
+          }
+          const auto& tbs_digest = *cose_ident.proposal_tbs_digest;
+          const ProposalId proposal_id =
+            crypto::Sha256Hash(*root_at_read, tbs_digest).hex_str();
 
           // Validate proposal, by calling into JS constitution
           {
@@ -702,25 +613,30 @@ namespace ccf::gov::endpoints
             const auto created_at_str = std::format(
               "{:0>10}", cose_ident.protected_header.gov_msg_created_at);
 
+            using Status = detail::ProposalSubmissionResult::Status;
             const auto subtime_result =
               detail::validate_proposal_submission_time(
-                ctx.tx, created_at_str, request_digest, proposal_id);
+                ctx.tx,
+                created_at_str,
+                tbs_digest,
+                cose_ident.signature,
+                proposal_id);
             switch (subtime_result.status)
             {
-              case detail::ProposalSubmissionResult::Status::TooOld:
+              case Status::TooOld:
               {
                 detail::set_gov_error(
                   ctx.rpc_ctx,
                   HTTP_STATUS_BAD_REQUEST,
                   ccf::errors::ProposalCreatedTooLongAgo,
                   std::format(
-                    "Proposal created too long ago, created_at must be greater "
-                    "than {}",
+                    "Proposal created too long ago, created_at must be at "
+                    "least {}",
                     subtime_result.info));
                 return;
               }
 
-              case detail::ProposalSubmissionResult::Status::DuplicateInWindow:
+              case Status::DuplicateInWindow:
               {
                 detail::set_gov_error(
                   ctx.rpc_ctx,
@@ -732,7 +648,7 @@ namespace ccf::gov::endpoints
                 return;
               }
 
-              case detail::ProposalSubmissionResult::Status::Acceptable:
+              case Status::Acceptable:
               {
                 break;
               }

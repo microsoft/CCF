@@ -1,0 +1,21 @@
+name = "replay"
+version = "0.1.0"
+moreLeanArgs = ["-DwarningAsError=true"]
+builtinLint = true
+defaultTargets = ["Replay"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "ccf_common"
+path = "../common"
+copy = false
+
+[[require]]
+name = "leanfmt"
+git = "https://github.com/duckki/leanfmt.git"
+rev = "65d69c8dc2dfd0aa69fd4132d48f38b7af9a57ef"
+
+[[lean_lib]]
+name = "Replay"
