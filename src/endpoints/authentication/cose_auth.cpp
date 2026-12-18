@@ -12,6 +12,7 @@
 #include "crypto/cbor_helpers.h"
 #include "crypto/cbor_tags.h"
 #include "crypto/cose.h"
+#include "crypto/openssl/cose_verifier.h"
 
 #include <tav/cbor.hpp>
 
@@ -264,14 +265,16 @@ namespace ccf
     auto member_cert = member_certs->get(phdr.kid);
     if (member_cert.has_value())
     {
-      auto verifier =
-        ccf::crypto::make_cose_verifier_from_pem_cert(member_cert.value());
+      auto verifier = crypto::COSECertVerifier_OpenSSL::from_pem(*member_cert);
 
+      std::optional<crypto::Sha256Hash> proposal_tbs_digest;
       if (!verifier->verify_decomposed(
             decomposed.phdr_bytes,
             decomposed.payload,
             decomposed.sig,
-            decomposed.alg))
+            decomposed.alg,
+            gov_msg_type == "proposal" ? &proposal_tbs_digest.emplace() :
+                                         nullptr))
       {
         error_reason = fmt::format("Failed to validate COSE Sign1");
         return nullptr;
@@ -304,13 +307,15 @@ namespace ccf
         }
       }
 
-      return std::make_unique<MemberCOSESign1AuthnIdentity>(
+      auto identity = std::make_unique<MemberCOSESign1AuthnIdentity>(
         authned_content,
         body,
         decomposed.sig,
         phdr.kid,
         member_cert.value(),
         phdr);
+      identity->proposal_tbs_digest = proposal_tbs_digest;
+      return identity;
     }
     error_reason = fmt::format("Signer is not a known member");
     return nullptr;

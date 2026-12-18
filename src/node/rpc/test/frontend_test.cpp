@@ -14,6 +14,7 @@
 #include "frontend_test_infra.h"
 #include "kv/null_encryptor.h"
 #include "kv/test/stub_consensus.h"
+#include "node/gov/proposal_replay.h"
 #include "node/internal_tables_access.h"
 #include "node/network_state.h"
 #include "node/rpc/member_frontend.h"
@@ -24,6 +25,7 @@
 #include <doctest/doctest.h>
 #include <iostream>
 #include <latch>
+#include <set>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -974,6 +976,108 @@ TEST_CASE("process with caller")
       REQUIRE(response.status == HTTP_STATUS_UNAUTHORIZED);
       const std::string error_msg(response.body.begin(), response.body.end());
       CHECK(error_msg.contains("No caller user certificate"));
+    }
+  }
+}
+
+TEST_CASE("Proposal replay across a rolling upgrade")
+{
+  using namespace ccf::gov::endpoints::detail;
+  using Status = ProposalSubmissionResult::Status;
+  ccf::kv::Store store;
+  store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
+  const auto submit = [](
+                        ccf::kv::Tx& tx,
+                        size_t time,
+                        const std::string& tbs,
+                        uint8_t sig) {
+    return validate_proposal_submission_time(
+      tx, std::format("{:010}", time), crypto::Sha256Hash(tbs), {&sig, 1}, tbs);
+  };
+  constexpr auto legacy = Tables::COSE_RECENT_PROPOSALS;
+  constexpr auto v2 = Tables::COSE_RECENT_PROPOSALS_V2;
+  SUBCASE("An older primary evicts only from the legacy window")
+  {
+    auto tx = store.create_tx();
+    auto* old = tx.rw<COSERecentProposals>(legacy);
+    auto* recent = tx.rw<COSERecentProposals>(v2);
+    old->put("0000000005:aa", "legacy");
+    const auto stale_key =
+      "0000000008:" + crypto::Sha256Hash("evicted").hex_str();
+    recent->put(stale_key, "evicted");
+    CHECK(submit(tx, 8, "evicted", 1).status == Status::DuplicateInWindow);
+    CHECK(recent->has(stale_key));
+    CHECK(submit(tx, 6, "distinct", 2).status == Status::Acceptable);
+    CHECK_FALSE(recent->has(stale_key));
+    CHECK(recent->size() == 1);
+    CHECK(old->size() == 2);
+  }
+  SUBCASE("Equal timestamps use legacy ordering for eviction in both windows")
+  {
+    auto tx = store.create_tx();
+    ServiceConfiguration config;
+    config.recent_cose_proposals_window_size = 2;
+    tx.rw<Configuration>(Tables::CONFIGURATION)->put(config);
+
+    // Signature 1 hashes below 2, but "first" hashes above "second".
+    REQUIRE(submit(tx, 8, "first", 1).status == Status::Acceptable);
+    REQUIRE(submit(tx, 8, "second", 2).status == Status::Acceptable);
+    REQUIRE(submit(tx, 8, "third", 3).status == Status::Acceptable);
+
+    const std::set<ProposalId> expected = {"second", "third"};
+    for (const auto* table : {legacy, v2})
+    {
+      std::set<ProposalId> retained;
+      tx.ro<COSERecentProposals>(table)->foreach_value([&](const auto& id) {
+        retained.insert(id);
+        return true;
+      });
+      CHECK(retained == expected);
+    }
+    CHECK(submit(tx, 8, "second", 4).status == Status::DuplicateInWindow);
+  }
+  SUBCASE("A legacy-only proposal still participates in replay checks")
+  {
+    {
+      auto tx = store.create_tx();
+      REQUIRE(submit(tx, 8, "first", 1).status == Status::Acceptable);
+      CHECK(submit(tx, 8, "first", 2).status == Status::DuplicateInWindow);
+      CHECK(tx.ro<COSERecentProposals>(legacy)->size() == 1);
+      CHECK(tx.ro<COSERecentProposals>(v2)->size() == 1);
+      REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    }
+    // Simulate an old primary inserting a signature-only proposal.
+    {
+      auto tx = store.create_tx();
+      const uint8_t sig = 3;
+      tx.rw<COSERecentProposals>(legacy)->put(
+        "0000000010:" + crypto::Sha256Hash(&sig, 1).hex_str(), "old");
+      REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    }
+    {
+      auto tx = store.create_tx();
+      CHECK(submit(tx, 10, "old", 3).status == Status::DuplicateInWindow);
+      CHECK(submit(tx, 9, "early", 4).status == Status::TooOld);
+      CHECK(tx.ro<COSERecentProposals>(legacy)->size() == 2);
+      CHECK(tx.ro<COSERecentProposals>(v2)->size() == 1);
+      CHECK(submit(tx, 10, "equal", 5).status == Status::Acceptable);
+    }
+  }
+  SUBCASE("A returning bridge primary preserves a v2-only window")
+  {
+    {
+      auto tx = store.create_tx();
+      tx.rw<COSERecentProposals>(v2)->put(
+        "0000000011:" + crypto::Sha256Hash("new").hex_str(), "new");
+      REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    }
+    {
+      auto tx = store.create_tx();
+      CHECK(submit(tx, 8, "first", 2).status == Status::TooOld);
+      CHECK(submit(tx, 11, "new", 7).status == Status::DuplicateInWindow);
+      CHECK(submit(tx, 11, "distinct", 8).status == Status::Acceptable);
+      CHECK(tx.ro<COSERecentProposals>(legacy)->size() == 0);
+      CHECK(tx.ro<COSERecentProposals>(v2)->size() == 2);
     }
   }
 }
