@@ -10,6 +10,7 @@ crate-type = ["staticlib"]
 warnings = "deny"
 
 [dependencies]
+httparse = "1.10.1"
 tav-ffi = { package = "tee-attestation-verification-ffi", path = "../../3rdparty/internal/tee-attestation-verification/ffi", default-features = false, features = ["crypto_openssl"] }
 
 [profile.release]

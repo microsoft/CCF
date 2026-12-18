@@ -212,12 +212,7 @@ if(SAN)
   install(FILES ${CCF_DIR}/src/san_common.suppressions DESTINATION bin)
 endif()
 
-set(
-  HTTP_PARSER_SOURCES
-  ${CCF_3RD_PARTY_EXPORTED_DIR}/llhttp/api.c
-  ${CCF_3RD_PARTY_EXPORTED_DIR}/llhttp/http.c
-  ${CCF_3RD_PARTY_EXPORTED_DIR}/llhttp/llhttp.c
-)
+set(HTTP_PARSER_SOURCES ${CCF_DIR}/src/http/http_enums.cpp)
 
 include(${CCF_DIR}/cmake/ccf_rs.cmake)
 include(${CCF_DIR}/cmake/threading.cmake)
@@ -245,6 +240,7 @@ target_include_directories(ccf_launcher PRIVATE ${CCF_GENERATED_DIR})
 # HTTP parser
 add_library(http_parser "${HTTP_PARSER_SOURCES}")
 set_property(TARGET http_parser PROPERTY POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(http_parser PUBLIC ccf_rs)
 add_hardening(http_parser)
 install(TARGETS http_parser EXPORT ccf DESTINATION lib)
 
