@@ -76,7 +76,7 @@ def fmt_cose_recent_timestamp(data: bytes) -> str:
 default_format_rule: FormatRule = {"key": fmt_raw, "value": fmt_raw}
 default_tables_format_rules: TablesFormatRules = [
     (
-        "^public:ccf\\.gov\\.cose_recent_proposals$",
+        "^public:ccf\\.gov\\.cose_recent_proposals(?:_v2)?$",
         {
             "key": fmt_cose_recent_timestamp,
             "value": fmt_json,

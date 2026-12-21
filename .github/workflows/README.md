@@ -153,7 +153,7 @@ File: `codeql-analysis.yml`
 # Lean
 
 Runs Lean verification for the repository, with each package checked in an isolated reusable-workflow job.
-All five packages (consensus, common, consistency, disaster-recovery, and kv) run in one matrix.
+Six packages (consensus, common, consistency, disaster-recovery, kv, and replay) run in one matrix.
 Package checks and trace replays run directly on GitHub-hosted Ubuntu 26.04 runners, as does the lightweight final gate.
 Native trace captures build CCF, so they remain on `gha-vmss-d16av7-ci-c` with Azure Linux containers.
 Each matrix job caches its third-party dependency checkouts and build outputs, leanfmt and (for disaster-recovery and kv) Batteries, using GitHub Actions caching.
@@ -192,7 +192,7 @@ The dedicated replay job builds `kv-replay` separately to validate the captured 
 After the build, `scripts/lean-format-checks.sh` checks every tracked `.lean` file with the pinned leanfmt dependency.
 The workflow runs on pull requests that change `lean/` (except `lean/mathlib-equivalence/`), any `.lean` file, the formatter script, or the workflow.
 It also runs on changes to the C++ sources and trace runners checked against the CCF consensus and KV models: `src/consensus/aft/`, the CCF consensus scenario tests, `src/kv/`, the public KV and transaction headers, and the KV trace runner.
-See the [local formatting commands](../../lean/disaster-recovery/README.md#formatting) to apply fixes.
+See the [local formatting commands](../../lean/README.md#formatting) to apply fixes.
 
 File: `lean.yml`
 3rd party dependencies: leanfmt and Batteries (pinned in the Lake packages), and elan.

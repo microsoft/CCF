@@ -91,17 +91,7 @@ lake exe runLinter --no-build CCF DisasterRecovery replayer.Main
 lake check --inadvisably-no-sandbox
 ```
 
-`--wfail` treats all build warnings, including `sorry`, as errors.
-`--fail-fast` stops scheduling new build jobs after the first failure.
-`lake lint` runs Lean's built-in linters.
-The Lake package enables the complete `linter.extra` set (duplicated namespaces, unnecessary `<;>`, unreachable tactics, and unused decidability instances), plus `linter.missingDocs`, `linter.omit`, `linter.loopingSimpArgs`, `linter.redundantVisibility`, and `linter.unusedVariables.analyzeTactics`.
-These supplement Lean's default checks, and linter findings fail validation.
-The options are set in `lakefile.toml` so ordinary builds use them too; `lake lint` also runs the environment checks on the built declarations.
-The opt-ins are explicit rather than `linter.all`, which would enable every optional linter registered by dependencies.
-Lean's internal-module and collection-variable naming conventions, and its debugging-only `linter.tacticCheckInstances`, are not enabled.
-
-The package also sets `autoImplicit = false`, requiring declaration headers to bind their parameters explicitly rather than silently introducing undeclared names.
-This applies to ordinary Lake builds as well as CI.
+See the [shared validation settings](../README.md#validation), [CI package isolation](../README.md#ci-package-isolation), and [formatting commands](../README.md#formatting).
 
 The model, proofs, tests, and replayer use Lean's module system.
 The properties entrypoint publicly imports the model types and property helpers used by its statements, while its implementation imports remain private.
@@ -111,58 +101,10 @@ Proof modules and the assembled root follow the shared [dependency import contra
 
 Proofs that evaluate upstream implementations use narrowly scoped `import all` directives to retain access to those definitions.
 
-`runLinter` uses Batteries' declaration-lint driver, including the slow checks, over every module imported by `CCF.lean`, `DisasterRecovery.lean`, and `replayer.Main`.
-It lints our declarations rather than dependencies, and findings fail the command.
+`runLinter` checks every module imported by `CCF.lean`, `DisasterRecovery.lean`, and `replayer.Main`.
 The package's default targets are the complete library and the replayer executable.
 Canonical scenario and state-enumeration checks run with `#eval` when `Tests/CanonicalTests.lean` is built, and assertion failures fail the build.
 Their runner is namespaced, leaving the replayer as the only `main` entrypoint so both targets can be checked together.
 
-`lake check`, introduced in [Lean 4.35](https://lean-lang.org/doc/reference/4.35.0/releases/v4.35.0/), builds and exports all default targets, then rechecks the export with Lean's kernel.
-It also checks axiom dependencies, rejecting any use of axioms other than `propext`, `Classical.choice`, and `Quot.sound`, so a separate axiom-audit dependency is unnecessary.
-The checked targets include the complete library import root, canonical tests, and replayer, not just the exported property theorems.
-These supplement the executable model and trace tests.
-The `--inadvisably-no-sandbox` flag allows the check to build the shared modules directly from `../common`.
-It disables build isolation, not proof or axiom checking; run it only on code you trust.
-CI checks the package in an Ubuntu 26.04 job using disk-backed temporary storage.
-Additional bundled checkers are not enabled.
-
-### CI package isolation
-
-The [Lean workflow](../../.github/workflows/lean.yml) checks `consensus`, `common`, `consistency`, `disaster-recovery`, and `kv` in one matrix with fail-fast disabled, using the same [package workflow](../../.github/workflows/lean-package.yml).
-Each invocation has its own checkout and writable build directories, including `common/.lake`, because the packages reference `../common` without copying it.
-Kernel and axiom checking precedes import/architecture checking, formatting, linting, and package-specific fixtures.
-Common receives its own kernel, import, and lint checks; the disaster-recovery formatting selector also covers common and tracked Lean files outside `lean/`.
-Recovery schema validation, positive/negative replay fixtures, and viewer dump generation run in the disaster-recovery job.
-
-Native CCF consensus and KV captures run independently of package checking.
-The [CCF consensus replay job](../consensus/replay/README.md#ci-captures-and-replay) and the KV replay job each wait only for their corresponding native captures and build their own replay executable without depending on the package matrix.
-The final check retains the name `Lean models and proofs` and requires all package checks, captures, and replay to succeed.
-Failed, cancelled, skipped, or missing prerequisites cannot yield a successful gate; a cancelled workflow may cancel the gate itself.
-The gate also rejects package inventory drift.
-Adding or removing a package requires updating the workflow matrix, gate inventory, reusable workflow input validation, and formatting ownership.
-
-Concurrency trades additional simultaneous runners and repeated dependency setup/builds for potential wall-time reduction.
-It is not a same-hardware speedup, and actual latency and aggregate runner minutes need matched CI measurements.
-
-See [Formatting](#formatting) for the [leanfmt](https://github.com/duckki/leanfmt) check.
-To update a tool dependency without changing the toolchain, run `lake update --keep-toolchain <package>`.
-
-## Formatting
-
-Install Lean via [elan](https://lean-lang.org/install/) before the first formatting check.
-From the repository root, check every tracked `.lean` file:
-
-```console
-scripts/lean-format-checks.sh
-```
-
-To apply formatting fixes, run:
-
-```console
-scripts/lean-format-checks.sh -f
-```
-
-The script builds the model's imported modules and runs the pinned leanfmt dependency.
-The Lean CI workflow runs the same check after the proof checks.
-Files outside `lean/` are included; untracked files and downloaded dependencies are excluded.
-Add new Lean files to Git before running the check.
+`lake check` covers the complete library import root, canonical tests, and replayer, not just the exported property theorems.
+These checks supplement the executable model and trace tests.
