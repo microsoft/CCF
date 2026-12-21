@@ -219,8 +219,21 @@ Time-based snapshotting can also be enabled with ``snapshots.time_interval``. Wh
 
 .. warning:: Setting ``snapshots.min_tx_count`` lower than ``2`` while ``snapshots.time_interval`` is greater than ``0s`` can lead to repeated time-based snapshots even when there are no new application writes. This is because the snapshot itself generates two transactions.
 
-To guarantee that the identity of the primary node that generated the snapshot can be verified offline, the SHA-256 digest of the snapshot (i.e. evidence) is recorded in the :ref:`audit/builtin_maps:``snapshot_evidence``` table. The snapshot evidence will be signed by the primary node on the next signature transaction (see :ref:`operations/configuration:``ledger_signatures```).
-A COSE receipt of that signature is appended to the snapshot file, and is verified before a node joins or recovers from the snapshot.
+To guarantee that the identity of the primary node that generated the snapshot can be verified offline, the SHA-256 digest of the snapshot (i.e. evidence) is recorded in the :ref:`audit/builtin_maps:``snapshot_evidence``` table.
+The snapshot evidence will be signed by the primary node on the next signature transaction (see :ref:`operations/configuration:``ledger_signatures```).
+The COSE receipts of that signature, one per service signing identity, are appended to the snapshot file as a CBOR map from identity type (``0`` for ``CLASSICAL``, ``1`` for ``PQ``) to a byte string containing the COSE receipt:
+
+.. code-block:: text
+
+    snapshot-receipts = {
+      0 => bstr .cbor COSE_Sign1_Tagged,   ; CLASSICAL
+      ? 1 => bstr .cbor COSE_Sign1_Tagged, ; PQ
+    }
+
+The ``CLASSICAL`` receipt is always present, and the ``PQ`` receipt is present when the service has an ML-DSA identity.
+Nodes verify these receipts before they join or recover from the snapshot (see :ref:`operations/ledger_snapshot:Join or Recover From Snapshot` and :doc:`/operations/recovery`).
+``ccf.ledger.Snapshot`` in the Python package verifies every receipt against the service certificates recorded in the snapshot; the map itself is not signed, so a verifier which requires ``PQ`` evidence must check that the ``PQ`` receipt is present.
+Snapshots written by 7.x releases carry a single COSE receipt of the ``CLASSICAL`` identity rather than a map, and are still accepted.
 Snapshots written by 6.x and earlier releases carry a JSON receipt instead; these releases are out of support and nodes reject their snapshots, as do ``ccf.ledger.Snapshot`` and ``read_ledger.py --snapshot`` in the Python package.
 
 .. warning:: A service running 6.x reaches this release through a 7.0 release up to 7.0.24, which accepts JSON receipts and writes COSE receipts.
@@ -277,7 +290,32 @@ The joiner does not need its own copy of the historical ledger to verify these e
 For live joins from historical snapshots, the joinee returns HTTP 503 while its identity history is still loading, and the joiner retries using its configured join retry interval.
 Downloaded snapshots remain in memory until their receipts have been authenticated, and are only then written to the snapshots directory.
 
-Missing or null verification material prevents the join from completing, even when the joiner has no startup snapshot; missing or null fields within the material are also rejected.
+The receipts of a snapshot are not signed as a whole, so its ``PQ`` receipt can be removed without invalidating the ``CLASSICAL`` one.
+The join response therefore includes the ML-DSA service identity and its endorsement chain only if the service which wrote the snapshot at the joiner's sequence number had an ML-DSA identity which that chain reaches back to, and the joiner then requires the ``PQ`` receipt:
+
+.. mermaid::
+
+    sequenceDiagram
+        participant Joiner
+        participant Joinee
+
+        Joiner->>Joinee: Join request (startup_seqno of its snapshot)
+        alt the service had an ML-DSA identity at startup_seqno
+            Joinee-->>Joiner: CLASSICAL identity and endorsements, PQ identity and endorsements
+            Note over Joiner: Verify the CLASSICAL receipt
+            Note over Joiner: Reject the snapshot if it has no PQ receipt
+            Note over Joiner: Verify the PQ receipt
+        else it had none, or the joinee does not know
+            Joinee-->>Joiner: CLASSICAL identity and endorsements
+            Note over Joiner: Verify the CLASSICAL receipt
+            Note over Joiner: A PQ receipt, if any, is not verified
+        end
+
+A service has its ML-DSA identity from the transaction which created it, so the joinee of an open service knows whether the snapshot has a ``PQ`` receipt.
+A recovering node only knows from the start of the oldest service that the ``PQ`` endorsements it retained reach back to, or from its own startup snapshot if the previous service signed that directly; it does not include the ML-DSA identity for older snapshots, and never does without ``command.recover.previous_pq_service_identity_file``.
+A public-only joiner which is elected primary includes it from its own startup snapshot.
+
+Missing or null verification material prevents the join from completing, even when the joiner has no startup snapshot; missing or null fields within the material, other than those of the ``PQ`` identity, are also rejected.
 Pending and other untrusted join responses may still omit ``network_info``.
 New joiners therefore cannot join older joinees that omit this material, including for ledger-only joins; see :ref:`releases/migration_7_x_to_8_x:Snapshot Verification on Join` for upgrade implications.
 Private-state deserialisation additionally authenticates the snapshot using AEAD once the required ledger secrets are available.
