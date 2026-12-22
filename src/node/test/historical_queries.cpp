@@ -1609,6 +1609,46 @@ TEST_CASE("StateCache finds a signature past an entry with a receipt")
   cache.check_invariants();
 }
 
+TEST_CASE("StateCache builds receipts while waiting for an earlier secret")
+{
+  auto state = create_and_init_state();
+  const auto earlier = write_transactions(*state.kv_store, 1);
+  const auto rekey_seqno = rekey(*state.kv_store, state.ledger_secrets);
+  const auto signature = write_transactions_and_signature(*state.kv_store, 1);
+  const auto later = signature - 1;
+  auto ledger = construct_host_ledger(state.kv_store->get_consensus());
+  auto recovered = create_and_init_state(false);
+  auto tx = recovered.kv_store->create_read_only_tx();
+  ccf::LedgerSecretsMap secrets;
+  secrets.emplace(state.ledger_secrets->get_latest(tx));
+  recovered.ledger_secrets->restore_historical(std::move(secrets));
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  MaintenanceCache cache(*recovered.kv_store, recovered.ledger_secrets, reader);
+
+  REQUIRE(cache.get_store_range(2, later, signature).empty());
+  REQUIRE(cache.handle_ledger_entry(later, ledger.at(later)));
+  REQUIRE(cache.handle_ledger_entry(signature, ledger.at(signature)));
+  // The second request can use the shared later store for its receipt even
+  // while its own stores are pending the earlier secret.
+  ccf::SeqNoCollection requested;
+  requested.insert(earlier);
+  requested.insert(later);
+  REQUIRE(cache.get_states_for(1, requested).empty());
+  REQUIRE(cache.handle_ledger_entry(rekey_seqno, ledger.at(rekey_seqno)));
+  REQUIRE(cache.handle_ledger_entry(earlier, ledger.at(earlier)));
+  REQUIRE(cache.handle_ledger_entry(rekey_seqno, ledger.at(rekey_seqno)));
+
+  const auto states = cache.get_states_for(1, requested);
+  REQUIRE(states.size() == 2);
+  validate_business_transaction(states.front(), earlier);
+  validate_business_transaction(states.back(), later);
+  REQUIRE(cache.drop_cached_states(1));
+  REQUIRE(cache.drop_cached_states(2));
+  cache.tick(0ms);
+  cache.check_invariants();
+  REQUIRE(cache.store_slot_count() == 0);
+}
+
 TEST_CASE(
   "StateCache fresh replies without consumers still trust shared stores")
 {
