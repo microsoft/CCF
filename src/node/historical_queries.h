@@ -1745,66 +1745,9 @@ namespace ccf::historical
         claims_digest,
         has_commit_evidence);
 
-      if (deserialise_result == ccf::kv::ApplyResult::FAIL)
+      if (!validate_ledger_entry(seqno, store, deserialise_result))
       {
         return false;
-      }
-
-      const auto is_signature =
-        deserialise_result == ccf::kv::ApplyResult::PASS_SIGNATURE;
-
-      {
-        // Confirm this entry is from a precursor of the current state, and not
-        // a fork
-        const auto tx_id = store->current_txid();
-        if (tx_id.seqno != seqno)
-        {
-          LOG_FAIL_FMT(
-            "Corrupt ledger entry received - claims to be {} but is actually "
-            "{}.{}",
-            seqno,
-            tx_id.view,
-            tx_id.seqno);
-          return false;
-        }
-
-        auto consensus = source_store.get_consensus();
-        if (consensus == nullptr)
-        {
-          LOG_FAIL_FMT("No consensus on source store");
-          return false;
-        }
-
-        const auto actual_view = consensus->get_view(seqno);
-        if (actual_view != tx_id.view)
-        {
-          LOG_FAIL_FMT(
-            "Ledger entry comes from fork - contains {}.{} but this service "
-            "expected {}.{}",
-            tx_id.view,
-            tx_id.seqno,
-            actual_view,
-            seqno);
-          return false;
-        }
-
-        if (is_signature)
-        {
-          // Receipts are produced from the signature's tree, so the TxID a
-          // signature declares for itself must be the TxID of the entry
-          // which contains it
-          const auto declared_txid = get_declared_signature_txid(store);
-          if (declared_txid.has_value() && declared_txid.value() != tx_id)
-          {
-            LOG_FAIL_FMT(
-              "Corrupt ledger entry received - signature at {}.{} declares "
-              "itself to be {}",
-              tx_id.view,
-              tx_id.seqno,
-              declared_txid->to_str());
-            return false;
-          }
-        }
       }
 
       // Allocate before publishing stores or recovered secrets. Processing a
@@ -1831,7 +1774,7 @@ namespace ccf::historical
         store,
         entry_digest,
         seqno,
-        is_signature,
+        deserialise_result == ccf::kv::ApplyResult::PASS_SIGNATURE,
         std::move(claims_digest),
         has_commit_evidence,
         consumers);
@@ -1845,6 +1788,72 @@ namespace ccf::historical
       return true;
     }
 
+  private:
+    bool validate_ledger_entry(
+      ccf::SeqNo seqno,
+      const ccf::kv::StorePtr& store,
+      ccf::kv::ApplyResult result)
+    {
+      if (result == ccf::kv::ApplyResult::FAIL)
+      {
+        return false;
+      }
+
+      // Confirm this entry is from a precursor of the current state, and not
+      // a fork
+      const auto tx_id = store->current_txid();
+      if (tx_id.seqno != seqno)
+      {
+        LOG_FAIL_FMT(
+          "Corrupt ledger entry received - claims to be {} but is actually "
+          "{}.{}",
+          seqno,
+          tx_id.view,
+          tx_id.seqno);
+        return false;
+      }
+
+      auto consensus = source_store.get_consensus();
+      if (consensus == nullptr)
+      {
+        LOG_FAIL_FMT("No consensus on source store");
+        return false;
+      }
+
+      const auto actual_view = consensus->get_view(seqno);
+      if (actual_view != tx_id.view)
+      {
+        LOG_FAIL_FMT(
+          "Ledger entry comes from fork - contains {}.{} but this service "
+          "expected {}.{}",
+          tx_id.view,
+          tx_id.seqno,
+          actual_view,
+          seqno);
+        return false;
+      }
+
+      if (result == ccf::kv::ApplyResult::PASS_SIGNATURE)
+      {
+        // Receipts are produced from the signature's tree, so the TxID a
+        // signature declares for itself must be the TxID of the entry
+        // which contains it
+        const auto declared_txid = get_declared_signature_txid(store);
+        if (declared_txid.has_value() && declared_txid.value() != tx_id)
+        {
+          LOG_FAIL_FMT(
+            "Corrupt ledger entry received - signature at {}.{} declares "
+            "itself to be {}",
+            tx_id.view,
+            tx_id.seqno,
+            declared_txid->to_str());
+          return false;
+        }
+      }
+      return true;
+    }
+
+  public:
     bool handle_ledger_entries(
       ccf::SeqNo from_seqno, ccf::SeqNo to_seqno, const LedgerEntry& data)
     {
