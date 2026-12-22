@@ -1585,6 +1585,30 @@ TEST_CASE("StateCache reply routing tracks successive secret dependencies")
   REQUIRE(cache.store_slot_count() == 0);
 }
 
+TEST_CASE("StateCache finds a signature past an entry with a receipt")
+{
+  auto state = create_and_init_state(false);
+  state.ledger_secrets->init();
+  const auto signature = write_transactions_and_signature(*state.kv_store, 2);
+  const auto shared = signature - 1;
+  const auto earlier = signature - 2;
+  auto ledger = construct_host_ledger(state.kv_store->get_consensus());
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  MaintenanceCache cache(*state.kv_store, state.ledger_secrets, reader);
+
+  REQUIRE(cache.get_store_at(2, signature) == nullptr);
+  REQUIRE(cache.handle_ledger_entry(signature, ledger.at(signature)));
+  REQUIRE(cache.get_state_at(0, shared) == nullptr);
+  REQUIRE(cache.get_state_at(1, earlier) == nullptr);
+  REQUIRE(cache.handle_ledger_entry(earlier, ledger.at(earlier)));
+  // Request 0 is visited first and fills the shared entry's receipt. Request 1
+  // must still search beyond that entry for its own signature.
+  REQUIRE(cache.handle_ledger_entry(shared, ledger.at(shared)));
+  REQUIRE(cache.get_state_at(0, shared) != nullptr);
+  validate_business_transaction(cache.get_state_at(1, earlier), earlier);
+  cache.check_invariants();
+}
+
 TEST_CASE(
   "StateCache fresh replies without consumers still trust shared stores")
 {
