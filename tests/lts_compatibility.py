@@ -48,7 +48,6 @@ DEFAULT_NODE_CERTIFICATE_VALIDITY_DAYS = 365
 # Releases before 7.0 write snapshots with JSON receipts, which later releases
 # reject
 FIRST_RELEASE_WITH_COSE_SNAPSHOT_RECEIPTS = "ccf-7.0.0"
-FIRST_RELEASE_WITH_REPLAY_BRIDGE = "ccf-7.0.34"
 
 
 # Releases before 8.0 are only built for Azure Linux 3. They cannot run directly
@@ -658,6 +657,17 @@ def run_code_upgrade_from(
                 fetch_recent_snapshot = not fetch_recent_snapshot
                 new_nodes.append(new_node)
 
+                # Only a 7.x primary could have trusted the first 8.x node.
+                # Once it can lead, trusting another node could trigger cutover.
+                if (
+                    len(new_nodes) == 1
+                    and old_nodes[0].major_version == 7
+                    and new_node.major_version in (None, 8)
+                ):
+                    test_proposal_replay_across_primary_changes(
+                        network, args, old_nodes, new_nodes
+                    )
+
             # Verify that all nodes run the expected CCF version
             for node in network.get_joined_nodes():
                 with node.client() as c:
@@ -678,16 +688,6 @@ def run_code_upgrade_from(
                     cert_pem.encode(), default_backend()
                 )
                 assert cert.subject.rfc4514_string() == service_subject_name, cert
-
-            if (
-                old_nodes[0].major_version == 7
-                and infra.node.CCFVersion(from_version)
-                >= infra.node.CCFVersion(FIRST_RELEASE_WITH_REPLAY_BRIDGE)
-                and new_nodes[0].major_version in (None, 8)
-            ):
-                test_proposal_replay_across_primary_changes(
-                    network, args, old_nodes, new_nodes
-                )
 
             LOG.info("Apply transactions to hybrid network, with primary as old node")
             issue_activity_on_live_service(network, args)
