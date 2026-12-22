@@ -801,7 +801,11 @@ namespace ccf::historical
             auto seqno = search_rit->first;
             if (tree.in_range(seqno))
             {
-              auto details = search_rit->second;
+              // A request waiting for an earlier secret may not yet own the
+              // shared store which populate_receipts found.
+              auto details = search_rit->second != nullptr ?
+                search_rit->second :
+                get_store_details(seqno);
               if (details != nullptr && details->store != nullptr)
               {
                 // Every receipt we construct is valid, so keep the first
