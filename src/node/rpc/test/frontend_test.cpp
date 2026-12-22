@@ -986,15 +986,22 @@ TEST_CASE("Proposal replay across a rolling upgrade")
 {
   using namespace ccf::gov::endpoints::detail;
   using Status = ProposalSubmissionResult::Status;
+  using enum ReplayMode;
   ccf::kv::Store store;
   store.set_encryptor(std::make_shared<ccf::kv::NullTxEncryptor>());
   const auto submit = [](
                         ccf::kv::Tx& tx,
                         size_t time,
                         const std::string& tbs,
-                        uint8_t sig) {
+                        uint8_t sig,
+                        ReplayMode mode = DualIndex) {
     return validate_proposal_submission_time(
-      tx, std::format("{:010}", time), crypto::Sha256Hash(tbs), {&sig, 1}, tbs);
+      tx,
+      mode,
+      std::format("{:010}", time),
+      crypto::Sha256Hash(tbs),
+      {&sig, 1},
+      tbs);
   };
   constexpr auto legacy = Tables::COSE_RECENT_PROPOSALS;
   constexpr auto v2 = Tables::COSE_RECENT_PROPOSALS_V2;
@@ -1007,6 +1014,11 @@ TEST_CASE("Proposal replay across a rolling upgrade")
     const auto stale_key =
       "0000000008:" + crypto::Sha256Hash("evicted").hex_str();
     recent->put(stale_key, "evicted");
+    const auto equal = submit(tx, 8, "equal", 1, Cutover);
+    CHECK(equal.status == Status::TooOldForCutover);
+    CHECK(equal.info == "0000000008");
+    CHECK(
+      submit(tx, 8, "evicted", 1, Cutover).status == Status::TooOldForCutover);
     CHECK(submit(tx, 8, "evicted", 1).status == Status::DuplicateInWindow);
     CHECK(recent->has(stale_key));
     CHECK(submit(tx, 6, "distinct", 2).status == Status::Acceptable);
@@ -1022,9 +1034,9 @@ TEST_CASE("Proposal replay across a rolling upgrade")
     tx.rw<Configuration>(Tables::CONFIGURATION)->put(config);
 
     // Signature 1 hashes below 2, but "first" hashes above "second".
-    REQUIRE(submit(tx, 8, "first", 1).status == Status::Acceptable);
-    REQUIRE(submit(tx, 8, "second", 2).status == Status::Acceptable);
-    REQUIRE(submit(tx, 8, "third", 3).status == Status::Acceptable);
+    REQUIRE(submit(tx, 8, "first", 1, DualIndex).status == Status::Acceptable);
+    REQUIRE(submit(tx, 8, "second", 2, DualIndex).status == Status::Acceptable);
+    REQUIRE(submit(tx, 8, "third", 3, DualIndex).status == Status::Acceptable);
 
     const std::set<ProposalId> expected = {"second", "third"};
     for (const auto* table : {legacy, v2})
@@ -1036,7 +1048,9 @@ TEST_CASE("Proposal replay across a rolling upgrade")
       });
       CHECK(retained == expected);
     }
-    CHECK(submit(tx, 8, "second", 4).status == Status::DuplicateInWindow);
+    CHECK(
+      submit(tx, 8, "second", 4, DualIndex).status ==
+      Status::DuplicateInWindow);
   }
   SUBCASE("A legacy-only proposal still participates in replay checks")
   {
@@ -1056,6 +1070,7 @@ TEST_CASE("Proposal replay across a rolling upgrade")
         "0000000010:" + crypto::Sha256Hash(&sig, 1).hex_str(), "old");
       REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
     }
+    SUBCASE("The bridge still uses the legacy median")
     {
       auto tx = store.create_tx();
       CHECK(submit(tx, 10, "old", 3).status == Status::DuplicateInWindow);
@@ -1064,6 +1079,50 @@ TEST_CASE("Proposal replay across a rolling upgrade")
       CHECK(tx.ro<COSERecentProposals>(v2)->size() == 1);
       CHECK(submit(tx, 10, "equal", 5).status == Status::Acceptable);
     }
+    SUBCASE("Cutover and the first proposal commit together")
+    {
+      {
+        auto tx = store.create_tx();
+        const auto replay = submit(tx, 8, "first", 2, Cutover);
+        CHECK(replay.status == Status::TooOldForCutover);
+        CHECK(replay.info == "0000000010");
+        CHECK(
+          submit(tx, 9, "early", 4, Cutover).status ==
+          Status::TooOldForCutover);
+        const auto equal = submit(tx, 10, "equal", 5, Cutover);
+        CHECK(equal.status == Status::TooOldForCutover);
+        CHECK(equal.info == "0000000010");
+        CHECK(tx.ro<COSERecentProposals>(legacy)->size() == 2);
+        CHECK(tx.ro<COSERecentProposals>(v2)->size() == 1);
+        REQUIRE(submit(tx, 11, "new", 6, Cutover).status == Status::Acceptable);
+        // Discard the transaction, as for a proposal that fails to apply.
+      }
+      {
+        auto tx = store.create_tx();
+        CHECK(tx.ro<COSERecentProposals>(legacy)->size() == 2);
+        CHECK(tx.ro<COSERecentProposals>(v2)->size() == 1);
+        REQUIRE(submit(tx, 11, "new", 6, Cutover).status == Status::Acceptable);
+        REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+      }
+      {
+        auto tx = store.create_tx();
+        CHECK(tx.ro<COSERecentProposals>(legacy)->size() == 0);
+        CHECK(tx.ro<COSERecentProposals>(v2)->size() == 1);
+        CHECK(submit(tx, 10, "old", 3, Cutover).status == Status::TooOld);
+        CHECK(submit(tx, 11, "new", 7).status == Status::DuplicateInWindow);
+        CHECK(submit(tx, 11, "distinct", 8).status == Status::Acceptable);
+        CHECK(tx.ro<COSERecentProposals>(legacy)->size() == 0);
+        CHECK(tx.ro<COSERecentProposals>(v2)->size() == 2);
+      }
+    }
+  }
+  SUBCASE("A fresh 8.x service uses only v2 and accepts the median")
+  {
+    auto tx = store.create_tx();
+    REQUIRE(submit(tx, 8, "first", 1, Cutover).status == Status::Acceptable);
+    CHECK(submit(tx, 8, "distinct", 2, Cutover).status == Status::Acceptable);
+    CHECK(tx.ro<COSERecentProposals>(legacy)->size() == 0);
+    CHECK(tx.ro<COSERecentProposals>(v2)->size() == 2);
   }
   SUBCASE("A returning bridge primary preserves a v2-only window")
   {

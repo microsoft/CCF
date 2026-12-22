@@ -8,8 +8,11 @@ import os
 import platform
 import re
 import shutil
+from pathlib import Path
 
+import ccf.cose
 import ccf.ledger
+import infra.clients
 import infra.crypto
 import infra.e2e_args
 import infra.github
@@ -257,6 +260,11 @@ def test_new_service(
     new_constitution = get_new_constitution_for_install(args, install_path)
     network.consortium.set_constitution(primary, new_constitution)
 
+    if install_path == args.local_install_path:
+        public_state, _ = network.get_latest_ledger_public_state()
+        assert not public_state.get("public:ccf.gov.cose_recent_proposals")
+        assert public_state.get("public:ccf.gov.cose_recent_proposals_v2")
+
     all_nodes = network.get_joined_nodes()
 
     # Note: Changes to constitution between versions should be tested here
@@ -365,6 +373,101 @@ def test_new_service(
         network.consortium.cleanup_legacy_jwt_records(
             primary, ensure_new_records_exist=False
         )
+
+
+def test_proposal_replay_across_primary_changes(network, args, old_nodes, new_nodes):
+    """Cut over on 8.x, then submit proposals on a real 7.x bridge primary."""
+    path = "/gov/members/proposals:create"
+    member = network.identity("member0")
+    key = Path(member.key).read_text()
+    cert = Path(member.cert).read_text()
+    clock = infra.clients.get_clock()
+
+    def sign(action):
+        payload = json.dumps({"actions": [{"name": action}]}).encode()
+        phdr = infra.clients.cose_protected_headers_api_v1(
+            path, int(clock.moment().timestamp())
+        )
+        return ccf.cose.create_cose_sign1(payload, key, cert, phdr)
+
+    def submit(primary, envelope, expected_error=None):
+        # A backup could forward the request and mask a change of primary.
+        assert network.find_primary()[0] == primary
+        with primary.api_versioned_client(api_version=args.gov_api_version) as client:
+            response = client.post(
+                path,
+                envelope,
+                headers={"content-type": infra.clients.CONTENT_TYPE_COSE},
+            )
+            if expected_error is not None:
+                assert response.status_code == 400, response
+                error = response.body.json()["error"]
+                assert error["code"] == expected_error, error
+                return error["message"]
+            assert response.status_code == 200, response
+            client.wait_for_commit(response)
+            return response.body.json()["proposalId"]
+
+    def windows():
+        state, _ = network.get_latest_ledger_public_state()
+        return (
+            state.get("public:ccf.gov.cose_recent_proposals", {}),
+            state.get("public:ccf.gov.cose_recent_proposals_v2", {}),
+        )
+
+    def elect(candidates):
+        # Suspending only the primary preserves quorum and, unlike retirement,
+        # does not submit another proposal. A same-version backup may win.
+        primary = network.wait_for_primary_unanimity()
+        if primary in candidates:
+            return primary
+        for _ in range(12):
+            network.wait_for_all_nodes_to_commit(primary=primary)
+            backups = network.find_backups(primary)
+            primary.suspend()
+            try:
+                _, view = network.wait_for_new_primary(primary, nodes=backups)
+            finally:
+                primary.resume()
+            primary = network.wait_for_primary_unanimity(min_view=view)
+            if primary in candidates:
+                return primary
+        raise AssertionError(f"Failed to elect a primary from {candidates}")
+
+    bridge = elect(old_nodes)
+    clock.advance()
+    original = sign("trigger_ledger_chunk")
+    original_id = submit(bridge, original)
+    legacy, v2 = windows()
+    for window in (legacy, v2):
+        assert original_id in map(json.loads, window.values()), window
+
+    upgraded = elect(new_nodes)
+    bound = int(clock.moment().timestamp())
+    message = submit(upgraded, sign("trigger_snapshot"), "ProposalCreatedTooLongAgo")
+    assert f"greater than {bound}" in message, message
+    assert windows() == (legacy, v2)
+
+    clock.advance()
+    cutover = sign("trigger_snapshot")
+    cutover_id = submit(upgraded, cutover)
+    legacy, v2 = windows()
+    assert not legacy, legacy
+    assert list(map(json.loads, v2.values())) == [cutover_id], v2
+
+    bridge = elect(old_nodes)
+    submit(bridge, original, "ProposalCreatedTooLongAgo")
+    message = submit(bridge, cutover, "ProposalReplay")
+    assert cutover_id in message, message
+
+    # A distinct proposal may match the new median, even after failback.
+    distinct_id = submit(bridge, sign("trigger_ledger_chunk"))
+    legacy, v2 = windows()
+    assert not legacy, legacy
+    assert len(v2) == 2 and set(map(json.loads, v2.values())) == {
+        cutover_id,
+        distinct_id,
+    }, v2
 
 
 # Local build and install bin/ and lib/ directories differ
@@ -600,6 +703,17 @@ def run_code_upgrade_from(
                 )
                 fetch_recent_snapshot = not fetch_recent_snapshot
                 new_nodes.append(new_node)
+
+                # Only a 7.x primary could have trusted the first 8.x node.
+                # Once it can lead, trusting another node could trigger cutover.
+                if (
+                    len(new_nodes) == 1
+                    and old_nodes[0].major_version == 7
+                    and new_node.major_version in (None, 8)
+                ):
+                    test_proposal_replay_across_primary_changes(
+                        network, args, old_nodes, new_nodes
+                    )
 
             # Verify that all nodes run the expected CCF version
             for node in network.get_joined_nodes():

@@ -72,13 +72,14 @@ Idempotence
 
 To make governance commands idempotent, and to prevent potential replay attacks where old signed requests are submitted again, a creation timestamp must be set in the ``ccf.gov.msg.created_at`` protected header parameter.
 
-CCF keeps a bounded window of recent proposals.
-It rejects requests older than the median timestamp and requests that repeat a signed proposal in the window.
-Re-signing identical protected header bytes and payload is detected as a replay when the primary checks the v2 window and that window contains the digest of the signed bytes.
-During a rolling upgrade, older primaries check only signature digests, even for proposals recorded in both windows.
-An upgraded primary cannot detect a different signature for a proposal recorded only by an older primary because the legacy entry contains no digest of the signed bytes.
+In CCF 8.x, a proposal's timestamp must normally be greater than or equal to the median timestamp in the v2 replay window.
+CCF rejects a proposal if the digest of its signed bytes is already in that window, even if the signature changes.
 To intentionally submit the same proposal again, use a new ``ccf.gov.msg.created_at`` timestamp.
 The size of the window is defined in :ref:`audit/builtin_maps:``service.config```.
+
+If the legacy replay window is non-empty after an upgrade or recovery, the first successful proposal on an 8.x primary must have a timestamp strictly greater than every timestamp in both windows.
+That proposal becomes the sole entry in the v2 window, so earlier proposals remain below the median even if re-signed.
+See :ref:`releases/migration_7_x_to_8_x:Proposal replay protection` for details.
 
 The timestamp must be submitted as an integer number of seconds since the Unix epoch (Thursday 1 January 1970 00:00:00 UT).
 

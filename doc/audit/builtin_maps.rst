@@ -501,8 +501,9 @@ To verify a detached entry, supply the proposal body from the ``proposals`` tabl
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Legacy replay window for COSE signed proposals.
-While both windows are in use, an upgraded primary checks for duplicates in both and uses this window to determine the median timestamp and which proposals to evict.
+While both windows are in use, the transition release of 7.x checks for duplicates in both and uses this window to determine the median timestamp and which proposals to evict.
 Older primaries read and write only the legacy window, even when a matching v2 entry exists.
+The first successful proposal submission on an 8.x primary clears this window.
 
 **Key** The ``ccf.gov.msg.created_at`` protected header as a zero-padded 10-digit decimal string, a colon, and the hex-encoded SHA-256 digest of the COSE Sign1 signature bytes.
 
@@ -514,8 +515,9 @@ Older primaries read and write only the legacy window, even when a matching v2 e
 Replay window for COSE signed proposals, containing up to ``recent_cose_proposals_window_size`` entries (default 100).
 Only a primary that checks this window can detect a re-signed proposal, and only if the proposal has a v2 entry.
 Proposals recorded solely by older primaries have no such entry.
-When maintaining both windows, CCF removes entries whose proposal IDs are no longer in the legacy window on each successful submission.
-If only the v2 window contains entries, CCF uses it alone for replay checks and eviction.
+When maintaining both windows, the transition release of 7.x removes entries whose proposal IDs are no longer in the legacy window on each successful submission.
+When an 8.x primary clears a non-empty legacy window, it replaces the contents of this window with the new proposal's entry in the same transaction.
+Fresh 8.x services and services that have completed this transition use only v2 for replay checks and eviction.
 
 **Key** Same format as ``cose_recent_proposals``, but the digest is SHA-256 of the verified COSE Sign1 ``Sig_structure`` (the bytes to be signed).
 This includes the original protected header bytes, empty external AAD and proposal payload, not the signature or unprotected headers.
