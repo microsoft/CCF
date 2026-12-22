@@ -184,7 +184,6 @@ namespace ccf::historical
 
     struct StoreDetails
     {
-      std::chrono::milliseconds time_until_fetch = {};
       StoreStage current_stage = StoreStage::Fetching;
       ccf::crypto::Sha256Hash entry_digest;
       ccf::ClaimsDigest claims_digest;
@@ -230,7 +229,6 @@ namespace ccf::historical
       struct Consumers
       {
         std::map<CompoundHandle, uint8_t> roles;
-        size_t secret_waiters = 0;
       };
 
       std::map<ccf::SeqNo, Consumers> entries;
@@ -249,10 +247,6 @@ namespace ccf::historical
             return false;
           }
           roles |= mask;
-          if (role == Role::LedgerSecret)
-          {
-            ++consumers.secret_waiters;
-          }
           return true;
         }
         catch (const std::bad_alloc&)
@@ -282,10 +276,6 @@ namespace ccf::historical
           throw std::logic_error("Missing historical reply consumer role");
         }
         consumer_it->second &= ~mask;
-        if (role == Role::LedgerSecret)
-        {
-          --consumers.secret_waiters;
-        }
         if (consumer_it->second == 0)
         {
           consumers.roles.erase(consumer_it);
@@ -294,12 +284,6 @@ namespace ccf::historical
         {
           entries.erase(it);
         }
-      }
-
-      [[nodiscard]] bool has_secret_waiters(ccf::SeqNo seqno) const
-      {
-        const auto it = entries.find(seqno);
-        return it != entries.end() && it->second.secret_waiters != 0;
       }
 
       [[nodiscard]] std::vector<CompoundHandle> snapshot(ccf::SeqNo seqno) const
@@ -334,10 +318,15 @@ namespace ccf::historical
     // requests_lock, by the cache itself.
     struct StoreMaintenance
     {
-      // Weak, seqno-ordered (for range coalescing) view of the stores still
-      // being fetched. Populated whenever a StoreDetails is created, and
-      // trimmed when it becomes trusted, is forgotten, or has expired.
-      AllRequestedStores pending_fetches;
+      // One retry timer per ledger entry, whether needed for a store, a
+      // secret, or both. Secret recovery alone needs no StoreDetails.
+      struct PendingFetch
+      {
+        WeakStoreDetailsPtr store;
+        std::chrono::milliseconds time_until_fetch = {};
+      };
+
+      std::map<ccf::SeqNo, PendingFetch> pending_fetches;
 
       // Seqnos whose strong owner may have been released since the last tick.
       // That tick forgets any of these slots which have expired by then, after
@@ -346,7 +335,7 @@ namespace ccf::historical
 
       void track(ccf::SeqNo seqno, const StoreDetailsPtr& details)
       {
-        pending_fetches.insert_or_assign(seqno, details);
+        pending_fetches[seqno].store = details;
       }
 
       void release(ccf::SeqNo seqno)
@@ -371,9 +360,9 @@ namespace ccf::historical
     };
 
     VersionedSecret earliest_secret_;
-    StoreDetailsPtr next_secret_fetch_handle = nullptr;
-    // Seqno of next_secret_fetch_handle, so its slot can be released
-    ccf::SeqNo next_secret_fetch_seqno = 0;
+
+    // All requests walk the same chain, one secret at a time.
+    std::optional<ccf::SeqNo> pending_secret;
 
     struct Request
     {
@@ -1091,19 +1080,12 @@ namespace ccf::historical
       return true;
     }
 
-    void release_next_secret_fetch_handle()
-    {
-      if (next_secret_fetch_handle != nullptr)
-      {
-        maintenance.release(next_secret_fetch_seqno);
-        next_secret_fetch_handle = nullptr;
-      }
-    }
-
     void forget_pending_fetch_if_expired(ccf::SeqNo seqno)
     {
       const auto it = maintenance.pending_fetches.find(seqno);
-      if (it != maintenance.pending_fetches.end() && it->second.expired())
+      if (
+        seqno != pending_secret && it != maintenance.pending_fetches.end() &&
+        it->second.store.expired())
       {
         maintenance.pending_fetches.erase(it);
       }
@@ -1165,57 +1147,33 @@ namespace ccf::historical
         earliest_ledger_secret != nullptr,
         "Can't fetch without knowing earliest");
 
-      const auto too_early = seqno < earliest_ledger_secret_seqno;
-
-      auto previous_secret_stored_version =
-        earliest_ledger_secret->previous_secret_stored_version;
-      const auto is_next_secret =
-        previous_secret_stored_version.value_or(0) == seqno;
-
-      if (too_early || is_next_secret)
+      if (seqno >= earliest_ledger_secret_seqno)
       {
-        // Still need more secrets, fetch the next
-        if (!previous_secret_stored_version.has_value())
-        {
-          throw std::logic_error(std::format(
-            "Earliest known ledger secret at {} has no earlier secret stored "
-            "version ({})",
-            earliest_ledger_secret_seqno,
-            seqno));
-        }
-
-        const auto seqno_to_fetch = previous_secret_stored_version.value();
-        LOG_TRACE_FMT(
-          "Requesting historical entry at {} but first known ledger "
-          "secret is applicable from {}",
-          seqno,
-          earliest_ledger_secret_seqno);
-
-        auto it = all_stores.find(seqno_to_fetch);
-        auto details = it == all_stores.end() ? nullptr : it->second.lock();
-        if (details == nullptr)
-        {
-          LOG_TRACE_FMT("Requesting older secret at {} now", seqno_to_fetch);
-          details = std::make_shared<StoreDetails>();
-          all_stores.insert_or_assign(it, seqno_to_fetch, details);
-          maintenance.track(seqno_to_fetch, details);
-          fetch_entry_at(seqno_to_fetch);
-        }
-
-        if (next_secret_fetch_handle != details)
-        {
-          release_next_secret_fetch_handle();
-          next_secret_fetch_handle = details;
-          next_secret_fetch_seqno = seqno_to_fetch;
-        }
-
-        if (too_early)
-        {
-          return seqno_to_fetch;
-        }
+        return std::nullopt;
       }
 
-      return std::nullopt;
+      const auto previous =
+        earliest_ledger_secret->previous_secret_stored_version;
+      if (!previous.has_value())
+      {
+        throw std::logic_error(std::format(
+          "Earliest known ledger secret at {} has no earlier secret stored "
+          "version ({})",
+          earliest_ledger_secret_seqno,
+          seqno));
+      }
+
+      if (!pending_secret)
+      {
+        if (!maintenance.pending_fetches.contains(*previous))
+        {
+          fetch_entry_at(*previous);
+          maintenance.pending_fetches[*previous].time_until_fetch =
+            slow_fetch_threshold;
+        }
+        pending_secret = *previous;
+      }
+      return pending_secret;
     }
 
     void process_deserialised_store(
@@ -1731,19 +1689,7 @@ namespace ccf::historical
     {
       std::scoped_lock guard(requests_lock);
       last_reply_work = {};
-      const auto it = all_stores.find(seqno);
-      auto details = it == all_stores.end() ? nullptr : it->second.lock();
-      if (details == nullptr || details->current_stage != StoreStage::Fetching)
-      {
-        // Unexpected entry, we already have it or weren't asking for it -
-        // ignore this resubmission
-        return false;
-      }
-
-      update_earliest_known_ledger_secret();
-      const auto& secret = earliest_secret_.secret;
-      const bool for_secret = reply_consumers.has_secret_waiters(seqno) ||
-        (secret != nullptr && secret->previous_secret_stored_version == seqno);
+      const bool for_secret = pending_secret == seqno;
       std::vector<CompoundHandle> consumers;
       if (for_secret)
       {
@@ -1752,19 +1698,16 @@ namespace ccf::historical
         {
           return false;
         }
+      }
 
-        // This reply may serve two purposes: recovering the secret, done above,
-        // and providing the entry itself to any request that wants it. The
-        // secret fetch has released its reference to this slot, so once we drop
-        // ours, the slot only survives if a request still holds it. If none
-        // does, we are done. Otherwise, continue below to read the same bytes
-        // in full, never reusing the temporary secret store.
-        details.reset();
-        details = it->second.lock();
-        if (details == nullptr)
-        {
-          return true;
-        }
+      // Recovering the key may just have unblocked a store for this seqno.
+      // Reuse the reply bytes, never the temporary secret store.
+      const auto it = all_stores.find(seqno);
+      auto details = it == all_stores.end() ? nullptr : it->second.lock();
+      if (details == nullptr || details->current_stage != StoreStage::Fetching)
+      {
+        // Only a secret reply is expected without a fetching store.
+        return for_secret;
       }
 
       ccf::kv::ApplyResult deserialise_result = ccf::kv::ApplyResult::FAIL;
@@ -1840,10 +1783,8 @@ namespace ccf::historical
       {
         handle_encrypted_past_ledger_secret(store, secret);
       }
-      if (next_secret_fetch_seqno == seqno)
-      {
-        release_next_secret_fetch_handle();
-      }
+      pending_secret.reset();
+      forget_pending_fetch_if_expired(seqno);
       resume_secret_waiters(seqno, consumers);
       return true;
     }
@@ -1982,21 +1923,15 @@ namespace ccf::historical
         // forget about it and drop any requests which were looking for it -
         // don't have a mechanism for remembering this failure and reporting it
         // to users.
-        const auto fetches_it = all_stores.find(seqno);
-        if (fetches_it != all_stores.end())
+        const bool secret_missing = pending_secret == seqno;
+        if (secret_missing || all_stores.contains(seqno))
         {
           delete_all_interested_requests(seqno);
-
-          // If this entry was being fetched to recover an older ledger secret,
-          // release the handle which was keeping it alive
-          if (
-            next_secret_fetch_handle != nullptr &&
-            next_secret_fetch_handle == fetches_it->second.lock())
+          if (secret_missing)
           {
-            release_next_secret_fetch_handle();
+            pending_secret.reset();
           }
-
-          all_stores.erase(fetches_it);
+          all_stores.erase(seqno);
           maintenance.pending_fetches.erase(seqno);
         }
       }
@@ -2117,8 +2052,8 @@ namespace ccf::historical
       while (it != maintenance.pending_fetches.end())
       {
         ++last_tick_work.pending_fetches_visited;
-        auto details = it->second.lock();
-        if (details == nullptr)
+        auto& fetch = it->second;
+        if (it->first != pending_secret && fetch.store.expired())
         {
           // Released while still being fetched
           const auto slot = all_stores.find(it->first);
@@ -2128,16 +2063,12 @@ namespace ccf::historical
           }
           it = maintenance.pending_fetches.erase(it);
         }
-        else if (details->current_stage != StoreStage::Fetching)
-        {
-          it = maintenance.pending_fetches.erase(it);
-        }
         else
         {
-          details->time_until_fetch -= elapsed_ms;
-          if (details->time_until_fetch.count() <= 0)
+          fetch.time_until_fetch -= elapsed_ms;
+          if (fetch.time_until_fetch.count() <= 0)
           {
-            details->time_until_fetch = slow_fetch_threshold;
+            fetch.time_until_fetch = slow_fetch_threshold;
 
             const auto seqno = it->first;
             if (auto range_val = range_to_request; range_val.has_value())

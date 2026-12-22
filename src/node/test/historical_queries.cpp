@@ -349,7 +349,7 @@ struct MaintenanceCache : public ccf::historical::StateCache
   bool is_quiescent()
   {
     std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
-    return maintenance.pending_fetches.empty() &&
+    return !pending_secret && maintenance.pending_fetches.empty() &&
       maintenance.released_seqnos.empty() &&
       (expiry_order.empty() || expiry_order.begin()->first > cache_time);
   }
@@ -386,10 +386,10 @@ struct MaintenanceCache : public ccf::historical::StateCache
 
   size_t secret_waiter_count(ccf::SeqNo seqno)
   {
-    std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
-    const auto& index = get_reply_consumer_index();
-    const auto it = index.entries.find(seqno);
-    return it == index.entries.end() ? 0 : it->second.secret_waiters;
+    return std::ranges::count_if(consumers_for(seqno), [](const auto& entry) {
+      return (entry.second & static_cast<uint8_t>(ReplyRole::LedgerSecret)) !=
+        0;
+    });
   }
 
   size_t expected_reply_visits(ccf::SeqNo seqno)
@@ -439,16 +439,24 @@ struct MaintenanceCache : public ccf::historical::StateCache
         ++fetching;
         auto pending_it = maintenance.pending_fetches.find(seqno);
         REQUIRE(pending_it != maintenance.pending_fetches.end());
-        REQUIRE(pending_it->second.lock() == details);
+        REQUIRE(pending_it->second.store.lock() == details);
       }
     }
     size_t live_pending = 0;
-    for (const auto& [seqno, weak_details] : maintenance.pending_fetches)
+    if (pending_secret)
     {
-      auto details = weak_details.lock();
+      REQUIRE(maintenance.pending_fetches.contains(*pending_secret));
+    }
+    for (const auto& [seqno, fetch] : maintenance.pending_fetches)
+    {
+      auto details = fetch.store.lock();
       auto slot_it = all_stores.find(seqno);
       if (details == nullptr)
       {
+        if (pending_secret == seqno)
+        {
+          continue;
+        }
         REQUIRE((slot_it == all_stores.end() || slot_it->second.expired()));
         continue;
       }
@@ -476,9 +484,9 @@ struct MaintenanceCache : public ccf::historical::StateCache
     {
       REQUIRE_FALSE(weak_details.expired());
     }
-    for (const auto& [seqno, weak_details] : maintenance.pending_fetches)
+    for (const auto& [seqno, fetch] : maintenance.pending_fetches)
     {
-      REQUIRE_FALSE(weak_details.expired());
+      REQUIRE((pending_secret == seqno || !fetch.store.expired()));
     }
     REQUIRE(maintenance.released_seqnos.empty());
   }
@@ -499,7 +507,6 @@ private:
   void check_reply_invariants_locked()
   {
     std::map<ccf::SeqNo, ConsumerRoles> expected;
-    std::map<ccf::SeqNo, size_t> secret_waiters;
     // Derive routing only from each request's own fields, not the shared
     // all_stores lookup or byte-accounting references.
     for (const auto& [handle, request] : requests)
@@ -518,7 +525,6 @@ private:
         const auto seqno = *request.awaiting_ledger_secrets;
         expected[seqno][handle] |=
           static_cast<uint8_t>(ReplyRole::LedgerSecret);
-        ++secret_waiters[seqno];
       }
     }
     const auto& actual = get_reply_consumer_index().entries;
@@ -528,7 +534,6 @@ private:
       REQUIRE_FALSE(consumers.roles.empty());
       REQUIRE(expected.contains(seqno));
       REQUIRE(consumers.roles == expected.at(seqno));
-      REQUIRE(consumers.secret_waiters == secret_waiters[seqno]);
       // Routing membership must agree with the predicate which selects the
       // requests dropped when this entry turns out to be missing
       for (const auto& [handle, _] : consumers.roles)
@@ -834,14 +839,14 @@ TEST_CASE("StateCache secret-fetch ownership and cleanup")
     *recovered_state.kv_store, recovered_state.ledger_secrets, reader);
   const auto target = first_rekey - 1;
   REQUIRE(cache.get_store_at(0, target, 60s) == nullptr);
-  auto weak_secret = cache.weak_store_details(second_rekey);
+  REQUIRE(cache.store_slot_count() == 0);
   REQUIRE_FALSE(cache.is_accounted(second_rekey));
   cache.tick(0ms);
 
   REQUIRE(cache.drop_cached_states(0));
   cache.tick(0ms);
   REQUIRE(cache.request_count() == 0);
-  REQUIRE_FALSE(weak_secret.expired());
+  REQUIRE(cache.store_slot_count() == 0);
   REQUIRE(cache.pending_fetch_count() == 1);
   reader->writes.clear();
   cache.tick(999ms);
@@ -854,13 +859,10 @@ TEST_CASE("StateCache secret-fetch ownership and cleanup")
 
   REQUIRE(cache.get_store_at(1, target, 60s) == nullptr);
   REQUIRE(cache.handle_ledger_entry(second_rekey, ledger.at(second_rekey)));
-  REQUIRE(weak_secret.expired());
   cache.tick(0ms);
-  REQUIRE(cache.store_slot_count() == 1);
-  weak_secret = cache.weak_store_details(first_rekey);
+  REQUIRE(cache.store_slot_count() == 0);
   REQUIRE_FALSE(cache.is_accounted(first_rekey));
   REQUIRE(cache.handle_ledger_entry(first_rekey, ledger.at(first_rekey)));
-  REQUIRE(weak_secret.expired());
   cache.tick(0ms);
   REQUIRE(cache.store_slot_count() == 1);
   REQUIRE(cache.handle_ledger_entry(target, ledger.at(target)));
@@ -1308,16 +1310,15 @@ TEST_CASE("StateCache maintenance bookkeeping under random operations")
       cache.tick(0ms);
       cache.check_invariants();
       REQUIRE(cache.request_count() == 0);
+      REQUIRE(cache.store_slot_count() == 0);
       if (active_state == &state)
       {
-        REQUIRE(cache.store_slot_count() == 0);
         REQUIRE(cache.pending_fetch_count() == 0);
         REQUIRE(cache.is_quiescent());
       }
       else
       {
-        // The shared next-secret handle can outlive every external request.
-        REQUIRE(cache.store_slot_count() <= 1);
+        // A secret fetch can outlive every external request without a store.
         REQUIRE(cache.pending_fetch_count() <= 1);
         cache.check_no_expired_slots();
       }
@@ -1520,6 +1521,8 @@ TEST_CASE("StateCache reply routing tracks successive secret dependencies")
   REQUIRE(cache.get_store_at(4, latest, 60s) == nullptr);
   REQUIRE(cache.secret_waiter_count(third_rekey) == 4);
   REQUIRE(cache.drop_cached_states(4));
+  // Only the immediately readable latest entry needs a store.
+  REQUIRE(cache.store_slot_count() == 1);
   cache.check_invariants();
 
   const auto direct = static_cast<uint8_t>(MaintenanceCache::ReplyRole::Direct);
@@ -1529,7 +1532,9 @@ TEST_CASE("StateCache reply routing tracks successive secret dependencies")
     cache.consumers_for(third_rekey).at(overlapping) == (direct | secret));
   REQUIRE(reader->writes.size() == 1);
   cache.tick(0ms);
-  REQUIRE(reader->writes.size() == 3);
+  REQUIRE(reader->writes.size() == 2);
+  REQUIRE(reader->writes.back().from == latest);
+  REQUIRE(reader->writes.back().to == latest);
   cache.check_invariants();
   REQUIRE(cache.handle_ledger_entry(third_rekey, ledger.at(third_rekey)));
   REQUIRE(cache.reply_work().requests_visited == 4);
@@ -1728,9 +1733,11 @@ TEST_CASE("StateCache authenticates a secret stored by a recovery")
     auto opening_tx = store->create_read_only_tx();
     REQUIRE(opening_tx.ro<NumToString>("data")->get(0) == "opening");
 
-    // The secret was recovered too, so an earlier entry needs no other fetch
+    // That was not a secret fetch, so an earlier entry reads the opening again
     REQUIRE(cache.get_store_at(0, earlier) == nullptr);
-    REQUIRE(cache.secret_waiter_count(opening_seqno) == 0);
+    REQUIRE(cache.secret_waiter_count(opening_seqno) == 1);
+    REQUIRE(cache.handle_ledger_entry(opening_seqno, ledger.at(opening_seqno)));
+    REQUIRE(cache.get_store_at(1, opening_seqno) == store);
   }
 
   REQUIRE(cache.handle_ledger_entry(earlier, ledger.at(earlier)));
@@ -1766,33 +1773,24 @@ TEST_CASE("StateCache keeps the current secret fetch when an opening moves")
   auto reader = std::make_shared<consensus::test::StubLedgerReader>();
   MaintenanceCache cache(*recovered.kv_store, recovered.ledger_secrets, reader);
 
-  // Request 0 waits for the secret in the old opening, while request 1 wants
-  // that entry itself, so its reply is still accepted after the opening moves
+  // Request 1 wants the old opening itself. Request 2 joins the secret fetch
+  // already in progress, even though the opening has moved.
   REQUIRE(cache.get_store_at(0, earlier) == nullptr);
   REQUIRE(cache.get_store_at(1, old_opening) == nullptr);
   recovered.ledger_secrets->adjust_previous_secret_stored_version(new_opening);
   REQUIRE(cache.get_store_at(2, oldest) == nullptr);
-  REQUIRE(cache.secret_waiter_count(old_opening) == 1);
-  REQUIRE(cache.secret_waiter_count(new_opening) == 1);
+  REQUIRE(cache.secret_waiter_count(old_opening) == 2);
+  REQUIRE(cache.secret_waiter_count(new_opening) == 0);
 
-  SUBCASE("The old opening arrives before the new one")
-  {
-    const auto fetches = reader->writes.size();
-    REQUIRE(cache.handle_ledger_entry(old_opening, ledger.at(old_opening)));
-    REQUIRE(cache.secret_waiter_count(old_opening) == 0);
-    REQUIRE(cache.secret_waiter_count(new_opening) == 2);
-    REQUIRE(reader->writes.size() == fetches);
-    cache.check_invariants();
-    REQUIRE(cache.handle_ledger_entry(new_opening, ledger.at(new_opening)));
-  }
-  SUBCASE("The old opening arrives once an older secret is being fetched")
-  {
-    REQUIRE(cache.handle_ledger_entry(new_opening, ledger.at(new_opening)));
-    REQUIRE(cache.secret_waiter_count(rekey_seqno) == 1);
-    REQUIRE(cache.handle_ledger_entry(old_opening, ledger.at(old_opening)));
-    REQUIRE(cache.secret_waiter_count(old_opening) == 0);
-    cache.check_invariants();
-  }
+  REQUIRE(cache.handle_ledger_entry(old_opening, ledger.at(old_opening)));
+  REQUIRE(cache.secret_waiter_count(old_opening) == 0);
+  REQUIRE(cache.secret_waiter_count(new_opening) == 2);
+  cache.check_invariants();
+
+  REQUIRE(cache.handle_ledger_entry(new_opening, ledger.at(new_opening)));
+  REQUIRE(cache.secret_waiter_count(rekey_seqno) == 1);
+  REQUIRE_FALSE(cache.handle_ledger_entry(old_opening, ledger.at(old_opening)));
+  cache.check_invariants();
 
   validate_business_transaction(
     cache.get_store_at(1, old_opening), old_opening);
