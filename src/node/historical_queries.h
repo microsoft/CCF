@@ -189,6 +189,7 @@ namespace ccf::historical
       ccf::crypto::Sha256Hash entry_digest;
       ccf::ClaimsDigest claims_digest;
       ccf::kv::StorePtr store = nullptr;
+      size_t raw_size = 0;
       bool is_signature = false;
       TxReceiptImplPtr receipt = nullptr;
       ccf::TxID transaction_id;
@@ -944,10 +945,12 @@ namespace ccf::historical
       if (it == store_to_requests.end())
       {
         store_to_requests.insert({seq, {handle}});
-        auto size = raw_store_sizes.find(seq);
-        if (size != raw_store_sizes.end())
+        // A supporting consumer may have kept the store alive without an
+        // accounting reference. Charge it when the first owner arrives.
+        const auto details = requests.at(handle).get_store_details(seq);
+        if (details != nullptr && details->raw_size != 0)
         {
-          estimated_store_cache_size += size->second;
+          update_store_raw_size(seq, details->raw_size);
         }
       }
       else
@@ -1833,7 +1836,12 @@ namespace ccf::historical
         has_commit_evidence,
         consumers);
 
-      update_store_raw_size(seqno, size);
+      details->raw_size = size;
+      // A supporting reply can outlive its last accounting reference.
+      if (store_to_requests.contains(seqno))
+      {
+        update_store_raw_size(seqno, size);
+      }
       return true;
     }
 

@@ -1647,6 +1647,7 @@ TEST_CASE("StateCache builds receipts while waiting for an earlier secret")
   cache.tick(0ms);
   cache.check_invariants();
   REQUIRE(cache.store_slot_count() == 0);
+  REQUIRE(cache.get_estimated_store_cache_size() == 0);
 }
 
 TEST_CASE(
@@ -1666,13 +1667,16 @@ TEST_CASE(
   cache.check_invariants();
   REQUIRE(cache.handle_ledger_entry(target, ledger.at(target)));
   REQUIRE(cache.reply_work().requests_visited == 0);
+  REQUIRE(cache.get_estimated_store_cache_size() == 0);
   auto returned = cache.get_store_at(1, target, 60s);
   validate_business_transaction(returned, target);
+  REQUIRE(cache.get_estimated_store_cache_size() == ledger.at(target).size());
   held_details.reset();
   REQUIRE(cache.drop_cached_states(1));
   cache.tick(0ms);
   cache.check_invariants();
   REQUIRE(cache.store_slot_count() == 0);
+  REQUIRE(cache.get_estimated_store_cache_size() == 0);
   validate_business_transaction(returned, target);
 }
 
