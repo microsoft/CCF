@@ -1844,6 +1844,71 @@ TEST_CASE("StateCache reads an entry again after discarding its reply")
   cache.check_invariants();
 }
 
+TEST_CASE("StateCache finds an opening rewritten after its old entry was read")
+{
+  auto state = create_and_init_state();
+  auto& kv_store = *state.kv_store;
+  const auto earlier = write_transactions(kv_store, 1);
+  state.ledger_secrets->set_secret(earlier + 1, ccf::make_ledger_secret());
+  write_transactions(kv_store, 1);
+
+  // An election rolled back the first opening, and an ordinary entry took its
+  // place before the service was opened again
+  const auto old_opening = write_transactions(kv_store, 1);
+  auto opening = kv_store.create_tx();
+  ccf::ShareManager(state.ledger_secrets).issue_recovery_shares(opening);
+  REQUIRE(opening.commit() == ccf::kv::CommitResult::SUCCESS);
+  const auto new_opening = opening.commit_version();
+  state.ledger_secrets->adjust_previous_secret_stored_version(old_opening);
+  auto ledger = construct_host_ledger(kv_store.get_consensus());
+
+  auto recovered = create_and_init_state(false);
+  auto tx = recovered.kv_store->create_read_only_tx();
+  ccf::LedgerSecretsMap secrets;
+  secrets.emplace(state.ledger_secrets->get_latest(tx));
+  recovered.ledger_secrets->restore_historical(std::move(secrets));
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  MaintenanceCache cache(*recovered.kv_store, recovered.ledger_secrets, reader);
+
+  REQUIRE(cache.get_store_at(0, earlier) == nullptr);
+  SUBCASE("Only the secret is wanted") {}
+  SUBCASE("The old entry is also requested")
+  {
+    REQUIRE(cache.get_store_at(1, old_opening) == nullptr);
+  }
+
+  // The secret is not there, but nothing says where it has moved to yet. Wait
+  // for the timer, rather than reading the same entry again at once.
+  reader->writes.clear();
+  for (size_t i = 0; i < 3; ++i)
+  {
+    REQUIRE(cache.handle_ledger_entry(old_opening, ledger.at(old_opening)));
+    REQUIRE(reader->writes.empty());
+    cache.check_invariants();
+  }
+  recovered.ledger_secrets->adjust_previous_secret_stored_version(new_opening);
+
+  const auto answer_reads = [&]() {
+    cache.tick(1000ms);
+    auto reads = std::move(reader->writes);
+    reader->writes.clear();
+    for (const auto& read : reads)
+    {
+      for (auto seqno = read.from; seqno <= read.to; ++seqno)
+      {
+        cache.handle_ledger_entry(seqno, ledger.at(seqno));
+      }
+    }
+  };
+  for (size_t i = 0; i < 5; ++i)
+  {
+    cache.get_store_at(0, earlier);
+    answer_reads();
+  }
+  validate_business_transaction(cache.get_store_at(0, earlier), earlier);
+  cache.check_invariants();
+}
+
 TEST_CASE(
   "StateCache fresh replies without consumers still trust shared stores")
 {

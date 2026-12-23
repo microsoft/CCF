@@ -1187,7 +1187,15 @@ namespace ccf::historical
     {
       // Only full deserialisation verifies the GCM tag and reads both domains.
       details->current_stage = StoreStage::Trusted;
-      maintenance.pending_fetches.erase(seqno);
+      if (pending_secret == seqno)
+      {
+        // Keep retrying, but only for the secret
+        maintenance.pending_fetches[seqno].store.reset();
+      }
+      else
+      {
+        maintenance.pending_fetches.erase(seqno);
+      }
       details->has_commit_evidence = has_commit_evidence;
 
       details->entry_digest = entry_digest;
@@ -1786,7 +1794,6 @@ namespace ccf::historical
         handle_encrypted_past_ledger_secret(store, secret);
       }
       pending_secret.reset();
-      forget_pending_fetch_if_expired(seqno);
       resume_secret_waiters(seqno, consumers);
       return true;
     }
