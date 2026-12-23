@@ -1623,6 +1623,42 @@ TEST_CASE("StateCache finds a signature past an entry with a receipt")
   cache.check_invariants();
 }
 
+TEST_CASE("StateCache only builds receipts for the entry which was signed")
+{
+  auto state = create_and_init_state(false);
+  state.ledger_secrets->init();
+  const auto signature = write_transactions_and_signature(*state.kv_store, 1);
+  const auto target = signature - 1;
+  const auto ledger = construct_host_ledger(state.kv_store->get_consensus());
+
+  // A different entry for the same transaction ID, under the same secret
+  auto fork = create_and_init_state(false);
+  fork.kv_store->set_encryptor(
+    std::make_shared<ccf::NodeEncryptor>(state.ledger_secrets));
+  auto tx = fork.kv_store->create_tx();
+  tx.rw<NumToString>("public:data")->put(0, "forked");
+  REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  REQUIRE(tx.commit_version() == target);
+  const auto fork_ledger =
+    construct_host_ledger(fork.kv_store->get_consensus());
+
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  MaintenanceCache cache(*state.kv_store, state.ledger_secrets, reader);
+
+  REQUIRE(cache.get_state_at(0, target) == nullptr);
+  REQUIRE(cache.handle_ledger_entry(target, fork_ledger.at(target)));
+  REQUIRE(cache.handle_ledger_entry(signature, ledger.at(signature)));
+  REQUIRE(cache.get_state_at(0, target) == nullptr);
+  cache.check_invariants();
+
+  REQUIRE(cache.drop_cached_states(0));
+  cache.tick(0ms);
+  REQUIRE(cache.get_state_at(0, target) == nullptr);
+  REQUIRE(cache.handle_ledger_entry(target, ledger.at(target)));
+  REQUIRE(cache.handle_ledger_entry(signature, ledger.at(signature)));
+  validate_business_transaction(cache.get_state_at(0, target), target);
+}
+
 TEST_CASE("StateCache shares a rekey reply with an earlier receipt request")
 {
   auto state = create_and_init_state();
@@ -4648,14 +4684,14 @@ TEST_CASE(
     const auto& entry = ledger.at(txid.seqno);
     auto result = ccf::kv::ApplyResult::FAIL;
     ccf::ClaimsDigest claims_digest;
-    bool has_commit_evidence = false;
+    std::optional<ccf::crypto::Sha256Hash> commit_evidence_digest;
     const auto historical_store = historical_cache.deserialise_ledger_entry(
       txid.seqno,
       entry.data(),
       entry.size(),
       result,
       claims_digest,
-      has_commit_evidence);
+      commit_evidence_digest);
     REQUIRE(historical_store != nullptr);
     REQUIRE(result == ccf::kv::ApplyResult::PASS_SIGNATURE);
     REQUIRE(historical_store->current_txid() == txid);
