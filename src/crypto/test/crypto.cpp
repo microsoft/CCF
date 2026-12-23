@@ -634,6 +634,21 @@ TEST_CASE("Private PEM imports enforce key family")
       "Cannot construct RSAKeyPair_OpenSSL from non-RSA key",
       std::logic_error);
   }
+  for (const auto curve : {CurveID::CURVE25519, CurveID::X25519})
+  {
+    const auto kp = make_eddsa_key_pair(curve);
+    CHECK(
+      make_eddsa_key_pair(kp->private_key_pem())->public_key_pem().str() ==
+      kp->public_key_pem().str());
+  }
+  // Without the family check these would sign as RSA PKCS#1 v1.5 and ECDSA.
+  for (const auto& pem : {ec_pem, rsa_pem})
+  {
+    CHECK_THROWS_WITH_AS(
+      make_eddsa_key_pair(pem),
+      "Cannot construct EdDSAKeyPair_OpenSSL from non-EdDSA key",
+      std::logic_error);
+  }
 }
 
 static std::vector<uint8_t> der_tlv(
@@ -730,6 +745,92 @@ TEST_CASE("EC private key imports reject inconsistent key pairs")
     jwk = kp->private_key_jwk();
     jwk.d = other_jwk.d;
     CHECK_THROWS(make_ec_key_pair(jwk));
+  }
+}
+
+// PEM-encodes a PKCS#1 RSAPrivateKey holding exactly the components of the
+// JWK, consistent or not.
+static Pem rsa_private_pem_from_jwk(const JsonWebKeyRSAPrivate& jwk)
+{
+  std::vector<uint8_t> body = {0x02, 0x01, 0x00};
+  for (const auto& component :
+       {jwk.n, jwk.e, jwk.d, jwk.p, jwk.q, jwk.dp, jwk.dq, jwk.qi})
+  {
+    // INTEGER content is signed, so a leading zero keeps the value positive.
+    std::vector<uint8_t> integer = {0};
+    const auto raw = ccf::ds::raw_from_b64url(component);
+    integer.insert(integer.end(), raw.begin(), raw.end());
+    const auto element = der_tlv(0x02, integer);
+    body.insert(body.end(), element.begin(), element.end());
+  }
+  return pem_from_der("RSA PRIVATE KEY", der_tlv(0x30, body));
+}
+
+TEST_CASE("RSA private key imports reject inconsistent key pairs")
+{
+  const auto kp = make_rsa_key_pair();
+  const auto other = make_rsa_key_pair();
+  const auto public_der = kp->public_key_der();
+  const auto good = kp->private_key_jwk();
+  const auto other_jwk = other->private_key_jwk();
+
+  // The controls show the encodings are otherwise importable, so that the
+  // rejections below are of the inconsistency alone.
+  CHECK(make_rsa_key_pair(good)->public_key_der() == public_der);
+  CHECK(
+    make_rsa_key_pair(rsa_private_pem_from_jwk(good))->public_key_der() ==
+    public_der);
+
+  using Component = std::string JsonWebKeyRSAPrivate::*;
+  const std::vector<std::pair<const char*, Component>> components = {
+    {"n", &JsonWebKeyRSAPrivate::n},
+    {"e", &JsonWebKeyRSAPrivate::e},
+    {"d", &JsonWebKeyRSAPrivate::d},
+    {"p", &JsonWebKeyRSAPrivate::p},
+    {"q", &JsonWebKeyRSAPrivate::q},
+    {"dp", &JsonWebKeyRSAPrivate::dp},
+    {"dq", &JsonWebKeyRSAPrivate::dq},
+    {"qi", &JsonWebKeyRSAPrivate::qi}};
+  for (const auto& [name, component] : components)
+  {
+    const std::string component_name = name;
+    CAPTURE(component_name);
+    auto jwk = good;
+    // Each component is taken from a valid key, so it is well formed and only
+    // its relation to the other components is wrong.
+    jwk.*component =
+      std::string(name) == "e" ? std::string("Aw") : other_jwk.*component;
+    // Some providers already refuse to import inconsistent factors, so the
+    // exception reported for the JWK depends on which check rejects them.
+    CHECK_THROWS(make_rsa_key_pair(jwk));
+    CHECK_THROWS_AS(
+      make_rsa_key_pair(rsa_private_pem_from_jwk(jwk)), std::invalid_argument);
+  }
+}
+
+TEST_CASE("EdDSA private JWK imports reject a mismatched public key")
+{
+  for (const auto curve : {CurveID::CURVE25519, CurveID::X25519})
+  {
+    CAPTURE(curve);
+    const auto kp = make_eddsa_key_pair(curve);
+    const auto good = kp->private_key_jwk_eddsa();
+
+    CHECK(make_eddsa_key_pair(good)->private_key_jwk_eddsa() == good);
+
+    for (const auto& x :
+         {make_eddsa_key_pair(curve)->private_key_jwk_eddsa().x,
+          std::string(),
+          good.x.substr(0, good.x.size() - 4)})
+    {
+      CAPTURE(x);
+      auto jwk = good;
+      jwk.x = x;
+      CHECK_THROWS_WITH_AS(
+        make_eddsa_key_pair(jwk),
+        "EdDSA JWK public key 'x' does not match private key 'd'",
+        std::invalid_argument);
+    }
   }
 }
 

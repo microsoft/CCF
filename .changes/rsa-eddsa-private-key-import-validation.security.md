@@ -1,0 +1,2 @@
+`ccf::crypto::make_rsa_key_pair` and `ccf::crypto::make_eddsa_key_pair`, and the `ccf.crypto` JavaScript functions built on them (`sign`, `rsaPemToJwk`, `rsaJwkToPem`, `eddsaPemToJwk`, `eddsaJwkToPem`), now reject private keys whose components are inconsistent, including an EdDSA JWK whose `x` does not match `d`.
+`make_eddsa_key_pair` and `ccf.crypto.sign` with `EdDSA` also reject PEM private keys that are neither Ed25519 nor X25519, rather than signing with the algorithm of the supplied key.

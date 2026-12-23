@@ -54,6 +54,9 @@ namespace ccf::crypto
       throw std::logic_error(
         "Cannot construct RSAKeyPair_OpenSSL from non-RSA key");
     }
+    // The decoder does not check that the modulus, exponents, factors and CRT
+    // parameters are consistent with each other.
+    OpenSSL::check_key(key, true);
   }
 
   RSAKeyPair_OpenSSL::RSAKeyPair_OpenSSL(const JsonWebKeyRSAPrivate& jwk)
@@ -126,6 +129,39 @@ namespace ccf::crypto
       pctx, &parsed, EVP_PKEY_KEYPAIR, static_cast<OSSL_PARAM*>(params));
     key.reset(parsed);
     CHECK1(rc);
+    OpenSSL::check_key(key, true);
+
+    // The checks above cover the key the provider holds. A provider may derive
+    // the private exponent and CRT parameters from the factors rather than
+    // import those supplied, so the JWK is also compared against that key.
+    const auto n = bn_from_bytes(ccf::ds::raw_from_b64url(jwk.n));
+    const auto e = bn_from_bytes(ccf::ds::raw_from_b64url(jwk.e));
+    const auto differs = [this](const BIGNUM* supplied, const char* name) {
+      return BN_cmp(supplied, get_bn_param(name)) != 0;
+    };
+    // Valid private exponents differ by multiples of lcm(p - 1, q - 1), so d
+    // is compared through its residues, which are the CRT exponents.
+    const auto d_residue_differs =
+      [&d](const BIGNUM* factor, const BIGNUM* crt_exponent) {
+        Unique_BIGNUM modulus(factor);
+        CHECK1(BN_sub_word(modulus, 1));
+        Unique_BIGNUM residue;
+        Unique_BN_CTX bn_ctx;
+        CHECK1(BN_mod(residue, d, modulus, bn_ctx));
+        return BN_cmp(residue, crt_exponent) != 0;
+      };
+    if (
+      differs(n, OSSL_PKEY_PARAM_RSA_N) || differs(e, OSSL_PKEY_PARAM_RSA_E) ||
+      differs(p, OSSL_PKEY_PARAM_RSA_FACTOR1) ||
+      differs(q, OSSL_PKEY_PARAM_RSA_FACTOR2) ||
+      differs(dp, OSSL_PKEY_PARAM_RSA_EXPONENT1) ||
+      differs(dq, OSSL_PKEY_PARAM_RSA_EXPONENT2) ||
+      differs(qi, OSSL_PKEY_PARAM_RSA_COEFFICIENT1) ||
+      d_residue_differs(p, dp) || d_residue_differs(q, dq))
+    {
+      throw std::invalid_argument(
+        "RSA JWK private key components are inconsistent");
+    }
   }
 
   std::vector<uint8_t> RSAKeyPair_OpenSSL::rsa_oaep_unwrap(
