@@ -1285,6 +1285,7 @@ class TestSnapshotReceipts:
 ECDSA_ALGORITHMS = {
     "secp256r1": (-7, hashes.SHA256()),
     "secp384r1": (-35, hashes.SHA384()),
+    "secp521r1": (-36, hashes.SHA512()),
 }
 
 
@@ -1391,11 +1392,24 @@ class TestRootSignatureIdentities:
         assert [scheme.name for scheme in schemes] == expected
         assert txid == TxID(2, 2)
 
+    @pytest.mark.parametrize(
+        "curve, scheme",
+        [(ec.SECP256R1(), "COSE_EC256"), (ec.SECP521R1(), "COSE_EC521")],
+    )
+    def test_classical_scheme_follows_the_curve(self, keys, curve, scheme):
+        curve_keys = keys | {IdentityType.CLASSICAL: ec.generate_private_key(curve)}
+        schemes, _ = ccf.signatures.verify_all_root_signatures(
+            self.tables(curve_keys, CLASSICAL_ONLY),
+            self.ROOT,
+            self.collateral(curve_keys, CLASSICAL_ONLY, with_cert=False),
+        )
+        assert [s.name for s in schemes] == [scheme]
+
     def test_signing_keys_must_have_signed(self, keys):
         pq = [IdentityType.PQ]
         other = keys | {IdentityType.PQ: mldsa.MLDSA65PrivateKey.generate()}
         ec_as_pq = keys | {IdentityType.PQ: ec.generate_private_key(ec.SECP384R1())}
-        es256 = keys | {IdentityType.CLASSICAL: ec.generate_private_key(ec.SECP256R1())}
+        mldsa_as_classical = keys | {IdentityType.CLASSICAL: keys[IdentityType.PQ]}
         unknown_type = self.tables(keys)
         cose_table = unknown_type[ccf.signatures.COSE_SIGNATURE_TX_TABLE_NAME]
         cose_table[(2).to_bytes(8, "little")] = b'""'
@@ -1415,8 +1429,8 @@ class TestRootSignatureIdentities:
                 "unexpected algorithm",
             ),
             (
-                self.tables(es256, CLASSICAL_ONLY),
-                self.collateral(es256, CLASSICAL_ONLY, with_cert=False),
+                self.tables(mldsa_as_classical, CLASSICAL_ONLY),
+                self.collateral(mldsa_as_classical, CLASSICAL_ONLY, with_cert=False),
                 ValueError,
                 "unexpected algorithm",
             ),

@@ -83,7 +83,9 @@ def test_schemes_pin_current_values():
     """Pins the scheme names, so adding or removing one is deliberate."""
     assert [s.name for s in RootSignature] == [
         "RAW",
+        "COSE_EC256",
         "COSE_EC384",
+        "COSE_EC521",
         "COSE_MLDSA44",
         "COSE_MLDSA65",
         "COSE_MLDSA87",

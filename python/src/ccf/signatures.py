@@ -395,17 +395,23 @@ class RootSignature(Enum):
     """A root signature scheme."""
 
     RAW = "raw"
+    COSE_EC256 = "cose_ec256"
     COSE_EC384 = "cose_ec384"
+    COSE_EC521 = "cose_ec521"
     COSE_MLDSA44 = "cose_mldsa44"
     COSE_MLDSA65 = "cose_mldsa65"
     COSE_MLDSA87 = "cose_mldsa87"
 
 
 _COSE_HEADER_ALG = 1
-_COSE_ALG_ES384 = -35
-# Scheme of each algorithm an identity type may sign roots with
+# Scheme of each algorithm an identity type may sign roots with: ECDSA
+# (RFC 9053) for CLASSICAL, and ML-DSA (RFC 9964) for PQ
 _COSE_SCHEMES: dict[IdentityType, dict[int, RootSignature]] = {
-    IdentityType.CLASSICAL: {_COSE_ALG_ES384: RootSignature.COSE_EC384},
+    IdentityType.CLASSICAL: {
+        -7: RootSignature.COSE_EC256,
+        -35: RootSignature.COSE_EC384,
+        -36: RootSignature.COSE_EC521,
+    },
     IdentityType.PQ: {
         ccf.cose.COSE_ALG_ML_DSA_44: RootSignature.COSE_MLDSA44,
         ccf.cose.COSE_ALG_ML_DSA_65: RootSignature.COSE_MLDSA65,
