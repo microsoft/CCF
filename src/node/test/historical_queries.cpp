@@ -409,17 +409,19 @@ struct MaintenanceCache : public ccf::historical::StateCache
   size_t expected_reply_visits(ccf::SeqNo seqno)
   {
     std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
-    size_t count = 0;
-    for (const auto& [_, request] : requests)
+    const auto consumer_count = [this](ccf::SeqNo entry) {
+      return std::ranges::count_if(requests, [entry](const auto& item) {
+        const auto& request = item.second;
+        return request.my_stores.contains(entry) ||
+          request.supporting_signatures.contains(entry) ||
+          request.awaiting_ledger_secrets == entry;
+      });
+    };
+    size_t count = consumer_count(seqno);
+    if (is_fetching_for_secret(seqno))
     {
-      if (
-        request.my_stores.contains(seqno) ||
-        request.supporting_signatures.contains(seqno) ||
-        (is_fetching_for_secret(seqno) &&
-         request.awaiting_ledger_secrets == pending_secret->secret_seqno))
-      {
-        ++count;
-      }
+      // Providing the secret makes a separate pass over its own consumers
+      count += consumer_count(pending_secret->secret_seqno);
     }
     return count;
   }

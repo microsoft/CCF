@@ -928,7 +928,10 @@ namespace ccf::historical
     TickWork last_tick_work;
 
     // Reset for every handle_ledger_entry attempt, including rejected entries.
-    // Count actual consumer handles, once each even with overlapping roles.
+    // Count each consumer handle once per pass over an entry's consumers. A
+    // reply which provides a secret can make two passes: one to resume the
+    // requests waiting for that secret, and one to update the receipts of the
+    // requests using the entry itself.
     struct ReplyWork
     {
       size_t requests_visited = 0;
@@ -1755,10 +1758,7 @@ namespace ccf::historical
       std::scoped_lock guard(requests_lock);
       last_reply_work = {};
       const bool for_secret = is_fetching_for_secret(seqno);
-      std::vector<CompoundHandle> resumed;
-      if (
-        for_secret &&
-        !deserialise_and_handle_secret_entry(seqno, data, size, resumed))
+      if (for_secret && !deserialise_and_handle_secret_entry(seqno, data, size))
       {
         return false;
       }
@@ -1792,10 +1792,7 @@ namespace ccf::historical
       }
 
       const auto consumers = reply_consumers.snapshot(seqno);
-      last_reply_work.requests_visited +=
-        std::ranges::count_if(consumers, [&resumed](const auto& handle) {
-          return !std::ranges::binary_search(resumed, handle);
-        });
+      last_reply_work.requests_visited += consumers.size();
       const auto entry_digest = ccf::crypto::Sha256Hash({data, size});
       process_deserialised_store(
         details,
@@ -1817,10 +1814,7 @@ namespace ccf::historical
 
   private:
     bool deserialise_and_handle_secret_entry(
-      ccf::SeqNo seqno,
-      const uint8_t* data,
-      size_t size,
-      std::vector<CompoundHandle>& resumed)
+      ccf::SeqNo seqno, const uint8_t* data, size_t size)
     {
       const auto secret_seqno = pending_secret->secret_seqno;
       ccf::kv::ApplyResult result = ccf::kv::ApplyResult::FAIL;
@@ -1899,8 +1893,8 @@ namespace ccf::historical
         handle_encrypted_past_ledger_secret(store, secret);
       }
       pending_secret.reset();
-      resumed = reply_consumers.snapshot(secret_seqno);
-      resume_secret_waiters(secret_seqno, resumed);
+      resume_secret_waiters(
+        secret_seqno, reply_consumers.snapshot(secret_seqno));
       return true;
     }
 
