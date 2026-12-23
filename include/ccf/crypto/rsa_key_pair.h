@@ -53,12 +53,18 @@ namespace ccf::crypto
 
   /**
    * Create a public / private RSA key pair from existing private key data
+   *
+   * The components of the key are not checked for consistency with each
+   * other, as that check is too expensive to run on every import.
    */
   RSAKeyPairPtr make_rsa_key_pair(const Pem& pem);
 
   /**
    * Create a public / private RSA key pair from existing JsonWebKeyRSAPrivate
    * object
+   *
+   * The components of the key are not checked for consistency with each
+   * other, as that check is too expensive to run on every import.
    */
   RSAKeyPairPtr make_rsa_key_pair(const JsonWebKeyRSAPrivate& jwk);
 }

@@ -55,6 +55,18 @@ CCF supports EC and RSA keys; public keys are held in [RSA|EC]PublicKey objects 
 .. doxygenfunction:: ccf::crypto::make_rsa_key_pair(size_t, size_t)
   :project: CCF
 
+Importing private keys
+~~~~~~~~~~~~~~~~~~~~~~
+
+Private keys imported from PEM or JWK are checked as follows.
+
+- EC keys are rejected unless the public key belongs to the private key.
+- EdDSA keys are rejected unless they are Ed25519 or X25519 keys, and a JWK is rejected unless its ``x`` is the public key of its ``d``.
+- RSA keys are only checked to be RSA keys.
+
+Checking that the components of an RSA key belong together takes too long to run on every import, so it is left to callers who need it.
+RSA keys are not recommended in practice; prefer EC or ML-DSA keys.
+
 ML-DSA Signing Keys
 ~~~~~~~~~~~~~~~~~~~
 

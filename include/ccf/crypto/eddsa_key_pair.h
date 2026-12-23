@@ -85,6 +85,9 @@ namespace ccf::crypto
    * Create a public / private EdDSA key pair from existing private key data
    *
    * Currently only Curve25519 is supported.
+   *
+   * @throws std::logic_error if the key is neither an Ed25519 nor an X25519
+   * key
    */
   EdDSAKeyPairPtr make_eddsa_key_pair(const Pem& pem);
 
@@ -93,6 +96,8 @@ namespace ccf::crypto
    * JsonWebKeyEdDSAPrivate object
    *
    * Currently only Curve25519 is supported.
+   *
+   * @throws std::invalid_argument if x is not the public key of d
    */
   EdDSAKeyPairPtr make_eddsa_key_pair(const JsonWebKeyEdDSAPrivate& jwk);
 }

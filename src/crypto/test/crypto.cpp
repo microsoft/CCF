@@ -634,6 +634,47 @@ TEST_CASE("Private PEM imports enforce key family")
       "Cannot construct RSAKeyPair_OpenSSL from non-RSA key",
       std::logic_error);
   }
+  for (const auto curve : {CurveID::CURVE25519, CurveID::X25519})
+  {
+    const auto kp = make_eddsa_key_pair(curve);
+    CHECK(
+      make_eddsa_key_pair(kp->private_key_pem())->public_key_pem().str() ==
+      kp->public_key_pem().str());
+  }
+  // Without the family check these would sign as RSA PKCS#1 v1.5 and ECDSA.
+  for (const auto& pem : {ec_pem, rsa_pem})
+  {
+    CHECK_THROWS_WITH_AS(
+      make_eddsa_key_pair(pem),
+      "Cannot construct EdDSAKeyPair_OpenSSL from non-EdDSA key",
+      std::logic_error);
+  }
+}
+
+TEST_CASE("EdDSA private JWK imports reject a mismatched public key")
+{
+  for (const auto curve : {CurveID::CURVE25519, CurveID::X25519})
+  {
+    CAPTURE(curve);
+    const auto kp = make_eddsa_key_pair(curve);
+    const auto good = kp->private_key_jwk_eddsa();
+
+    CHECK(make_eddsa_key_pair(good)->private_key_jwk_eddsa() == good);
+
+    for (const auto& x :
+         {make_eddsa_key_pair(curve)->private_key_jwk_eddsa().x,
+          std::string(),
+          good.x.substr(0, good.x.size() - 4)})
+    {
+      CAPTURE(x);
+      auto jwk = good;
+      jwk.x = x;
+      CHECK_THROWS_WITH_AS(
+        make_eddsa_key_pair(jwk),
+        "EdDSA JWK public key 'x' does not match private key 'd'",
+        std::invalid_argument);
+    }
+  }
 }
 
 static std::vector<uint8_t> der_tlv(

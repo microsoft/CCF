@@ -138,6 +138,13 @@ def generate_and_verify_jwk(client):
         assert r.status_code == http.HTTPStatus.OK
         assert body["pem"] == priv_pem
 
+        # A public key which does not belong to the private key is rejected
+        _, other_pub_pem = infra.crypto.generate_eddsa_keypair(curve)
+        other_x = jwk.JWK.from_pem(other_pub_pem.encode()).export(as_dict=True)["x"]
+        for x in [other_x, ""]:
+            r = client.post("/app/eddsaJwkToPem", body={"jwk": dict(ref_priv_jwk, x=x)})
+            assert r.status_code == http.HTTPStatus.INTERNAL_SERVER_ERROR, r.status_code
+
         # Public
         ref_pub_jwk = jwk.JWK.from_pem(pub_pem.encode()).export(as_dict=True)
         r = client.post(
@@ -534,6 +541,22 @@ def test_npm_app(network, args):
             assert False, "verify_signature() should throw"
         except InvalidSignature:
             pass
+
+        # EdDSA signing rejects keys of other families, rather than signing
+        # with the algorithm of the key
+        for non_eddsa_priv_pem, _ in [
+            infra.crypto.generate_rsa_keypair(2048),
+            infra.crypto.generate_ec_keypair(ec.SECP256R1),
+        ]:
+            r = c.post(
+                "/app/sign",
+                {
+                    "algorithm": algorithm,
+                    "key": non_eddsa_priv_pem,
+                    "data": b64encode(data).decode(),
+                },
+            )
+            assert r.status_code == http.HTTPStatus.INTERNAL_SERVER_ERROR, r.status_code
 
         key_priv_pem, key_pub_pem = infra.crypto.generate_rsa_keypair(2048)
         algorithm = {"name": "RSA-PSS", "hash": "SHA-256", "saltLength": 32}

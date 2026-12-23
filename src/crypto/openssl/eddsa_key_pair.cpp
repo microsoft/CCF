@@ -21,6 +21,15 @@ namespace ccf::crypto
     OpenSSL::Unique_BIO mem(pem);
     key = PEM_read_bio_PrivateKey(mem, nullptr, nullptr, nullptr);
     OpenSSL::CHECKNULL(key);
+    // A key of another family would otherwise sign with that family's
+    // algorithm. On throwing, the base class destructor frees the key.
+    const auto base_id = EVP_PKEY_get_base_id(key);
+    if (base_id != EVP_PKEY_ED25519 && base_id != EVP_PKEY_X25519)
+    {
+      throw std::logic_error(
+        "Cannot construct EdDSAKeyPair_OpenSSL from non-EdDSA key");
+    }
+    OpenSSL::check_key(key, true);
   }
 
   EdDSAKeyPair_OpenSSL::EdDSAKeyPair_OpenSSL(const JsonWebKeyEdDSAPrivate& jwk)
@@ -51,6 +60,20 @@ namespace ccf::crypto
     OpenSSL::CHECKNULL(
       key = EVP_PKEY_new_raw_private_key(
         curve, nullptr, d_raw.data(), d_raw.size()));
+    OpenSSL::check_key(key, true);
+
+    // The public key is derived from d, so the x the JWK declares has to be
+    // compared against it explicitly.
+    std::vector<uint8_t> derived_x(EVP_PKEY_get_size(key));
+    size_t derived_x_len = derived_x.size();
+    OpenSSL::CHECK1(
+      EVP_PKEY_get_raw_public_key(key, derived_x.data(), &derived_x_len));
+    derived_x.resize(derived_x_len);
+    if (ccf::ds::raw_from_b64url(jwk.x) != derived_x)
+    {
+      throw std::invalid_argument(
+        "EdDSA JWK public key 'x' does not match private key 'd'");
+    }
   }
 
   Pem EdDSAKeyPair_OpenSSL::private_key_pem() const
