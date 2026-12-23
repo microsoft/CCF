@@ -1225,11 +1225,9 @@ namespace ccf::historical
       ccf::SeqNo seqno,
       bool is_signature,
       ccf::ClaimsDigest&& claims_digest,
-      bool has_commit_evidence,
-      const std::vector<CompoundHandle>& consumers)
+      bool has_commit_evidence)
     {
-      // Deserialisation includes a GCM integrity check, so all entries
-      // have been verified by the time we get here.
+      // Only full deserialisation verifies the GCM tag and reads both domains.
       details->current_stage = StoreStage::Trusted;
       maintenance.pending_fetches.erase(seqno);
       details->has_commit_evidence = has_commit_evidence;
@@ -1286,7 +1284,11 @@ namespace ccf::historical
             std::format("Seqno {} is a signature of an unknown type", seqno));
         }
       }
+    }
 
+    void resume_secret_waiters(
+      ccf::SeqNo seqno, const std::vector<CompoundHandle>& consumers)
+    {
       for (const auto& handle : consumers)
       {
         ++last_reply_work.requests_visited;
@@ -1306,8 +1308,7 @@ namespace ccf::historical
           if (!request.awaiting_ledger_secrets.has_value())
           {
             // Newly have all required secrets - begin fetching the actual
-            // entries. Note this is adding them to `all_stores`, from where
-            // they'll be requested on the next tick.
+            // entries. The current reply may already contain one of them.
             auto my_stores_it = request.my_stores.begin();
             while (my_stores_it != request.my_stores.end())
             {
@@ -1333,11 +1334,16 @@ namespace ccf::historical
               ++my_stores_it;
             }
           }
-
-          // In either case, done with this request, try the next
-          continue;
         }
+      }
+    }
 
+    void process_store_consumers(
+      ccf::SeqNo seqno, const std::vector<CompoundHandle>& consumers)
+    {
+      for (const auto& handle : consumers)
+      {
+        auto& request = requests.at(handle);
         if (request.include_receipts)
         {
           const bool seqno_in_this_request =
@@ -1734,6 +1740,33 @@ namespace ccf::historical
         return false;
       }
 
+      update_earliest_known_ledger_secret();
+      const auto& secret = earliest_secret_.secret;
+      const bool for_secret = reply_consumers.has_secret_waiters(seqno) ||
+        (secret != nullptr && secret->previous_secret_stored_version == seqno);
+      std::vector<CompoundHandle> consumers;
+      if (for_secret)
+      {
+        consumers = reply_consumers.snapshot(seqno);
+        if (!deserialise_and_handle_secret_entry(seqno, data, size, consumers))
+        {
+          return false;
+        }
+
+        // This reply may serve two purposes: recovering the secret, done above,
+        // and providing the entry itself to any request that wants it. The
+        // secret fetch has released its reference to this slot, so once we drop
+        // ours, the slot only survives if a request still holds it. If none
+        // does, we are done. Otherwise, continue below to read the same bytes
+        // in full, never reusing the temporary secret store.
+        details.reset();
+        details = it->second.lock();
+        if (details == nullptr)
+        {
+          return true;
+        }
+      }
+
       ccf::kv::ApplyResult deserialise_result = ccf::kv::ApplyResult::FAIL;
       ccf::ClaimsDigest claims_digest;
       bool has_commit_evidence = false;
@@ -1750,24 +1783,11 @@ namespace ccf::historical
         return false;
       }
 
-      // Allocate before publishing stores or recovered secrets. Processing a
-      // consumer may change this index, so visit the original ordered handles.
-      const auto consumers = reply_consumers.snapshot(seqno);
-
-      update_earliest_known_ledger_secret();
-
-      auto secret = earliest_secret_.secret;
-
-      if (secret != nullptr)
+      if (!for_secret)
       {
-        const auto& prev_version = secret->previous_secret_stored_version;
-        if (prev_version.has_value() && *prev_version == seqno)
-        {
-          handle_encrypted_past_ledger_secret(store, secret);
-          release_next_secret_fetch_handle();
-        }
+        consumers = reply_consumers.snapshot(seqno);
+        last_reply_work.requests_visited = consumers.size();
       }
-
       const auto entry_digest = ccf::crypto::Sha256Hash({data, size});
       process_deserialised_store(
         details,
@@ -1776,10 +1796,9 @@ namespace ccf::historical
         seqno,
         deserialise_result == ccf::kv::ApplyResult::PASS_SIGNATURE,
         std::move(claims_digest),
-        has_commit_evidence,
-        consumers);
-
+        has_commit_evidence);
       details->raw_size = size;
+      process_store_consumers(seqno, consumers);
       // A supporting reply can outlive its last accounting reference.
       if (store_to_requests.contains(seqno))
       {
@@ -1789,6 +1808,46 @@ namespace ccf::historical
     }
 
   private:
+    bool deserialise_and_handle_secret_entry(
+      ccf::SeqNo seqno,
+      const uint8_t* data,
+      size_t size,
+      const std::vector<CompoundHandle>& consumers)
+    {
+      ccf::kv::ApplyResult result = ccf::kv::ApplyResult::FAIL;
+      ccf::ClaimsDigest claims_digest;
+      bool has_commit_evidence = false;
+      // A rekey stores the old secret in an entry encrypted with that same
+      // secret, so we can't decrypt it yet. After a recovery, we already have
+      // the entry's key, so authenticate it in full.
+      const bool missing_entry_key = seqno < earliest_secret_.valid_from;
+      const auto store = deserialise_ledger_entry(
+        seqno,
+        data,
+        size,
+        result,
+        claims_digest,
+        has_commit_evidence,
+        missing_entry_key);
+      if (!validate_ledger_entry(seqno, store, result))
+      {
+        return false;
+      }
+
+      const auto& secret = earliest_secret_.secret;
+      // A recovery opening may have rolled back since the fetch began.
+      if (secret->previous_secret_stored_version == seqno)
+      {
+        handle_encrypted_past_ledger_secret(store, secret);
+      }
+      if (next_secret_fetch_seqno == seqno)
+      {
+        release_next_secret_fetch_handle();
+      }
+      resume_secret_waiters(seqno, consumers);
+      return true;
+    }
+
     bool validate_ledger_entry(
       ccf::SeqNo seqno,
       const ccf::kv::StorePtr& store,
@@ -1949,7 +2008,8 @@ namespace ccf::historical
       size_t size,
       ccf::kv::ApplyResult& result,
       ccf::ClaimsDigest& claims_digest,
-      bool& has_commit_evidence)
+      bool& has_commit_evidence,
+      bool public_only = false)
     {
       // Create a new store and try to deserialise this entry into it
       ccf::kv::StorePtr store = std::make_shared<ccf::kv::Store>(
@@ -1973,12 +2033,6 @@ namespace ccf::historical
 
       try
       {
-        // Encrypted ledger secrets are deserialised in public-only mode. Their
-        // Merkle tree integrity is not verified: even if the recovered ledger
-        // secret was bogus, the deserialisation of subsequent ledger entries
-        // would fail.
-        const bool public_only = reply_consumers.has_secret_waiters(seqno);
-
         auto exec = store->deserialize({data, data + size}, public_only);
         if (exec == nullptr)
         {
