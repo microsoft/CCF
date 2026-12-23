@@ -416,7 +416,7 @@ struct MaintenanceCache : public ccf::historical::StateCache
         request.my_stores.contains(seqno) ||
         request.supporting_signatures.contains(seqno) ||
         (is_fetching_for_secret(seqno) &&
-         request.awaiting_ledger_secrets == pending_secret->stored_at))
+         request.awaiting_ledger_secrets == pending_secret->secret_seqno))
       {
         ++count;
       }
@@ -460,7 +460,8 @@ struct MaintenanceCache : public ccf::historical::StateCache
     size_t live_pending = 0;
     if (pending_secret)
     {
-      REQUIRE(maintenance.pending_fetches.contains(pending_secret->next));
+      REQUIRE(
+        maintenance.pending_fetches.contains(pending_secret->fetching_seqno));
     }
     for (const auto& [seqno, fetch] : maintenance.pending_fetches)
     {

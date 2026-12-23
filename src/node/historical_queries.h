@@ -373,11 +373,11 @@ namespace ccf::historical
 
       // The entry which stores the secret. Waiting requests are indexed here
       // throughout, even while later entries are being fetched.
-      ccf::SeqNo stored_at = {};
+      ccf::SeqNo secret_seqno = {};
 
-      // The entry being fetched now. This moves from stored_at to the next
-      // signature where only that signature can authenticate stored_at.
-      ccf::SeqNo next = {};
+      // The entry being fetched now. This moves from secret_seqno to the next
+      // signature where only that signature can authenticate secret_seqno.
+      ccf::SeqNo fetching_seqno = {};
 
       std::optional<UnverifiedEntry> unverified = std::nullopt;
     };
@@ -387,7 +387,8 @@ namespace ccf::historical
 
     [[nodiscard]] bool is_fetching_for_secret(ccf::SeqNo seqno) const
     {
-      return pending_secret.has_value() && pending_secret->next == seqno;
+      return pending_secret.has_value() &&
+        pending_secret->fetching_seqno == seqno;
     }
 
     struct Request
@@ -1200,7 +1201,7 @@ namespace ccf::historical
           seqno));
       }
 
-      if (!pending_secret || pending_secret->stored_at != *previous)
+      if (!pending_secret || pending_secret->secret_seqno != *previous)
       {
         if (!maintenance.pending_fetches.contains(*previous))
         {
@@ -1208,15 +1209,16 @@ namespace ccf::historical
           maintenance.pending_fetches[*previous].time_until_fetch =
             slow_fetch_threshold;
         }
-        pending_secret = {.stored_at = *previous, .next = *previous};
+        pending_secret = {
+          .secret_seqno = *previous, .fetching_seqno = *previous};
       }
-      return pending_secret->stored_at;
+      return pending_secret->secret_seqno;
     }
 
     void fetch_next_entry_for_secret()
     {
-      const auto previous = pending_secret->next++;
-      const auto next = pending_secret->next;
+      const auto previous = pending_secret->fetching_seqno++;
+      const auto next = pending_secret->fetching_seqno;
       forget_pending_fetch_if_expired(previous);
 
       const auto [it, inserted] = maintenance.pending_fetches.try_emplace(next);
@@ -1820,7 +1822,7 @@ namespace ccf::historical
       size_t size,
       std::vector<CompoundHandle>& resumed)
     {
-      const auto stored_at = pending_secret->stored_at;
+      const auto secret_seqno = pending_secret->secret_seqno;
       ccf::kv::ApplyResult result = ccf::kv::ApplyResult::FAIL;
       ccf::ClaimsDigest claims_digest;
       std::optional<ccf::crypto::Sha256Hash> commit_evidence_digest;
@@ -1828,15 +1830,15 @@ namespace ccf::historical
       // secret, so we can't decrypt it yet. After a recovery, we already have
       // the entry's key, so authenticate it in full.
       const bool missing_entry_key = seqno < earliest_secret_.valid_from;
-      if (missing_entry_key && seqno != stored_at)
+      if (missing_entry_key && seqno != secret_seqno)
       {
-        // Later entries vouch for the one at stored_at, so never read them
+        // Later entries vouch for the one at secret_seqno, so never read them
         // without authenticating them.
         LOG_FAIL_FMT(
           "Missing the ledger secret for {}, needed to authenticate the "
           "ledger secret stored at {}",
           seqno,
-          stored_at);
+          secret_seqno);
         return false;
       }
       auto store = deserialise_ledger_entry(
@@ -1866,7 +1868,7 @@ namespace ccf::historical
         return true;
       }
 
-      if (seqno != stored_at)
+      if (seqno != secret_seqno)
       {
         if (result != ccf::kv::ApplyResult::PASS_SIGNATURE)
         {
@@ -1875,16 +1877,16 @@ namespace ccf::historical
         }
 
         const auto& unverified = pending_secret->unverified.value();
-        if (!signature_covers_leaf(store, stored_at, unverified.leaf))
+        if (!signature_covers_leaf(store, secret_seqno, unverified.leaf))
         {
           LOG_FAIL_FMT(
             "Signature at {} does not cover the entry received at {}, so "
             "ignoring the ledger secret stored there",
             seqno,
-            stored_at);
+            secret_seqno);
           pending_secret.reset();
           forget_pending_fetch_if_expired(seqno);
-          delete_all_interested_requests(stored_at);
+          delete_all_interested_requests(secret_seqno);
           return false;
         }
         store = unverified.store;
@@ -1892,13 +1894,13 @@ namespace ccf::historical
 
       const auto& secret = earliest_secret_.secret;
       // A recovery opening may have rolled back since the fetch began.
-      if (secret->previous_secret_stored_version == stored_at)
+      if (secret->previous_secret_stored_version == secret_seqno)
       {
         handle_encrypted_past_ledger_secret(store, secret);
       }
       pending_secret.reset();
-      resumed = reply_consumers.snapshot(stored_at);
-      resume_secret_waiters(stored_at, resumed);
+      resumed = reply_consumers.snapshot(secret_seqno);
+      resume_secret_waiters(secret_seqno, resumed);
       return true;
     }
 
@@ -2059,12 +2061,12 @@ namespace ccf::historical
               "No entry at {}, so no signature was found to authenticate the "
               "ledger secret stored at {}",
               seqno,
-              pending_secret->stored_at);
+              pending_secret->secret_seqno);
           }
           delete_all_interested_requests(seqno);
           if (secret_missing)
           {
-            delete_all_interested_requests(pending_secret->stored_at);
+            delete_all_interested_requests(pending_secret->secret_seqno);
             pending_secret.reset();
           }
           all_stores.erase(seqno);
