@@ -81,7 +81,15 @@ def _collateral(**overrides):
 
 def test_schemes_pin_current_values():
     """Pins the scheme names, so adding or removing one is deliberate."""
-    assert [s.name for s in RootSignature] == ["RAW", "COSE_EC384"]
+    assert [s.name for s in RootSignature] == [
+        "RAW",
+        "COSE_EC256",
+        "COSE_EC384",
+        "COSE_EC521",
+        "COSE_MLDSA44",
+        "COSE_MLDSA65",
+        "COSE_MLDSA87",
+    ]
 
 
 def test_internal_verifier_names_remain_compatible():
@@ -178,8 +186,8 @@ def test_signatures_disagreeing_on_the_transaction_are_rejected(monkeypatch):
     """Raw and COSE signatures in one transaction must cover the same
     transaction, otherwise one of them belongs elsewhere."""
     monkeypatch.setattr(
-        "ccf.signatures._verify_cose_root",
-        lambda tables, root, collateral: (RootSignature.COSE_EC384, TxID(2, 8)),
+        "ccf.signatures._verify_cose_roots",
+        lambda tables, root, collateral: [(RootSignature.COSE_EC384, TxID(2, 8))],
     )
 
     with pytest.raises(ValueError, match="disagree on the transaction"):

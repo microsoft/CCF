@@ -24,6 +24,7 @@ import ccf.signatures
 import ccf.split_ledger
 import pytest
 from ccf.signatures import WELL_KNOWN_SINGLETON_TABLE_KEY, IdentityType
+from ccf.tx_id import TxID
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, mldsa, utils
@@ -1278,3 +1279,309 @@ class TestSnapshotReceipts:
             path.write_bytes(forged)
             with pytest.raises(ccf.signatures.InvalidRootCoseSignatureException):
                 ccf.ledger.Snapshot(str(path))
+
+
+# COSE algorithm and digest of ECDSA, by curve
+ECDSA_ALGORITHMS = {
+    "secp256r1": (-7, hashes.SHA256()),
+    "secp384r1": (-35, hashes.SHA384()),
+    "secp521r1": (-36, hashes.SHA512()),
+}
+
+
+def root_cose_sign1(key, root: bytes, txid: str = "2.2") -> bytes:
+    spki = key.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    classical = isinstance(key, ec.EllipticCurvePrivateKey)
+    alg, digest = (
+        ECDSA_ALGORITHMS[key.curve.name]
+        if classical
+        else (ccf.cose.COSE_ALG_ML_DSA_65, None)
+    )
+    protected = cbor2.dumps(
+        {
+            1: alg,
+            4: sha256(spki).hexdigest().encode("ascii"),
+            "ccf.v1": {"txid": txid},
+        }
+    )
+    to_sign = cbor2.dumps(["Signature1", protected, b"", root])
+    if classical:
+        assert digest is not None
+        r, s = utils.decode_dss_signature(key.sign(to_sign, ec.ECDSA(digest)))
+        size = (key.curve.key_size + 7) // 8
+        signature = r.to_bytes(size, "big") + s.to_bytes(size, "big")
+    else:
+        signature = key.sign(to_sign)
+    return cbor2.dumps(cbor2.CBORTag(18, [protected, {}, None, signature]))
+
+
+def identity_type_key(identity_type: IdentityType) -> bytes:
+    return int(identity_type).to_bytes(8, "little")
+
+
+def public_key_pem(key) -> bytes:
+    return key.public_key().public_bytes(
+        Encoding.PEM, PublicFormat.SubjectPublicKeyInfo
+    )
+
+
+def signing_identity(kind: str, value: bytes) -> bytes:
+    identity = {"kind": kind, "value": base64.b64encode(value).decode()}
+    return json.dumps(identity).encode()
+
+
+def spki_signing_identity(key) -> bytes:
+    return signing_identity(
+        "X509_SPKI_DER",
+        key.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo),
+    )
+
+
+def cose_signatures_table(keys, root: bytes, identity_types) -> dict[bytes, bytes]:
+    return {
+        identity_type_key(t): json.dumps(
+            base64.b64encode(root_cose_sign1(keys[t], root)).decode()
+        ).encode()
+        for t in identity_types
+    }
+
+
+CLASSICAL_ONLY = [IdentityType.CLASSICAL]
+BOTH_IDENTITIES = list(IdentityType)
+
+
+class TestRootSignatureIdentities:
+    ROOT = sha256(b"root").digest()
+
+    def tables(self, keys, identity_types=BOTH_IDENTITIES) -> dict:
+        return {
+            ccf.signatures.COSE_SIGNATURE_TX_TABLE_NAME: cose_signatures_table(
+                keys, self.ROOT, identity_types
+            )
+        }
+
+    @staticmethod
+    def collateral(keys, identity_types, with_cert: bool = True):
+        cert = None
+        if with_cert:
+            cert = _self_signed_cert_pem(keys[IdentityType.CLASSICAL])
+        return ccf.signatures.RootSignatureCollateral(
+            service_cert_pem=cert,
+            signing_keys={t: public_key_pem(keys[t]) for t in identity_types},
+        )
+
+    @pytest.mark.parametrize(
+        "identity_types, with_cert, expected",
+        [
+            # A PQ signature is only verified with a PQ key
+            ([], True, ["COSE_EC384"]),
+            ([IdentityType.PQ], True, ["COSE_EC384", "COSE_MLDSA65"]),
+            (BOTH_IDENTITIES, False, ["COSE_EC384", "COSE_MLDSA65"]),
+        ],
+    )
+    def test_collateral_selects_verified_signatures(
+        self, keys, identity_types, with_cert, expected
+    ):
+        schemes, txid = ccf.signatures.verify_all_root_signatures(
+            self.tables(keys),
+            self.ROOT,
+            self.collateral(keys, identity_types, with_cert),
+        )
+        assert [scheme.name for scheme in schemes] == expected
+        assert txid == TxID(2, 2)
+
+    @pytest.mark.parametrize(
+        "curve, scheme",
+        [(ec.SECP256R1(), "COSE_EC256"), (ec.SECP521R1(), "COSE_EC521")],
+    )
+    def test_classical_scheme_follows_the_curve(self, keys, curve, scheme):
+        curve_keys = keys | {IdentityType.CLASSICAL: ec.generate_private_key(curve)}
+        schemes, _ = ccf.signatures.verify_all_root_signatures(
+            self.tables(curve_keys, CLASSICAL_ONLY),
+            self.ROOT,
+            self.collateral(curve_keys, CLASSICAL_ONLY, with_cert=False),
+        )
+        assert [s.name for s in schemes] == [scheme]
+
+    def test_signing_keys_must_have_signed(self, keys):
+        pq = [IdentityType.PQ]
+        other = keys | {IdentityType.PQ: mldsa.MLDSA65PrivateKey.generate()}
+        ec_as_pq = keys | {IdentityType.PQ: ec.generate_private_key(ec.SECP384R1())}
+        mldsa_as_classical = keys | {IdentityType.CLASSICAL: keys[IdentityType.PQ]}
+        unknown_type = self.tables(keys)
+        cose_table = unknown_type[ccf.signatures.COSE_SIGNATURE_TX_TABLE_NAME]
+        cose_table[(2).to_bytes(8, "little")] = b'""'
+        invalid_signature = ccf.signatures.InvalidRootCoseSignatureException
+        for tables, collateral, error, match in [
+            (
+                self.tables(keys, CLASSICAL_ONLY),
+                self.collateral(keys, pq),
+                ValueError,
+                "no PQ COSE root signature",
+            ),
+            (self.tables(keys), self.collateral(other, pq), invalid_signature, None),
+            (
+                self.tables(ec_as_pq),
+                self.collateral(ec_as_pq, pq),
+                ValueError,
+                "unexpected algorithm",
+            ),
+            (
+                self.tables(mldsa_as_classical, CLASSICAL_ONLY),
+                self.collateral(mldsa_as_classical, CLASSICAL_ONLY, with_cert=False),
+                ValueError,
+                "unexpected algorithm",
+            ),
+            (unknown_type, self.collateral(keys, []), ValueError, "IdentityType"),
+        ]:
+            with pytest.raises(error, match=match):
+                ccf.signatures.verify_all_root_signatures(tables, self.ROOT, collateral)
+
+    @staticmethod
+    def cose_key(key) -> dict:
+        public_key = key.public_key()
+        if isinstance(key, ec.EllipticCurvePrivateKey):
+            numbers = public_key.public_numbers()
+            return {
+                1: 2,
+                3: -35,
+                -1: 2,
+                -2: numbers.x.to_bytes(48, "big"),
+                -3: numbers.y.to_bytes(48, "big"),
+            }
+        return {
+            1: 7,
+            3: ccf.cose.COSE_ALG_ML_DSA_65,
+            -1: public_key.public_bytes_raw(),
+        }
+
+    @pytest.mark.parametrize("identity_type", BOTH_IDENTITIES)
+    def test_cose_key_restrictions(self, keys, identity_type):
+        key = keys[identity_type]
+        cose_key = self.cose_key(key)
+        classical = identity_type == IdentityType.CLASSICAL
+        # ES512 or ML-DSA-87, neither of which is the algorithm of the key
+        other_alg = {3: -36 if classical else -50}
+        for restriction, match in [
+            ({4: [1, 2]}, None),
+            ({4: [1]}, "key_ops does not allow verify"),
+            ({4: 2}, "key_ops does not allow verify"),
+            ({4: None}, "key_ops does not allow verify"),
+            ({4: [2.0]}, "key_ops does not allow verify"),
+            (other_alg, "COSE_Key alg" if classical else "bytes long"),
+        ]:
+            identity = signing_identity("COSE_KEY", cbor2.dumps(cose_key | restriction))
+            if match is None:
+                pem = ccf.signatures.public_key_from_signing_identity(identity)
+                assert pem == public_key_pem(key)
+            else:
+                with pytest.raises(ValueError, match=match):
+                    ccf.signatures.public_key_from_signing_identity(identity)
+
+    @pytest.mark.parametrize("identity_type", BOTH_IDENTITIES)
+    def test_signing_identity_encodings(self, keys, identity_type):
+        key = keys[identity_type]
+        cose_key = self.cose_key(key)
+        cert_der = x509.load_pem_x509_certificate(
+            _self_signed_cert_pem(key).encode("ascii")
+        ).public_bytes(Encoding.DER)
+        for identity in [
+            signing_identity("COSE_KEY", cbor2.dumps(cose_key)),
+            signing_identity("X509_CERT_DER", cert_der),
+            spki_signing_identity(key),
+        ]:
+            pem = ccf.signatures.public_key_from_signing_identity(identity)
+            assert pem == public_key_pem(key)
+
+    def test_pq_signing_identity_must_be_a_cose_key(self, keys):
+        table = ccf.signatures.SIGNING_IDENTITIES_TABLE_NAME
+        for identity_type in BOTH_IDENTITIES:
+            identity = spki_signing_identity(keys[identity_type])
+            tables = {table: {identity_type_key(identity_type): identity}}
+            if identity_type == IdentityType.CLASSICAL:
+                assert ccf.signatures.parse_signing_identities_from_tx(tables) == {
+                    identity_type: public_key_pem(keys[identity_type])
+                }
+            else:
+                with pytest.raises(ValueError, match="ML-DSA COSE_Key"):
+                    ccf.signatures.parse_signing_identities_from_tx(tables)
+
+    @pytest.mark.parametrize(
+        "published, pq_cert, signed, mismatched, error",
+        [
+            (BOTH_IDENTITIES, True, BOTH_IDENTITIES, [], None),
+            (CLASSICAL_ONLY, False, CLASSICAL_ONLY, [], None),
+            # As written before the signing identities table existed
+            ([], False, CLASSICAL_ONLY, [], None),
+            (BOTH_IDENTITIES, True, CLASSICAL_ONLY, [], "no PQ COSE root signature"),
+            (CLASSICAL_ONLY, False, BOTH_IDENTITIES, [], "no PQ signing identity"),
+            (CLASSICAL_ONLY, True, CLASSICAL_ONLY, [], "both be present or absent"),
+            (BOTH_IDENTITIES, False, BOTH_IDENTITIES, [], "both be present or absent"),
+            (
+                BOTH_IDENTITIES,
+                True,
+                BOTH_IDENTITIES,
+                [IdentityType.CLASSICAL],
+                "CLASSICAL signing identity does not match",
+            ),
+            (
+                BOTH_IDENTITIES,
+                True,
+                BOTH_IDENTITIES,
+                [IdentityType.PQ],
+                "PQ signing identity does not match",
+            ),
+        ],
+    )
+    def test_full_verification_follows_published_identities(
+        self, keys, published, pq_cert, signed, mismatched, error
+    ):
+        other = {
+            IdentityType.CLASSICAL: ec.generate_private_key(ec.SECP384R1()),
+            IdentityType.PQ: mldsa.MLDSA65PrivateKey.generate(),
+        }
+        published_keys = keys | {t: other[t] for t in mismatched}
+        info = {
+            "status": "Opening",
+            "cert": _self_signed_cert_pem(keys[IdentityType.CLASSICAL]),
+        }
+        if pq_cert:
+            info["pq_cert"] = _self_signed_cert_pem(keys[IdentityType.PQ])
+        validator = ccf.ledger.LedgerValidator()
+        validator.add_transaction(
+            governance_transaction(
+                1,
+                table_write_set(
+                    ccf.ledger.SERVICE_INFO_TABLE_NAME,
+                    {WELL_KNOWN_SINGLETON_TABLE_KEY: json.dumps(info).encode()},
+                    [],
+                ),
+                table_write_set(
+                    ccf.signatures.SIGNING_IDENTITIES_TABLE_NAME,
+                    {
+                        identity_type_key(t): signing_identity(
+                            "COSE_KEY", cbor2.dumps(self.cose_key(published_keys[t]))
+                        )
+                        for t in published
+                    },
+                    [],
+                ),
+            )
+        )
+        root = validator.merkle.get_merkle_root()
+        signature = governance_transaction(
+            2,
+            table_write_set(
+                ccf.signatures.COSE_SIGNATURE_TX_TABLE_NAME,
+                cose_signatures_table(keys, root, signed),
+                [],
+            ),
+        )
+        if error is None:
+            validator.add_transaction(signature)
+            assert validator.last_verified_seqno == 2
+        else:
+            with pytest.raises(ValueError, match=error):
+                validator.add_transaction(signature)
