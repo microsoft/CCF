@@ -541,8 +541,7 @@ static Pem ec_private_pem_from_parts(
 
   std::vector<uint8_t> body = {0x02, 0x01, 0x01};
   for (const auto& element :
-       {der_tlv(
-          0x04, ccf::ds::raw_from_b64url(private_source->private_key_jwk().d)),
+       {der_tlv(0x04, raw_from_b64url(private_source->private_key_jwk().d)),
         der_tlv(0xa0, curve_der),
         der_tlv(0xa1, der_tlv(0x03, point))})
   {
