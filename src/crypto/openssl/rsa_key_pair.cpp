@@ -9,11 +9,45 @@
 
 #include <climits>
 #include <format>
+#include <initializer_list>
 #include <openssl/core_names.h>
+#include <openssl/rsa.h>
+#include <utility>
 
 namespace ccf::crypto
 {
   using namespace OpenSSL;
+
+  namespace
+  {
+    using NamedComponent = std::pair<const char*, const BIGNUM*>;
+
+    // Every component of a valid key is positive and smaller than the
+    // modulus. The cost of the key checks grows with the size of the values
+    // they are given, so this is enforced before running them.
+    void check_rsa_component_ranges(
+      const BIGNUM* n, std::initializer_list<NamedComponent> components)
+    {
+      const auto modulus_bits = BN_num_bits(n);
+      if (modulus_bits > OPENSSL_RSA_MAX_MODULUS_BITS)
+      {
+        throw std::invalid_argument(std::format(
+          "RSA modulus of {} bits exceeds the maximum of {} bits",
+          modulus_bits,
+          OPENSSL_RSA_MAX_MODULUS_BITS));
+      }
+      for (const auto& [name, component] : components)
+      {
+        if (
+          BN_is_zero(component) || BN_is_negative(component) ||
+          BN_cmp(component, n) >= 0)
+        {
+          throw std::invalid_argument(std::format(
+            "RSA private key component {} is not in the range (0, n)", name));
+        }
+      }
+    }
+  }
 
   RSAKeyPair_OpenSSL::RSAKeyPair_OpenSSL(
     size_t public_key_size, size_t public_exponent)
@@ -54,6 +88,37 @@ namespace ccf::crypto
       throw std::logic_error(
         "Cannot construct RSAKeyPair_OpenSSL from non-RSA key");
     }
+    // Only two-prime keys are supported, and further primes would not be
+    // covered by the range check below.
+    BIGNUM* third_factor = nullptr;
+    // The absence of the parameter is the expected outcome, and must not
+    // leave an error behind.
+    ERR_set_mark();
+    const auto has_third_factor =
+      EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_FACTOR3, &third_factor);
+    ERR_pop_to_mark();
+    BN_clear_free(third_factor);
+    if (has_third_factor == 1)
+    {
+      throw std::invalid_argument("Multi-prime RSA keys are not supported");
+    }
+    const auto n = get_bn_param(OSSL_PKEY_PARAM_RSA_N);
+    const auto e = get_bn_param(OSSL_PKEY_PARAM_RSA_E);
+    const auto d = get_bn_param(OSSL_PKEY_PARAM_RSA_D);
+    const auto p = get_bn_param(OSSL_PKEY_PARAM_RSA_FACTOR1);
+    const auto q = get_bn_param(OSSL_PKEY_PARAM_RSA_FACTOR2);
+    const auto dp = get_bn_param(OSSL_PKEY_PARAM_RSA_EXPONENT1);
+    const auto dq = get_bn_param(OSSL_PKEY_PARAM_RSA_EXPONENT2);
+    const auto qi = get_bn_param(OSSL_PKEY_PARAM_RSA_COEFFICIENT1);
+    check_rsa_component_ranges(
+      n,
+      {{"e", e},
+       {"d", d},
+       {"p", p},
+       {"q", q},
+       {"dp", dp},
+       {"dq", dq},
+       {"qi", qi}});
     // The decoder does not check that the modulus, exponents, factors and CRT
     // parameters are consistent with each other.
     OpenSSL::check_key(key, true);
@@ -74,6 +139,19 @@ namespace ccf::crypto
     Unique_BIGNUM dp = bn_from_bytes(dp_raw);
     Unique_BIGNUM dq = bn_from_bytes(dq_raw);
     Unique_BIGNUM qi = bn_from_bytes(qi_raw);
+    const auto n = bn_from_bytes(ccf::ds::raw_from_b64url(jwk.n));
+    const auto e = bn_from_bytes(ccf::ds::raw_from_b64url(jwk.e));
+    // This also holds the supplied d to the range a private exponent has to
+    // be in, whether or not the provider goes on to use it.
+    check_rsa_component_ranges(
+      n,
+      {{"e", e},
+       {"d", d},
+       {"p", p},
+       {"q", q},
+       {"dp", dp},
+       {"dq", dq},
+       {"qi", qi}});
 
     // Note: raw vectors are big endians while OSSL_PARAM_construct_BN expects
     // native endianness
@@ -134,8 +212,6 @@ namespace ccf::crypto
     // The checks above cover the key the provider holds. A provider may derive
     // the private exponent and CRT parameters from the factors rather than
     // import those supplied, so the JWK is also compared against that key.
-    const auto n = bn_from_bytes(ccf::ds::raw_from_b64url(jwk.n));
-    const auto e = bn_from_bytes(ccf::ds::raw_from_b64url(jwk.e));
     const auto differs = [this](const BIGNUM* supplied, const char* name) {
       return BN_cmp(supplied, get_bn_param(name)) != 0;
     };

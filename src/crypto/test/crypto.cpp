@@ -26,6 +26,7 @@
 #include "crypto/certs.h"
 #include "crypto/cose.h"
 #include "crypto/csr.h"
+#include "crypto/openssl/bignum.h"
 #include "crypto/openssl/cose_verifier.h"
 #include "crypto/openssl/ec_key_pair.h"
 #include "crypto/openssl/ec_public_key.h"
@@ -47,6 +48,7 @@
 #include <limits>
 #include <mutex>
 #include <openssl/objects.h>
+#include <openssl/rsa.h>
 #include <optional>
 #include <span>
 #include <sys/mman.h>
@@ -750,9 +752,12 @@ TEST_CASE("EC private key imports reject inconsistent key pairs")
 
 // PEM-encodes a PKCS#1 RSAPrivateKey holding exactly the components of the
 // JWK, consistent or not.
-static Pem rsa_private_pem_from_jwk(const JsonWebKeyRSAPrivate& jwk)
+static Pem rsa_private_pem_from_jwk(
+  const JsonWebKeyRSAPrivate& jwk, bool with_third_prime = false)
 {
-  std::vector<uint8_t> body = {0x02, 0x01, 0x00};
+  // The version is 1 when otherPrimeInfos is present.
+  std::vector<uint8_t> body = {
+    0x02, 0x01, static_cast<uint8_t>(with_third_prime ? 1 : 0)};
   for (const auto& component :
        {jwk.n, jwk.e, jwk.d, jwk.p, jwk.q, jwk.dp, jwk.dq, jwk.qi})
   {
@@ -763,7 +768,25 @@ static Pem rsa_private_pem_from_jwk(const JsonWebKeyRSAPrivate& jwk)
     const auto element = der_tlv(0x02, integer);
     body.insert(body.end(), element.begin(), element.end());
   }
+  if (with_third_prime)
+  {
+    // One OtherPrimeInfo, of a prime, its exponent and its coefficient.
+    const auto other_primes = der_tlv(
+      0x30,
+      der_tlv(0x30, {0x02, 0x01, 0x03, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01}));
+    body.insert(body.end(), other_primes.begin(), other_primes.end());
+  }
   return pem_from_der("RSA PRIVATE KEY", der_tlv(0x30, body));
+}
+
+static OpenSSL::Unique_BIGNUM bn_from_b64url(const std::string& b64url)
+{
+  return OpenSSL::bn_from_bytes(ccf::ds::raw_from_b64url(b64url));
+}
+
+static std::string b64url_from_bn(const BIGNUM* bn)
+{
+  return ccf::ds::b64url_from_raw(bn_to_bytes(bn), false);
 }
 
 TEST_CASE("RSA private key imports reject inconsistent key pairs")
@@ -806,6 +829,111 @@ TEST_CASE("RSA private key imports reject inconsistent key pairs")
     CHECK_THROWS_AS(
       make_rsa_key_pair(rsa_private_pem_from_jwk(jwk)), std::invalid_argument);
   }
+}
+
+TEST_CASE("RSA private key imports bound the size of each component")
+{
+  const auto good = make_rsa_key_pair()->private_key_jwk();
+  const auto rejects = [](const JsonWebKeyRSAPrivate& jwk, const auto& error) {
+    CHECK_THROWS_WITH_AS(make_rsa_key_pair(jwk), error, std::invalid_argument);
+    CHECK_THROWS_WITH_AS(
+      make_rsa_key_pair(rsa_private_pem_from_jwk(jwk)),
+      error,
+      std::invalid_argument);
+  };
+
+  using Component = std::string JsonWebKeyRSAPrivate::*;
+  const std::vector<std::pair<std::string, Component>> components = {
+    {"e", &JsonWebKeyRSAPrivate::e},
+    {"d", &JsonWebKeyRSAPrivate::d},
+    {"p", &JsonWebKeyRSAPrivate::p},
+    {"q", &JsonWebKeyRSAPrivate::q},
+    {"dp", &JsonWebKeyRSAPrivate::dp},
+    {"dq", &JsonWebKeyRSAPrivate::dq},
+    {"qi", &JsonWebKeyRSAPrivate::qi}};
+  const auto oversized =
+    ccf::ds::b64url_from_raw(std::vector<uint8_t>(4096, 0xff), false);
+  const auto zero = ccf::ds::b64url_from_raw(std::vector<uint8_t>(1, 0), false);
+  for (const auto& [name, component] : components)
+  {
+    CAPTURE(name);
+    const auto error = std::format(
+      "RSA private key component {} is not in the range (0, n)", name);
+    // The modulus itself is the smallest value out of range.
+    for (const auto& value : {oversized, good.n, zero})
+    {
+      auto jwk = good;
+      jwk.*component = value;
+      rejects(jwk, error.c_str());
+    }
+  }
+
+  auto jwk = good;
+  jwk.n = ccf::ds::b64url_from_raw(
+    std::vector<uint8_t>(OPENSSL_RSA_MAX_MODULUS_BITS / 8 + 1, 0xff), false);
+  rejects(jwk, doctest::Contains("exceeds the maximum of 16384 bits"));
+
+  CHECK_THROWS_WITH_AS(
+    make_rsa_key_pair(rsa_private_pem_from_jwk(good, true)),
+    "Multi-prime RSA keys are not supported",
+    std::invalid_argument);
+}
+
+TEST_CASE("RSA private key imports accept any private exponent below n")
+{
+  const auto kp = make_rsa_key_pair();
+  const auto public_der = kp->public_key_der();
+  const auto good = kp->private_key_jwk();
+
+  // Private exponents which differ by a multiple of lcm(p - 1, q - 1) are
+  // interchangeable, and which of them a key carries depends on what
+  // generated it.
+  const auto n = bn_from_b64url(good.n);
+  const auto d = bn_from_b64url(good.d);
+  OpenSSL::Unique_BIGNUM p_minus_1 = bn_from_b64url(good.p);
+  OpenSSL::Unique_BIGNUM q_minus_1 = bn_from_b64url(good.q);
+  OpenSSL::CHECK1(BN_sub_word(p_minus_1, 1));
+  OpenSSL::CHECK1(BN_sub_word(q_minus_1, 1));
+  OpenSSL::Unique_BN_CTX ctx;
+  OpenSSL::Unique_BIGNUM product;
+  OpenSSL::Unique_BIGNUM gcd;
+  OpenSSL::Unique_BIGNUM lcm;
+  OpenSSL::Unique_BIGNUM smallest;
+  OpenSSL::Unique_BIGNUM next;
+  OpenSSL::Unique_BIGNUM too_large;
+  OpenSSL::CHECK1(BN_mul(product, p_minus_1, q_minus_1, ctx));
+  OpenSSL::CHECK1(BN_gcd(gcd, p_minus_1, q_minus_1, ctx));
+  OpenSSL::CHECK1(BN_div(lcm, nullptr, product, gcd, ctx));
+  OpenSSL::CHECK1(BN_mod(smallest, d, lcm, ctx));
+  OpenSSL::CHECK1(BN_add(next, smallest, lcm));
+  // lcm is at most half of (p - 1)(q - 1), so this is still below n.
+  REQUIRE(BN_cmp(next, n) < 0);
+  OpenSSL::CHECKNULL(BN_copy(too_large, next));
+  while (BN_cmp(too_large, n) < 0)
+  {
+    OpenSSL::CHECK1(BN_add(too_large, too_large, lcm));
+  }
+
+  for (const BIGNUM* exponent :
+       {static_cast<const BIGNUM*>(smallest), static_cast<const BIGNUM*>(next)})
+  {
+    auto jwk = good;
+    jwk.d = b64url_from_bn(exponent);
+    CHECK(make_rsa_key_pair(jwk)->public_key_der() == public_der);
+    CHECK(
+      make_rsa_key_pair(rsa_private_pem_from_jwk(jwk))->public_key_der() ==
+      public_der);
+  }
+
+  // This has the residues of a valid exponent, but is out of range.
+  auto jwk = good;
+  jwk.d = b64url_from_bn(too_large);
+  const auto* error = "RSA private key component d is not in the range (0, n)";
+  CHECK_THROWS_WITH_AS(make_rsa_key_pair(jwk), error, std::invalid_argument);
+  CHECK_THROWS_WITH_AS(
+    make_rsa_key_pair(rsa_private_pem_from_jwk(jwk)),
+    error,
+    std::invalid_argument);
 }
 
 TEST_CASE("EdDSA private JWK imports reject a mismatched public key")
