@@ -1706,16 +1706,109 @@ TEST_CASE("StateCache authenticates a secret stored by a recovery")
   auto reader = std::make_shared<consensus::test::StubLedgerReader>();
   MaintenanceCache cache(*recovered.kv_store, recovered.ledger_secrets, reader);
 
-  REQUIRE(cache.get_store_at(0, earlier) == nullptr);
+  SUBCASE("An earlier entry is requested")
+  {
+    REQUIRE(cache.get_store_at(0, earlier) == nullptr);
 
-  // A public-only read would not notice damage to the private domain
-  auto corrupted = ledger.at(opening_seqno);
-  corrupted.back() ^= 1;
-  REQUIRE_FALSE(cache.handle_ledger_entry(opening_seqno, corrupted));
+    // A public-only read would not notice damage to the private domain
+    auto corrupted = ledger.at(opening_seqno);
+    corrupted.back() ^= 1;
+    REQUIRE_FALSE(cache.handle_ledger_entry(opening_seqno, corrupted));
 
-  REQUIRE(cache.handle_ledger_entry(opening_seqno, ledger.at(opening_seqno)));
+    REQUIRE(cache.handle_ledger_entry(opening_seqno, ledger.at(opening_seqno)));
+  }
+  SUBCASE("Only the opening is requested")
+  {
+    REQUIRE(cache.get_store_at(1, opening_seqno) == nullptr);
+    REQUIRE(cache.secret_waiter_count(opening_seqno) == 0);
+    REQUIRE(cache.handle_ledger_entry(opening_seqno, ledger.at(opening_seqno)));
+
+    const auto store = cache.get_store_at(1, opening_seqno);
+    REQUIRE(store != nullptr);
+    auto opening_tx = store->create_read_only_tx();
+    REQUIRE(opening_tx.ro<NumToString>("data")->get(0) == "opening");
+
+    // The secret was recovered too, so an earlier entry needs no other fetch
+    REQUIRE(cache.get_store_at(0, earlier) == nullptr);
+    REQUIRE(cache.secret_waiter_count(opening_seqno) == 0);
+  }
+
   REQUIRE(cache.handle_ledger_entry(earlier, ledger.at(earlier)));
   validate_business_transaction(cache.get_store_at(0, earlier), earlier);
+  cache.check_invariants();
+}
+
+TEST_CASE("StateCache keeps the current secret fetch when an opening moves")
+{
+  auto state = create_and_init_state();
+  auto& kv_store = *state.kv_store;
+  const auto oldest = write_transactions(kv_store, 1);
+  const auto rekey_seqno = rekey(kv_store, state.ledger_secrets);
+  const auto earlier = write_transactions(kv_store, 1);
+  state.ledger_secrets->set_secret(earlier + 1, ccf::make_ledger_secret());
+  write_transactions(kv_store, 1);
+
+  // An election rolled back the first opening. This took its place, and a later
+  // primary then opened the service again.
+  const auto old_opening = write_transactions(kv_store, 1);
+  auto opening = kv_store.create_tx();
+  ccf::ShareManager(state.ledger_secrets).issue_recovery_shares(opening);
+  REQUIRE(opening.commit() == ccf::kv::CommitResult::SUCCESS);
+  const auto new_opening = opening.commit_version();
+  state.ledger_secrets->adjust_previous_secret_stored_version(old_opening);
+  auto ledger = construct_host_ledger(kv_store.get_consensus());
+
+  auto recovered = create_and_init_state(false);
+  auto tx = recovered.kv_store->create_read_only_tx();
+  ccf::LedgerSecretsMap secrets;
+  secrets.emplace(state.ledger_secrets->get_latest(tx));
+  recovered.ledger_secrets->restore_historical(std::move(secrets));
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  MaintenanceCache cache(*recovered.kv_store, recovered.ledger_secrets, reader);
+
+  // Request 0 waits for the secret in the old opening, while request 1 wants
+  // that entry itself, so its reply is still accepted after the opening moves
+  REQUIRE(cache.get_store_at(0, earlier) == nullptr);
+  REQUIRE(cache.get_store_at(1, old_opening) == nullptr);
+  recovered.ledger_secrets->adjust_previous_secret_stored_version(new_opening);
+  REQUIRE(cache.get_store_at(2, oldest) == nullptr);
+  REQUIRE(cache.secret_waiter_count(old_opening) == 1);
+  REQUIRE(cache.secret_waiter_count(new_opening) == 1);
+
+  SUBCASE("The old opening arrives before the new one")
+  {
+    const auto fetches = reader->writes.size();
+    REQUIRE(cache.handle_ledger_entry(old_opening, ledger.at(old_opening)));
+    REQUIRE(cache.secret_waiter_count(old_opening) == 0);
+    REQUIRE(cache.secret_waiter_count(new_opening) == 2);
+    REQUIRE(reader->writes.size() == fetches);
+    cache.check_invariants();
+    REQUIRE(cache.handle_ledger_entry(new_opening, ledger.at(new_opening)));
+  }
+  SUBCASE("The old opening arrives once an older secret is being fetched")
+  {
+    REQUIRE(cache.handle_ledger_entry(new_opening, ledger.at(new_opening)));
+    REQUIRE(cache.secret_waiter_count(rekey_seqno) == 1);
+    REQUIRE(cache.handle_ledger_entry(old_opening, ledger.at(old_opening)));
+    REQUIRE(cache.secret_waiter_count(old_opening) == 0);
+    cache.check_invariants();
+  }
+
+  validate_business_transaction(
+    cache.get_store_at(1, old_opening), old_opening);
+
+  // The older secret is still retried, without request 2 polling to restart it
+  reader->writes.clear();
+  cache.tick(1000ms);
+  REQUIRE(std::ranges::any_of(reader->writes, [&](const auto& read) {
+    return read.from <= rekey_seqno && rekey_seqno <= read.to;
+  }));
+  REQUIRE(cache.handle_ledger_entry(rekey_seqno, ledger.at(rekey_seqno)));
+  REQUIRE(cache.handle_ledger_entry(earlier, ledger.at(earlier)));
+  REQUIRE(cache.handle_ledger_entry(oldest, ledger.at(oldest)));
+  validate_business_transaction(cache.get_store_at(0, earlier), earlier);
+  validate_business_transaction(cache.get_store_at(2, oldest), oldest);
+  cache.check_invariants();
 }
 
 TEST_CASE(

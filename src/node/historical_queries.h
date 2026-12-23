@@ -1840,7 +1840,10 @@ namespace ccf::historical
       {
         handle_encrypted_past_ledger_secret(store, secret);
       }
-      release_next_secret_fetch_handle();
+      if (next_secret_fetch_seqno == seqno)
+      {
+        release_next_secret_fetch_handle();
+      }
       resume_secret_waiters(seqno, consumers);
       return true;
     }
