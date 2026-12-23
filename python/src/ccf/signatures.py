@@ -400,10 +400,15 @@ class RootSignature(Enum):
 
 
 _COSE_HEADER_ALG = 1
-_MLDSA_SCHEMES: dict[int, RootSignature] = {
-    ccf.cose.COSE_ALG_ML_DSA_44: RootSignature.COSE_MLDSA44,
-    ccf.cose.COSE_ALG_ML_DSA_65: RootSignature.COSE_MLDSA65,
-    ccf.cose.COSE_ALG_ML_DSA_87: RootSignature.COSE_MLDSA87,
+_COSE_ALG_ES384 = -35
+# Scheme of each algorithm an identity type may sign roots with
+_COSE_SCHEMES: dict[IdentityType, dict[int, RootSignature]] = {
+    IdentityType.CLASSICAL: {_COSE_ALG_ES384: RootSignature.COSE_EC384},
+    IdentityType.PQ: {
+        ccf.cose.COSE_ALG_ML_DSA_44: RootSignature.COSE_MLDSA44,
+        ccf.cose.COSE_ALG_ML_DSA_65: RootSignature.COSE_MLDSA65,
+        ccf.cose.COSE_ALG_ML_DSA_87: RootSignature.COSE_MLDSA87,
+    },
 }
 
 
@@ -471,11 +476,11 @@ def _verify_cose_roots(
             continue
 
         alg: Any = phdr.get(_COSE_HEADER_ALG)
-        if (identity_type == IdentityType.PQ) != (alg in _MLDSA_SCHEMES):
+        scheme = _COSE_SCHEMES[identity_type].get(alg)
+        if scheme is None:
             raise ValueError(
                 f"{identity_type.name} COSE root signature has an unexpected algorithm"
             )
-        scheme = _MLDSA_SCHEMES.get(alg, RootSignature.COSE_EC384)
         verified.append((scheme, TxID.from_str(phdr["ccf.v1"]["txid"])))
     return verified
 

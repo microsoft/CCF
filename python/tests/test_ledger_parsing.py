@@ -1281,22 +1281,36 @@ class TestSnapshotReceipts:
                 ccf.ledger.Snapshot(str(path))
 
 
+# COSE algorithm and digest of ECDSA, by curve
+ECDSA_ALGORITHMS = {
+    "secp256r1": (-7, hashes.SHA256()),
+    "secp384r1": (-35, hashes.SHA384()),
+}
+
+
 def root_cose_sign1(key, root: bytes, txid: str = "2.2") -> bytes:
     spki = key.public_key().public_bytes(
         Encoding.DER, PublicFormat.SubjectPublicKeyInfo
     )
     classical = isinstance(key, ec.EllipticCurvePrivateKey)
+    alg, digest = (
+        ECDSA_ALGORITHMS[key.curve.name]
+        if classical
+        else (ccf.cose.COSE_ALG_ML_DSA_65, None)
+    )
     protected = cbor2.dumps(
         {
-            1: -35 if classical else ccf.cose.COSE_ALG_ML_DSA_65,
+            1: alg,
             4: sha256(spki).hexdigest().encode("ascii"),
             "ccf.v1": {"txid": txid},
         }
     )
     to_sign = cbor2.dumps(["Signature1", protected, b"", root])
     if classical:
-        r, s = utils.decode_dss_signature(key.sign(to_sign, ec.ECDSA(hashes.SHA384())))
-        signature = r.to_bytes(48, "big") + s.to_bytes(48, "big")
+        assert digest is not None
+        r, s = utils.decode_dss_signature(key.sign(to_sign, ec.ECDSA(digest)))
+        size = (key.curve.key_size + 7) // 8
+        signature = r.to_bytes(size, "big") + s.to_bytes(size, "big")
     else:
         signature = key.sign(to_sign)
     return cbor2.dumps(cbor2.CBORTag(18, [protected, {}, None, signature]))
@@ -1381,6 +1395,7 @@ class TestRootSignatureIdentities:
         pq = [IdentityType.PQ]
         other = keys | {IdentityType.PQ: mldsa.MLDSA65PrivateKey.generate()}
         ec_as_pq = keys | {IdentityType.PQ: ec.generate_private_key(ec.SECP384R1())}
+        es256 = keys | {IdentityType.CLASSICAL: ec.generate_private_key(ec.SECP256R1())}
         unknown_type = self.tables(keys)
         cose_table = unknown_type[ccf.signatures.COSE_SIGNATURE_TX_TABLE_NAME]
         cose_table[(2).to_bytes(8, "little")] = b'""'
@@ -1396,6 +1411,12 @@ class TestRootSignatureIdentities:
             (
                 self.tables(ec_as_pq),
                 self.collateral(ec_as_pq, pq),
+                ValueError,
+                "unexpected algorithm",
+            ),
+            (
+                self.tables(es256, CLASSICAL_ONLY),
+                self.collateral(es256, CLASSICAL_ONLY, with_cert=False),
                 ValueError,
                 "unexpected algorithm",
             ),
