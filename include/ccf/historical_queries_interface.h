@@ -66,6 +66,9 @@ namespace ccf::historical
    * requests (how many unique handles are concurrently active, how they are
    * correlated across HTTP requests, how the active quota is divided between
    * callers) is left to the calling system.
+   *
+   * The first transaction is at seqno 1. Requests which include seqno 0 throw
+   * std::logic_error, and leave any existing request for the handle unchanged.
    */
   class AbstractStateCache : public ccf::AbstractNodeSubSystem
   {

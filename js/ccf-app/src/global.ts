@@ -614,6 +614,9 @@ export interface CCFHistorical {
    * array is returned, it will always contain the full requested range; the
    * array will be of length (end_seqno - start_seqno + 1).
    *
+   * The first transaction is at seqno 1, so a range which includes seqno 0
+   * throws an error.
+   *
    * If the requested range failed to be retrieved then `null` is returned.
    * This may happen if the range is not known to the node (see also
    * {@linkcode global!CCFConsensus.getStatusForTxId | getStatusForTxId}) or not available for

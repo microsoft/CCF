@@ -1451,6 +1451,14 @@ namespace ccf::historical
           "Invalid range for historical query: Cannot request empty range");
       }
 
+      // SeqNoCollection is ordered, so only the first can be 0
+      if (seqnos.front() == ccf::SEQNO_UNKNOWN)
+      {
+        throw std::logic_error(
+          "Invalid range for historical query: Cannot request seqno 0, the "
+          "first transaction is at seqno 1");
+      }
+
       std::scoped_lock guard(requests_lock);
 
       if (

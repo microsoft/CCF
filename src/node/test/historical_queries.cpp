@@ -668,13 +668,16 @@ TEST_CASE("StateCache default and immediate expiry while idle")
 TEST_CASE("StateCache partially constructed requests expire like any other")
 {
   auto state = create_and_init_state(false);
-  state.ledger_secrets->init();
+  state.ledger_secrets->init(2);
   auto reader = std::make_shared<consensus::test::StubLedgerReader>();
   MaintenanceCache cache(*state.kv_store, state.ledger_secrets, reader);
   cache.tick(2500ms);
 
-  REQUIRE_THROWS_AS(cache.get_store_at(0, 0, 1s), std::logic_error);
+  // The only known secret starts at 2, and none is recorded before it. This
+  // error happens after committing the direct field.
+  REQUIRE_THROWS_AS(cache.get_store_at(0, 1, 1s), std::logic_error);
   REQUIRE(cache.request_count() == 1);
+  REQUIRE(cache.consumers_for(1).size() == 1);
   REQUIRE(cache.earliest_deadline() == std::optional(3500ms));
   cache.check_invariants();
   cache.tick(0ms);
@@ -684,6 +687,54 @@ TEST_CASE("StateCache partially constructed requests expire like any other")
   REQUIRE_FALSE(cache.earliest_deadline().has_value());
   REQUIRE(cache.is_quiescent());
   cache.check_invariants();
+}
+
+TEST_CASE("StateCache rejects seqno 0 without changing requests")
+{
+  auto state = create_and_init_state();
+  const auto target = write_transactions(*state.kv_store, 3);
+  const auto first_rekey = rekey(*state.kv_store, state.ledger_secrets);
+  write_transactions(*state.kv_store, 3);
+  const auto second_rekey = rekey(*state.kv_store, state.ledger_secrets);
+  write_transactions_and_signature(*state.kv_store, 2);
+  auto ledger = construct_host_ledger(state.kv_store->get_consensus());
+
+  // Only the latest secret is known, so older ones must be fetched first
+  auto recovered = create_and_init_state(false);
+  auto tx = recovered.kv_store->create_read_only_tx();
+  ccf::LedgerSecretsMap secrets;
+  secrets.emplace(state.ledger_secrets->get_latest(tx));
+  recovered.ledger_secrets->restore_historical(std::move(secrets));
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  MaintenanceCache cache(*recovered.kv_store, recovered.ledger_secrets, reader);
+
+  const auto check_rejected = [&](ccf::historical::RequestHandle handle) {
+    REQUIRE_THROWS_AS(cache.get_store_at(handle, 0, 60s), std::logic_error);
+    REQUIRE_THROWS_AS(cache.get_state_at(handle, 0, 60s), std::logic_error);
+    REQUIRE_THROWS_AS(
+      cache.get_store_range(handle, 0, target, 60s), std::logic_error);
+    ccf::SeqNoCollection seqnos;
+    seqnos.insert(0);
+    seqnos.insert(target);
+    REQUIRE_THROWS_AS(
+      cache.get_stores_for(handle, seqnos, 60s), std::logic_error);
+  };
+
+  check_rejected(0);
+  REQUIRE(cache.request_count() == 0);
+  REQUIRE(reader->writes.empty());
+
+  REQUIRE(cache.get_store_at(0, target, 60s) == nullptr);
+  const auto fetches = reader->writes.size();
+  check_rejected(0);
+  REQUIRE(cache.request_count() == 1);
+  REQUIRE(reader->writes.size() == fetches);
+  cache.check_invariants();
+
+  REQUIRE(cache.handle_ledger_entry(second_rekey, ledger.at(second_rekey)));
+  REQUIRE(cache.handle_ledger_entry(first_rekey, ledger.at(first_rekey)));
+  REQUIRE(cache.handle_ledger_entry(target, ledger.at(target)));
+  REQUIRE(cache.get_store_at(0, target, 60s) != nullptr);
 }
 
 TEST_CASE("StateCache idle mutations preserve payload lifetime")
@@ -1975,14 +2026,6 @@ TEST_CASE(
   cache.tick(0ms);
   cache.check_invariants();
   REQUIRE(cache.store_slot_count() == 0);
-
-  // The no-earlier-secret error happens after committing the direct field.
-  REQUIRE_THROWS_AS(cache.get_store_at(1, 0, 60s), std::logic_error);
-  REQUIRE(cache.consumers_for(0).size() == 1);
-  cache.check_invariants();
-  REQUIRE(cache.drop_cached_states(1));
-  cache.tick(0ms);
-  cache.check_invariants();
 }
 
 TEST_CASE("StateCache periodic tick")
