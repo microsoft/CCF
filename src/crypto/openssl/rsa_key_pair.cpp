@@ -22,6 +22,18 @@ namespace ccf::crypto
   {
     using NamedComponent = std::pair<const char*, const BIGNUM*>;
 
+    // Holds a private component, or a value derived from one, and wipes it
+    // when it is released.
+    struct Unique_SECRET_BIGNUM
+      : public Unique_SSL_OBJECT<BIGNUM, BN_new, BN_clear_free>
+    {
+      using Unique_SSL_OBJECT::Unique_SSL_OBJECT;
+
+      Unique_SECRET_BIGNUM(Unique_BIGNUM&& bn) :
+        Unique_SSL_OBJECT(bn.release(), BN_clear_free)
+      {}
+    };
+
     // Every component of a valid key is positive and smaller than the
     // modulus. The cost of the key checks grows with the size of the values
     // they are given, so this is enforced before running them.
@@ -39,7 +51,7 @@ namespace ccf::crypto
       for (const auto& [name, component] : components)
       {
         if (
-          BN_is_zero(component) || BN_is_negative(component) ||
+          BN_is_zero(component) != 0 || BN_is_negative(component) != 0 ||
           BN_cmp(component, n) >= 0)
         {
           throw std::invalid_argument(std::format(
@@ -104,12 +116,13 @@ namespace ccf::crypto
     }
     const auto n = get_bn_param(OSSL_PKEY_PARAM_RSA_N);
     const auto e = get_bn_param(OSSL_PKEY_PARAM_RSA_E);
-    const auto d = get_bn_param(OSSL_PKEY_PARAM_RSA_D);
-    const auto p = get_bn_param(OSSL_PKEY_PARAM_RSA_FACTOR1);
-    const auto q = get_bn_param(OSSL_PKEY_PARAM_RSA_FACTOR2);
-    const auto dp = get_bn_param(OSSL_PKEY_PARAM_RSA_EXPONENT1);
-    const auto dq = get_bn_param(OSSL_PKEY_PARAM_RSA_EXPONENT2);
-    const auto qi = get_bn_param(OSSL_PKEY_PARAM_RSA_COEFFICIENT1);
+    const Unique_SECRET_BIGNUM d(get_bn_param(OSSL_PKEY_PARAM_RSA_D));
+    const Unique_SECRET_BIGNUM p(get_bn_param(OSSL_PKEY_PARAM_RSA_FACTOR1));
+    const Unique_SECRET_BIGNUM q(get_bn_param(OSSL_PKEY_PARAM_RSA_FACTOR2));
+    const Unique_SECRET_BIGNUM dp(get_bn_param(OSSL_PKEY_PARAM_RSA_EXPONENT1));
+    const Unique_SECRET_BIGNUM dq(get_bn_param(OSSL_PKEY_PARAM_RSA_EXPONENT2));
+    const Unique_SECRET_BIGNUM qi(
+      get_bn_param(OSSL_PKEY_PARAM_RSA_COEFFICIENT1));
     check_rsa_component_ranges(
       n,
       {{"e", e},
@@ -133,12 +146,12 @@ namespace ccf::crypto
     auto dq_raw = ccf::ds::raw_from_b64url(jwk.dq);
     auto qi_raw = ccf::ds::raw_from_b64url(jwk.qi);
 
-    Unique_BIGNUM d = bn_from_bytes(d_raw);
-    Unique_BIGNUM p = bn_from_bytes(p_raw);
-    Unique_BIGNUM q = bn_from_bytes(q_raw);
-    Unique_BIGNUM dp = bn_from_bytes(dp_raw);
-    Unique_BIGNUM dq = bn_from_bytes(dq_raw);
-    Unique_BIGNUM qi = bn_from_bytes(qi_raw);
+    const Unique_SECRET_BIGNUM d(bn_from_bytes(d_raw));
+    const Unique_SECRET_BIGNUM p(bn_from_bytes(p_raw));
+    const Unique_SECRET_BIGNUM q(bn_from_bytes(q_raw));
+    const Unique_SECRET_BIGNUM dp(bn_from_bytes(dp_raw));
+    const Unique_SECRET_BIGNUM dq(bn_from_bytes(dq_raw));
+    const Unique_SECRET_BIGNUM qi(bn_from_bytes(qi_raw));
     const auto n = bn_from_bytes(ccf::ds::raw_from_b64url(jwk.n));
     const auto e = bn_from_bytes(ccf::ds::raw_from_b64url(jwk.e));
     // This also holds the supplied d to the range a private exponent has to
@@ -213,15 +226,16 @@ namespace ccf::crypto
     // the private exponent and CRT parameters from the factors rather than
     // import those supplied, so the JWK is also compared against that key.
     const auto differs = [this](const BIGNUM* supplied, const char* name) {
-      return BN_cmp(supplied, get_bn_param(name)) != 0;
+      const Unique_SECRET_BIGNUM held(get_bn_param(name));
+      return BN_cmp(supplied, held) != 0;
     };
     // Valid private exponents differ by multiples of lcm(p - 1, q - 1), so d
     // is compared through its residues, which are the CRT exponents.
     const auto d_residue_differs =
       [&d](const BIGNUM* factor, const BIGNUM* crt_exponent) {
-        Unique_BIGNUM modulus(factor);
+        Unique_SECRET_BIGNUM modulus(BN_dup(factor), BN_clear_free);
         CHECK1(BN_sub_word(modulus, 1));
-        Unique_BIGNUM residue;
+        Unique_SECRET_BIGNUM residue;
         Unique_BN_CTX bn_ctx;
         CHECK1(BN_mod(residue, d, modulus, bn_ctx));
         return BN_cmp(residue, crt_exponent) != 0;
