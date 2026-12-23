@@ -385,10 +385,19 @@ namespace ccf::historical
     // All requests walk the same chain, one secret at a time.
     std::optional<PendingSecret> pending_secret;
 
-    [[nodiscard]] bool is_fetching_for_secret(ccf::SeqNo seqno) const
+    // The pending secret if this is the entry being fetched for it, else null
+    [[nodiscard]] PendingSecret* pending_secret_fetching(ccf::SeqNo seqno)
     {
-      return pending_secret.has_value() &&
-        pending_secret->fetching_seqno == seqno;
+      if (pending_secret.has_value() && pending_secret->fetching_seqno == seqno)
+      {
+        return &pending_secret.value();
+      }
+      return nullptr;
+    }
+
+    [[nodiscard]] bool is_fetching_for_secret(ccf::SeqNo seqno)
+    {
+      return pending_secret_fetching(seqno) != nullptr;
     }
 
     struct Request
@@ -1218,10 +1227,10 @@ namespace ccf::historical
       return pending_secret->secret_seqno;
     }
 
-    void fetch_next_entry_for_secret()
+    void fetch_next_entry_for_secret(PendingSecret& pending)
     {
-      const auto previous = pending_secret->fetching_seqno++;
-      const auto next = pending_secret->fetching_seqno;
+      const auto previous = pending.fetching_seqno++;
+      const auto next = pending.fetching_seqno;
       forget_pending_fetch_if_expired(previous);
 
       const auto [it, inserted] = maintenance.pending_fetches.try_emplace(next);
@@ -1757,8 +1766,11 @@ namespace ccf::historical
     {
       std::scoped_lock guard(requests_lock);
       last_reply_work = {};
-      const bool for_secret = is_fetching_for_secret(seqno);
-      if (for_secret && !deserialise_and_handle_secret_entry(seqno, data, size))
+      auto* pending = pending_secret_fetching(seqno);
+      const bool for_secret = pending != nullptr;
+      if (
+        for_secret &&
+        !deserialise_and_handle_secret_entry(*pending, seqno, data, size))
       {
         return false;
       }
@@ -1814,9 +1826,12 @@ namespace ccf::historical
 
   private:
     bool deserialise_and_handle_secret_entry(
-      ccf::SeqNo seqno, const uint8_t* data, size_t size)
+      PendingSecret& pending,
+      ccf::SeqNo seqno,
+      const uint8_t* data,
+      size_t size)
     {
-      const auto secret_seqno = pending_secret->secret_seqno;
+      const auto secret_seqno = pending.secret_seqno;
       ccf::kv::ApplyResult result = ccf::kv::ApplyResult::FAIL;
       ccf::ClaimsDigest claims_digest;
       std::optional<ccf::crypto::Sha256Hash> commit_evidence_digest;
@@ -1852,13 +1867,13 @@ namespace ccf::historical
       {
         // Nothing has authenticated this entry, so don't use its contents
         // until we've found the signature which covers it.
-        pending_secret->unverified = {
+        pending.unverified = {
           .store = store,
           .leaf = ccf::entry_leaf(
             ccf::crypto::Sha256Hash({data, size}),
             commit_evidence_digest,
             claims_digest)};
-        fetch_next_entry_for_secret();
+        fetch_next_entry_for_secret(pending);
         return true;
       }
 
@@ -1866,12 +1881,14 @@ namespace ccf::historical
       {
         if (result != ccf::kv::ApplyResult::PASS_SIGNATURE)
         {
-          fetch_next_entry_for_secret();
+          fetch_next_entry_for_secret(pending);
           return true;
         }
 
-        const auto& unverified = pending_secret->unverified.value();
-        if (!signature_covers_leaf(store, secret_seqno, unverified.leaf))
+        const auto& unverified = pending.unverified;
+        if (
+          !unverified.has_value() ||
+          !signature_covers_leaf(store, secret_seqno, unverified->leaf))
         {
           LOG_FAIL_FMT(
             "Signature at {} does not cover the entry received at {}, so "
@@ -1883,7 +1900,7 @@ namespace ccf::historical
           delete_all_interested_requests(secret_seqno);
           return false;
         }
-        store = unverified.store;
+        store = unverified->store;
       }
 
       const auto& secret = earliest_secret_.secret;
@@ -2046,21 +2063,22 @@ namespace ccf::historical
         // forget about it and drop any requests which were looking for it -
         // don't have a mechanism for remembering this failure and reporting it
         // to users.
-        const bool secret_missing = is_fetching_for_secret(seqno);
-        if (secret_missing || all_stores.contains(seqno))
+        const auto* missing_secret = pending_secret_fetching(seqno);
+        if (missing_secret != nullptr || all_stores.contains(seqno))
         {
-          if (secret_missing && pending_secret->unverified.has_value())
+          if (
+            missing_secret != nullptr && missing_secret->unverified.has_value())
           {
             LOG_FAIL_FMT(
               "No entry at {}, so no signature was found to authenticate the "
               "ledger secret stored at {}",
               seqno,
-              pending_secret->secret_seqno);
+              missing_secret->secret_seqno);
           }
           delete_all_interested_requests(seqno);
-          if (secret_missing)
+          if (missing_secret != nullptr)
           {
-            delete_all_interested_requests(pending_secret->secret_seqno);
+            delete_all_interested_requests(missing_secret->secret_seqno);
             pending_secret.reset();
           }
           all_stores.erase(seqno);
