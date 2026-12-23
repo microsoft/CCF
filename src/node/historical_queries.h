@@ -1252,6 +1252,36 @@ namespace ccf::historical
       }
     }
 
+    void update_awaited_secret(Request& request)
+    {
+      request.set_awaiting_ledger_secrets(
+        fetch_supporting_secret_if_needed(request.first_requested_seqno()));
+      if (request.awaiting_ledger_secrets.has_value())
+      {
+        return;
+      }
+
+      // All required secrets are known, so begin fetching any entries which
+      // were waiting for them. The current reply may already contain one.
+      for (auto& [seqno, details] : request.my_stores)
+      {
+        if (details != nullptr)
+        {
+          continue;
+        }
+        const auto it = all_stores.find(seqno);
+        auto store_details =
+          it == all_stores.end() ? nullptr : it->second.lock();
+        if (store_details == nullptr)
+        {
+          store_details = std::make_shared<StoreDetails>();
+          all_stores.insert_or_assign(it, seqno, store_details);
+          maintenance.track(seqno, store_details);
+        }
+        details = store_details;
+      }
+    }
+
     void resume_secret_waiters(
       ccf::SeqNo seqno, const std::vector<CompoundHandle>& consumers)
     {
@@ -1269,37 +1299,7 @@ namespace ccf::historical
           LOG_TRACE_FMT(
             "{} is a ledger secret seqno this request was waiting for", seqno);
 
-          request.set_awaiting_ledger_secrets(
-            fetch_supporting_secret_if_needed(request.first_requested_seqno()));
-          if (!request.awaiting_ledger_secrets.has_value())
-          {
-            // Newly have all required secrets - begin fetching the actual
-            // entries. The current reply may already contain one of them.
-            auto my_stores_it = request.my_stores.begin();
-            while (my_stores_it != request.my_stores.end())
-            {
-              auto [store_seqno, _] = *my_stores_it;
-              auto it = all_stores.find(store_seqno);
-              auto store_details =
-                it == all_stores.end() ? nullptr : it->second.lock();
-
-              if (store_details == nullptr)
-              {
-                store_details = std::make_shared<StoreDetails>();
-                all_stores.insert_or_assign(it, store_seqno, store_details);
-                maintenance.track(store_seqno, store_details);
-              }
-
-              if (
-                my_stores_it->second != nullptr &&
-                my_stores_it->second != store_details)
-              {
-                maintenance.release(store_seqno);
-              }
-              my_stores_it->second = store_details;
-              ++my_stores_it;
-            }
-          }
+          update_awaited_secret(request);
         }
       }
     }
@@ -1474,8 +1474,7 @@ namespace ccf::historical
       // If the earliest target entry cannot be deserialised with the earliest
       // known ledger secret, record the target seqno and begin fetching the
       // previous historical ledger secret.
-      request.set_awaiting_ledger_secrets(
-        fetch_supporting_secret_if_needed(request.first_requested_seqno()));
+      update_awaited_secret(request);
 
       std::vector<StatePtr> trusted_states;
 

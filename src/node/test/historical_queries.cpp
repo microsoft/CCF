@@ -1909,6 +1909,127 @@ TEST_CASE("StateCache finds an opening rewritten after its old entry was read")
   cache.check_invariants();
 }
 
+TEST_CASE("StateCache reads a range narrowed to entries it has secrets for")
+{
+  auto state = create_and_init_state();
+  auto& kv_store = *state.kv_store;
+  const auto earlier = write_transactions(kv_store, 1);
+  state.ledger_secrets->set_secret(earlier + 1, ccf::make_ledger_secret());
+  const auto readable = write_transactions(kv_store, 1);
+  auto opening_tx = kv_store.create_tx();
+  ccf::ShareManager(state.ledger_secrets).issue_recovery_shares(opening_tx);
+  REQUIRE(opening_tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  state.ledger_secrets->adjust_previous_secret_stored_version(
+    opening_tx.commit_version());
+  auto ledger = construct_host_ledger(kv_store.get_consensus());
+
+  auto recovered = create_and_init_state(false);
+  auto tx = recovered.kv_store->create_read_only_tx();
+  ccf::LedgerSecretsMap secrets;
+  secrets.emplace(state.ledger_secrets->get_latest(tx));
+  recovered.ledger_secrets->restore_historical(std::move(secrets));
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  MaintenanceCache cache(*recovered.kv_store, recovered.ledger_secrets, reader);
+
+  REQUIRE(cache.get_store_range(0, earlier, readable).empty());
+  REQUIRE(cache.get_store_range(0, readable, readable).empty());
+  REQUIRE(cache.handle_ledger_entry(readable, ledger.at(readable)));
+  REQUIRE(cache.get_store_range(0, readable, readable).size() == 1);
+  cache.check_invariants();
+}
+
+TEST_CASE("StateCache secret waiters all resume after a partial exception")
+{
+  struct ThrowingLedgerReader : public consensus::test::StubLedgerReader
+  {
+    bool fail = false;
+
+    bool get_range(
+      consensus::Index from,
+      consensus::Index to,
+      consensus::LedgerRangeCallback&& callback) override
+    {
+      if (fail)
+      {
+        throw std::bad_alloc();
+      }
+      return StubLedgerReader::get_range(from, to, std::move(callback));
+    }
+  };
+
+  auto state = create_and_init_state();
+  auto& kv_store = *state.kv_store;
+  write_transactions(kv_store, 3);
+  const auto first_rekey = rekey(kv_store, state.ledger_secrets);
+  const auto last_old = write_transactions(kv_store, 3);
+  state.ledger_secrets->set_secret(last_old + 1, ccf::make_ledger_secret());
+  write_transactions(kv_store, 1);
+  auto opening_tx = kv_store.create_tx();
+  ccf::ShareManager(state.ledger_secrets).issue_recovery_shares(opening_tx);
+  REQUIRE(opening_tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  const auto opening = opening_tx.commit_version();
+  state.ledger_secrets->adjust_previous_secret_stored_version(opening);
+  auto ledger = construct_host_ledger(state.kv_store->get_consensus());
+  auto recovered = create_and_init_state(false);
+  auto tx = recovered.kv_store->create_read_only_tx();
+  ccf::LedgerSecretsMap secrets;
+  secrets.emplace(state.ledger_secrets->get_latest(tx));
+  recovered.ledger_secrets->restore_historical(std::move(secrets));
+  auto reader = std::make_shared<ThrowingLedgerReader>();
+  MaintenanceCache cache(*recovered.kv_store, recovered.ledger_secrets, reader);
+  const auto target = first_rekey - 1;
+  REQUIRE(cache.get_store_at(0, target) == nullptr);
+  REQUIRE(cache.get_store_at(1, target - 1) == nullptr);
+  bool poll_both = false;
+  SUBCASE("Both polled")
+  {
+    poll_both = true;
+  }
+  SUBCASE("Not directly requested") {}
+  SUBCASE("Also directly requested")
+  {
+    cache.get_store_at(2, opening);
+  }
+  reader->fail = true;
+  REQUIRE_THROWS_AS(
+    cache.handle_ledger_entry(opening, ledger.at(opening)), std::bad_alloc);
+  reader->fail = false;
+  for (size_t i = 0; i < 8; ++i)
+  {
+    cache.get_store_at(0, target);
+    if (poll_both)
+    {
+      cache.get_store_at(1, target - 1);
+    }
+    cache.tick(1000ms);
+    auto reads = std::move(reader->writes);
+    reader->writes.clear();
+    for (const auto& read : reads)
+    {
+      for (auto seqno = read.from; seqno <= read.to; ++seqno)
+      {
+        cache.handle_ledger_entry(seqno, ledger.at(seqno));
+      }
+    }
+  }
+  CHECK(cache.get_store_at(0, target) != nullptr);
+  for (size_t i = 0; i < 3; ++i)
+  {
+    cache.get_store_at(1, target - 1);
+    cache.tick(1000ms);
+    auto reads = std::move(reader->writes);
+    reader->writes.clear();
+    for (const auto& read : reads)
+    {
+      for (auto seqno = read.from; seqno <= read.to; ++seqno)
+      {
+        cache.handle_ledger_entry(seqno, ledger.at(seqno));
+      }
+    }
+  }
+  CHECK(cache.get_store_at(1, target - 1) != nullptr);
+}
+
 TEST_CASE(
   "StateCache fresh replies without consumers still trust shared stores")
 {
