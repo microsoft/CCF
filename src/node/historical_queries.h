@@ -1163,7 +1163,7 @@ namespace ccf::historical
           seqno));
       }
 
-      if (!pending_secret)
+      if (pending_secret != previous)
       {
         if (!maintenance.pending_fetches.contains(*previous))
         {

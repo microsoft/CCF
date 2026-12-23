@@ -1746,7 +1746,7 @@ TEST_CASE("StateCache authenticates a secret stored by a recovery")
   cache.check_invariants();
 }
 
-TEST_CASE("StateCache keeps the current secret fetch when an opening moves")
+TEST_CASE("StateCache replaces the current secret fetch when an opening moves")
 {
   auto state = create_and_init_state();
   auto& kv_store = *state.kv_store;
@@ -1774,16 +1774,17 @@ TEST_CASE("StateCache keeps the current secret fetch when an opening moves")
   auto reader = std::make_shared<consensus::test::StubLedgerReader>();
   MaintenanceCache cache(*recovered.kv_store, recovered.ledger_secrets, reader);
 
-  // Request 1 wants the old opening itself. Request 2 joins the secret fetch
-  // already in progress, even though the opening has moved.
+  // Request 1 wants the old opening itself. Request 2 looks for the
+  // secret where the opening has moved to, and request 0 follows once polled.
   REQUIRE(cache.get_store_at(0, earlier) == nullptr);
   REQUIRE(cache.get_store_at(1, old_opening) == nullptr);
   recovered.ledger_secrets->adjust_previous_secret_stored_version(new_opening);
   REQUIRE(cache.get_store_at(2, oldest) == nullptr);
-  REQUIRE(cache.secret_waiter_count(old_opening) == 2);
-  REQUIRE(cache.secret_waiter_count(new_opening) == 0);
+  REQUIRE(cache.secret_waiter_count(old_opening) == 1);
+  REQUIRE(cache.secret_waiter_count(new_opening) == 1);
 
   REQUIRE(cache.handle_ledger_entry(old_opening, ledger.at(old_opening)));
+  REQUIRE(cache.get_store_at(0, earlier) == nullptr);
   REQUIRE(cache.secret_waiter_count(old_opening) == 0);
   REQUIRE(cache.secret_waiter_count(new_opening) == 2);
   cache.check_invariants();
@@ -1906,6 +1907,39 @@ TEST_CASE("StateCache finds an opening rewritten after its old entry was read")
     answer_reads();
   }
   validate_business_transaction(cache.get_store_at(0, earlier), earlier);
+  cache.check_invariants();
+}
+
+TEST_CASE("StateCache follows a moved opening when its old entry is unreadable")
+{
+  auto state = create_and_init_state();
+  auto& kv_store = *state.kv_store;
+  const auto earlier = write_transactions(kv_store, 1);
+  state.ledger_secrets->set_secret(earlier + 1, ccf::make_ledger_secret());
+  const auto old_opening = write_transactions(kv_store, 1);
+  auto opening_tx = kv_store.create_tx();
+  ccf::ShareManager(state.ledger_secrets).issue_recovery_shares(opening_tx);
+  REQUIRE(opening_tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  const auto new_opening = opening_tx.commit_version();
+  state.ledger_secrets->adjust_previous_secret_stored_version(old_opening);
+  auto ledger = construct_host_ledger(kv_store.get_consensus());
+
+  auto recovered = create_and_init_state(false);
+  auto tx = recovered.kv_store->create_read_only_tx();
+  ccf::LedgerSecretsMap secrets;
+  secrets.emplace(state.ledger_secrets->get_latest(tx));
+  recovered.ledger_secrets->restore_historical(std::move(secrets));
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  MaintenanceCache cache(*recovered.kv_store, recovered.ledger_secrets, reader);
+
+  REQUIRE(cache.get_store_at(0, earlier) == nullptr);
+  REQUIRE_FALSE(cache.handle_ledger_entry(old_opening, {}));
+  recovered.ledger_secrets->adjust_previous_secret_stored_version(new_opening);
+  REQUIRE(cache.get_store_at(0, earlier) == nullptr);
+  REQUIRE(cache.handle_ledger_entry(new_opening, ledger.at(new_opening)));
+  REQUIRE(cache.handle_ledger_entry(earlier, ledger.at(earlier)));
+  validate_business_transaction(cache.get_store_at(0, earlier), earlier);
+  cache.tick(0ms);
   cache.check_invariants();
 }
 
