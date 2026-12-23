@@ -551,11 +551,12 @@ struct BenchmarkCache : public MaintenanceCache
   void trust_all_stores()
   {
     std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
-    for (const auto& [_, weak_details] : all_stores)
+    for (const auto& [seqno, weak_details] : all_stores)
     {
       auto details = weak_details.lock();
       REQUIRE(details != nullptr);
       details->current_stage = StoreStage::Trusted;
+      maintenance.pending_fetches.erase(seqno);
     }
   }
 
@@ -1806,6 +1807,40 @@ TEST_CASE("StateCache keeps the current secret fetch when an opening moves")
   REQUIRE(cache.handle_ledger_entry(oldest, ledger.at(oldest)));
   validate_business_transaction(cache.get_store_at(0, earlier), earlier);
   validate_business_transaction(cache.get_store_at(2, oldest), oldest);
+  cache.check_invariants();
+}
+
+TEST_CASE("StateCache reads an entry again after discarding its reply")
+{
+  auto state = create_and_init_state(false);
+  state.ledger_secrets->init();
+  const auto target = write_transactions(*state.kv_store, 1);
+  auto ledger = construct_host_ledger(state.kv_store->get_consensus());
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  MaintenanceCache cache(*state.kv_store, state.ledger_secrets, reader);
+
+  REQUIRE(cache.get_store_at(0, target) == nullptr);
+  cache.tick(10ms);
+  REQUIRE(reader->writes.size() == 1);
+  reader->writes.clear();
+  REQUIRE(cache.drop_cached_states(0));
+
+  SUBCASE("The reply was discarded")
+  {
+    REQUIRE_FALSE(cache.handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache.get_store_at(1, target) == nullptr);
+    cache.tick(10ms);
+    REQUIRE(reader->writes.size() == 1);
+  }
+  SUBCASE("The reply is still to come")
+  {
+    REQUIRE(cache.get_store_at(1, target) == nullptr);
+    cache.tick(10ms);
+    REQUIRE(reader->writes.empty());
+  }
+
+  REQUIRE(cache.handle_ledger_entry(target, ledger.at(target)));
+  validate_business_transaction(cache.get_store_at(1, target), target);
   cache.check_invariants();
 }
 

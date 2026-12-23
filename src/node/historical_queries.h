@@ -1171,7 +1171,7 @@ namespace ccf::historical
           maintenance.pending_fetches[*previous].time_until_fetch =
             slow_fetch_threshold;
         }
-        pending_secret = *previous;
+        pending_secret = previous;
       }
       return pending_secret;
     }
@@ -1706,6 +1706,8 @@ namespace ccf::historical
       auto details = it == all_stores.end() ? nullptr : it->second.lock();
       if (details == nullptr || details->current_stage != StoreStage::Fetching)
       {
+        // This reply is used up, so a later request must not wait for it
+        forget_pending_fetch_if_expired(seqno);
         // Only a secret reply is expected without a fetching store.
         return for_secret;
       }
