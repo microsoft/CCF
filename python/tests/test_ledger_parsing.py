@@ -1433,6 +1433,8 @@ class TestRootSignatureIdentities:
             ({4: [1, 2]}, None),
             ({4: [1]}, "key_ops does not allow verify"),
             ({4: 2}, "key_ops does not allow verify"),
+            ({4: None}, "key_ops does not allow verify"),
+            ({4: [2.0]}, "key_ops does not allow verify"),
             (other_alg, "COSE_Key alg" if classical else "bytes long"),
         ]:
             identity = signing_identity("COSE_KEY", cbor2.dumps(cose_key | restriction))

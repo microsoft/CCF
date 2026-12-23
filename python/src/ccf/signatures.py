@@ -206,11 +206,14 @@ def _public_key_from_cose_key(cose_key: bytes) -> Any:
     if type(decoded) is not dict:
         raise ValueError("COSE_Key must be a map")
     key = cast(dict[Any, Any], decoded)
-    key_ops = key.get(_COSE_KEY_OPS)
-    if key_ops is not None and (
-        type(key_ops) is not list or _COSE_KEY_OP_VERIFY not in key_ops
-    ):
-        raise ValueError("COSE_Key key_ops does not allow verify")
+    # A null key_ops is not an absent one, and 2.0 is not the verify operation
+    if _COSE_KEY_OPS in key:
+        key_ops = key[_COSE_KEY_OPS]
+        if type(key_ops) is not list or not any(
+            type(op) is int and op == _COSE_KEY_OP_VERIFY
+            for op in cast(list[Any], key_ops)
+        ):
+            raise ValueError("COSE_Key key_ops does not allow verify")
     kty = key.get(_COSE_KEY_KTY)
     try:
         if kty == _COSE_KTY_EC2:
