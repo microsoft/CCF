@@ -386,7 +386,9 @@ class RootSignatureCollateral:
 
     signing_keys: Mapping[IdentityType, bytes] | None = None
     """PEM service public keys by identity type. The transaction must carry a
-    COSE signature of each; a signature of any other type is not verified."""
+    COSE signature of each. A PQ signature with no key is not verified, while
+    the CLASSICAL signature is always verified, with its key or else
+    ``service_cert_pem``."""
 
 
 class RootSignature(Enum):
