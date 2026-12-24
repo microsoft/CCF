@@ -130,6 +130,11 @@ Runs on PRs, merge queue runs, weekly and manually.
 
 With the `long` input, it also tests recovery with the same two builds: the 7.x release recovers the end-of-life service files, then the commit under test recovers that service, once from its ledger and once from its snapshots.
 [Long Tests](#long-tests) calls this workflow with `long` set, and it can also be set on a manual run.
+
+7.x is built without ML-DSA support, so both parts also check when a service gets its ML-DSA identity.
+The live upgrade must leave the service without one.
+Each recovery by the commit under test must give the service one, sign with it from then on, and leave the whole ledger verifiable offline.
+
 The concurrency group is named explicitly rather than after `github.workflow`, which is the name of the caller when the workflow is called and would make the run cancel its caller.
 
 Because the upgrade job runs directly on the runner rather than in a container, it first restores ownership of the workspace with `sudo chown`. VMSS runners are reused across jobs, and `--user root` container jobs, including the Azure Linux 3 build in the same run, can leave root-owned files in the shared workspace that would otherwise make `actions/checkout` fail with permission errors.

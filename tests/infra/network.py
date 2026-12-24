@@ -225,6 +225,7 @@ class Network:
         "ubsan_options",
         "previous_service_identity_file",
         "previous_pq_service_identity_file",
+        "service_mldsa_parameter_set",
         "snp_endorsements_servers",
         "llvm_profile_file",
         "node_to_node_message_limit",

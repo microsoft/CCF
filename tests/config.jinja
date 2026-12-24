@@ -38,7 +38,8 @@
         "maximum_node_certificate_validity_days": {{ maximum_node_certificate_validity_days }},
         "maximum_service_certificate_validity_days": {{ maximum_service_certificate_validity_days }}
       },
-      "initial_service_certificate_validity_days": {{ initial_service_cert_validity_days }},
+      "initial_service_certificate_validity_days": {{ initial_service_cert_validity_days }},{% if service_mldsa_parameter_set %}
+      "service_mldsa_parameter_set": {{ service_mldsa_parameter_set|tojson }},{% endif %}
       "service_subject_name": {{ service_subject_name|tojson }},
       "cose_signatures":
       {
@@ -56,7 +57,8 @@
       "pq_service_certificate_file": {{ join_pq_service_certificate_file|tojson }}{% endif %}
     },
     "recover": {
-      "initial_service_certificate_validity_days": {{ initial_service_cert_validity_days }},
+      "initial_service_certificate_validity_days": {{ initial_service_cert_validity_days }},{% if service_mldsa_parameter_set %}
+      "service_mldsa_parameter_set": {{ service_mldsa_parameter_set|tojson }},{% endif %}
       "previous_service_identity_file": "{{ previous_service_identity_file }}"{% if previous_pq_service_identity_file %},
       "previous_pq_service_identity_file": "{{ previous_pq_service_identity_file }}"{% endif %}
     }
