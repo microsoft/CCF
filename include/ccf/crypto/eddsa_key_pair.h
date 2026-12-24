@@ -57,42 +57,39 @@ namespace ccf::crypto
   using EdDSAKeyPairPtr = std::shared_ptr<EdDSAKeyPair>;
 
   /**
-   * Create a public / private EdDSA public key from existing public key data
+   * Import an Ed25519 or X25519 public key from PEM.
    *
-   * Currently only Curve25519 is supported.
+   * @throws std::logic_error if the key is neither an Ed25519 nor an X25519
+   * key
    */
   EdDSAPublicKeyPtr make_eddsa_public_key(const Pem& pem);
 
   /**
-   * Create a public / private EdDSA public key from existing
-   * JsonWebKeyEdDSAPublic object
-   *
-   * Currently only Curve25519 is supported.
+   * Import an Ed25519 or X25519 public key from a JWK.
    */
   EdDSAPublicKeyPtr make_eddsa_public_key(const JsonWebKeyEdDSAPublic& jwk);
 
   /**
-   * Create a new public / private EdDSA key pair on specified curve and
-   * implementation
+   * Generate an Ed25519 or X25519 key pair.
    *
-   * @param curve_id Elliptic curve to use. Currently only CURVE25519 is
-   * supported.
+   * @param curve_id CURVE25519 (Ed25519) or X25519. Only Ed25519 supports
+   * signing.
    * @return Key pair
    */
   EdDSAKeyPairPtr make_eddsa_key_pair(CurveID curve_id = CurveID::CURVE25519);
 
   /**
-   * Create a public / private EdDSA key pair from existing private key data
+   * Import an Ed25519 or X25519 key pair from a private PEM.
    *
-   * Currently only Curve25519 is supported.
+   * @throws std::logic_error if the key is neither an Ed25519 nor an X25519
+   * key
    */
   EdDSAKeyPairPtr make_eddsa_key_pair(const Pem& pem);
 
   /**
-   * Create a public / private EdDSA key pair from existing
-   * JsonWebKeyEdDSAPrivate object
+   * Import an Ed25519 or X25519 key pair from a private JWK.
    *
-   * Currently only Curve25519 is supported.
+   * @throws std::invalid_argument if x is not the public key of d
    */
   EdDSAKeyPairPtr make_eddsa_key_pair(const JsonWebKeyEdDSAPrivate& jwk);
 }
