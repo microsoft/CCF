@@ -2584,26 +2584,31 @@ def run_rpc_tls_config_checks(args):
         "RPC interface 'test' requires PQ TLS and cannot use plaintext or UDP"
     )
     cases = (
-        ("default policy", "logging", {}, None),
-        ("compatible policy", "logging", {"tls_mode": "Compatible"}, None),
-        ("stricter configuration", "logging", {"tls_mode": "RequirePQ"}, None),
-        ("matching policy", "logging_pq", {"tls_mode": "RequirePQ"}, None),
-        ("missing required mode", "logging_pq", {}, policy_error),
+        ("default policy", "logging_compatible", {}, None),
+        ("compatible policy", "logging_compatible", {"tls_mode": "Compatible"}, None),
+        (
+            "stricter configuration",
+            "logging_compatible",
+            {"tls_mode": "RequirePQ"},
+            None,
+        ),
+        ("matching policy", "logging", {"tls_mode": "RequirePQ"}, None),
+        ("missing required mode", "logging", {}, policy_error),
         (
             "weaker configuration",
-            "logging_pq",
+            "logging",
             {"tls_mode": "Compatible"},
             policy_error,
         ),
         (
             "PQ with plaintext",
-            "logging",
+            "logging_compatible",
             {"tls_mode": "RequirePQ", "endorsement": {"authority": "Unsecured"}},
             transport_error,
         ),
         (
             "PQ with UDP",
-            "logging",
+            "logging_compatible",
             {"tls_mode": "RequirePQ", "protocol": "udp"},
             transport_error,
         ),
