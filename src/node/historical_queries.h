@@ -1198,6 +1198,9 @@ namespace ccf::historical
       ccf::ClaimsDigest&& claims_digest,
       const std::optional<ccf::crypto::Sha256Hash>& commit_evidence_digest)
     {
+      const auto leaf =
+        ccf::entry_leaf(entry_digest, commit_evidence_digest, claims_digest);
+
       // Only full deserialisation verifies the GCM tag and reads both domains.
       details->current_stage = StoreStage::Trusted;
       if (pending_secret == seqno)
@@ -1212,8 +1215,7 @@ namespace ccf::historical
       details->has_commit_evidence = commit_evidence_digest.has_value();
 
       details->entry_digest = entry_digest;
-      details->leaf =
-        ccf::entry_leaf(entry_digest, commit_evidence_digest, claims_digest);
+      details->leaf = leaf;
       if (!claims_digest.empty())
       {
         details->claims_digest = std::move(claims_digest);
