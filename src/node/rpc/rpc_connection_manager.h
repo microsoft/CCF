@@ -29,6 +29,7 @@
 #include "node/rpc/openssl_session_manager.h"
 #include "node/rpc/rpc_map.h"
 #include "node/session_metrics.h"
+#include "node/tls_policy.h"
 #include "tls/datagram_server.h"
 
 #include <algorithm>
@@ -130,6 +131,7 @@ namespace ccf
       ccf::Endorsement endorsement = endorsement_default;
       http::ParserConfiguration http_configuration;
       ccf::ApplicationProtocol app_protocol = "HTTP1";
+      bool require_pq_key_exchange = false;
 
       std::atomic<size_t> open_sessions{0};
       std::atomic<size_t> peak_sessions{0};
@@ -767,6 +769,7 @@ namespace ccf
           .key_pem = key_pem,
           .alpn = alpn,
           .plaintext = plaintext,
+          .require_pq_key_exchange = li->require_pq_key_exchange,
           .idle_timeout = idle_connection_timeout,
           .shared_next_id = &shared_conn_id,
           .inbound_admission = inbound_admission},
@@ -931,6 +934,7 @@ namespace ccf
     void update_listening_interface_options(
       const ccf::NodeInfoNetwork& node_info) override
     {
+      validate_rpc_tls_policy(node_info.rpc_interfaces, tls_policy().rpc);
       std::scoped_lock guard(interfaces_mutex);
       for (const auto& [name, interface] : node_info.rpc_interfaces)
       {
@@ -948,6 +952,7 @@ namespace ccf
         li->max_open_sessions_hard = interface.max_open_sessions_hard.value_or(
           max_open_sessions_hard_default);
         li->endorsement = interface.endorsement.value_or(endorsement_default);
+        li->require_pq_key_exchange = interface.tls_mode == TLSMode::RequirePQ;
         li->http_configuration =
           interface.http_configuration.value_or(http::ParserConfiguration{});
         li->app_protocol = interface.app_protocol.value_or("HTTP1");

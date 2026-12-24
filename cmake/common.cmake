@@ -123,7 +123,11 @@ endfunction()
 function(add_unit_test name)
   cmake_parse_arguments(PARSE_ARGV 1 PARSED_ARGS "DETECT_DEADLOCKS" "" "LABELS")
 
-  add_executable(${name} ${PARSED_ARGS_UNPARSED_ARGUMENTS})
+  add_executable(
+    ${name}
+    ${PARSED_ARGS_UNPARSED_ARGUMENTS}
+    ${CCF_DIR}/src/node/no_get_tls_policy.cpp
+  )
   target_include_directories(
     ${name}
     PRIVATE src ${CCFCRYPTO_INC} ${CCF_DIR}/3rdparty/test

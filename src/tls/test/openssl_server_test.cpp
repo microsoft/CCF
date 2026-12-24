@@ -640,10 +640,15 @@ namespace
     EchoServer(
       const std::string& cert,
       const std::string& key,
-      const std::string& host = "127.0.0.1")
+      const std::string& host = "127.0.0.1",
+      bool require_pq_key_exchange = false)
     {
       server = std::make_shared<OpenSSLServer>(
-        OpenSSLServer::Config{.host = host, .cert_pem = cert, .key_pem = key},
+        OpenSSLServer::Config{
+          .host = host,
+          .cert_pem = cert,
+          .key_pem = key,
+          .require_pq_key_exchange = require_pq_key_exchange},
         [this](
           uint64_t id,
           std::vector<uint8_t> d,
@@ -3987,6 +3992,19 @@ TEST_CASE("Server restricts TLS 1.3 ciphersuites to the configured list")
       handshake_and_inspect(s.port(), {}, "TLS_CHACHA20_POLY1305_SHA256");
     REQUIRE_FALSE(r.succeeded);
   }
+}
+
+TEST_CASE("RPC listener requires PQ key exchange with existing credentials")
+{
+  auto [cert, key] = make_server_cert();
+  EchoServer server(cert, key, "127.0.0.1", true);
+  CHECK(handshake_and_inspect(server.port(), "X25519MLKEM768").succeeded);
+  CHECK_FALSE(handshake_and_inspect(server.port(), "P-384").succeeded);
+  CHECK_FALSE(
+    handshake_and_inspect(server.port(), {}, {}, TLS1_2_VERSION).succeeded);
+  CHECK_THROWS(OpenSSLServer(
+    {.host = "127.0.0.1", .plaintext = true, .require_pq_key_exchange = true},
+    [](auto, auto, const auto&, bool) {}));
 }
 
 TEST_CASE("Server restricts key exchange groups to the configured list")

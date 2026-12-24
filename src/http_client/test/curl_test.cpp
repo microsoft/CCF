@@ -162,6 +162,14 @@ TEST_CASE("RequestBody supports replay")
     CURL_SEEKFUNC_FAIL);
 }
 
+TEST_CASE("PQ key exchange requires HTTPS")
+{
+  ccf::http_client::UniqueCURL curl;
+  ccf::http_client::require_pq_key_exchange(curl);
+  curl.set_opt(CURLOPT_URL, "http://127.0.0.1:1");
+  CHECK(curl_easy_perform(curl) == CURLE_UNSUPPORTED_PROTOCOL);
+}
+
 TEST_CASE("RequestBody supports empty bodies")
 {
   ccf::http_client::RequestBody body(std::vector<uint8_t>{});
@@ -416,7 +424,7 @@ TEST_CASE("Synchronous POST replays body after redirect")
   REQUIRE(parsed.at("body") == sent_body);
 }
 
-TEST_CASE("VERIFYHOST rejects a certificate SAN mismatch")
+TEST_CASE("Curl enforces hostname and PQ key exchange requirements")
 {
   // Guards the TLS hostname-verification hardening the node join client relies
   // on: with the same pinned CA and the same connection,
@@ -456,8 +464,13 @@ TEST_CASE("VERIFYHOST rejects a certificate SAN mismatch")
   auto perform_get = [&](
                        const std::string& url,
                        long verifyhost,
-                       const std::optional<std::string>& resolve_entry) {
+                       const std::optional<std::string>& resolve_entry,
+                       bool require_pq_key_exchange = false) {
     auto curl_handle = ccf::http_client::UniqueCURL();
+    if (require_pq_key_exchange)
+    {
+      ccf::http_client::require_pq_key_exchange(curl_handle);
+    }
     curl_handle.set_opt(CURLOPT_SSL_VERIFYPEER, 1L);
     curl_handle.set_opt(CURLOPT_SSL_VERIFYHOST, verifyhost);
     curl_handle.set_opt(CURLOPT_PROTOCOLS_STR, "https");
@@ -494,6 +507,16 @@ TEST_CASE("VERIFYHOST rejects a certificate SAN mismatch")
         callback));
     return result;
   };
+
+  SUBCASE("PQ key exchange rejects a classical-only TLS server")
+  {
+    const auto result = perform_get(
+      std::format("https://{}:{}/", tls_san, tls_port),
+      2L,
+      std::format("{}:{}:{}", tls_san, tls_port, tls_host),
+      true);
+    REQUIRE(result == CURLE_SSL_CONNECT_ERROR);
+  }
 
   SUBCASE("VERIFYHOST=2 rejects a host absent from the certificate SAN")
   {
