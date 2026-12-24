@@ -27,7 +27,8 @@ Before adding public token signing keys to a running CCF network, the IdP has to
       ]
     }
 
-The ``issuer`` field is an arbitrary identifier and should be used during token validation to differentiate between multiple issuers.
+The ``issuer`` field identifies the source of the signing keys.
+It does not by itself constrain the ``iss`` claim of tokens signed by those keys.
 
 After this proposal is accepted, signing keys for an issuer can be updated with a ``set_jwt_public_signing_keys`` proposal:
 
@@ -56,6 +57,14 @@ After this proposal is accepted, signing keys for an issuer can be updated with 
     }
 
 The ``"jwks"`` field contains the signing keys as a JWKS (`JSON Web Key Set <https://datatracker.ietf.org/doc/html/rfc7517>`_) document.
+
+.. warning::
+
+    If a JWK is registered without its own ``issuer`` field, CCF will not constrain the ``iss`` claim (and ``tid``, for Microsoft Entra) of tokens signed by that key, even if the issuer it is registered under names a single tenant.
+    Entra tenants share signing keys, so tokens from any Entra tenant could then be accepted.
+    To accept Entra v2.0 tokens from a single tenant only, set ``"issuer": "https://login.microsoftonline.com/<tenant_id>/v2.0"`` in each JWK.
+    Using ``https://login.microsoftonline.com/{tenantid}/v2.0`` instead accepts tokens from any tenant.
+    The host of a JWK's ``issuer`` must be the same as, or a parent domain of, the registered issuer's host.
 
 Setting up a token issuer with automatic key refresh
 ----------------------------------------------------
@@ -130,7 +139,12 @@ If an issuer should not be used anymore, then a ``remove_jwt_issuer`` proposal c
 Validating tokens
 -----------------
 
-Validating a token means checking its format, signature, and IdP- and app-specific claims. See :ccf_repo:`tests/js-authentication/src/endpoints.js` for an example on how to do this in TypeScript.
+Validating a token means checking its format, signature, and IdP- and app-specific claims.
+See :ccf_repo:`tests/js-authentication/src/endpoints.js` for an example on how to do this in TypeScript.
+
+CCF checks the ``iss`` and ``tid`` claims only against the signing key's constraint, if it has one, and never checks the audience (``aud``) claim.
+Apps must check any other claims they rely on.
+The key issuer reported to the app (``key_issuer`` in C++, ``keyIssuer`` in JavaScript) is the issuer the key was registered under, not the token's ``iss`` claim.
 
 Token signing keys are stored in the ``public:ccf.gov.jwt.public_signing_keys_metadata_v2`` kv map. The key is the key ID, matching the ``kid`` field in the token header, and the value is a list of metadata objects containing the public key, issuer, and optional constraint.
 
