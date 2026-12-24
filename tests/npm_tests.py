@@ -108,8 +108,15 @@ def generate_and_verify_jwk(client):
         # Components which do not belong to the key are rejected
         other_priv_pem, _ = infra.crypto.generate_rsa_keypair(key_size)
         other_jwk = jwk.JWK.from_pem(other_priv_pem.encode()).export(as_dict=True)
-        for field in ["n", "d", "dp"]:
-            bad_jwk = dict(ref_priv_jwk, **{field: other_jwk[field]})
+        for field, value in [
+            ("n", other_jwk["n"]),
+            ("d", other_jwk["d"]),
+            ("dp", other_jwk["dp"]),
+            ("e", "AQ"),  # One is not a public exponent
+            ("d", ref_priv_jwk["n"]),
+            ("n", b64encode(b"\x01" + bytes(16384 // 8)).decode()),
+        ]:
+            bad_jwk = dict(ref_priv_jwk, **{field: value})
             r = client.post("/app/rsaJwkToPem", body={"jwk": bad_jwk})
             assert r.status_code == http.HTTPStatus.INTERNAL_SERVER_ERROR, r.status_code
 

@@ -25,7 +25,8 @@ Hashing
 Asymmetric Keys
 -----------------------
 
-CCF supports EC and RSA keys; public keys are held in [RSA|EC]PublicKey objects and private keys in [RSA|EC]KeyPair objects. [RSA|EC]KeyPair automatically generate random keys when constructed via :cpp:func:`ECKeyPairPtr ccf::crypto::make_ec_key_pair(CurveID)` or :cpp:func:`RSAKeyPairPtr ccf::crypto::make_rsa_key_pair(size_t, size_t)`.
+CCF supports EC, RSA, Ed25519, X25519 and ML-DSA keys.
+To generate a new EC or RSA key pair, use :cpp:func:`ECKeyPairPtr ccf::crypto::make_ec_key_pair(CurveID)` or :cpp:func:`RSAKeyPairPtr ccf::crypto::make_rsa_key_pair(size_t, size_t)`.
 
 .. doxygenclass:: ccf::crypto::ECPublicKey
   :project: CCF
@@ -58,15 +59,20 @@ CCF supports EC and RSA keys; public keys are held in [RSA|EC]PublicKey objects 
 Importing private keys
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Private keys imported from PEM or JWK are checked as follows.
+The following checks apply when importing private keys from PEM or JWK, including through the corresponding ``ccf.crypto`` JavaScript functions.
 
-- EC keys are rejected unless the public key belongs to the private key.
-- EdDSA keys are rejected unless they are Ed25519 or X25519 keys, and a JWK is rejected unless its ``x`` is the public key of its ``d``.
-- RSA keys are rejected unless ``n`` is the product of ``p`` and ``q``, and ``d``, ``dp``, ``dq`` and ``qi`` are consistent with them and with ``e``.
+- EC public and private components must match.
+- ``make_eddsa_key_pair`` and ``make_eddsa_public_key`` accept only Ed25519 and X25519 keys.
+  A private JWK's ``x`` must match the public key derived from ``d``.
+  Only Ed25519 supports signing and signature verification.
+- ``make_rsa_key_pair`` requires the two-factor RSA form and a modulus ``n`` of at most 16384 bits.
+  Each JWK component is limited to 2732 base64url characters, the padded length of a 16384-bit integer.
+  The remaining components must be positive and less than ``n``.
+  The factors ``p`` and ``q`` and the public exponent ``e`` must be odd and greater than one.
+  The product of the factors must equal ``n``, and the private exponent ``d`` and CRT parameters ``dp``, ``dq`` and ``qi`` must be consistent with the factors and ``e``.
 
-The factors of an RSA key are not tested for primality, as that takes too long to run on every import.
-EdDSA public keys imported from PEM are also rejected unless they are Ed25519 or X25519 keys.
-RSA keys are not recommended in practice; prefer EC or ML-DSA keys.
+RSA import checks component consistency, not the primality of the factors.
+For signatures, prefer EC or ML-DSA keys to RSA keys.
 
 ML-DSA Signing Keys
 ~~~~~~~~~~~~~~~~~~~

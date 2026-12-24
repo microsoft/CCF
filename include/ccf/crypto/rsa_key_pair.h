@@ -52,19 +52,20 @@ namespace ccf::crypto
     size_t public_exponent = default_rsa_public_exponent);
 
   /**
-   * Create a public / private RSA key pair from existing private key data
+   * Import a two-factor RSA private key from PEM. The modulus must be at
+   * most 16384 bits. The factors are not tested for primality.
    *
-   * @throws std::invalid_argument if the components of the key do not belong
-   * together. The factors are not tested for primality.
+   * @throws std::invalid_argument if the decoded key has extra factors,
+   * out-of-range components or inconsistent components.
    */
   RSAKeyPairPtr make_rsa_key_pair(const Pem& pem);
 
   /**
-   * Create a public / private RSA key pair from existing JsonWebKeyRSAPrivate
-   * object
+   * Import a two-factor RSA private key from a JWK. The modulus must be at
+   * most 16384 bits. The factors are not tested for primality.
    *
-   * @throws std::invalid_argument if the components of the key do not belong
-   * together. The factors are not tested for primality.
+   * @throws std::invalid_argument if a component exceeds 2732 base64url
+   * characters or the decoded components are out of range or inconsistent.
    */
   RSAKeyPairPtr make_rsa_key_pair(const JsonWebKeyRSAPrivate& jwk);
 }

@@ -4,16 +4,43 @@
 #include "crypto/openssl/rsa_key_pair.h"
 
 #include "ccf/crypto/openssl/openssl_wrappers.h"
-#include "crypto/openssl/bignum.h"
 #include "crypto/openssl/hash.h"
 
 #include <climits>
 #include <format>
 #include <openssl/core_names.h>
+#include <openssl/param_build.h>
+#include <openssl/rsa.h>
+#include <utility>
 
 namespace
 {
   using namespace ccf::crypto::OpenSSL;
+
+  using SecretBignum = Unique_SSL_OBJECT<BIGNUM, BN_secure_new, BN_clear_free>;
+
+  SecretBignum rsa_component_from_jwk(const std::string& encoded)
+  {
+    // Bound the decode too, allowing for base64 padding.
+    constexpr size_t MAX_BYTES = OPENSSL_RSA_MAX_MODULUS_BITS / CHAR_BIT;
+    constexpr size_t MAX_ENCODED_SIZE = 4 * ((MAX_BYTES + 2) / 3);
+    if (encoded.size() > MAX_ENCODED_SIZE)
+    {
+      throw std::invalid_argument("RSA private JWK component is too large");
+    }
+
+    SecretBignum value;
+    auto bytes = ccf::ds::raw_from_b64url(encoded);
+    if (bytes.empty())
+    {
+      throw std::invalid_argument("RSA private JWK component is empty");
+    }
+    auto* result =
+      BN_bin2bn(bytes.data(), static_cast<int>(bytes.size()), value);
+    OPENSSL_cleanse(bytes.data(), bytes.size());
+    CHECKNULL(result);
+    return value;
+  }
 
   // Rejects an RSA private key whose components do not belong together. p and
   // q are not tested for primality, which is too slow to run on every import.
@@ -28,40 +55,63 @@ namespace
     const BIGNUM* qi)
   {
     const auto* one = BN_value_one();
-    bool ok = BN_cmp(p, one) > 0 && BN_cmp(q, one) > 0 &&
-      BN_is_negative(e) == 0 && BN_is_negative(d) == 0 &&
-      BN_is_negative(qi) == 0 && BN_cmp(qi, p) < 0;
-    if (ok)
+    // Bound all operands before the first multiplication, including when
+    // the supplied factors have no relation to the modulus.
+    if (BN_num_bits(n) > OPENSSL_RSA_MAX_MODULUS_BITS)
     {
-      Unique_BN_CTX ctx;
-      Unique_BIGNUM p1(BN_new(), BN_clear_free);
-      Unique_BIGNUM q1(BN_new(), BN_clear_free);
-      Unique_BIGNUM t(BN_new(), BN_clear_free);
-      BN_set_flags(p1, BN_FLG_CONSTTIME);
-      BN_set_flags(q1, BN_FLG_CONSTTIME);
-      BN_set_flags(t, BN_FLG_CONSTTIME);
-      CHECK1(BN_sub(p1, p, one));
-      CHECK1(BN_sub(q1, q, one));
-
-      CHECK1(BN_mul(t, p, q, ctx));
-      ok = BN_cmp(t, n) == 0;
-      // d inverts e modulo p - 1 and q - 1, and the CRT exponents are d
-      // reduced by each.
-      for (const auto& [m, crt_exponent] :
-           {std::pair<BIGNUM*, const BIGNUM*>{p1, dp}, {q1, dq}})
-      {
-        CHECK1(BN_mod_mul(t, e, d, m, ctx));
-        ok = ok && BN_is_one(t) == 1;
-        CHECK1(BN_nnmod(t, d, m, ctx));
-        ok = ok && BN_cmp(t, crt_exponent) == 0;
-      }
-      CHECK1(BN_mod_mul(t, q, qi, p, ctx));
-      ok = ok && BN_is_one(t) == 1;
+      throw std::invalid_argument(std::format(
+        "RSA modulus exceeds the maximum of {} bits",
+        OPENSSL_RSA_MAX_MODULUS_BITS));
     }
-    if (!ok)
+    for (const auto* component : {e, d, p, q, dp, dq, qi})
     {
-      throw std::invalid_argument(
-        "RSA private key components are inconsistent");
+      if (BN_cmp(component, one) < 0 || BN_cmp(component, n) >= 0)
+      {
+        throw std::invalid_argument("RSA private key component out of range");
+      }
+    }
+    for (const auto* component : {e, p, q})
+    {
+      if (BN_is_one(component) != 0 || BN_is_odd(component) == 0)
+      {
+        throw std::invalid_argument(
+          "RSA e, p and q must be odd and greater than one");
+      }
+    }
+
+    constexpr auto INCONSISTENT = "RSA private key components are inconsistent";
+    Unique_BN_CTX ctx;
+    SecretBignum t;
+    BN_set_flags(t, BN_FLG_CONSTTIME);
+    CHECK1(BN_mul(t, p, q, ctx));
+    if (BN_cmp(t, n) != 0 || BN_cmp(qi, p) >= 0)
+    {
+      throw std::invalid_argument(INCONSISTENT);
+    }
+
+    // d inverts e modulo each factor minus one. Compare the residues,
+    // not a specific representative of the private exponent.
+    SecretBignum m;
+    BN_set_flags(m, BN_FLG_CONSTTIME);
+    for (const auto& [factor, crt_exponent] :
+         {std::pair{p, dp}, std::pair{q, dq}})
+    {
+      CHECK1(BN_sub(m, factor, one));
+      CHECK1(BN_mod_mul(t, e, d, m, ctx));
+      if (BN_is_one(t) == 0)
+      {
+        throw std::invalid_argument(INCONSISTENT);
+      }
+      CHECK1(BN_nnmod(t, d, m, ctx));
+      if (BN_cmp(t, crt_exponent) != 0)
+      {
+        throw std::invalid_argument(INCONSISTENT);
+      }
+    }
+    CHECK1(BN_mod_mul(t, q, qi, p, ctx));
+    if (BN_is_one(t) == 0)
+    {
+      throw std::invalid_argument(INCONSISTENT);
     }
   }
 }
@@ -109,6 +159,20 @@ namespace ccf::crypto
       throw std::logic_error(
         "Cannot construct RSAKeyPair_OpenSSL from non-RSA key");
     }
+    // OpenSSL cannot export parameters for a zero modulus.
+    if (EVP_PKEY_get_bits(key) == 0)
+    {
+      throw std::invalid_argument("RSA modulus out of range");
+    }
+    // Query the presence of an extra factor without exporting its value.
+    OSSL_PARAM extra[] = {
+      OSSL_PARAM_construct_BN(OSSL_PKEY_PARAM_RSA_FACTOR3, nullptr, 0),
+      OSSL_PARAM_construct_end()};
+    CHECK1(EVP_PKEY_get_params(key, extra));
+    if (OSSL_PARAM_modified(&extra[0]) != 0)
+    {
+      throw std::invalid_argument("Multi-prime RSA keys are not supported");
+    }
     check_rsa_components(
       get_bn_param(OSSL_PKEY_PARAM_RSA_N),
       get_bn_param(OSSL_PKEY_PARAM_RSA_E),
@@ -122,83 +186,41 @@ namespace ccf::crypto
 
   RSAKeyPair_OpenSSL::RSAKeyPair_OpenSSL(const JsonWebKeyRSAPrivate& jwk)
   {
-    auto d_raw = ccf::ds::raw_from_b64url(jwk.d);
-    auto p_raw = ccf::ds::raw_from_b64url(jwk.p);
-    auto q_raw = ccf::ds::raw_from_b64url(jwk.q);
-    auto dp_raw = ccf::ds::raw_from_b64url(jwk.dp);
-    auto dq_raw = ccf::ds::raw_from_b64url(jwk.dq);
-    auto qi_raw = ccf::ds::raw_from_b64url(jwk.qi);
-
-    Unique_BIGNUM d = bn_from_bytes(d_raw);
-    Unique_BIGNUM p = bn_from_bytes(p_raw);
-    Unique_BIGNUM q = bn_from_bytes(q_raw);
-    Unique_BIGNUM dp = bn_from_bytes(dp_raw);
-    Unique_BIGNUM dq = bn_from_bytes(dq_raw);
-    Unique_BIGNUM qi = bn_from_bytes(qi_raw);
-
-    // Note: raw vectors are big endians while OSSL_PARAM_construct_BN expects
-    // native endianness
-    std::vector<uint8_t> d_raw_native(d_raw.size());
-    std::vector<uint8_t> p_raw_native(p_raw.size());
-    std::vector<uint8_t> q_raw_native(q_raw.size());
-    std::vector<uint8_t> dp_raw_native(dp_raw.size());
-    std::vector<uint8_t> dq_raw_native(dq_raw.size());
-    std::vector<uint8_t> qi_raw_native(qi_raw.size());
-    CHECKPOSITIVE(BN_bn2nativepad(d, d_raw_native.data(), d_raw_native.size()));
-    CHECKPOSITIVE(BN_bn2nativepad(p, p_raw_native.data(), p_raw_native.size()));
-    CHECKPOSITIVE(BN_bn2nativepad(q, q_raw_native.data(), q_raw_native.size()));
-    CHECKPOSITIVE(
-      BN_bn2nativepad(dp, dp_raw_native.data(), dp_raw_native.size()));
-    CHECKPOSITIVE(
-      BN_bn2nativepad(dq, dq_raw_native.data(), dq_raw_native.size()));
-    CHECKPOSITIVE(
-      BN_bn2nativepad(qi, qi_raw_native.data(), qi_raw_native.size()));
-
-    auto [n_raw, e_raw] = rsa_public_raw_from_jwk(jwk);
+    if (jwk.kty != JsonWebKeyType::RSA)
+    {
+      throw std::logic_error("Cannot construct RSA key pair from non-RSA JWK");
+    }
+    const auto n = rsa_component_from_jwk(jwk.n);
+    const auto e = rsa_component_from_jwk(jwk.e);
+    const auto d = rsa_component_from_jwk(jwk.d);
+    const auto p = rsa_component_from_jwk(jwk.p);
+    const auto q = rsa_component_from_jwk(jwk.q);
+    const auto dp = rsa_component_from_jwk(jwk.dp);
+    const auto dq = rsa_component_from_jwk(jwk.dq);
+    const auto qi = rsa_component_from_jwk(jwk.qi);
 
     // Checked before import, as a provider may replace components it derives.
-    check_rsa_components(
-      bn_from_bytes(ccf::ds::raw_from_b64url(jwk.n)),
-      bn_from_bytes(ccf::ds::raw_from_b64url(jwk.e)),
-      d,
-      p,
-      q,
-      dp,
-      dq,
-      qi);
+    check_rsa_components(n, e, d, p, q, dp, dq, qi);
 
-    // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
-    OSSL_PARAM params[9];
-    params[0] = OSSL_PARAM_construct_BN(
-      OSSL_PKEY_PARAM_RSA_N, n_raw.data(), n_raw.size());
-    params[1] = OSSL_PARAM_construct_BN(
-      OSSL_PKEY_PARAM_RSA_E, e_raw.data(), e_raw.size());
-    params[2] = OSSL_PARAM_construct_BN(
-      OSSL_PKEY_PARAM_RSA_D, d_raw_native.data(), d_raw_native.size());
-    params[3] = OSSL_PARAM_construct_BN(
-      OSSL_PKEY_PARAM_RSA_FACTOR1, p_raw_native.data(), p_raw_native.size());
-    params[4] = OSSL_PARAM_construct_BN(
-      OSSL_PKEY_PARAM_RSA_FACTOR2, q_raw_native.data(), q_raw_native.size());
-    params[5] = OSSL_PARAM_construct_BN(
-      OSSL_PKEY_PARAM_RSA_EXPONENT1,
-      dp_raw_native.data(),
-      dp_raw_native.size());
-    params[6] = OSSL_PARAM_construct_BN(
-      OSSL_PKEY_PARAM_RSA_EXPONENT2,
-      dq_raw_native.data(),
-      dq_raw_native.size());
-    params[7] = OSSL_PARAM_construct_BN(
-      OSSL_PKEY_PARAM_RSA_COEFFICIENT1,
-      qi_raw_native.data(),
-      qi_raw_native.size());
-    params[8] = OSSL_PARAM_construct_end();
-    // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
+    // The builder preserves secure allocation for the native-endian copies.
+    Unique_SSL_OBJECT<OSSL_PARAM_BLD, OSSL_PARAM_BLD_new, OSSL_PARAM_BLD_free>
+      builder;
+    CHECK1(OSSL_PARAM_BLD_push_BN(builder, OSSL_PKEY_PARAM_RSA_N, n));
+    CHECK1(OSSL_PARAM_BLD_push_BN(builder, OSSL_PKEY_PARAM_RSA_E, e));
+    CHECK1(OSSL_PARAM_BLD_push_BN(builder, OSSL_PKEY_PARAM_RSA_D, d));
+    CHECK1(OSSL_PARAM_BLD_push_BN(builder, OSSL_PKEY_PARAM_RSA_FACTOR1, p));
+    CHECK1(OSSL_PARAM_BLD_push_BN(builder, OSSL_PKEY_PARAM_RSA_FACTOR2, q));
+    CHECK1(OSSL_PARAM_BLD_push_BN(builder, OSSL_PKEY_PARAM_RSA_EXPONENT1, dp));
+    CHECK1(OSSL_PARAM_BLD_push_BN(builder, OSSL_PKEY_PARAM_RSA_EXPONENT2, dq));
+    CHECK1(
+      OSSL_PARAM_BLD_push_BN(builder, OSSL_PKEY_PARAM_RSA_COEFFICIENT1, qi));
+    Unique_SSL_OBJECT<OSSL_PARAM, nullptr, OSSL_PARAM_free> params(
+      OSSL_PARAM_BLD_to_param(builder), OSSL_PARAM_free);
 
     Unique_EVP_PKEY_CTX pctx("RSA");
     CHECK1(EVP_PKEY_fromdata_init(pctx));
     EVP_PKEY* parsed = nullptr;
-    const auto rc = EVP_PKEY_fromdata(
-      pctx, &parsed, EVP_PKEY_KEYPAIR, static_cast<OSSL_PARAM*>(params));
+    const auto rc = EVP_PKEY_fromdata(pctx, &parsed, EVP_PKEY_KEYPAIR, params);
     key.reset(parsed);
     CHECK1(rc);
   }

@@ -44,9 +44,12 @@
 #include <doctest/doctest.h>
 #include <exception>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <mutex>
+#include <openssl/core_names.h>
 #include <openssl/objects.h>
+#include <openssl/rsa.h>
 #include <optional>
 #include <span>
 #include <sys/mman.h>
@@ -776,9 +779,11 @@ TEST_CASE("EC private key imports reject inconsistent key pairs")
 
 // PEM-encodes a PKCS#1 RSAPrivateKey holding the components of a JWK. The
 // structure is assembled by hand as some providers refuse or repair such a key.
-static Pem rsa_private_pem_from_jwk(const JsonWebKeyRSAPrivate& jwk)
+static Pem rsa_private_pem_from_jwk(
+  const JsonWebKeyRSAPrivate& jwk, bool with_extra_factor = false)
 {
-  std::vector<uint8_t> body = {0x02, 0x01, 0x00};
+  std::vector<uint8_t> body = {
+    0x02, 0x01, static_cast<uint8_t>(with_extra_factor ? 1 : 0)};
   for (const auto& field :
        {jwk.n, jwk.e, jwk.d, jwk.p, jwk.q, jwk.dp, jwk.dq, jwk.qi})
   {
@@ -791,7 +796,26 @@ static Pem rsa_private_pem_from_jwk(const JsonWebKeyRSAPrivate& jwk)
     const auto element = der_tlv(0x02, value);
     body.insert(body.end(), element.begin(), element.end());
   }
+  if (with_extra_factor)
+  {
+    // Append one OtherPrimeInfo without changing the two original factors.
+    const auto extra = der_tlv(
+      0x30,
+      der_tlv(0x30, {0x02, 0x01, 0x03, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01}));
+    body.insert(body.end(), extra.begin(), extra.end());
+  }
   return pem_from_der("RSA PRIVATE KEY", der_tlv(0x30, body));
+}
+
+static void check_rsa_import_rejected(
+  const JsonWebKeyRSAPrivate& jwk, const char* reason)
+{
+  CHECK_THROWS_WITH_AS(
+    make_rsa_key_pair(jwk), doctest::Contains(reason), std::invalid_argument);
+  CHECK_THROWS_WITH_AS(
+    make_rsa_key_pair(rsa_private_pem_from_jwk(jwk)),
+    doctest::Contains(reason),
+    std::invalid_argument);
 }
 
 TEST_CASE("RSA private key imports reject inconsistent components")
@@ -803,15 +827,24 @@ TEST_CASE("RSA private key imports reject inconsistent components")
 
   // The controls show both encodings are otherwise importable, so that the
   // rejections below are of the inconsistency alone.
-  CHECK(make_rsa_key_pair(good)->public_key_der() == public_der);
-  CHECK(
-    make_rsa_key_pair(rsa_private_pem_from_jwk(good))->public_key_der() ==
-    public_der);
+  for (const auto& imported :
+       {make_rsa_key_pair(good),
+        make_rsa_key_pair(rsa_private_pem_from_jwk(good))})
+  {
+    CHECK(imported->public_key_der() == public_der);
+    const auto sig = imported->sign(contents, MDType::SHA256);
+    CHECK(kp->verify(
+      contents.data(),
+      contents.size(),
+      sig.data(),
+      sig.size(),
+      MDType::SHA256));
+  }
 
   using Field = std::string JsonWebKeyRSAPrivate::*;
-  std::vector<std::pair<std::string, JsonWebKeyRSAPrivate>> bad;
   for (const auto& [name, field] : std::vector<std::pair<std::string, Field>>{
          {"n", &JsonWebKeyRSAPrivate::n},
+         {"e", &JsonWebKeyRSAPrivate::e},
          {"d", &JsonWebKeyRSAPrivate::d},
          {"p", &JsonWebKeyRSAPrivate::p},
          {"q", &JsonWebKeyRSAPrivate::q},
@@ -819,26 +852,88 @@ TEST_CASE("RSA private key imports reject inconsistent components")
          {"dq", &JsonWebKeyRSAPrivate::dq},
          {"qi", &JsonWebKeyRSAPrivate::qi}})
   {
-    bad.emplace_back(name + " of another key", good);
-    bad.back().second.*field = other.*field;
-  }
-  // Both keys have the same e, so another valid exponent stands in for it.
-  bad.emplace_back("e of 65539", good);
-  bad.back().second.e = "AQAD";
-  bad.emplace_back("p of zero", good);
-  bad.back().second.p = "AA";
+    CAPTURE(name);
+    auto jwk = good;
+    // Both keys have the same e, so use 65539 instead.
+    jwk.*field = name == "e" ? "AQAD" : other.*field;
+    check_rsa_import_rejected(jwk, "RSA private key component");
 
-  for (const auto& [name, jwk] : bad)
+    jwk.*field = "AA"; // zero
+    check_rsa_import_rejected(jwk, "out of range");
+    if (name != "n")
+    {
+      jwk.*field = good.n;
+      check_rsa_import_rejected(jwk, "out of range");
+    }
+  }
+
+  for (const auto field : std::initializer_list<Field>{
+         &JsonWebKeyRSAPrivate::e,
+         &JsonWebKeyRSAPrivate::p,
+         &JsonWebKeyRSAPrivate::q})
+  {
+    auto jwk = good;
+    for (const auto* value : {"AQ", "Ag"}) // one and two
+    {
+      jwk.*field = value;
+      check_rsa_import_rejected(jwk, "odd and greater than one");
+    }
+  }
+
+  auto jwk = good;
+  jwk.qi = good.p;
+  check_rsa_import_rejected(jwk, "components are inconsistent");
+  jwk = good;
+  jwk.kty = JsonWebKeyType::EC;
+  CHECK_THROWS_WITH_AS(
+    make_rsa_key_pair(jwk),
+    "Cannot construct RSA key pair from non-RSA JWK",
+    std::logic_error);
+
+  CHECK_THROWS_WITH_AS(
+    make_rsa_key_pair(rsa_private_pem_from_jwk(good, true)),
+    "Multi-prime RSA keys are not supported",
+    std::invalid_argument);
+}
+
+TEST_CASE("RSA private key imports bound work before checking consistency")
+{
+  auto jwk = make_rsa_key_pair(2048)->private_key_jwk();
+  // At the limit the modulus is checked against the factors. One bit over,
+  // the size check rejects it before doing any arithmetic.
+  std::vector<uint8_t> modulus(OPENSSL_RSA_MAX_MODULUS_BITS / 8, 0xff);
+  jwk.n = ccf::ds::b64url_from_raw(modulus, false);
+  check_rsa_import_rejected(jwk, "components are inconsistent");
+  modulus.insert(modulus.begin(), 1);
+  jwk.n = ccf::ds::b64url_from_raw(modulus, false);
+  check_rsa_import_rejected(jwk, "RSA modulus exceeds");
+
+  jwk.n += "A";
+  CHECK_THROWS_WITH_AS(
+    make_rsa_key_pair(jwk),
+    "RSA private JWK component is too large",
+    std::invalid_argument);
+  jwk.n.clear();
+  CHECK_THROWS_WITH_AS(
+    make_rsa_key_pair(jwk),
+    "RSA private JWK component is empty",
+    std::invalid_argument);
+}
+
+TEST_CASE("RSA PEM private component copies use OpenSSL secure storage")
+{
+  RSAKeyPair_OpenSSL key(make_rsa_key_pair(2048)->private_key_pem());
+  for (const auto* name :
+       {OSSL_PKEY_PARAM_RSA_D,
+        OSSL_PKEY_PARAM_RSA_FACTOR1,
+        OSSL_PKEY_PARAM_RSA_FACTOR2,
+        OSSL_PKEY_PARAM_RSA_EXPONENT1,
+        OSSL_PKEY_PARAM_RSA_EXPONENT2,
+        OSSL_PKEY_PARAM_RSA_COEFFICIENT1})
   {
     CAPTURE(name);
-    CHECK_THROWS_WITH_AS(
-      make_rsa_key_pair(jwk),
-      "RSA private key components are inconsistent",
-      std::invalid_argument);
-    CHECK_THROWS_WITH_AS(
-      make_rsa_key_pair(rsa_private_pem_from_jwk(jwk)),
-      "RSA private key components are inconsistent",
-      std::invalid_argument);
+    const auto component = key.get_bn_param(name);
+    CHECK(BN_get_flags(component, BN_FLG_SECURE) != 0);
   }
 }
 
