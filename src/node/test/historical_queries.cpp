@@ -406,7 +406,7 @@ struct MaintenanceCache : public ccf::historical::StateCache
     });
   }
 
-  size_t expected_reply_visits(ccf::SeqNo seqno)
+  std::pair<size_t, bool> expected_reply_visits(ccf::SeqNo seqno)
   {
     std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
     const auto consumer_count = [this](ccf::SeqNo entry) {
@@ -418,12 +418,13 @@ struct MaintenanceCache : public ccf::historical::StateCache
       });
     };
     size_t count = consumer_count(seqno);
-    if (is_fetching_for_secret(seqno))
+    const bool fetching_secret = is_fetching_for_secret(seqno);
+    if (fetching_secret)
     {
       // Providing the secret makes a separate pass over its own consumers
       count += consumer_count(pending_secret->secret_seqno);
     }
-    return count;
+    return {count, fetching_secret};
   }
 
   void check_reply_invariants()
@@ -1248,11 +1249,12 @@ TEST_CASE("StateCache maintenance bookkeeping under random operations")
               const auto write = reader->writes.at(roll(reader->writes.size()));
               for (auto seqno = write.from; seqno <= write.to; ++seqno)
               {
-                const auto expected = cache.expected_reply_visits(seqno);
+                const auto [expected, fetching_secret] =
+                  cache.expected_reply_visits(seqno);
                 const auto accepted =
                   cache.handle_ledger_entry(seqno, ledger.at(seqno));
                 const auto visited = cache.reply_work().requests_visited;
-                if (active_state == &state)
+                if (!fetching_secret)
                 {
                   REQUIRE(visited == (accepted ? expected : 0));
                 }
@@ -1704,9 +1706,9 @@ TEST_CASE("StateCache shares a rekey reply with an earlier receipt request")
   requested.insert(earlier);
   requested.insert(later);
   REQUIRE(cache.get_states_for(1, requested).empty());
-  provide_rekey_until_signature(cache, ledger, rekey_seqno, signature);
   SUBCASE("A damaged private domain cannot satisfy the shared read")
   {
+    provide_rekey_until_signature(cache, ledger, rekey_seqno, signature);
     auto corrupted = ledger.at(rekey_seqno);
     corrupted.back() ^= 1;
     REQUIRE_FALSE(cache.handle_ledger_entry(rekey_seqno, corrupted));
@@ -1718,6 +1720,7 @@ TEST_CASE("StateCache shares a rekey reply with an earlier receipt request")
   }
   SUBCASE("The direct request gets the rekey's receipt first")
   {
+    provide_rekey_until_signature(cache, ledger, rekey_seqno, signature);
     REQUIRE(cache.handle_ledger_entry(rekey_seqno, ledger.at(rekey_seqno)));
     REQUIRE(cache.get_state_at(0, rekey_seqno) != nullptr);
     REQUIRE(cache.drop_cached_states(0));
@@ -1725,6 +1728,7 @@ TEST_CASE("StateCache shares a rekey reply with an earlier receipt request")
   SUBCASE("Only the earlier request remains when the secret arrives")
   {
     REQUIRE(cache.drop_cached_states(0));
+    provide_rekey_until_signature(cache, ledger, rekey_seqno, signature);
   }
   REQUIRE(cache.handle_ledger_entry(earlier, ledger.at(earlier)));
   REQUIRE(cache.handle_ledger_entry(rekey_seqno, ledger.at(rekey_seqno)));

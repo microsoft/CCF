@@ -3099,12 +3099,24 @@ def run_recovery_after_rekeys(args):
             network.consortium.trigger_ledger_rekey(primary)
             network.txs.issue(network, number_txs=1)
 
-        network = test_recover_service(
-            network, args, from_snapshot=True, isolate_latest_snapshot=True
-        )
-        get_and_verify_historical_receipt(network, ref_msg)
-
-        network.stop_all_nodes()
+        recovered_networks = []
+        try:
+            recovered = test_recover_service(
+                network,
+                args,
+                from_snapshot=True,
+                isolate_latest_snapshot=True,
+                recovered_networks=recovered_networks,
+            )
+            get_and_verify_historical_receipt(recovered, ref_msg)
+            recovered.stop_all_nodes()
+        finally:
+            for recovered_network in reversed(recovered_networks):
+                recovered_network.stop_all_nodes(
+                    skip_verification=True,
+                    check_file_invariants=False,
+                    skip_verify_chunking=True,
+                )
 
 
 def run_recovery_cose_only(args):

@@ -1229,15 +1229,20 @@ namespace ccf::historical
 
     void fetch_next_entry_for_secret(PendingSecret& pending)
     {
-      const auto previous = pending.fetching_seqno++;
-      const auto next = pending.fetching_seqno;
-      forget_pending_fetch_if_expired(previous);
+      const auto previous = pending.fetching_seqno;
+      const auto next = previous + 1;
 
       const auto [it, inserted] = maintenance.pending_fetches.try_emplace(next);
       if (inserted)
       {
         // Set this first, so that tick retries the fetch if it throws
         it->second.time_until_fetch = slow_fetch_threshold;
+      }
+
+      pending.fetching_seqno = next;
+      forget_pending_fetch_if_expired(previous);
+      if (inserted)
+      {
         fetch_entry_at(next);
       }
     }
