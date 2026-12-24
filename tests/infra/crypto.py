@@ -473,6 +473,19 @@ def get_validity_period_from_pem_cert(pem: str):
     return cert.not_valid_before_utc, cert.not_valid_after_utc
 
 
+def mldsa_parameter_set(public_key) -> MLDSAParameterSet:
+    """Parameter set of an ML-DSA public key."""
+    key_types = {
+        mldsa.MLDSA44PublicKey: MLDSAParameterSet.ML_DSA_44,
+        mldsa.MLDSA65PublicKey: MLDSAParameterSet.ML_DSA_65,
+        mldsa.MLDSA87PublicKey: MLDSAParameterSet.ML_DSA_87,
+    }
+    for key_type, parameter_set in key_types.items():
+        if isinstance(public_key, key_type):
+            return parameter_set
+    raise ValueError(f"Not an ML-DSA public key: {type(public_key).__name__}")
+
+
 def datetime_to_X509time(datetime: datetime):
     return UTCTime.fromDateTime(datetime)
 
