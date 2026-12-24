@@ -1454,9 +1454,10 @@ namespace ccf::historical
       // SeqNoCollection is ordered, so only the first can be 0
       if (seqnos.front() == ccf::SEQNO_UNKNOWN)
       {
-        throw std::logic_error(
-          "Invalid range for historical query: Cannot request seqno 0, the "
-          "first transaction is at seqno 1");
+        throw std::logic_error(std::format(
+          "Invalid range for historical query: Cannot request seqno {}, the "
+          "first transaction is at seqno 1",
+          ccf::SEQNO_UNKNOWN));
       }
 
       std::scoped_lock guard(requests_lock);
