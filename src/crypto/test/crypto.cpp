@@ -774,6 +774,74 @@ TEST_CASE("EC private key imports reject inconsistent key pairs")
   }
 }
 
+// PEM-encodes a PKCS#1 RSAPrivateKey holding the components of a JWK. The
+// structure is assembled by hand as some providers refuse or repair such a key.
+static Pem rsa_private_pem_from_jwk(const JsonWebKeyRSAPrivate& jwk)
+{
+  std::vector<uint8_t> body = {0x02, 0x01, 0x00};
+  for (const auto& field :
+       {jwk.n, jwk.e, jwk.d, jwk.p, jwk.q, jwk.dp, jwk.dq, jwk.qi})
+  {
+    auto value = ccf::ds::raw_from_b64url(field);
+    // A leading zero keeps an INTEGER with its top bit set positive.
+    if (value.empty() || (value.front() & 0x80) != 0)
+    {
+      value.insert(value.begin(), 0);
+    }
+    const auto element = der_tlv(0x02, value);
+    body.insert(body.end(), element.begin(), element.end());
+  }
+  return pem_from_der("RSA PRIVATE KEY", der_tlv(0x30, body));
+}
+
+TEST_CASE("RSA private key imports reject inconsistent components")
+{
+  const auto kp = make_rsa_key_pair();
+  const auto good = kp->private_key_jwk();
+  const auto other = make_rsa_key_pair()->private_key_jwk();
+  const auto public_der = kp->public_key_der();
+
+  // The controls show both encodings are otherwise importable, so that the
+  // rejections below are of the inconsistency alone.
+  CHECK(make_rsa_key_pair(good)->public_key_der() == public_der);
+  CHECK(
+    make_rsa_key_pair(rsa_private_pem_from_jwk(good))->public_key_der() ==
+    public_der);
+
+  using Field = std::string JsonWebKeyRSAPrivate::*;
+  std::vector<std::pair<std::string, JsonWebKeyRSAPrivate>> bad;
+  for (const auto& [name, field] : std::vector<std::pair<std::string, Field>>{
+         {"n", &JsonWebKeyRSAPrivate::n},
+         {"d", &JsonWebKeyRSAPrivate::d},
+         {"p", &JsonWebKeyRSAPrivate::p},
+         {"q", &JsonWebKeyRSAPrivate::q},
+         {"dp", &JsonWebKeyRSAPrivate::dp},
+         {"dq", &JsonWebKeyRSAPrivate::dq},
+         {"qi", &JsonWebKeyRSAPrivate::qi}})
+  {
+    bad.emplace_back(name + " of another key", good);
+    bad.back().second.*field = other.*field;
+  }
+  // Both keys have the same e, so another valid exponent stands in for it.
+  bad.emplace_back("e of 65539", good);
+  bad.back().second.e = "AQAD";
+  bad.emplace_back("p of zero", good);
+  bad.back().second.p = "AA";
+
+  for (const auto& [name, jwk] : bad)
+  {
+    CAPTURE(name);
+    CHECK_THROWS_WITH_AS(
+      make_rsa_key_pair(jwk),
+      "RSA private key components are inconsistent",
+      std::invalid_argument);
+    CHECK_THROWS_WITH_AS(
+      make_rsa_key_pair(rsa_private_pem_from_jwk(jwk)),
+      "RSA private key components are inconsistent",
+      std::invalid_argument);
+  }
+}
+
 TEST_CASE("Malformed, wrong-family and unsupported key material is rejected")
 {
   const auto rsa = make_rsa_key_pair();
@@ -789,6 +857,15 @@ TEST_CASE("Malformed, wrong-family and unsupported key material is rejected")
   CHECK_THROWS_AS(make_rsa_public_key(garbage), std::runtime_error);
   CHECK_THROWS_AS(make_rsa_public_key(garbage_pem), std::runtime_error);
   CHECK_THROWS_AS(make_eddsa_public_key(garbage_pem), std::runtime_error);
+  // Without the family check these would verify RSA and ECDSA signatures.
+  for (const auto& pem :
+       {rsa->public_key_pem(), make_ec_key_pair()->public_key_pem()})
+  {
+    CHECK_THROWS_WITH_AS(
+      make_eddsa_public_key(pem),
+      "Cannot construct EdDSAPublicKey_OpenSSL from non-EdDSA key",
+      std::logic_error);
+  }
   CHECK_THROWS_AS(make_verifier(garbage), std::invalid_argument);
   CHECK(
     make_rsa_public_key(rsa_der.data(), rsa_der.size())->public_key_der() ==

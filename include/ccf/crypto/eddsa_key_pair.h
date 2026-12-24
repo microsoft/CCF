@@ -60,6 +60,9 @@ namespace ccf::crypto
    * Create a public / private EdDSA public key from existing public key data
    *
    * Currently only Curve25519 is supported.
+   *
+   * @throws std::logic_error if the key is neither an Ed25519 nor an X25519
+   * key
    */
   EdDSAPublicKeyPtr make_eddsa_public_key(const Pem& pem);
 

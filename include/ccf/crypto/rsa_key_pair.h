@@ -54,8 +54,8 @@ namespace ccf::crypto
   /**
    * Create a public / private RSA key pair from existing private key data
    *
-   * The components of the key are not checked for consistency with each
-   * other, as that check is too expensive to run on every import.
+   * @throws std::invalid_argument if the components of the key do not belong
+   * together. The factors are not tested for primality.
    */
   RSAKeyPairPtr make_rsa_key_pair(const Pem& pem);
 
@@ -63,8 +63,8 @@ namespace ccf::crypto
    * Create a public / private RSA key pair from existing JsonWebKeyRSAPrivate
    * object
    *
-   * The components of the key are not checked for consistency with each
-   * other, as that check is too expensive to run on every import.
+   * @throws std::invalid_argument if the components of the key do not belong
+   * together. The factors are not tested for primality.
    */
   RSAKeyPairPtr make_rsa_key_pair(const JsonWebKeyRSAPrivate& jwk);
 }

@@ -11,6 +11,61 @@
 #include <format>
 #include <openssl/core_names.h>
 
+namespace
+{
+  using namespace ccf::crypto::OpenSSL;
+
+  // Rejects an RSA private key whose components do not belong together. p and
+  // q are not tested for primality, which is too slow to run on every import.
+  void check_rsa_components(
+    const BIGNUM* n,
+    const BIGNUM* e,
+    const BIGNUM* d,
+    const BIGNUM* p,
+    const BIGNUM* q,
+    const BIGNUM* dp,
+    const BIGNUM* dq,
+    const BIGNUM* qi)
+  {
+    const auto* one = BN_value_one();
+    bool ok = BN_cmp(p, one) > 0 && BN_cmp(q, one) > 0 &&
+      BN_is_negative(e) == 0 && BN_is_negative(d) == 0 &&
+      BN_is_negative(qi) == 0 && BN_cmp(qi, p) < 0;
+    if (ok)
+    {
+      Unique_BN_CTX ctx;
+      Unique_BIGNUM p1(BN_new(), BN_clear_free);
+      Unique_BIGNUM q1(BN_new(), BN_clear_free);
+      Unique_BIGNUM t(BN_new(), BN_clear_free);
+      BN_set_flags(p1, BN_FLG_CONSTTIME);
+      BN_set_flags(q1, BN_FLG_CONSTTIME);
+      BN_set_flags(t, BN_FLG_CONSTTIME);
+      CHECK1(BN_sub(p1, p, one));
+      CHECK1(BN_sub(q1, q, one));
+
+      CHECK1(BN_mul(t, p, q, ctx));
+      ok = BN_cmp(t, n) == 0;
+      // d inverts e modulo p - 1 and q - 1, and the CRT exponents are d
+      // reduced by each.
+      for (const auto& [m, crt_exponent] :
+           {std::pair<BIGNUM*, const BIGNUM*>{p1, dp}, {q1, dq}})
+      {
+        CHECK1(BN_mod_mul(t, e, d, m, ctx));
+        ok = ok && BN_is_one(t) == 1;
+        CHECK1(BN_nnmod(t, d, m, ctx));
+        ok = ok && BN_cmp(t, crt_exponent) == 0;
+      }
+      CHECK1(BN_mod_mul(t, q, qi, p, ctx));
+      ok = ok && BN_is_one(t) == 1;
+    }
+    if (!ok)
+    {
+      throw std::invalid_argument(
+        "RSA private key components are inconsistent");
+    }
+  }
+}
+
 namespace ccf::crypto
 {
   using namespace OpenSSL;
@@ -54,6 +109,15 @@ namespace ccf::crypto
       throw std::logic_error(
         "Cannot construct RSAKeyPair_OpenSSL from non-RSA key");
     }
+    check_rsa_components(
+      get_bn_param(OSSL_PKEY_PARAM_RSA_N),
+      get_bn_param(OSSL_PKEY_PARAM_RSA_E),
+      get_bn_param(OSSL_PKEY_PARAM_RSA_D),
+      get_bn_param(OSSL_PKEY_PARAM_RSA_FACTOR1),
+      get_bn_param(OSSL_PKEY_PARAM_RSA_FACTOR2),
+      get_bn_param(OSSL_PKEY_PARAM_RSA_EXPONENT1),
+      get_bn_param(OSSL_PKEY_PARAM_RSA_EXPONENT2),
+      get_bn_param(OSSL_PKEY_PARAM_RSA_COEFFICIENT1));
   }
 
   RSAKeyPair_OpenSSL::RSAKeyPair_OpenSSL(const JsonWebKeyRSAPrivate& jwk)
@@ -91,6 +155,17 @@ namespace ccf::crypto
       BN_bn2nativepad(qi, qi_raw_native.data(), qi_raw_native.size()));
 
     auto [n_raw, e_raw] = rsa_public_raw_from_jwk(jwk);
+
+    // Checked before import, as a provider may replace components it derives.
+    check_rsa_components(
+      bn_from_bytes(ccf::ds::raw_from_b64url(jwk.n)),
+      bn_from_bytes(ccf::ds::raw_from_b64url(jwk.e)),
+      d,
+      p,
+      q,
+      dp,
+      dq,
+      qi);
 
     // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
     OSSL_PARAM params[9];

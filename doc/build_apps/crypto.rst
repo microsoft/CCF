@@ -62,9 +62,10 @@ Private keys imported from PEM or JWK are checked as follows.
 
 - EC keys are rejected unless the public key belongs to the private key.
 - EdDSA keys are rejected unless they are Ed25519 or X25519 keys, and a JWK is rejected unless its ``x`` is the public key of its ``d``.
-- RSA keys are only checked to be RSA keys.
+- RSA keys are rejected unless ``n`` is the product of ``p`` and ``q``, and ``d``, ``dp``, ``dq`` and ``qi`` are consistent with them and with ``e``.
 
-Checking that the components of an RSA key belong together takes too long to run on every import, so it is left to callers who need it.
+The factors of an RSA key are not tested for primality, as that takes too long to run on every import.
+EdDSA public keys imported from PEM are also rejected unless they are Ed25519 or X25519 keys.
 RSA keys are not recommended in practice; prefer EC or ML-DSA keys.
 
 ML-DSA Signing Keys

@@ -1,0 +1,2 @@
+`ccf::crypto::make_eddsa_key_pair` and `ccf::crypto::make_eddsa_public_key` now reject PEM keys that are neither Ed25519 nor X25519, `make_eddsa_key_pair` rejects JWK private keys whose `x` does not match `d`, and `ccf::crypto::make_rsa_key_pair` rejects PEM and JWK private keys whose components do not belong together, as do the `ccf.crypto` JavaScript functions built on them.
+See [importing private keys](doc/build_apps/crypto.rst#importing-private-keys) for what is checked for each key type.

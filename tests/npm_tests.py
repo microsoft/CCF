@@ -105,6 +105,14 @@ def generate_and_verify_jwk(client):
         signature = infra.crypto.sign(algorithm, converted_pem, data)
         infra.crypto.verify_signature(algorithm, signature, data, pub_pem)
 
+        # Components which do not belong to the key are rejected
+        other_priv_pem, _ = infra.crypto.generate_rsa_keypair(key_size)
+        other_jwk = jwk.JWK.from_pem(other_priv_pem.encode()).export(as_dict=True)
+        for field in ["n", "d", "dp"]:
+            bad_jwk = dict(ref_priv_jwk, **{field: other_jwk[field]})
+            r = client.post("/app/rsaJwkToPem", body={"jwk": bad_jwk})
+            assert r.status_code == http.HTTPStatus.INTERNAL_SERVER_ERROR, r.status_code
+
         # Public
         ref_pub_jwk = jwk.JWK.from_pem(pub_pem.encode()).export(as_dict=True)
         r = client.post(
@@ -557,6 +565,23 @@ def test_npm_app(network, args):
                 },
             )
             assert r.status_code == http.HTTPStatus.INTERNAL_SERVER_ERROR, r.status_code
+
+        # EdDSA verification rejects them too, rather than accepting an ECDSA
+        # signature
+        ec_priv_pem, ec_pub_pem = infra.crypto.generate_ec_keypair(ec.SECP256R1)
+        ecdsa = {"name": "ECDSA", "hash": "SHA-256", "encoding": "der"}
+        r = c.post(
+            "/app/verifySignature",
+            {
+                "algorithm": algorithm,
+                "key": ec_pub_pem,
+                "signature": b64encode(
+                    infra.crypto.sign(ecdsa, ec_priv_pem, data)
+                ).decode(),
+                "data": b64encode(data).decode(),
+            },
+        )
+        assert r.status_code == http.HTTPStatus.INTERNAL_SERVER_ERROR, r.status_code
 
         key_priv_pem, key_pub_pem = infra.crypto.generate_rsa_keypair(2048)
         algorithm = {"name": "RSA-PSS", "hash": "SHA-256", "saltLength": 32}
