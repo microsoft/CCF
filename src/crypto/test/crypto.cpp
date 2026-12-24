@@ -818,28 +818,67 @@ static void check_rsa_import_rejected(
     std::invalid_argument);
 }
 
-TEST_CASE("RSA private key imports reject inconsistent components")
+static void check_rsa_import_signatures(
+  RSAKeyPair& original, const JsonWebKeyRSAPrivate& jwk)
 {
-  const auto kp = make_rsa_key_pair();
-  const auto good = kp->private_key_jwk();
-  const auto other = make_rsa_key_pair()->private_key_jwk();
-  const auto public_der = kp->public_key_der();
-
-  // The controls show both encodings are otherwise importable, so that the
-  // rejections below are of the inconsistency alone.
+  const auto public_der = original.public_key_der();
   for (const auto& imported :
-       {make_rsa_key_pair(good),
-        make_rsa_key_pair(rsa_private_pem_from_jwk(good))})
+       {make_rsa_key_pair(jwk),
+        make_rsa_key_pair(rsa_private_pem_from_jwk(jwk))})
   {
     CHECK(imported->public_key_der() == public_der);
     const auto sig = imported->sign(contents, MDType::SHA256);
-    CHECK(kp->verify(
+    CHECK(original.verify(
       contents.data(),
       contents.size(),
       sig.data(),
       sig.size(),
       MDType::SHA256));
   }
+}
+
+TEST_CASE("RSA private key imports accept equivalent private exponents")
+{
+  RSAKeyPair_OpenSSL original(2048, default_rsa_public_exponent);
+  const auto n = original.get_bn_param(OSSL_PKEY_PARAM_RSA_N);
+  const auto d = original.get_bn_param(OSSL_PKEY_PARAM_RSA_D);
+  auto p1 = original.get_bn_param(OSSL_PKEY_PARAM_RSA_FACTOR1);
+  auto q1 = original.get_bn_param(OSSL_PKEY_PARAM_RSA_FACTOR2);
+  OpenSSL::CHECK1(BN_sub_word(p1, 1));
+  OpenSSL::CHECK1(BN_sub_word(q1, 1));
+
+  // Start from the least representative regardless of which d the provider
+  // exported. Adding one lcm preserves both CRT exponents.
+  using SecretBignum =
+    OpenSSL::Unique_SSL_OBJECT<BIGNUM, BN_secure_new, BN_clear_free>;
+  OpenSSL::Unique_BN_CTX ctx;
+  SecretBignum product;
+  SecretBignum gcd;
+  SecretBignum lcm;
+  SecretBignum minimal;
+  SecretBignum non_minimal;
+  OpenSSL::CHECK1(BN_mul(product, p1, q1, ctx));
+  OpenSSL::CHECK1(BN_gcd(gcd, p1, q1, ctx));
+  OpenSSL::CHECK1(BN_div(lcm, nullptr, product, gcd, ctx));
+  OpenSSL::CHECK1(BN_nnmod(minimal, d, lcm, ctx));
+  OpenSSL::CHECK1(BN_add(non_minimal, minimal, lcm));
+  REQUIRE(BN_cmp(non_minimal, n) < 0);
+
+  auto jwk = original.private_key_jwk();
+  for (const auto* exponent :
+       std::initializer_list<const BIGNUM*>{minimal, non_minimal})
+  {
+    jwk.d = ccf::ds::b64url_from_raw(bn_to_bytes(exponent), false);
+    check_rsa_import_signatures(original, jwk);
+  }
+}
+
+TEST_CASE("RSA private key imports reject inconsistent components")
+{
+  const auto kp = make_rsa_key_pair();
+  const auto good = kp->private_key_jwk();
+  const auto other = make_rsa_key_pair()->private_key_jwk();
+  check_rsa_import_signatures(*kp, good);
 
   using Field = std::string JsonWebKeyRSAPrivate::*;
   for (const auto& [name, field] : std::vector<std::pair<std::string, Field>>{
