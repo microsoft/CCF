@@ -363,8 +363,42 @@ namespace ccf::historical
 
     VersionedSecret earliest_secret_;
 
+    struct PendingSecret
+    {
+      struct UnverifiedEntry
+      {
+        ccf::kv::StorePtr store;
+        ccf::crypto::Sha256Hash leaf;
+      };
+
+      // The entry which stores the secret. Waiting requests are indexed here
+      // throughout, even while later entries are being fetched.
+      ccf::SeqNo secret_seqno = {};
+
+      // The entry being fetched now. This moves from secret_seqno to the next
+      // signature where only that signature can authenticate secret_seqno.
+      ccf::SeqNo fetching_seqno = {};
+
+      std::optional<UnverifiedEntry> unverified = std::nullopt;
+    };
+
     // All requests walk the same chain, one secret at a time.
-    std::optional<ccf::SeqNo> pending_secret;
+    std::optional<PendingSecret> pending_secret;
+
+    // The pending secret if this is the entry being fetched for it, else null
+    [[nodiscard]] PendingSecret* pending_secret_fetching(ccf::SeqNo seqno)
+    {
+      if (pending_secret.has_value() && pending_secret->fetching_seqno == seqno)
+      {
+        return &pending_secret.value();
+      }
+      return nullptr;
+    }
+
+    [[nodiscard]] bool is_fetching_for_secret(ccf::SeqNo seqno)
+    {
+      return pending_secret_fetching(seqno) != nullptr;
+    }
 
     struct Request
     {
@@ -903,7 +937,10 @@ namespace ccf::historical
     TickWork last_tick_work;
 
     // Reset for every handle_ledger_entry attempt, including rejected entries.
-    // Count actual consumer handles, once each even with overlapping roles.
+    // Count each consumer handle once per pass over an entry's consumers. A
+    // reply which provides a secret can make two passes: one to resume the
+    // requests waiting for that secret, and one to update the receipts of the
+    // requests using the entry itself.
     struct ReplyWork
     {
       size_t requests_visited = 0;
@@ -1097,8 +1134,8 @@ namespace ccf::historical
     {
       const auto it = maintenance.pending_fetches.find(seqno);
       if (
-        seqno != pending_secret && it != maintenance.pending_fetches.end() &&
-        it->second.store.expired())
+        !is_fetching_for_secret(seqno) &&
+        it != maintenance.pending_fetches.end() && it->second.store.expired())
       {
         maintenance.pending_fetches.erase(it);
       }
@@ -1176,7 +1213,7 @@ namespace ccf::historical
           seqno));
       }
 
-      if (pending_secret != previous)
+      if (!pending_secret || pending_secret->secret_seqno != *previous)
       {
         if (!maintenance.pending_fetches.contains(*previous))
         {
@@ -1184,9 +1221,30 @@ namespace ccf::historical
           maintenance.pending_fetches[*previous].time_until_fetch =
             slow_fetch_threshold;
         }
-        pending_secret = previous;
+        pending_secret = {
+          .secret_seqno = *previous, .fetching_seqno = *previous};
       }
-      return pending_secret;
+      return pending_secret->secret_seqno;
+    }
+
+    void fetch_next_entry_for_secret(PendingSecret& pending)
+    {
+      const auto previous = pending.fetching_seqno;
+      const auto next = previous + 1;
+
+      const auto [it, inserted] = maintenance.pending_fetches.try_emplace(next);
+      if (inserted)
+      {
+        // Set this first, so that tick retries the fetch if it throws
+        it->second.time_until_fetch = slow_fetch_threshold;
+      }
+
+      pending.fetching_seqno = next;
+      forget_pending_fetch_if_expired(previous);
+      if (inserted)
+      {
+        fetch_entry_at(next);
+      }
     }
 
     void process_deserialised_store(
@@ -1203,7 +1261,7 @@ namespace ccf::historical
 
       // Only full deserialisation verifies the GCM tag and reads both domains.
       details->current_stage = StoreStage::Trusted;
-      if (pending_secret == seqno)
+      if (is_fetching_for_secret(seqno))
       {
         // Keep retrying, but only for the secret
         maintenance.pending_fetches[seqno].store.reset();
@@ -1722,15 +1780,13 @@ namespace ccf::historical
     {
       std::scoped_lock guard(requests_lock);
       last_reply_work = {};
-      const bool for_secret = pending_secret == seqno;
-      std::vector<CompoundHandle> consumers;
-      if (for_secret)
+      auto* pending = pending_secret_fetching(seqno);
+      const bool for_secret = pending != nullptr;
+      if (
+        for_secret &&
+        !deserialise_and_handle_secret_entry(*pending, seqno, data, size))
       {
-        consumers = reply_consumers.snapshot(seqno);
-        if (!deserialise_and_handle_secret_entry(seqno, data, size, consumers))
-        {
-          return false;
-        }
+        return false;
       }
 
       // Recovering the key may just have unblocked a store for this seqno.
@@ -1761,11 +1817,8 @@ namespace ccf::historical
         return false;
       }
 
-      if (!for_secret)
-      {
-        consumers = reply_consumers.snapshot(seqno);
-        last_reply_work.requests_visited = consumers.size();
-      }
+      const auto consumers = reply_consumers.snapshot(seqno);
+      last_reply_work.requests_visited += consumers.size();
       const auto entry_digest = ccf::crypto::Sha256Hash({data, size});
       process_deserialised_store(
         details,
@@ -1787,11 +1840,12 @@ namespace ccf::historical
 
   private:
     bool deserialise_and_handle_secret_entry(
+      PendingSecret& pending,
       ccf::SeqNo seqno,
       const uint8_t* data,
-      size_t size,
-      const std::vector<CompoundHandle>& consumers)
+      size_t size)
     {
+      const auto secret_seqno = pending.secret_seqno;
       ccf::kv::ApplyResult result = ccf::kv::ApplyResult::FAIL;
       ccf::ClaimsDigest claims_digest;
       std::optional<ccf::crypto::Sha256Hash> commit_evidence_digest;
@@ -1799,7 +1853,18 @@ namespace ccf::historical
       // secret, so we can't decrypt it yet. After a recovery, we already have
       // the entry's key, so authenticate it in full.
       const bool missing_entry_key = seqno < earliest_secret_.valid_from;
-      const auto store = deserialise_ledger_entry(
+      if (missing_entry_key && seqno != secret_seqno)
+      {
+        // Later entries vouch for the one at secret_seqno, so never read them
+        // without authenticating them.
+        LOG_FAIL_FMT(
+          "Missing the ledger secret for {}, needed to authenticate the "
+          "ledger secret stored at {}",
+          seqno,
+          secret_seqno);
+        return false;
+      }
+      auto store = deserialise_ledger_entry(
         seqno,
         data,
         size,
@@ -1812,15 +1877,70 @@ namespace ccf::historical
         return false;
       }
 
+      if (missing_entry_key)
+      {
+        // Nothing has authenticated this entry, so don't use its contents
+        // until we've found the signature which covers it.
+        pending.unverified = {
+          .store = store,
+          .leaf = ccf::entry_leaf(
+            ccf::crypto::Sha256Hash({data, size}),
+            commit_evidence_digest,
+            claims_digest)};
+        fetch_next_entry_for_secret(pending);
+        return true;
+      }
+
+      if (seqno != secret_seqno)
+      {
+        if (result != ccf::kv::ApplyResult::PASS_SIGNATURE)
+        {
+          fetch_next_entry_for_secret(pending);
+          return true;
+        }
+
+        const auto& unverified = pending.unverified;
+        if (
+          !unverified.has_value() ||
+          !signature_covers_leaf(store, secret_seqno, unverified->leaf))
+        {
+          LOG_FAIL_FMT(
+            "Signature at {} does not cover the entry received at {}, so "
+            "ignoring the ledger secret stored there",
+            seqno,
+            secret_seqno);
+          pending_secret.reset();
+          forget_pending_fetch_if_expired(seqno);
+          delete_all_interested_requests(secret_seqno);
+          return false;
+        }
+        store = unverified->store;
+      }
+
       const auto& secret = earliest_secret_.secret;
       // A recovery opening may have rolled back since the fetch began.
-      if (secret->previous_secret_stored_version == seqno)
+      if (secret->previous_secret_stored_version == secret_seqno)
       {
         handle_encrypted_past_ledger_secret(store, secret);
       }
       pending_secret.reset();
-      resume_secret_waiters(seqno, consumers);
+      resume_secret_waiters(
+        secret_seqno, reply_consumers.snapshot(secret_seqno));
       return true;
+    }
+
+    static bool signature_covers_leaf(
+      const ccf::kv::StorePtr& sig_store,
+      ccf::SeqNo seqno,
+      const ccf::crypto::Sha256Hash& leaf)
+    {
+      const auto serialised_tree = get_tree(sig_store);
+      if (!serialised_tree.has_value())
+      {
+        return false;
+      }
+      ccf::MerkleTreeHistory tree(serialised_tree.value());
+      return tree.in_range(seqno) && tree.get_leaf(seqno) == leaf;
     }
 
     bool validate_ledger_entry(
@@ -1957,12 +2077,22 @@ namespace ccf::historical
         // forget about it and drop any requests which were looking for it -
         // don't have a mechanism for remembering this failure and reporting it
         // to users.
-        const bool secret_missing = pending_secret == seqno;
-        if (secret_missing || all_stores.contains(seqno))
+        const auto* missing_secret = pending_secret_fetching(seqno);
+        if (missing_secret != nullptr || all_stores.contains(seqno))
         {
-          delete_all_interested_requests(seqno);
-          if (secret_missing)
+          if (
+            missing_secret != nullptr && missing_secret->unverified.has_value())
           {
+            LOG_FAIL_FMT(
+              "No entry at {}, so no signature was found to authenticate the "
+              "ledger secret stored at {}",
+              seqno,
+              missing_secret->secret_seqno);
+          }
+          delete_all_interested_requests(seqno);
+          if (missing_secret != nullptr)
+          {
+            delete_all_interested_requests(missing_secret->secret_seqno);
             pending_secret.reset();
           }
           all_stores.erase(seqno);
@@ -2086,7 +2216,7 @@ namespace ccf::historical
       {
         ++last_tick_work.pending_fetches_visited;
         auto& fetch = it->second;
-        if (it->first != pending_secret && fetch.store.expired())
+        if (!is_fetching_for_secret(it->first) && fetch.store.expired())
         {
           // Released while still being fetched
           const auto slot = all_stores.find(it->first);

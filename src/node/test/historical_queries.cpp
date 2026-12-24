@@ -185,6 +185,20 @@ ccf::kv::Version rekey(
   return tx_version;
 }
 
+// The secret stored by a rekey is only used once the next signature has
+// authenticated that rekey
+void provide_rekey_until_signature(
+  ccf::historical::StateCacheImpl& cache,
+  const std::map<ccf::SeqNo, std::vector<uint8_t>>& ledger,
+  ccf::SeqNo rekey_seqno,
+  ccf::SeqNo signature_seqno)
+{
+  for (auto seqno = rekey_seqno; seqno <= signature_seqno; ++seqno)
+  {
+    REQUIRE(cache.handle_ledger_entry(seqno, ledger.at(seqno)));
+  }
+}
+
 void validate_business_transaction(
   ccf::kv::ReadOnlyStorePtr store, ccf::SeqNo seqno)
 {
@@ -392,21 +406,25 @@ struct MaintenanceCache : public ccf::historical::StateCache
     });
   }
 
-  size_t expected_reply_visits(ccf::SeqNo seqno)
+  std::pair<size_t, bool> expected_reply_visits(ccf::SeqNo seqno)
   {
     std::lock_guard<ccf::ds::Mutex> guard(requests_lock);
-    size_t count = 0;
-    for (const auto& [_, request] : requests)
+    const auto consumer_count = [this](ccf::SeqNo entry) {
+      return std::ranges::count_if(requests, [entry](const auto& item) {
+        const auto& request = item.second;
+        return request.my_stores.contains(entry) ||
+          request.supporting_signatures.contains(entry) ||
+          request.awaiting_ledger_secrets == entry;
+      });
+    };
+    size_t count = consumer_count(seqno);
+    const bool fetching_secret = is_fetching_for_secret(seqno);
+    if (fetching_secret)
     {
-      if (
-        request.my_stores.contains(seqno) ||
-        request.supporting_signatures.contains(seqno) ||
-        request.awaiting_ledger_secrets == seqno)
-      {
-        ++count;
-      }
+      // Providing the secret makes a separate pass over its own consumers
+      count += consumer_count(pending_secret->secret_seqno);
     }
-    return count;
+    return {count, fetching_secret};
   }
 
   void check_reply_invariants()
@@ -445,7 +463,8 @@ struct MaintenanceCache : public ccf::historical::StateCache
     size_t live_pending = 0;
     if (pending_secret)
     {
-      REQUIRE(maintenance.pending_fetches.contains(*pending_secret));
+      REQUIRE(
+        maintenance.pending_fetches.contains(pending_secret->fetching_seqno));
     }
     for (const auto& [seqno, fetch] : maintenance.pending_fetches)
     {
@@ -453,7 +472,7 @@ struct MaintenanceCache : public ccf::historical::StateCache
       auto slot_it = all_stores.find(seqno);
       if (details == nullptr)
       {
-        if (pending_secret == seqno)
+        if (is_fetching_for_secret(seqno))
         {
           continue;
         }
@@ -486,7 +505,7 @@ struct MaintenanceCache : public ccf::historical::StateCache
     }
     for (const auto& [seqno, fetch] : maintenance.pending_fetches)
     {
-      REQUIRE((pending_secret == seqno || !fetch.store.expired()));
+      REQUIRE((is_fetching_for_secret(seqno) || !fetch.store.expired()));
     }
     REQUIRE(maintenance.released_seqnos.empty());
   }
@@ -876,7 +895,7 @@ TEST_CASE("StateCache secret-fetch ownership and cleanup")
   const auto first_rekey = rekey(*state.kv_store, state.ledger_secrets);
   write_transactions(*state.kv_store, 3);
   const auto second_rekey = rekey(*state.kv_store, state.ledger_secrets);
-  write_transactions_and_signature(*state.kv_store, 1);
+  const auto signature = write_transactions_and_signature(*state.kv_store, 1);
   auto ledger = construct_host_ledger(state.kv_store->get_consensus());
 
   auto recovered_state = create_and_init_state(false);
@@ -910,11 +929,11 @@ TEST_CASE("StateCache secret-fetch ownership and cleanup")
   reader->writes.clear();
 
   REQUIRE(cache.get_store_at(1, target, 60s) == nullptr);
-  REQUIRE(cache.handle_ledger_entry(second_rekey, ledger.at(second_rekey)));
+  provide_rekey_until_signature(cache, ledger, second_rekey, signature);
   cache.tick(0ms);
   REQUIRE(cache.store_slot_count() == 0);
   REQUIRE_FALSE(cache.is_accounted(first_rekey));
-  REQUIRE(cache.handle_ledger_entry(first_rekey, ledger.at(first_rekey)));
+  provide_rekey_until_signature(cache, ledger, first_rekey, signature);
   cache.tick(0ms);
   REQUIRE(cache.store_slot_count() == 1);
   REQUIRE(cache.handle_ledger_entry(target, ledger.at(target)));
@@ -1281,12 +1300,21 @@ TEST_CASE("StateCache maintenance bookkeeping under random operations")
               const auto write = reader->writes.at(roll(reader->writes.size()));
               for (auto seqno = write.from; seqno <= write.to; ++seqno)
               {
-                const auto expected = cache.expected_reply_visits(seqno);
+                const auto [expected, fetching_secret] =
+                  cache.expected_reply_visits(seqno);
                 const auto accepted =
                   cache.handle_ledger_entry(seqno, ledger.at(seqno));
-                REQUIRE(
-                  cache.reply_work().requests_visited ==
-                  (accepted ? expected : 0));
+                const auto visited = cache.reply_work().requests_visited;
+                if (!fetching_secret)
+                {
+                  REQUIRE(visited == (accepted ? expected : 0));
+                }
+                else
+                {
+                  // Requests waiting for a secret are only visited by the
+                  // signature which authenticates it
+                  REQUIRE(visited <= expected);
+                }
                 cache.check_invariants();
               }
               reader->writes.clear();
@@ -1588,29 +1616,38 @@ TEST_CASE("StateCache reply routing tracks successive secret dependencies")
   REQUIRE(reader->writes.back().from == latest);
   REQUIRE(reader->writes.back().to == latest);
   cache.check_invariants();
-  REQUIRE(cache.handle_ledger_entry(third_rekey, ledger.at(third_rekey)));
+  provide_rekey_until_signature(cache, ledger, third_rekey, signature - 1);
+  REQUIRE(cache.secret_waiter_count(third_rekey) == 4);
+  validate_business_transaction(cache.get_store_at(3, latest, 60s), latest);
+  cache.check_invariants();
+  REQUIRE(cache.handle_ledger_entry(signature, ledger.at(signature)));
   REQUIRE(cache.reply_work().requests_visited == 4);
   REQUIRE(cache.secret_waiter_count(third_rekey) == 0);
   REQUIRE(cache.secret_waiter_count(second_rekey) == 2);
   REQUIRE(cache.consumers_for(third_rekey).at(overlapping) == direct);
+  REQUIRE(cache.handle_ledger_entry(third_rekey, ledger.at(third_rekey)));
+  REQUIRE(cache.reply_work().requests_visited == 1);
   const auto rekey_store = cache.get_store_at(4, third_rekey, 60s);
   REQUIRE(rekey_store != nullptr);
   auto rekey_tx = rekey_store->create_read_only_tx();
   REQUIRE(rekey_tx.ro<NumToString>("data")->get(0) == "rekey");
   REQUIRE(
-    cache.get_estimated_store_cache_size() == ledger.at(third_rekey).size());
+    cache.get_estimated_store_cache_size() ==
+    ledger.at(third_rekey).size() + ledger.at(latest).size());
   REQUIRE(cache.get_state_at(2, third_rekey, 60s) == nullptr);
   cache.check_invariants();
 
   REQUIRE(cache.handle_ledger_entry(middle, ledger.at(middle)));
   REQUIRE(cache.reply_work().requests_visited == 1);
   validate_business_transaction(cache.get_store_at(1, middle, 60s), middle);
-  REQUIRE(cache.handle_ledger_entry(second_rekey, ledger.at(second_rekey)));
-  REQUIRE(cache.reply_work().requests_visited == 2);
+  provide_rekey_until_signature(cache, ledger, second_rekey, signature);
+  // The entries read for the secret also complete the overlapping receipt
+  REQUIRE(cache.reply_work().requests_visited == 3);
+  REQUIRE(cache.get_state_at(2, third_rekey, 60s) != nullptr);
   REQUIRE(cache.secret_waiter_count(second_rekey) == 0);
   REQUIRE(cache.secret_waiter_count(first_rekey) == 2);
   cache.check_invariants();
-  REQUIRE(cache.handle_ledger_entry(first_rekey, ledger.at(first_rekey)));
+  provide_rekey_until_signature(cache, ledger, first_rekey, signature);
   REQUIRE(cache.reply_work().requests_visited == 2);
   REQUIRE(cache.secret_waiter_count(first_rekey) == 0);
   cache.check_invariants();
@@ -1620,24 +1657,8 @@ TEST_CASE("StateCache reply routing tracks successive secret dependencies")
     compound_cache.get_store_at(app, oldest, 60s), oldest);
   validate_business_transaction(
     compound_cache.get_store_at(system, oldest, 60s), oldest);
-  REQUIRE(cache.handle_ledger_entry(latest, ledger.at(latest)));
-  REQUIRE(cache.reply_work().requests_visited == 1);
-  validate_business_transaction(cache.get_store_at(3, latest, 60s), latest);
   cache.check_invariants();
 
-  reader->writes.clear();
-  cache.tick(0ms);
-  REQUIRE(reader->writes.size() == 1);
-  REQUIRE(reader->writes.front().from == third_rekey + 1);
-  REQUIRE(reader->writes.front().to == third_rekey + 1);
-  REQUIRE(cache.get_state_at(2, third_rekey, 60s) == nullptr);
-  REQUIRE(
-    cache.handle_ledger_entry(third_rekey + 1, ledger.at(third_rekey + 1)));
-  REQUIRE(cache.reply_work().requests_visited == 1);
-  REQUIRE(cache.handle_ledger_entry(signature, ledger.at(signature)));
-  REQUIRE(cache.reply_work().requests_visited == 1);
-  REQUIRE(cache.get_state_at(2, third_rekey, 60s) != nullptr);
-  cache.check_invariants();
   REQUIRE(compound_cache.drop_cached_states(app));
   REQUIRE(compound_cache.drop_cached_states(system));
   for (size_t handle = 1; handle <= 4; ++handle)
@@ -1738,6 +1759,7 @@ TEST_CASE("StateCache shares a rekey reply with an earlier receipt request")
   REQUIRE(cache.get_states_for(1, requested).empty());
   SUBCASE("A damaged private domain cannot satisfy the shared read")
   {
+    provide_rekey_until_signature(cache, ledger, rekey_seqno, signature);
     auto corrupted = ledger.at(rekey_seqno);
     corrupted.back() ^= 1;
     REQUIRE_FALSE(cache.handle_ledger_entry(rekey_seqno, corrupted));
@@ -1749,6 +1771,7 @@ TEST_CASE("StateCache shares a rekey reply with an earlier receipt request")
   }
   SUBCASE("The direct request gets the rekey's receipt first")
   {
+    provide_rekey_until_signature(cache, ledger, rekey_seqno, signature);
     REQUIRE(cache.handle_ledger_entry(rekey_seqno, ledger.at(rekey_seqno)));
     REQUIRE(cache.get_state_at(0, rekey_seqno) != nullptr);
     REQUIRE(cache.drop_cached_states(0));
@@ -1756,7 +1779,7 @@ TEST_CASE("StateCache shares a rekey reply with an earlier receipt request")
   SUBCASE("Only the earlier request remains when the secret arrives")
   {
     REQUIRE(cache.drop_cached_states(0));
-    REQUIRE(cache.handle_ledger_entry(rekey_seqno, ledger.at(rekey_seqno)));
+    provide_rekey_until_signature(cache, ledger, rekey_seqno, signature);
   }
   REQUIRE(cache.handle_ledger_entry(earlier, ledger.at(earlier)));
   REQUIRE(cache.handle_ledger_entry(rekey_seqno, ledger.at(rekey_seqno)));
@@ -1771,6 +1794,96 @@ TEST_CASE("StateCache shares a rekey reply with an earlier receipt request")
   cache.check_invariants();
   REQUIRE(cache.store_slot_count() == 0);
   REQUIRE(cache.get_estimated_store_cache_size() == 0);
+}
+
+TEST_CASE("StateCache authenticates a secret stored by a rekey")
+{
+  auto state = create_and_init_state();
+  write_transactions(*state.kv_store, 1);
+  const auto first_rekey = rekey(*state.kv_store, state.ledger_secrets);
+  const auto target = write_transactions(*state.kv_store, 1);
+  const auto second_rekey = rekey(*state.kv_store, state.ledger_secrets);
+  const auto signature = write_transactions_and_signature(*state.kv_store, 1);
+  const auto ledger = construct_host_ledger(state.kv_store->get_consensus());
+
+  auto recovered = create_and_init_state(false);
+  auto tx = recovered.kv_store->create_read_only_tx();
+  ccf::LedgerSecretsMap secrets;
+  secrets.emplace(state.ledger_secrets->get_latest(tx));
+  recovered.ledger_secrets->restore_historical(std::move(secrets));
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  MaintenanceCache cache(*recovered.kv_store, recovered.ledger_secrets, reader);
+
+  REQUIRE(cache.get_store_at(0, target) == nullptr);
+
+  auto rejected = [&](const std::vector<uint8_t>& entry) {
+    REQUIRE(cache.handle_ledger_entry(second_rekey, entry));
+    REQUIRE(cache.handle_ledger_entry(signature - 1, ledger.at(signature - 1)));
+    REQUIRE_FALSE(cache.handle_ledger_entry(signature, ledger.at(signature)));
+
+    REQUIRE(cache.request_count() == 0);
+    cache.tick(0ms);
+    REQUIRE(cache.is_quiescent());
+    REQUIRE(cache.get_store_at(0, target) == nullptr);
+    REQUIRE(cache.secret_waiter_count(second_rekey) == 1);
+  };
+
+  SUBCASE("The secret's plaintext metadata was modified")
+  {
+    // The metadata is outside the wrapped secret, so unwrapping alone would
+    // not notice this
+    auto entry = ledger.at(second_rekey);
+    const auto field =
+      std::format("\"previous_secret_stored_version\":{}", first_rekey);
+    auto found = std::ranges::search(entry, field);
+    REQUIRE_FALSE(found.empty());
+    found.back() ^= 1;
+    rejected(entry);
+  }
+  SUBCASE("The private domain was modified")
+  {
+    auto entry = ledger.at(second_rekey);
+    entry.back() ^= 1;
+    rejected(entry);
+  }
+  SUBCASE("The host has no entry where the signature should be")
+  {
+    provide_rekey_until_signature(cache, ledger, second_rekey, signature - 1);
+    cache.handle_no_entry(signature);
+
+    REQUIRE(cache.request_count() == 0);
+    cache.tick(0ms);
+    REQUIRE(cache.is_quiescent());
+    REQUIRE(recovered.ledger_secrets->get_first().first == second_rekey + 1);
+    REQUIRE(cache.get_store_at(0, target) == nullptr);
+    REQUIRE(cache.secret_waiter_count(second_rekey) == 1);
+  }
+  SUBCASE("An entry up to the signature was modified")
+  {
+    REQUIRE(cache.handle_ledger_entry(second_rekey, ledger.at(second_rekey)));
+    for (auto seqno = second_rekey + 1; seqno <= signature; ++seqno)
+    {
+      // Unlike the rekey, these must be read in full
+      auto corrupted = ledger.at(seqno);
+      corrupted.back() ^= 1;
+      REQUIRE_FALSE(cache.handle_ledger_entry(seqno, corrupted));
+      REQUIRE(cache.secret_waiter_count(second_rekey) == 1);
+      cache.check_invariants();
+      if (seqno != signature)
+      {
+        REQUIRE(cache.handle_ledger_entry(seqno, ledger.at(seqno)));
+      }
+    }
+    REQUIRE(cache.handle_ledger_entry(signature, ledger.at(signature)));
+    REQUIRE(cache.handle_ledger_entry(target, ledger.at(target)));
+    validate_business_transaction(cache.get_store_at(0, target), target);
+    return;
+  }
+
+  provide_rekey_until_signature(cache, ledger, second_rekey, signature);
+  REQUIRE(cache.handle_ledger_entry(target, ledger.at(target)));
+  validate_business_transaction(cache.get_store_at(0, target), target);
+  cache.check_invariants();
 }
 
 TEST_CASE("StateCache authenticates a secret stored by a recovery")
@@ -1839,8 +1952,9 @@ TEST_CASE("StateCache replaces the current secret fetch when an opening moves")
   auto& kv_store = *state.kv_store;
   const auto oldest = write_transactions(kv_store, 1);
   const auto rekey_seqno = rekey(kv_store, state.ledger_secrets);
-  const auto earlier = write_transactions(kv_store, 1);
-  state.ledger_secrets->set_secret(earlier + 1, ccf::make_ledger_secret());
+  const auto signature = write_transactions_and_signature(kv_store, 1);
+  const auto earlier = signature - 1;
+  state.ledger_secrets->set_secret(signature + 1, ccf::make_ledger_secret());
   write_transactions(kv_store, 1);
 
   // An election rolled back the first opening. This took its place, and a later
@@ -1890,8 +2004,8 @@ TEST_CASE("StateCache replaces the current secret fetch when an opening moves")
   REQUIRE(std::ranges::any_of(reader->writes, [&](const auto& read) {
     return read.from <= rekey_seqno && rekey_seqno <= read.to;
   }));
-  REQUIRE(cache.handle_ledger_entry(rekey_seqno, ledger.at(rekey_seqno)));
-  REQUIRE(cache.handle_ledger_entry(earlier, ledger.at(earlier)));
+  // The entries read for the secret also include the one request 0 wants
+  provide_rekey_until_signature(cache, ledger, rekey_seqno, signature);
   REQUIRE(cache.handle_ledger_entry(oldest, ledger.at(oldest)));
   validate_business_transaction(cache.get_store_at(0, earlier), earlier);
   validate_business_transaction(cache.get_store_at(2, oldest), oldest);
@@ -2082,7 +2196,7 @@ TEST_CASE("StateCache secret waiters all resume after a partial exception")
   auto& kv_store = *state.kv_store;
   write_transactions(kv_store, 3);
   const auto first_rekey = rekey(kv_store, state.ledger_secrets);
-  const auto last_old = write_transactions(kv_store, 3);
+  const auto last_old = write_transactions_and_signature(kv_store, 2);
   state.ledger_secrets->set_secret(last_old + 1, ccf::make_ledger_secret());
   write_transactions(kv_store, 1);
   auto opening_tx = kv_store.create_tx();
@@ -2269,7 +2383,7 @@ TEST_CASE(
   const auto first_rekey = rekey(*state.kv_store, state.ledger_secrets);
   write_transactions(*state.kv_store, 3);
   const auto second_rekey = rekey(*state.kv_store, state.ledger_secrets);
-  write_transactions_and_signature(*state.kv_store, 1);
+  const auto signature = write_transactions_and_signature(*state.kv_store, 1);
   auto ledger = construct_host_ledger(state.kv_store->get_consensus());
   auto recovered = create_and_init_state(false);
   auto tx = recovered.kv_store->create_read_only_tx();
@@ -2292,10 +2406,10 @@ TEST_CASE(
 
   // The secret is installed before fetching the next one throws.
   // The old forward waiter and its role must both survive the exception.
+  provide_rekey_until_signature(cache, ledger, second_rekey, signature - 1);
   reader->fail = true;
   REQUIRE_THROWS_AS(
-    cache.handle_ledger_entry(second_rekey, ledger.at(second_rekey)),
-    std::bad_alloc);
+    cache.handle_ledger_entry(signature, ledger.at(signature)), std::bad_alloc);
   REQUIRE(cache.reply_work().requests_visited == 1);
   REQUIRE(cache.secret_waiter_count(second_rekey) == 1);
   REQUIRE(cache.consumers_for(first_rekey).empty());
@@ -2305,7 +2419,18 @@ TEST_CASE(
   REQUIRE(cache.secret_waiter_count(second_rekey) == 0);
   REQUIRE(cache.secret_waiter_count(first_rekey) == 1);
   cache.check_invariants();
-  REQUIRE(cache.handle_ledger_entry(first_rekey, ledger.at(first_rekey)));
+  // Nothing else asks for an entry whose fetch threw, so tick must retry it
+  reader->fail = true;
+  REQUIRE_THROWS_AS(
+    cache.handle_ledger_entry(first_rekey, ledger.at(first_rekey)),
+    std::bad_alloc);
+  cache.check_invariants();
+  reader->fail = false;
+  reader->writes.clear();
+  cache.tick(1000ms);
+  REQUIRE(reader->writes.size() == 1);
+  REQUIRE(reader->writes.front().from == first_rekey + 1);
+  provide_rekey_until_signature(cache, ledger, first_rekey + 1, signature);
   REQUIRE(cache.reply_work().requests_visited == 1);
   cache.check_invariants();
   REQUIRE(cache.handle_ledger_entry(target, ledger.at(target)));
@@ -3387,7 +3512,15 @@ TEST_CASE("Missing ledger secret entries only drop waiting requests")
   REQUIRE(
     cache.get_store_range(waiting_handle, early_seqno, early_seqno).empty());
 
-  cache.handle_no_entry(rekey_seqno);
+  SUBCASE("The rekey is missing")
+  {
+    cache.handle_no_entry(rekey_seqno);
+  }
+  SUBCASE("An entry between the rekey and its signature is missing")
+  {
+    REQUIRE(cache.handle_ledger_entry(rekey_seqno, ledger.at(rekey_seqno)));
+    cache.handle_no_entry(rekey_seqno + 1);
+  }
 
   REQUIRE(cache.handle_ledger_entry(late_seqno, ledger.at(late_seqno)));
   const auto stores =
@@ -4319,8 +4452,9 @@ TEST_CASE("Recover historical ledger secrets")
     REQUIRE(cache.get_state_at(default_handle, second_seqno) == nullptr);
 
     // The encrypted ledger secret applicable for second_seqno was recorded in
-    // the store at the next rekey
-    REQUIRE(provide_ledger_entry(third_rekey_seqno));
+    // the store at the next rekey, which the next signature authenticates
+    provide_rekey_until_signature(
+      cache, ledger, third_rekey_seqno, signature_seqno);
 
     // Ledger secret has already been fetched
     REQUIRE_FALSE(provide_ledger_entry(third_rekey_seqno));
@@ -4343,8 +4477,10 @@ TEST_CASE("Recover historical ledger secrets")
     REQUIRE(cache.get_state_at(default_handle, first_seqno) == nullptr);
 
     // Recover all ledger secrets since the start of time
-    REQUIRE(provide_ledger_entry(second_rekey_seqno));
-    REQUIRE(provide_ledger_entry(first_rekey_seqno));
+    provide_rekey_until_signature(
+      cache, ledger, second_rekey_seqno, signature_seqno);
+    provide_rekey_until_signature(
+      cache, ledger, first_rekey_seqno, signature_seqno);
 
     // Provide target and subsequent entries until next signature
     for (size_t i = first_seqno; i <= signature_seqno; ++i)
@@ -5226,7 +5362,8 @@ TEST_CASE("StateCache reply routing scaling benchmark" * doctest::skip())
     const auto first_rekey = rekey(*state.kv_store, state.ledger_secrets);
     write_transactions(*state.kv_store, 3);
     const auto second_rekey = rekey(*state.kv_store, state.ledger_secrets);
-    write_transactions_and_signature(*state.kv_store, 1);
+    const auto secret_signature =
+      write_transactions_and_signature(*state.kv_store, 1);
     const auto secret_ledger =
       construct_host_ledger(state.kv_store->get_consensus());
     auto recovered = create_and_init_state(false);
@@ -5247,9 +5384,11 @@ TEST_CASE("StateCache reply routing scaling benchmark" * doctest::skip())
           cache.get_store_at(retained + i, first_rekey - 1, 1800s) == nullptr);
       }
       REQUIRE(cache.secret_waiter_count(second_rekey) == consumers);
+      provide_rekey_until_signature(
+        cache, secret_ledger, second_rekey, secret_signature - 1);
       const auto start = Clock::now();
       REQUIRE(cache.handle_ledger_entry(
-        second_rekey, secret_ledger.at(second_rekey)));
+        secret_signature, secret_ledger.at(secret_signature)));
       const auto reply_ns = ns_since(start);
       REQUIRE(cache.reply_work().requests_visited == consumers);
       REQUIRE(cache.secret_waiter_count(second_rekey) == 0);
