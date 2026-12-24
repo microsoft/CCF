@@ -1,0 +1,2 @@
+`ccf::crypto::make_rsa_key_pair` now rejects multi-prime RSA private keys, moduli over 16384 bits and inconsistent or out-of-range components in PEM and JWK imports.
+`ccf::crypto::make_eddsa_key_pair` and `ccf::crypto::make_eddsa_public_key` now accept only Ed25519 and X25519 PEMs, and private JWKs must have matching `x` and `d`; these [import checks](doc/build_apps/crypto.rst#importing-private-keys) also apply to the corresponding `ccf.crypto` JavaScript functions.
