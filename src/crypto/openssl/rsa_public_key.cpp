@@ -249,10 +249,10 @@ namespace ccf::crypto
 
   Unique_BIGNUM RSAPublicKey_OpenSSL::get_bn_param(const char* key_name) const
   {
-    Unique_BIGNUM r;
-    BIGNUM* bn = nullptr;
+    // This getter also exports private components for key validation.
+    Unique_BIGNUM r(BN_secure_new(), BN_clear_free);
+    BIGNUM* bn = r;
     CHECK1(EVP_PKEY_get_bn_param(key, key_name, &bn));
-    r.reset(bn);
     return r;
   }
 
