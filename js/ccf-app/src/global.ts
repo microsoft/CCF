@@ -307,10 +307,14 @@ export interface JsonWebKeyRSAPrivate extends JsonWebKeyRSAPublic {
   d: string;
 
   /**
-   * Additional exponents.
+   * RSA factors.
    */
   p: string;
   q: string;
+
+  /**
+   * CRT exponents and coefficient.
+   */
   dp: string;
   dq: string;
   qi: string;
@@ -338,6 +342,7 @@ export interface JsonWebKeyEdDSAPrivate extends JsonWebKeyEdDSAPublic {
 export interface CCFCrypto {
   /**
    * Generate a signature.
+   * EdDSA requires an Ed25519 private key.
    *
    * @param algorithm Signing algorithm and parameters
    * @param key A PEM-encoded private key
@@ -353,6 +358,7 @@ export interface CCFCrypto {
 
   /**
    * Returns whether digital signature is valid.
+   * EdDSA requires an Ed25519 public key in PEM format.
    *
    * @param algorithm Signing algorithm and parameters
    * @param key A PEM-encoded public key or X.509 certificate
@@ -392,7 +398,7 @@ export interface CCFCrypto {
   generateEcdsaKeyPair(curve: string): CryptoKeyPair;
 
   /**
-   * Generate an EdDSA key pair.
+   * Generate an Ed25519 or X25519 key pair.
    *
    * @param curve The name of the curve. Only "curve25519" and "x25519" are supported.
    */
@@ -474,6 +480,7 @@ export interface CCFCrypto {
 
   /**
    * Converts an RSA private key as PEM to JSON Web Key (JWK) object.
+   * Requires a consistent two-factor key with a modulus of at most 16384 bits.
    *
    * @param pem RSA private key as PEM
    * @param kid Key identifier (optional)
@@ -481,8 +488,7 @@ export interface CCFCrypto {
   rsaPemToJwk(pem: string, kid?: string): JsonWebKeyRSAPrivate;
 
   /**
-   * Converts an EdDSA public key as PEM to JSON Web Key (JWK) object.
-   * Only Curve25519 and X25519 are supported.
+   * Converts an Ed25519 or X25519 public key from PEM to a JWK.
    *
    * @param pem EdDSA public key as PEM
    * @param kid Key identifier (optional)
@@ -490,8 +496,7 @@ export interface CCFCrypto {
   pubEddsaPemToJwk(pem: string, kid?: string): JsonWebKeyEdDSAPublic;
 
   /**
-   * Converts an EdDSA private key as PEM to JSON Web Key (JWK) object.
-   * Only Curve25519 and X25519 are supported.
+   * Converts an Ed25519 or X25519 private key from PEM to a JWK.
    *
    * @param pem EdDSA private key as PEM
    * @param kid Key identifier (optional)
@@ -521,22 +526,23 @@ export interface CCFCrypto {
 
   /**
    * Converts an RSA private key as JSON Web Key (JWK) object to PEM.
+   * Requires a consistent two-factor key with a modulus of at most 16384 bits.
+   * Each component is limited to 2732 base64url characters.
    *
    * @param jwk RSA private key as JWK
    */
   rsaJwkToPem(jwk: JsonWebKeyRSAPrivate): string;
 
   /**
-   * Converts an EdDSA public key as JSON Web Key (JWK) object to PEM.
-   * Currently only Curve25519 is supported.
+   * Converts an Ed25519 or X25519 public key from a JWK to PEM.
    *
    * @param jwk EdDSA public key as JWK
    */
   pubEddsaJwkToPem(jwk: JsonWebKeyEdDSAPublic): string;
 
   /**
-   * Converts an EdDSA private key as JSON Web Key (JWK) object to PEM.
-   * Currently only Curve25519 is supported.
+   * Converts an Ed25519 or X25519 private key from a JWK to PEM.
+   * The public key `x` must match the private key `d`.
    *
    * @param jwk EdDSA private key as JWK
    */

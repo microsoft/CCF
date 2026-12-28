@@ -13,8 +13,16 @@ namespace ccf::crypto
   EdDSAPublicKey_OpenSSL::EdDSAPublicKey_OpenSSL(const Pem& pem)
   {
     Unique_BIO mem(pem);
-    key = PEM_read_bio_PUBKEY(mem, nullptr, nullptr, nullptr);
-    OpenSSL::CHECKNULL(key);
+    Unique_PKEY pkey(mem);
+    // A key of another family would otherwise verify signatures of that
+    // family's algorithm.
+    const auto base_id = EVP_PKEY_get_base_id(pkey);
+    if (base_id != EVP_PKEY_ED25519 && base_id != EVP_PKEY_X25519)
+    {
+      throw std::logic_error(
+        "Cannot construct EdDSAPublicKey_OpenSSL from non-EdDSA key");
+    }
+    key = pkey.release();
   }
 
   EdDSAPublicKey_OpenSSL::EdDSAPublicKey_OpenSSL(
