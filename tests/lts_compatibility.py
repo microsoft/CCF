@@ -127,11 +127,21 @@ def creates_pq_service_identity(version):
     )
 
 
+def public_key_der(cert_pem):
+    return (
+        x509.load_pem_x509_certificate(cert_pem.encode("ascii"))
+        .public_key()
+        .public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    )
+
+
 def check_pq_service_identity(network, expected):
     """
     Check that the service has an ML-DSA identity if and only if `expected`:
     its certificate, published signing identity, ledger signature and
-    endorsement are either all present, for the same key, or all absent.
+    endorsement are either all present or all absent. If present, the
+    certificate, signing identity and endorsement are for the same key; the
+    ledger signature is only verified by verify_ledger_pq_signatures.
     Returns the certificate of that identity, or None.
     """
     primary, _ = network.find_primary()
@@ -181,13 +191,13 @@ def check_pq_service_identity(network, expected):
     return pq_cert
 
 
-def check_pq_receipt(network, txid, pq_cert, verify=True):
+def check_pq_receipt(network, txid, pq_cert):
     """
-    Check that the transaction has a COSE receipt of the ML-DSA service
-    identity if and only if the service which signed it had one, of
-    certificate `pq_cert`. With `verify`, that receipt is also verified with
-    the key of `pq_cert`, which requires the current service to have signed
-    the transaction.
+    Check the PQ COSE receipt of a transaction, given the ML-DSA certificate
+    `pq_cert` of the service which signed it, the current or a previous one,
+    or None if that service had no ML-DSA identity. Without an identity, the
+    transaction has a CLASSICAL receipt but no PQ one. With one, its PQ
+    receipt names the transaction and verifies with the key of `pq_cert`.
     """
     primary, _ = network.find_primary()
     with primary.client("user0") as c:
@@ -206,25 +216,25 @@ def check_pq_receipt(network, txid, pq_cert, verify=True):
             assert r.status_code == http.HTTPStatus.NOT_FOUND, r
             return
         assert r.status_code == http.HTTPStatus.OK, r
-        if verify:
-            receipt = r.body.data()
-            # The claims digest is the last element of the leaf, [write set
-            # digest, commit evidence, claims digest]
-            _, uhdr, _, _ = cbor2.loads(receipt).value
-            leaf = cbor2.loads(uhdr[COSE_RECEIPT_VDP][-1][0])[1]
-            assert leaf[1].startswith(f"ce:{txid}:"), (txid, leaf[1])
-            ccf.receipt.verify_cose(
-                receipt,
-                x509.load_pem_x509_certificate(pq_cert.encode("ascii")).public_key(),
-                leaf[2],
-            )
+        receipt = r.body.data()
+        # The claims digest is the last element of the leaf, [write set
+        # digest, commit evidence, claims digest], whose commit evidence
+        # names the transaction
+        _, uhdr, _, _ = cbor2.loads(receipt).value
+        leaf = cbor2.loads(uhdr[COSE_RECEIPT_VDP][-1][0])[1]
+        assert leaf[1].startswith(f"ce:{txid}:"), (txid, leaf[1])
+        ccf.receipt.verify_cose(
+            receipt,
+            x509.load_pem_x509_certificate(pq_cert.encode("ascii")).public_key(),
+            leaf[2],
+        )
 
 
 def check_snapshot_receipts(snapshots_dir, from_seqno, pq_cert):
     """
-    Check that each snapshot taken at or after `from_seqno` carries a receipt
-    of the ML-DSA service identity if and only if the service has one.
-    Returns the number of snapshots checked.
+    Check that there are snapshots taken at or after `from_seqno`, and that
+    each carries a CLASSICAL receipt, and a PQ receipt if and only if the
+    service has an ML-DSA identity, of certificate `pq_cert`.
     """
     checked = 0
     for f in os.listdir(snapshots_dir):
@@ -238,17 +248,18 @@ def check_snapshot_receipts(snapshots_dir, from_seqno, pq_cert):
             pq_cert is not None
         ), f"Snapshot {f} has receipts of identity types {list(receipts)}"
         checked += 1
-    return checked
+    assert checked > 0, f"No snapshot at or after {from_seqno} in {snapshots_dir}"
 
 
 def verify_ledger_pq_signatures(ledger_dirs, pq_cert, expected_pq_endorsements):
     """
     Verify the whole ledger offline, as an auditor would, which requires each
     signature transaction to carry a valid signature of every service signing
-    identity published before it. Also check that the ledger has
-    `expected_pq_endorsements` endorsements of ML-DSA service identities, the
-    first one a self-endorsement, the last one signed by the key of `pq_cert`,
-    and that the services with an ML-DSA identity wrote PQ signatures.
+    identity published at that point, and no PQ signature without a published
+    PQ identity. Also check that the ledger has PQ signatures if and only if
+    `expected_pq_endorsements` is not 0, and that many endorsements of ML-DSA
+    service identities, one per service with an ML-DSA identity: the first one
+    a self-endorsement, the last one signed by the key of `pq_cert`.
     """
     validator = ccf.ledger.LedgerValidator()
     ledger = ccf.ledger.Ledger(
@@ -435,21 +446,41 @@ def get_new_constitution_for_install(args, install_path):
 def test_pq_service_cert_renewal_or_rejection(network, args):
     """
     Renew the ML-DSA service certificate of a service with an ML-DSA identity,
-    which keeps its key. A service without one rejects the proposal, as only
-    starting or recovering a service gives it an ML-DSA identity.
+    which gives it another certificate for the same key. A service without one
+    cannot be given one by renewal: the constitutions of releases with ML-DSA
+    support fail to apply the proposal, and the earlier ones have no such
+    action.
     """
     primary, _ = network.find_primary()
     pq_cert = network.get_pq_service_certificate(primary)
     if pq_cert is None:
-        LOG.info("Proposal to renew the ML-DSA service certificate is rejected")
+        action = "set_pq_service_certificate_validity"
+        has_action = any(
+            action in Path(f).read_text(encoding="utf-8")
+            for f in args.constitution
+            if os.path.basename(f) == "actions.js"
+        )
+        LOG.info(
+            "Proposal to renew the ML-DSA service certificate is rejected, "
+            f"by a constitution with the action: {has_action}"
+        )
         try:
             network.consortium.set_pq_service_certificate_validity(
                 primary,
                 valid_from=str(datetime.datetime.now(datetime.UTC)),
                 validity_period_days=1,
             )
-        except (infra.proposal.ProposalNotCreated, infra.proposal.ProposalNotAccepted):
-            pass
+        except infra.proposal.ProposalNotCreated as e:
+            assert not has_action, e.response.body.text()
+            assert e.response.status_code == http.HTTPStatus.BAD_REQUEST, e.response
+            error = e.response.body.json()["error"]
+            assert error["code"] == "ProposalFailedToValidate", error
+            assert f"{action}: no such action" in error["message"], error
+        except infra.proposal.ProposalNotAccepted as e:
+            assert has_action, e.response.body.text()
+            assert (
+                "Service has no ML-DSA identity" in e.response.body.text()
+            ), e.response.body.text()
         else:
             raise AssertionError(
                 "ML-DSA certificate renewed for a service without an ML-DSA identity"
@@ -460,16 +491,9 @@ def test_pq_service_cert_renewal_or_rejection(network, args):
     LOG.info("Renew ML-DSA service certificate")
     test_pq_service_cert_renewal(network, args)
     renewed_pq_cert = network.get_pq_service_certificate(primary)
+    assert renewed_pq_cert is not None
     assert renewed_pq_cert != pq_cert
-
-    def public_key(cert):
-        return (
-            x509.load_pem_x509_certificate(cert.encode("ascii"))
-            .public_key()
-            .public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-        )
-
-    assert public_key(renewed_pq_cert) == public_key(pq_cert)
+    assert public_key_der(renewed_pq_cert) == public_key_der(pq_cert)
 
 
 def test_new_service(
@@ -768,12 +792,19 @@ def set_js_args(args, from_install_path, to_install_path=None):
 
 
 def test_old_node_joins_from_new_snapshot(
-    network, args, binary_dir, library_dir, version, node_container_image=None
+    network,
+    args,
+    binary_dir,
+    library_dir,
+    version,
+    pq_cert,
+    node_container_image=None,
 ):
     """
     Until the trusted values of the old code are removed, an upgrade can be rolled
     back by adding nodes of the old version. Nodes of the new service started from
     snapshots, so those nodes have to join from a snapshot written by the new version.
+    `pq_cert` is the ML-DSA certificate the service had before the upgrade, or None.
     """
     primary, _ = network.find_primary()
     with primary.client() as c:
@@ -785,14 +816,11 @@ def test_old_node_joins_from_new_snapshot(
     for f in os.listdir(snapshots_dir):
         if infra.node.get_snapshot_seqnos(f)[0] < commit_seqno:
             os.remove(os.path.join(snapshots_dir, f))
-    # A service upgraded from a release without ML-DSA has no ML-DSA identity,
-    # so its new nodes write snapshots with a CLASSICAL receipt only
-    assert (
-        check_snapshot_receipts(
-            snapshots_dir, commit_seqno, network.get_pq_service_certificate(primary)
-        )
-        > 0
-    )
+    # The upgrade left the service with the ML-DSA identity it had, so its new
+    # nodes write snapshots with a PQ receipt if and only if it had one: none
+    # for a service started by a release without ML-DSA
+    assert network.get_pq_service_certificate(primary) == pq_cert
+    check_snapshot_receipts(snapshots_dir, commit_seqno, pq_cert)
 
     LOG.info(f"Add {version} node from a snapshot of the new service")
     error = f"{version} node did not start from a snapshot of the new service at or after {commit_seqno}"
@@ -879,7 +907,8 @@ def run_code_upgrade_from(
 
             LOG.info("Apply transactions to old service")
             issue_activity_on_live_service(network, args)
-            old_service_txid = network.txs.issue(network, number_txs=1)
+            # A transaction signed by the old nodes
+            old_nodes_txid = network.txs.issue(network, number_txs=1)
 
             LOG.info("Update constitution")
             new_constitution = get_new_constitution_for_install(args, to_install_path)
@@ -1003,7 +1032,9 @@ def run_code_upgrade_from(
 
             LOG.info(f"Service has an ML-DSA identity: {has_pq_identity}")
             assert check_pq_service_identity(network, has_pq_identity) == pq_cert
-            check_pq_receipt(network, old_service_txid, pq_cert)
+            # Transactions signed by the old and by the new nodes have PQ
+            # receipts if and only if the service has an ML-DSA identity
+            check_pq_receipt(network, old_nodes_txid, pq_cert)
             check_pq_receipt(network, network.txs.issue(network, number_txs=1), pq_cert)
 
             # Only for a cross-platform upgrade, which starts from the previous LTS
@@ -1014,6 +1045,7 @@ def run_code_upgrade_from(
                     from_binary_dir,
                     from_library_dir,
                     from_version,
+                    pq_cert,
                     node_container_image=from_container_image,
                 )
 
@@ -1087,8 +1119,10 @@ def run_code_upgrade_from(
                     log_capture=[],
                 )
             # Neither the new constitution, certificate renewals nor new nodes
-            # change whether the service has an ML-DSA identity
-            check_pq_service_identity(network, has_pq_identity)
+            # change whether the service has an ML-DSA identity, or its key
+            final_pq_cert = check_pq_service_identity(network, has_pq_identity)
+            if has_pq_identity:
+                assert public_key_der(final_pq_cert) == public_key_der(pq_cert)
             network.create_and_wait_for_ledger_chunk()
 
 
@@ -1321,17 +1355,18 @@ def run_ledger_compatibility_since_first(
                 if has_pq_identity:
                     pq_services += 1
                     pq_cert = check_pq_service_identity(network, True)
-                    # Transactions of the previous service have PQ receipts
-                    # only if it had an ML-DSA identity too
+                    # A transaction of the previous service has a PQ receipt
+                    # if and only if that service had an ML-DSA identity, in
+                    # which case its key signed the receipt
                     if previous_service_txid is not None:
                         check_pq_receipt(
-                            network,
-                            previous_service_txid,
-                            previous_pq_cert,
-                            verify=False,
+                            network, previous_service_txid, previous_pq_cert
                         )
                     check_pq_receipt(network, service_txid, pq_cert)
                 else:
+                    # Releases without ML-DSA support report no certificate.
+                    # That their ledger has no PQ signature nor endorsement
+                    # is checked offline by verify_ledger_pq_signatures.
                     assert network.get_pq_service_certificate(primary) is None
                 previous_service_txid = service_txid
 
@@ -1350,7 +1385,8 @@ def run_ledger_compatibility_since_first(
                         node_container_image=container_image,
                     )
 
-                # The ML-DSA certificate may have been renewed since
+                # test_new_service may have renewed the ML-DSA certificate,
+                # but neither gives nor takes an ML-DSA identity
                 previous_pq_cert = network.get_pq_service_certificate(primary)
                 assert (previous_pq_cert is not None) == has_pq_identity
 
@@ -1362,11 +1398,9 @@ def run_ledger_compatibility_since_first(
                                 "current_service_create_txid"
                             ]
                         ).seqno
-                    assert (
-                        check_snapshot_receipts(
-                            snapshots_dir, service_create_seqno, previous_pq_cert
-                        )
-                        > 0
+                    # Snapshots written by this service
+                    check_snapshot_receipts(
+                        snapshots_dir, service_create_seqno, previous_pq_cert
                     )
                 else:
                     snapshots_dir = None
@@ -1397,6 +1431,8 @@ def run_ledger_compatibility_since_first(
                         ) as snapshot:
                             snapshot.get_public_domain()
 
+                # One PQ endorsement for each service with an ML-DSA identity
+                # so far, the last by the key of this service if it has one
                 verify_ledger_pq_signatures(
                     [*committed_ledger_dirs, ledger_dir], previous_pq_cert, pq_services
                 )

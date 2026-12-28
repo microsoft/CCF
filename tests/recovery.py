@@ -3682,6 +3682,7 @@ def run_pq_endorsement_chain(args):
                 primary, txids, "PQ", get_pq_service_key(network)
             )
             assert pq == classical, (pq, classical)
+            # Each has a receipt, behind 2, 1 and no endorsement respectively
             assert list(pq.values()) == [(2, True), (1, True), (None, True)], pq
             pq_service_cert = network.get_pq_service_certificate()
             network.stop_all_nodes()
