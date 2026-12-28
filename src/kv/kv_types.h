@@ -465,6 +465,9 @@ namespace ccf::kv
       std::shared_ptr<ccf::crypto::ECKeyPair_OpenSSL> keypair,
       ccf::crypto::MLDSAKeyPairPtr pq_keypair,
       const COSESignaturesConfig& cose_signatures) = 0;
+    // A running node can acquire its first ML-DSA key before activation.
+    virtual void set_pq_service_signing_key(
+      ccf::crypto::MLDSAKeyPairPtr key) = 0;
     virtual const ccf::COSESignaturesConfig& get_cose_signatures_config() = 0;
   };
 

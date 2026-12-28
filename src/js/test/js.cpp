@@ -21,9 +21,11 @@
 #include "js/interpreter_cache.h"
 #include "js/modules/kv_bytecode_module_loader.h"
 #include "js/permissions_checks.h"
+#include "kv/compacted_version_conflict.h"
 #include "kv/null_encryptor.h"
 #include "kv/store.h"
 #include "kv/untyped_map.h"
+#include "node/gov/extensions/node.h"
 #include "node/rpc/http_rpc_context.h"
 #include "node/rpc/test/node_stub.h"
 #include "node/tx_receipt_impl.h"
@@ -218,6 +220,39 @@ namespace
   // ccf::kv::CompactedVersionConflict.
   struct NonStdException
   {};
+}
+
+TEST_CASE("Governance compaction conflicts reach the frontend after JS cleanup")
+{
+  struct ConflictingEffects : ccf::StubGovernanceEffects
+  {
+    void activate_pq_service_identity(
+      ccf::kv::Tx&, const std::string&, size_t) override
+    {
+      throw ccf::kv::CompactedVersionConflict("activation conflict");
+    }
+  } effects;
+
+  ccf::kv::Store store;
+  auto tx = store.create_tx();
+  CommonContextWithLocalTx ctx(TxAccess::GOV_RW, &tx);
+  ctx.add_extension(std::make_shared<extensions::NodeExtension>(&effects, &tx));
+  JS_UpdateStackTop(ctx.runtime());
+  auto apply = ctx.get_exported_function(
+    R"(
+      export function apply() {
+        try {
+          ccf.node.activatePQServiceIdentity("2026-01-01", 1);
+        } catch (e) {
+          globalThis.caught = e instanceof InternalError;
+        }
+      }
+    )",
+    "apply",
+    "/apply.js");
+
+  CHECK_THROWS_AS(ctx.inner_call(apply, {}), ccf::kv::CompactedVersionConflict);
+  CHECK(ctx.get_global_property("caught").is_true());
 }
 
 TEST_CASE("Extension teardown runs for non-std::exception unwinds")

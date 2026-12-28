@@ -6,6 +6,7 @@
 #include "ccf/js/checks.h"
 #include "ccf/js/core/context.h"
 #include "ccf/kv/tx.h"
+#include "js/extensions/ccf/compaction_conflict.h"
 #include "js/extensions/ccf/kv_helpers.h"
 #include "js/global_class_ids.h"
 #include "js/permissions_checks.h"
@@ -25,6 +26,14 @@ namespace ccf::js::extensions
       compacted_version_conflict = std::nullopt;
 
     Impl(ccf::kv::Tx* t) : tx(t) {}
+
+    void store_conflict(const ccf::kv::CompactedVersionConflict& e)
+    {
+      LOG_DEBUG_FMT(
+        "Caught CompactedVersionConflict in JS callback - storing to be "
+        "rethrown later");
+      compacted_version_conflict = e;
+    }
   };
 
   namespace
@@ -70,10 +79,7 @@ namespace ccf::js::extensions
         }
         catch (const ccf::kv::CompactedVersionConflict& e)
         {
-          LOG_DEBUG_FMT(
-            "Caught CompactedVersionConflict in JS callback - storing to be "
-            "rethrown later");
-          extension->impl->compacted_version_conflict = e;
+          extension->impl->store_conflict(e);
         }
       }
 
@@ -161,6 +167,19 @@ namespace ccf::js::extensions
 
     auto ccf = ctx.get_or_create_global_property("ccf", ctx.new_obj());
     CCF_JS_CHECK_OR_THROW(ccf.set("kv", std::move(kv)));
+  }
+
+  JSValue trap_compaction_conflict(
+    JSContext* ctx, const ccf::kv::CompactedVersionConflict& e)
+  {
+    auto* jsctx = static_cast<js::core::Context*>(JS_GetContextOpaque(ctx));
+    auto* extension = jsctx->get_extension<KvExtension>();
+    if (extension == nullptr)
+    {
+      return JS_ThrowInternalError(ctx, "Failed to get KV extension");
+    }
+    extension->impl->store_conflict(e);
+    return JS_ThrowInternalError(ctx, "Transaction conflicted with compaction");
   }
 
   void KvExtension::rethrow_trapped_exceptions() const

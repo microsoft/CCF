@@ -140,6 +140,8 @@ namespace ccf
       std::ignore = pq_service_kp_;
     }
 
+    void set_pq_service_signing_key(ccf::crypto::MLDSAKeyPairPtr) override {}
+
     const ccf::COSESignaturesConfig& get_cose_signatures_config() override
     {
       throw std::logic_error("Unimplemented");
