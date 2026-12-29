@@ -667,12 +667,12 @@ namespace ccf
 
       if (ctx->deferred_query && ctx->response_is_pending)
       {
-        if (ctx->should_apply_writes() && !ctx->terminate_session)
+        if (ctx->get_response_status() < 400 && !ctx->terminate_session)
         {
           // Completion will re-enter the frontend with a fresh transaction.
           return;
         }
-        // A session consistency error takes precedence over deferral.
+        // Endpoint and session errors take precedence over deferral.
         ctx->response_is_pending = false;
         ctx->deferred_query.reset();
       }

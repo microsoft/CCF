@@ -2186,6 +2186,7 @@ TEST_CASE("Forwarding timeout" * doctest::test_suite("forwarding"))
       bool terminate_after_reply,
       std::vector<uint8_t>&& data) override
     {
+      CHECK(response.empty());
       session_id = id;
       terminate_session = terminate_after_reply;
       response = std::move(data);
@@ -2231,6 +2232,15 @@ TEST_CASE("Forwarding timeout" * doctest::test_suite("forwarding"))
     body["error"]["message"] ==
     "Request was forwarded to node n[primary], but no response was received "
     "after 50ms");
+
+  // A late reply must not complete the next request on the same session.
+  ForwardedResponseHeader_v3 header(0, false);
+  std::vector<uint8_t> late(sizeof(header) + sizeof(session_id));
+  auto* data = late.data();
+  auto size = late.size();
+  serialized::write(data, size, header);
+  serialized::write(data, size, session_id);
+  forwarder.recv_message(primary_id, late.data(), late.size());
 }
 
 TEST_CASE(

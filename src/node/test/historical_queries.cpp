@@ -8,6 +8,7 @@
 #include "ccf/crypto/rsa_key_pair.h"
 #include "ccf/ds/join.h"
 #include "ccf/ds/locking.h"
+#include "ccf/endpoints/common_auth_policies.h"
 #include "ccf/historical_queries_adapter.h"
 #include "ccf/historical_queries_utils.h"
 #include "ccf/receipt.h"
@@ -20,6 +21,7 @@
 #include "kv/test/stub_consensus.h"
 #include "node/history.h"
 #include "node/identity.h"
+#include "node/rpc/frontend.h"
 #include "node/rpc/http_session.h"
 #include "node/share_manager.h"
 #include "node/signature_cache_subsystem.h"
@@ -2320,6 +2322,12 @@ TEST_CASE("Deferred historical HTTP requests")
   struct Writer : ccf::SessionWriter
   {
     std::vector<std::string> responses;
+    size_t consumed = 0;
+
+    void inbound_consumed(int64_t, size_t bytes) override
+    {
+      consumed += bytes;
+    }
 
     void write_outbound(int64_t, std::vector<uint8_t>&& bytes) override
     {
@@ -2329,40 +2337,20 @@ TEST_CASE("Deferred historical HTTP requests")
     void close_socket(int64_t) override {}
   } writer;
 
-  struct Handler : ccf::RpcHandler
+  struct Configuration : ccf::NodeConfigurationStateInterface
   {
-    ccf::kv::Store& store;
-    ccf::endpoints::ReadOnlyEndpointFunction adapter;
+    ccf::CCFConfig config;
+    nlohmann::json data;
+    ccf::NodeConfigurationState state{config, data, {}, true};
 
-    Handler(ccf::kv::Store& store_) : store(store_) {}
-
-    void set_cmd_forwarder(std::shared_ptr<ccf::AbstractForwarder>) override {}
-
-    void open() override {}
-
-    bool is_open() override
+    Configuration()
     {
-      return true;
+      config.network.rpc_interfaces["test"] = {};
     }
 
-    void set_consensus_and_history(
-      ccf::kv::Consensus*, ccf::kv::TxHistory*) override
-    {}
-
-    void process(std::shared_ptr<ccf::RpcContextImpl> ctx) override
+    const ccf::NodeConfigurationState& get() override
     {
-      auto tx = store.create_read_only_tx();
-      ccf::endpoints::ReadOnlyEndpointContext args(ctx, tx);
-      adapter(args);
-      if (ctx->consensus_committed_func)
-      {
-        ctx->respond_on_commit = ccf::RpcContextImpl::RespondOnCommitInfo{
-          .tx_id = store.current_txid(),
-          .committed_func = std::move(ctx->consensus_committed_func),
-          .write_set_digest = {},
-          .commit_evidence = {},
-          .claims_digest = ccf::empty_claims()};
-      }
+      return state;
     }
   };
 
@@ -2377,7 +2365,11 @@ TEST_CASE("Deferred historical HTTP requests")
     std::make_shared<consensus::test::StubLedgerReader>());
   ccf::AbstractNodeContext node;
   node.install_subsystem(cache);
-  auto handler = std::make_shared<Handler>(store);
+  node.install_subsystem(std::make_shared<Configuration>());
+  ccf::endpoints::EndpointRegistry registry("app");
+  auto handler = std::make_shared<ccf::RpcFrontend>(store, registry, node);
+  handler->set_consensus_and_history(store.get_consensus().get(), nullptr);
+  handler->open();
   bool wait_for_commit = false;
   auto make_adapter = [&](std::chrono::milliseconds timeout) {
     return ccf::historical::deferred_read_only_adapter(
@@ -2386,6 +2378,7 @@ TEST_CASE("Deferred historical HTTP requests")
         args.rpc_ctx->set_response_body("receipt ready");
         if (wait_for_commit)
         {
+          args.tx.template ro<ccf::Configuration>(ccf::Tables::CONFIGURATION);
           args.rpc_ctx->set_consensus_committed_function([](auto& info) {
             info.rpc_ctx->set_response_body("commit callback");
           });
@@ -2398,7 +2391,31 @@ TEST_CASE("Deferred historical HTTP requests")
       },
       timeout);
   };
-  handler->adapter = make_adapter(100ms);
+  auto adapter = make_adapter(100ms);
+  registry
+    .make_read_only_endpoint(
+      "/history",
+      HTTP_GET,
+      [&](auto& args) {
+        if (!wait_for_commit)
+        {
+          args.rpc_ctx->set_apply_writes(false);
+        }
+        adapter(args);
+      },
+      ccf::no_auth_required)
+    .set_forwarding_required(ccf::endpoints::ForwardingRequired::Never)
+    .install();
+  registry
+    .make_read_only_endpoint(
+      "/pending",
+      HTTP_GET,
+      [](auto& args) {
+        std::static_pointer_cast<ccf::RpcContextImpl>(args.rpc_ctx)
+          ->response_is_pending = true;
+      },
+      ccf::no_auth_required)
+    .install();
   auto commits = std::make_shared<ccf::CommitCallbackSubsystem>();
   auto map = std::make_shared<ccf::RPCMap>();
   map->register_frontend<ccf::ActorsType::users>(handler);
@@ -2452,7 +2469,7 @@ TEST_CASE("Deferred historical HTTP requests")
   {
     run(100ms);
     REQUIRE(writer.responses.size() == 1);
-    handler->adapter = make_adapter(5ms);
+    adapter = make_adapter(5ms);
     session->handle_incoming_data({request.begin(), request.end()});
     run(0ms);
     run(1ms);
@@ -2516,20 +2533,31 @@ TEST_CASE("Deferred historical HTTP requests")
     CHECK(writer.responses.front().contains("HistoricalQueryFailed"));
     REQUIRE(cache->drop_cached_states(0));
   }
-  SUBCASE("Pipelined requests cannot overtake a deferred response")
+  SUBCASE("A local history request cannot overtake a forwarded response")
   {
     run(100ms);
     REQUIRE(writer.responses.size() == 1);
-    const auto pipeline = request + request;
+    const auto pipeline =
+      "GET /app/unknown HTTP/1.1\r\n\r\nGET /app/pending HTTP/1.1\r\n\r\n" +
+      request;
     session->handle_incoming_data({pipeline.begin(), pipeline.end()});
     run(0ms);
+    REQUIRE(writer.responses.size() == 2);
+    CHECK(writer.responses.back().starts_with("HTTP/1.1 404"));
+    REQUIRE(cache->request_count() == 0);
+    CHECK(writer.consumed == request.size());
+    // Forwarded responses arrive via Session::send_data.
+    session->send_data({'f', 'w', 'd'});
+    run(0ms);
+    REQUIRE(writer.responses.size() == 3);
+    CHECK(writer.responses.back() == "fwd");
+    CHECK(writer.consumed == request.size() + pipeline.size());
     REQUIRE(cache->request_count() == 1);
     REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
     REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
     run(10ms);
-    REQUIRE(writer.responses.size() == 2);
+    REQUIRE(writer.responses.size() == 4);
     CHECK(writer.responses.back().ends_with("receipt ready"));
-    CHECK(writer.responses.back().contains("connection: close"));
   }
   SUBCASE("Disconnect cancels even with another request queued")
   {

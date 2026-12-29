@@ -114,28 +114,43 @@ namespace ccf
       }
       serialized::write(data_, size_, raw_request.data(), raw_request.size());
 
-      ForwardedCommandId command_id = 0;
-      {
-        std::scoped_lock guard(timeout_tasks_lock);
-        command_id = next_command_id++;
-        auto task =
-          ccf::tasks::make_basic_task([this, to, client_session_id, timeout]() {
-            this->send_timeout_error_response(to, client_session_id, timeout);
-          });
-        timeout_tasks[command_id] = task;
-        ccf::tasks::add_delayed_task(task, timeout);
-      }
-
       const auto view_opt = session_ctx->active_view;
       if (!view_opt.has_value())
       {
         throw std::logic_error(
           "Expected active_view to be set before forwarding");
       }
-      ForwardedCommandHeader_v3 header(command_id, view_opt.value());
+      ForwardedCommandId command_id = 0;
+      ccf::tasks::Task task;
+      {
+        std::scoped_lock guard(timeout_tasks_lock);
+        command_id = next_command_id++;
+        task = ccf::tasks::make_basic_task(
+          [this, command_id, to, client_session_id, timeout]() {
+            // Only the first of the timeout and the reply may advance the
+            // HTTP session to its next request.
+            {
+              std::scoped_lock lock(timeout_tasks_lock);
+              if (timeout_tasks.erase(command_id) == 0)
+              {
+                return;
+              }
+            }
+            send_timeout_error_response(to, client_session_id, timeout);
+          });
+        timeout_tasks.emplace(command_id, task);
+      }
 
-      return n2n_channels->send_encrypted(
-        to, NodeMsgType::forwarded_msg, plain, header);
+      ForwardedCommandHeader_v3 header(command_id, view_opt.value());
+      if (!n2n_channels->send_encrypted(
+            to, NodeMsgType::forwarded_msg, plain, header))
+      {
+        std::scoped_lock guard(timeout_tasks_lock);
+        timeout_tasks.erase(command_id);
+        return false;
+      }
+      ccf::tasks::add_delayed_task(task, timeout);
+      return true;
     }
 
     template <typename TFwdHdr>
@@ -343,6 +358,13 @@ namespace ccf
               serialized::peek<ForwardedHeader_v2>(data, size);
             const auto cmd_id = forwarded_hdr_v2.id;
 
+            auto rep =
+              recv_forwarded_response<ForwardedResponseHeader_v3>(data, size);
+            if (!rep.has_value())
+            {
+              return;
+            }
+
             // Cancel and delete the corresponding timeout task, so it will no
             // longer trigger a timeout error
             std::scoped_lock guard(timeout_tasks_lock);
@@ -358,14 +380,6 @@ namespace ccf
                 "Response for {} received too late - already sent timeout "
                 "error to client",
                 cmd_id);
-              return;
-            }
-
-            auto rep =
-              recv_forwarded_response<ForwardedResponseHeader_v3>(data, size);
-
-            if (!rep.has_value())
-            {
               return;
             }
 

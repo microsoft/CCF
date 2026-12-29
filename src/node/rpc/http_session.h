@@ -14,6 +14,7 @@
 #include "node/rpc/session.h"
 #include "tasks/basic_task.h"
 
+#include <deque>
 #include <format>
 
 namespace http
@@ -30,42 +31,44 @@ namespace http
     std::shared_ptr<ErrorReporter> error_reporter;
     std::shared_ptr<ccf::CommitCallbackSubsystem> commit_callbacks;
     ccf::ListenInterfaceID interface_id;
-    std::shared_ptr<HttpRpcContext> deferred;
-    std::shared_ptr<ccf::RpcHandler> deferred_handler;
+    // Only the ordered session task touches the parser and the input queue.
+    // Keep the queue runnable for writes, including replies from the primary.
+    bool waiting_for_reply = false;
+    size_t outstanding_replies = 0;
+    std::deque<std::vector<uint8_t>> buffered;
+    size_t offset = 0;
 
-    void complete_response(
-      const std::shared_ptr<HttpRpcContext>& ctx,
-      ccf::tasks::Resumable paused = nullptr)
+    void send_rpc_response(const std::shared_ptr<HttpRpcContext>& ctx)
+    {
+      send_response(
+        ctx->get_response_http_status(),
+        ctx->get_response_headers(),
+        ctx->get_response_trailers(),
+        std::move(ctx->take_response_body()));
+      if (ctx->terminate_session)
+      {
+        close_session();
+      }
+    }
+
+    void complete_response(const std::shared_ptr<HttpRpcContext>& ctx)
     {
       // A consensus callback may outlive the historical request.
       ctx->deferred_query.reset();
       if (!ctx->respond_on_commit)
       {
-        send_response(
-          ctx->get_response_http_status(),
-          ctx->get_response_headers(),
-          ctx->get_response_trailers(),
-          std::move(ctx->take_response_body()));
-        if (ctx->terminate_session)
-        {
-          close_session();
-        }
-        if (paused)
-        {
-          ccf::tasks::resume_task(paused);
-        }
+        send_rpc_response(ctx);
         return;
       }
 
-      // Reuse the session pause when history was fetched asynchronously.
-      // Only the commit callback may resume it once registered.
       auto info = std::move(*ctx->respond_on_commit);
       ctx->respond_on_commit.reset();
       const auto tx_id = info.tx_id;
       commit_callbacks->add_callback(
         tx_id,
-        [self = shared_from_this(), ctx, paused, info = std::move(info)](
+        [session = weak_from_this(), ctx, info = std::move(info)](
           ccf::TxID transaction_id, ccf::FinalTxStatus status) {
+          auto self = session.lock();
           try
           {
             ccf::endpoints::CommittedTxInfo result{
@@ -76,14 +79,9 @@ namespace http
               .commit_evidence = info.commit_evidence,
               .claims_digest = info.claims_digest};
             info.committed_func(result);
-            if (!self->closing())
+            if (self && !self->closing())
             {
-              send_response_impl(
-                *self,
-                ctx->get_response_http_status(),
-                ctx->get_response_headers(),
-                ctx->get_response_trailers(),
-                std::move(ctx->take_response_body()));
+              static_cast<HTTPServerSession&>(*self).send_rpc_response(ctx);
             }
           }
           catch (const std::exception& e)
@@ -92,13 +90,11 @@ namespace http
               "Exception thrown while executing commit callback for {}: {}",
               transaction_id.to_str(),
               e.what());
-            ctx->terminate_session = true;
+            if (self)
+            {
+              self->close_session();
+            }
           }
-          if (ctx->terminate_session)
-          {
-            self->close_session();
-          }
-          ccf::tasks::resume_task(paused);
         });
     }
 
@@ -107,26 +103,22 @@ namespace http
     static void wait_for_history(
       std::weak_ptr<HTTPServerSession> session,
       std::shared_ptr<HttpRpcContext> ctx,
-      std::shared_ptr<ccf::RpcHandler> handler,
-      ccf::tasks::Resumable paused,
-      bool close_after_response)
+      std::shared_ptr<ccf::RpcHandler> handler)
     {
       const auto delay = ctx->deferred_query->next_check();
       ccf::tasks::add_delayed_task(
         ccf::tasks::make_basic_task(
-          [session, ctx, handler, paused, close_after_response]() {
+          [session, ctx, handler]() {
             auto self = session.lock();
             if (!self || self->closing())
             {
-              ccf::tasks::resume_task(paused);
               return;
             }
             try
             {
               if (!ctx->deferred_query->ready())
               {
-                wait_for_history(
-                  session, ctx, handler, paused, close_after_response);
+                wait_for_history(session, ctx, handler);
                 return;
               }
 
@@ -135,13 +127,7 @@ namespace http
               handler->process(ctx);
               if (!self->closing() && !ctx->response_is_pending)
               {
-                if (close_after_response)
-                {
-                  ctx->set_response_header("connection", "close");
-                  ctx->terminate_session = true;
-                }
-                self->complete_response(ctx, paused);
-                return;
+                self->complete_response(ctx);
               }
             }
             catch (const std::exception& e)
@@ -149,7 +135,6 @@ namespace http
               LOG_FAIL_FMT("Failed to complete historical query: {}", e.what());
               self->close_session();
             }
-            ccf::tasks::resume_task(paused);
           },
           "Wait for historical state"),
         delay);
@@ -173,38 +158,61 @@ namespace http
       interface_id(std::move(interface_id_))
     {}
 
+    void handle_incoming_data_thread(std::vector<uint8_t>&& data) override
+    {
+      if (waiting_for_reply)
+      {
+        buffered.push_back(std::move(data));
+        return;
+      }
+      if (parse(data) && offset != 0)
+      {
+        buffered.push_front(std::move(data));
+      }
+    }
+
+    void on_inbound_consumed(size_t bytes) override
+    {
+      // Buffered input stays charged to the transport until it is parsed.
+      if (buffered.empty() || closing())
+      {
+        PlaintextSession::on_inbound_consumed(bytes);
+      }
+    }
+
+    void send_data_thread(std::vector<uint8_t>&& data) override
+    {
+      PlaintextSession::send_data_thread(std::move(data));
+      // Earlier synchronous responses may already be queued ahead of the
+      // pending one. Only the last write can release the parser.
+      if (outstanding_replies != 0)
+      {
+        --outstanding_replies;
+      }
+      if (!waiting_for_reply || outstanding_replies != 0 || closing())
+      {
+        return;
+      }
+      waiting_for_reply = false;
+      while (!buffered.empty() && !waiting_for_reply && !closing())
+      {
+        auto& bytes = buffered.front();
+        parse(std::span(bytes).subspan(offset));
+        if (offset == 0)
+        {
+          PlaintextSession::on_inbound_consumed(bytes.size());
+          buffered.pop_front();
+        }
+      }
+    }
+
     bool parse(std::span<const uint8_t> data) override
     {
       // Catch request parsing errors and convert them to error responses
       try
       {
         const auto consumed = request_parser.execute(data.data(), data.size());
-        if (deferred)
-        {
-          // Pause only this session. If more requests were pipelined in
-          // this same buffer, close after the reply rather than reorder them.
-          auto ctx = std::move(deferred);
-          auto paused = ccf::tasks::pause_current_task();
-          if (deferred_handler)
-          {
-            wait_for_history(
-              std::static_pointer_cast<HTTPServerSession>(shared_from_this()),
-              std::move(ctx),
-              std::move(deferred_handler),
-              paused,
-              consumed < data.size());
-          }
-          else
-          {
-            if (consumed < data.size())
-            {
-              ctx->set_response_header("connection", "close");
-              ctx->terminate_session = true;
-            }
-            complete_response(ctx, paused);
-          }
-        }
-
+        offset = consumed < data.size() ? offset + consumed : 0;
         return true;
       }
       catch (RequestPayloadTooLargeException& e)
@@ -330,25 +338,26 @@ namespace http
 
         search->process(rpc_ctx);
 
+        ++outstanding_replies;
+        if (rpc_ctx->response_is_pending || rpc_ctx->respond_on_commit)
+        {
+          waiting_for_reply = true;
+          request_parser.pause_after_message();
+        }
         if (rpc_ctx->response_is_pending)
         {
           if (rpc_ctx->deferred_query)
           {
-            deferred = std::move(rpc_ctx);
-            deferred_handler = std::move(search);
-            request_parser.pause_after_message();
+            wait_for_history(
+              std::static_pointer_cast<HTTPServerSession>(shared_from_this()),
+              std::move(rpc_ctx),
+              std::move(search));
           }
           // If the RPC is pending, hold the connection.
           LOG_TRACE_FMT("Pending");
           return;
         }
 
-        if (rpc_ctx->respond_on_commit)
-        {
-          deferred = std::move(rpc_ctx);
-          request_parser.pause_after_message();
-          return;
-        }
         complete_response(rpc_ctx);
       }
       catch (const std::exception& e)
@@ -366,12 +375,11 @@ namespace http
       }
     }
 
-    static bool send_response_impl(
-      ccf::ThreadedSession& session,
+    bool send_response(
       ccf::http_status status_code,
       ccf::http::HeaderMap&& headers,
       ccf::http::HeaderMap&& trailers,
-      std::vector<uint8_t>&& body)
+      std::vector<uint8_t>&& body) override
     {
       if (!trailers.empty())
       {
@@ -390,25 +398,8 @@ namespace http
         false /* Don't overwrite any existing content-length header */
       );
 
-      // We are on the session's ordered task or hold its pause. Queue the
-      // write directly on the transport, before any buffered request can
-      // pause this session again.
-      session.send_data_thread(response.build_response());
+      send_data(response.build_response());
       return true;
-    }
-
-    bool send_response(
-      ccf::http_status status_code,
-      ccf::http::HeaderMap&& headers,
-      ccf::http::HeaderMap&& trailers,
-      std::vector<uint8_t>&& body) override
-    {
-      return send_response_impl(
-        *this,
-        status_code,
-        std::move(headers),
-        std::move(trailers),
-        std::move(body));
     }
   };
 }

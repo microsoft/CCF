@@ -388,15 +388,17 @@ namespace ccf::historical
 
   bool DeferredQuery::ready()
   {
-    // A delayed worker must not turn an on-time receipt into a timeout.
+    // Sample the clock before inspecting the cache. If expired, the lookup
+    // must see every receipt installed before the deadline.
+    const bool expired =
+      tasks::get_main_job_board().get_current_time() >= deadline;
     auto result = cache->poll_deferred(handle, target.seqno, deadline);
     if (!result.has_value())
     {
       return true;
     }
     state = *result;
-    timed_out =
-      !state && tasks::get_main_job_board().get_current_time() >= deadline;
+    timed_out = !state && expired;
     return state != nullptr || timed_out;
   }
 
