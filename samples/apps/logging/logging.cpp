@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <charconv>
 #include <format>
+#include <tav/cbor.hpp>
 #include <utility>
 
 using namespace std;
@@ -2293,12 +2294,26 @@ namespace loggingapp
       }
 
       return [](const ccf::ErrorDetails& error) -> ccf::http::EncodedError {
+        using tav::cbor::make_signed;
+        using tav::cbor::make_string;
+        // RFC 9290 uses integer keys, not the string keys of a JSON object.
+        std::vector<tav::cbor::MapItem> fields;
+        fields.emplace_back(make_signed(-1), make_string(error.code));
+        try
+        {
+          fields.emplace_back(make_signed(-2), make_string(error.msg));
+        }
+        catch (const tav::Exception& e)
+        {
+          // A parser diagnostic can contain non-UTF-8 request bytes.
+          CCF_APP_DEBUG("Could not encode error detail: {}", e.what());
+          fields.emplace_back(
+            make_signed(-2),
+            make_string("The request could not be processed."));
+        }
         return {
-          ccf::http::headervalues::contenttype::CBOR,
-          nlohmann::json::to_cbor(
-            {{"status", static_cast<int>(error.status)},
-             {"code", error.code},
-             {"message", error.msg}})};
+          "application/concise-problem-details+cbor",
+          tav::cbor::make_map(std::move(fields)).det_serialize()};
       };
     }
 

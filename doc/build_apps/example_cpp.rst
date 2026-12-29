@@ -89,7 +89,8 @@ Custom HTTP errors
 ~~~~~~~~~~~~~~~~~~
 
 Override ``EndpointRegistry::get_error_encoder`` to select an error format by RPC interface name at startup, before ``init_handlers()`` runs.
-For example, the logging sample returns CBOR on an interface named ``cbor_errors`` and keeps the defaults on other interfaces:
+On the ``cbor_errors`` interface, the logging sample returns Concise Problem Details as required by `RFC 10103 Section 2 <https://www.rfc-editor.org/rfc/rfc10103.html#section-2>`_ and keeps the defaults on other interfaces.
+It uses ``<tav/cbor.hpp>`` to encode the error code as the title (integer key ``-1``) and the message as the detail (integer key ``-2``), both as CBOR text strings:
 
 .. literalinclude:: ../../samples/apps/logging/logging.cpp
     :language: cpp

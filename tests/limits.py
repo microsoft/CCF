@@ -58,16 +58,25 @@ def test_error_encoders(network, args):
         def check_response(r, status, code, interface=interface):
             assert r.status_code == status, r
             if interface == "cbor_errors":
-                assert r.headers["content-type"] == "application/cbor"
+                assert (
+                    r.headers["content-type"]
+                    == "application/concise-problem-details+cbor"
+                )
                 error = cbor2.loads(r.body.data())
-                assert error["status"] == status
+                assert set(error) == {-1, -2}
+                assert error[-1] == code
+                assert isinstance(error[-2], str) and error[-2]
+                if status == http.HTTPStatus.UNAUTHORIZED:
+                    assert error[-2] == "Invalid authentication credentials."
+                if status == http.HTTPStatus.REQUEST_ENTITY_TOO_LARGE:
+                    assert "1025" in error[-2] and "1024" in error[-2]
             else:
                 assert r.headers["content-type"] == "application/json"
                 error = r.body.json()["error"]
+                assert error["code"] == code
+                assert error["message"]
                 if status == http.HTTPStatus.UNAUTHORIZED:
                     assert error["details"]
-            assert error["code"] == code
-            assert error["message"]
 
         with primary.client(interface_name=interface) as c:
             r = c.get("/node/metrics", validate_openapi=False)
