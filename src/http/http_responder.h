@@ -25,11 +25,12 @@ namespace ccf::http
 
     bool send_error_response(ccf::ErrorDetails&& error)
     {
+      const auto status = error.status;
       auto encoded = encode_error(error_encoder, std::move(error));
       http::HeaderMap headers;
       headers[http::headers::CONTENT_TYPE] = std::move(encoded.content_type);
       return send_response(
-        error.status, std::move(headers), {}, std::move(encoded.body));
+        status, std::move(headers), {}, std::move(encoded.body));
     }
   };
 }

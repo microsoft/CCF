@@ -46,6 +46,8 @@ namespace ccf::http
       .details = details}};
     const auto s =
       body.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-    return {headervalues::contenttype::JSON, {s.begin(), s.end()}};
+    return {
+      .content_type = headervalues::contenttype::JSON,
+      .body = {s.begin(), s.end()}};
   }
 }

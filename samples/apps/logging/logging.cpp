@@ -2285,7 +2285,7 @@ namespace loggingapp
     };
 
     // SNIPPET_START: error_encoder
-    ccf::http::ErrorEncoder get_error_encoder(
+    [[nodiscard]] ccf::http::ErrorEncoder get_error_encoder(
       const ccf::ListenInterfaceID& interface_id) const override
     {
       if (interface_id != "cbor_errors")
@@ -2312,8 +2312,8 @@ namespace loggingapp
             make_string("The request could not be processed."));
         }
         return {
-          "application/concise-problem-details+cbor",
-          tav::cbor::make_map(std::move(fields)).det_serialize()};
+          .content_type = "application/concise-problem-details+cbor",
+          .body = tav::cbor::make_map(std::move(fields)).det_serialize()};
       };
     }
 

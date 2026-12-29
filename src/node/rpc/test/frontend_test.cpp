@@ -53,7 +53,7 @@ TEST_CASE("Error encoding preserves response headers and HEAD semantics")
 {
   ::http::HttpRpcContext ctx(nullptr, HTTP_HEAD, "/", {}, {});
   ctx.error_encoder = [](const ccf::ErrorDetails&) -> ccf::http::EncodedError {
-    return {"application/octet-stream", {0, 1, 2}};
+    return {.content_type = "application/octet-stream", .body = {0, 1, 2}};
   };
   ctx.set_response_header(ccf::http::headers::RETRY_AFTER, "5");
   ctx.set_error(ccf::ErrorDetails{
@@ -91,7 +91,7 @@ TEST_CASE("Failed error encoding falls back to OData")
   {
     ctx.error_encoder =
       [](const ccf::ErrorDetails&) -> ccf::http::EncodedError {
-      return {"text/plain\r\nextra: header", {}};
+      return {.content_type = "text/plain\r\nextra: header", .body = {}};
     };
   }
   ctx.set_error(
