@@ -232,7 +232,9 @@ def check_snapshot_receipts(snapshots_dir, from_seqno, pq_cert):
     """
     Check that there are snapshots taken at or after `from_seqno`, and that
     each carries a CLASSICAL receipt, and a PQ receipt if and only if the
-    service has an ML-DSA identity, of certificate `pq_cert`.
+    service has an ML-DSA identity, of certificate `pq_cert`. The PQ receipt
+    verifies with the key of `pq_cert`, and a snapshot without a PQ receipt
+    has no ML-DSA service certificate.
     """
     checked = 0
     for f in os.listdir(snapshots_dir):
@@ -241,10 +243,23 @@ def check_snapshot_receipts(snapshots_dir, from_seqno, pq_cert):
         # Verifies every receipt against the certificates in the snapshot
         with ccf.ledger.Snapshot(os.path.join(snapshots_dir, f)) as snapshot:
             receipts = snapshot.get_receipts()
+            tables = snapshot.get_public_domain().get_tables()
         assert ccf.signatures.IdentityType.CLASSICAL in receipts, (f, receipts)
         assert (ccf.signatures.IdentityType.PQ in receipts) == (
             pq_cert is not None
         ), f"Snapshot {f} has receipts of identity types {list(receipts)}"
+        service_info = json.loads(
+            tables[ccf.ledger.SERVICE_INFO_TABLE_NAME][
+                ccf.signatures.WELL_KNOWN_SINGLETON_TABLE_KEY
+            ]
+        )
+        snapshot_pq_cert = service_info.get("pq_cert")
+        if pq_cert is None:
+            assert snapshot_pq_cert is None, (f, snapshot_pq_cert)
+        else:
+            # A renewal gives the service another certificate for the same key
+            snapshot_pq_key = public_key_der(snapshot_pq_cert)
+            assert snapshot_pq_key == public_key_der(pq_cert), (f, snapshot_pq_cert)
         checked += 1
     assert checked > 0, f"No snapshot at or after {from_seqno} in {snapshots_dir}"
 
