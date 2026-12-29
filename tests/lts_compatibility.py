@@ -15,7 +15,6 @@ from pathlib import Path
 import cbor2
 import ccf.cose
 import ccf.ledger
-import ccf.receipt
 import ccf.signatures
 import infra.clients
 import infra.crypto
@@ -46,6 +45,7 @@ from packaging.version import Version
 from recovery import (
     PQ_IDENTITY_KEY,
     PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT_TABLE,
+    verify_cose_receipt_of_txid,
     verify_pq_endorsement_chain,
 )
 
@@ -68,11 +68,10 @@ DEFAULT_NODE_CERTIFICATE_VALIDITY_DAYS = 365
 FIRST_RELEASE_WITH_COSE_SNAPSHOT_RECEIPTS = "ccf-7.0.0"
 
 
-SIGNING_IDENTITIES_TABLE = "public:ccf.gov.service.signing_identities"
+# Releases before 8.0 are built without ML-DSA support
+FIRST_MAJOR_VERSION_WITH_ML_DSA = 8
 # Public key parameter of an AKP COSE_Key (RFC 9964)
 COSE_KEY_AKP_PUB = -1
-# Verifiable data structure proofs header parameter of a COSE receipt
-COSE_RECEIPT_VDP = 396
 RECEIPT_TIMEOUT_S = 30
 
 # Releases before 8.0 are only built for Azure Linux 3. They cannot run directly
@@ -116,14 +115,14 @@ def writes_cose_snapshot_receipts(version):
 def creates_pq_service_identity(version):
     """
     Whether nodes of `version`, None for the local checkout, give the services
-    they start or recover an ML-DSA identity. Releases before 8.0 are built
+    they start or recover an ML-DSA identity. Earlier releases are built
     without ML-DSA support, and joining nodes never create one, so a service
     only gets its ML-DSA identity when a later release starts or recovers it.
     """
     return (
         version is None
         or Version(infra.node.strip_version(version)).release[0]
-        >= FIRST_MAJOR_VERSION_BUILT_FOR_AZURE_LINUX_4
+        >= FIRST_MAJOR_VERSION_WITH_ML_DSA
     )
 
 
@@ -162,12 +161,13 @@ def check_pq_service_identity(network, expected):
         ]
     )
     assert service_info.get("pq_cert") == pq_cert, service_info
-    # These tables are keyed by identity type, and their entries are never
-    # removed, so the service never had an ML-DSA identity if they have none
+    # These tables are keyed by identity type, and nodes only ever write
+    # their entries, never remove them, so the service never had an ML-DSA
+    # identity if they have none
     pq_entries = {
         table: public_state.get(table, {}).get(PQ_IDENTITY_KEY)
         for table in (
-            SIGNING_IDENTITIES_TABLE,
+            ccf.signatures.SIGNING_IDENTITIES_TABLE_NAME,
             ccf.signatures.COSE_SIGNATURE_TX_TABLE_NAME,
             PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT_TABLE,
         )
@@ -180,13 +180,15 @@ def check_pq_service_identity(network, expected):
         return None
 
     pq_key = x509.load_pem_x509_certificate(pq_cert.encode("ascii")).public_key()
-    signing_identity = json.loads(pq_entries[SIGNING_IDENTITIES_TABLE])
+    signing_identity = json.loads(
+        pq_entries[ccf.signatures.SIGNING_IDENTITIES_TABLE_NAME]
+    )
     assert signing_identity["kind"] == "COSE_KEY", signing_identity
     cose_key = cbor2.loads(base64.b64decode(signing_identity["value"]))
     assert cose_key[COSE_KEY_AKP_PUB] == pq_key.public_bytes_raw(), cose_key
     endorsement = json.loads(pq_entries[PREVIOUS_SERVICE_IDENTITY_ENDORSEMENT_TABLE])
-    assert base64.b64decode(endorsement["endorsing_key"]) == pq_key.public_bytes(
-        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    assert base64.b64decode(endorsement["endorsing_key"]) == public_key_der(
+        pq_cert
     ), endorsement
     return pq_cert
 
@@ -204,6 +206,9 @@ def check_pq_receipt(network, txid, pq_cert):
         # The transaction has a receipt, so that a missing PQ receipt is due
         # to the identity type. Nodes fetch the transactions and endorsements
         # of previous services from the ledger first.
+        # Responses are not validated against the OpenAPI schema, which is
+        # loaded once from the first nodes of the service: for an upgrade,
+        # nodes of the old release, which do not document identity_type.
         r = fetch_cose_receipt(
             c, txid, "CLASSICAL", timeout=RECEIPT_TIMEOUT_S, validate_openapi=False
         )
@@ -216,17 +221,10 @@ def check_pq_receipt(network, txid, pq_cert):
             assert r.status_code == http.HTTPStatus.NOT_FOUND, r
             return
         assert r.status_code == http.HTTPStatus.OK, r
-        receipt = r.body.data()
-        # The claims digest is the last element of the leaf, [write set
-        # digest, commit evidence, claims digest], whose commit evidence
-        # names the transaction
-        _, uhdr, _, _ = cbor2.loads(receipt).value
-        leaf = cbor2.loads(uhdr[COSE_RECEIPT_VDP][-1][0])[1]
-        assert leaf[1].startswith(f"ce:{txid}:"), (txid, leaf[1])
-        ccf.receipt.verify_cose(
-            receipt,
+        verify_cose_receipt_of_txid(
+            r.body.data(),
+            txid,
             x509.load_pem_x509_certificate(pq_cert.encode("ascii")).public_key(),
-            leaf[2],
         )
 
 

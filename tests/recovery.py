@@ -109,6 +109,20 @@ def endorsed_service_key(endorsements, service_key):
     return key, begin, end
 
 
+# Verifiable data structure proofs header parameter of a COSE receipt
+COSE_RECEIPT_VDP = 396
+
+
+def verify_cose_receipt_of_txid(receipt, txid, signing_key):
+    """Verify that a COSE receipt is of txid, and signed by signing_key."""
+    # The claims digest is taken from the leaf, [write set digest, commit
+    # evidence, claims digest], whose commit evidence names txid
+    _, uhdr, _, _ = cbor2.loads(receipt).value
+    leaf = cbor2.loads(uhdr[COSE_RECEIPT_VDP][-1][0])[1]
+    assert leaf[1].startswith(f"ce:{txid}:"), (txid, leaf[1])
+    ccf.receipt.verify_cose(receipt, signing_key, leaf[2])
+
+
 def verify_cose_receipts_with_endorsements(node, txids, identity_type, service_key):
     """Verify the COSE receipts of txids through their endorsements chains.
     Return, by transaction, its chain length, if any, and whether it has a
@@ -138,12 +152,7 @@ def verify_cose_receipts_with_endorsements(node, txids, identity_type, service_k
                 continue
             assert r.status_code == http.HTTPStatus.OK, r
             receipt = r.body.data()
-            # The claims digest is taken from the leaf, [write set digest, commit
-            # evidence, claims digest], whose commit evidence names txid
-            _, uhdr, _, _ = cbor2.loads(receipt).value
-            leaf = cbor2.loads(uhdr[396][-1][0])[1]
-            assert leaf[1].startswith(f"ce:{txid}:"), (txid, leaf[1])
-            ccf.receipt.verify_cose(receipt, signing_key, leaf[2])
+            verify_cose_receipt_of_txid(receipt, txid, signing_key)
             r = client.get(
                 "/log/public/verify_cose_receipt",
                 receipt,
