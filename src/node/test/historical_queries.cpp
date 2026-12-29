@@ -2371,6 +2371,7 @@ TEST_CASE("Deferred historical HTTP requests")
   handler->set_consensus_and_history(store.get_consensus().get(), nullptr);
   handler->open();
   bool wait_for_commit = false;
+  bool compact_after_adapter = false;
   auto make_adapter = [&](std::chrono::milliseconds timeout) {
     return ccf::historical::deferred_read_only_adapter(
       [target, &wait_for_commit](auto& args, auto result) {
@@ -2402,6 +2403,15 @@ TEST_CASE("Deferred historical HTTP requests")
           args.rpc_ctx->set_apply_writes(false);
         }
         adapter(args);
+        if (compact_after_adapter)
+        {
+          compact_after_adapter = false;
+          write_transactions(store, 1);
+          store.compact(store.current_version());
+          ccf::tasks::tick(50ms);
+          args.tx.template ro<NumToString>("public:data")->get(0);
+          FAIL("Expected a compaction conflict");
+        }
       },
       ccf::no_auth_required)
     .set_forwarding_required(ccf::endpoints::ForwardingRequired::Never)
@@ -2479,6 +2489,32 @@ TEST_CASE("Deferred historical HTTP requests")
     REQUIRE(writer.responses.size() == 1);
     CHECK(writer.responses.front().starts_with("HTTP/1.1 504"));
     CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
+  }
+  SUBCASE("A stale ledger miss cannot discard a deferred receipt")
+  {
+    REQUIRE(cache->get_state_at(0, target) == nullptr);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    cache->handle_no_entry_range(target, signature);
+    CHECK_FALSE(cache->drop_cached_states(0));
+    cache->check_invariants();
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().ends_with("receipt ready"));
+  }
+  SUBCASE("A KV retry preserves the pending query and its deadline")
+  {
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    compact_after_adapter = true;
+    session->handle_incoming_data({request.begin(), request.end()});
+    run(0ms);
+    REQUIRE_FALSE(compact_after_adapter);
+    REQUIRE(writer.responses.size() == 1);
+    REQUIRE(cache->request_count() == 1);
+    run(50ms);
+    REQUIRE(writer.responses.size() == 2);
+    CHECK(writer.responses.back().contains("HistoricalQueryTimeout"));
   }
   SUBCASE("A receipt ready before a short deadline survives delayed dispatch")
   {

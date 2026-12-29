@@ -977,6 +977,11 @@ namespace ccf
           // If the endpoint has already been executed, the effects of its
           // execution should be dropped
           ctx->reset_response();
+          if (ctx->deferred_query)
+          {
+            // Only defer again if the retried endpoint requests it.
+            ctx->response_is_pending = false;
+          }
         }
 
         if (!tables.is_ready())

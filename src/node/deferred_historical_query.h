@@ -13,7 +13,13 @@ namespace ccf::historical
     std::shared_ptr<StateCache> cache;
     RequestHandle handle;
     std::chrono::milliseconds deadline;
-    bool started = false;
+    enum class Phase
+    {
+      New,
+      Pending,
+      Complete
+    };
+    Phase phase = Phase::New;
 
   public:
     const TxID target;

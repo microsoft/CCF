@@ -380,20 +380,26 @@ namespace ccf::historical
 
   bool DeferredQuery::ready()
   {
+    // The frontend can retry the endpoint both before and after the wait.
+    if (phase == Phase::Complete)
+    {
+      return true;
+    }
     // If expired, the lookup must see every receipt installed before the
     // deadline. Never decide to time out from a pre-deadline cache snapshot.
     const bool expired =
       tasks::get_main_job_board().get_current_time() >= deadline;
     auto result =
-      cache->poll_deferred(handle, target.seqno, deadline, !started);
-    started = true;
-    if (!result.has_value())
+      cache->poll_deferred(handle, target.seqno, deadline, phase == Phase::New);
+    if (result.has_value() && !*result && !expired)
     {
-      return true;
+      phase = Phase::Pending;
+      return false;
     }
-    state = *result;
-    timed_out = !state && expired;
-    return state != nullptr || timed_out;
+    phase = Phase::Complete;
+    state = result.value_or(nullptr);
+    timed_out = result.has_value() && !state;
+    return true;
   }
 
   std::optional<ccf::TxID> txid_from_header(
@@ -691,24 +697,24 @@ namespace ccf::historical
           {
             query = std::make_shared<DeferredQuery>(
               deferred_cache, target_tx_id, *timeout);
-            try
+          }
+          try
+          {
+            if (!query->ready())
             {
-              if (!query->ready())
-              {
-                ctx->response_is_pending = true;
-                return;
-              }
-            }
-            catch (const std::exception& e)
-            {
-              LOG_FAIL_FMT("Historical query failed: {}", e.what());
-              query.reset();
-              ehandler(
-                HistoricalQueryErrorCode::RetrievalFailed,
-                "Could not start historical query.",
-                args);
+              ctx->response_is_pending = true;
               return;
             }
+          }
+          catch (const std::exception& e)
+          {
+            LOG_FAIL_FMT("Historical query failed: {}", e.what());
+            query.reset();
+            ehandler(
+              HistoricalQueryErrorCode::RetrievalFailed,
+              "Could not retrieve historical state.",
+              args);
+            return;
           }
           if (query->timed_out)
           {

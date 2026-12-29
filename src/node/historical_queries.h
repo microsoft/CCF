@@ -1566,26 +1566,6 @@ namespace ccf::historical
       return trusted_states;
     }
 
-    // Used when we received an invalid entry, to drop any requests which were
-    // asking for it. Only requests interested in this specific seqno are
-    // dropped; all_stores is shared by every request, so its contents say
-    // nothing about which requests are waiting for this entry.
-    void delete_all_interested_requests(ccf::SeqNo seqno)
-    {
-      auto request_it = requests.begin();
-      while (request_it != requests.end())
-      {
-        if (request_it->second.is_interested_in(seqno))
-        {
-          request_it = erase_request(request_it);
-        }
-        else
-        {
-          ++request_it;
-        }
-      }
-    }
-
     std::vector<ccf::kv::ReadOnlyStorePtr> states_to_stores(
       const std::vector<StatePtr>& states)
     {
@@ -2044,17 +2024,28 @@ namespace ccf::historical
 
       for (auto seqno = from_seqno; seqno <= to_seqno; ++seqno)
       {
-        // Dropping the request signals failure to a deferred caller. Ordinary
-        // polling callers can still restart the fetch on their next request.
         const bool secret_missing = pending_secret == seqno;
         if (secret_missing || all_stores.contains(seqno))
         {
-          delete_all_interested_requests(seqno);
+          // A late miss must not discard a completed deferred read. Polling
+          // handles retain their existing invalidation behaviour.
+          const bool pending = maintenance.pending_fetches.contains(seqno);
+          for (const auto& handle : reply_consumers.snapshot(seqno))
+          {
+            if (pending || handle.first != RequestNamespace::Deferred)
+            {
+              erase_request(handle);
+            }
+          }
           if (secret_missing)
           {
             pending_secret.reset();
           }
-          all_stores.erase(seqno);
+          auto it = all_stores.find(seqno);
+          if (it != all_stores.end() && it->second.expired())
+          {
+            all_stores.erase(it);
+          }
           maintenance.pending_fetches.erase(seqno);
         }
       }
