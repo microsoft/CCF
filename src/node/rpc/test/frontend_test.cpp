@@ -78,6 +78,15 @@ TEST_CASE("Failed error encoding falls back to OData")
       throw std::runtime_error("Encoding failed");
     };
   }
+  SUBCASE("Encoder throws a non-standard exception")
+  {
+    ctx.error_encoder =
+      [](const ccf::ErrorDetails&) -> ccf::http::EncodedError {
+      struct EncodingFailure
+      {};
+      throw EncodingFailure{};
+    };
+  }
   SUBCASE("Invalid content type")
   {
     ctx.error_encoder =

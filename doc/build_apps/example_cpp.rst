@@ -101,6 +101,7 @@ It uses ``<tav/cbor.hpp>`` to encode the error code as the title (integer key ``
 The encoder receives the HTTP status, error code and message, and returns only a content type and body.
 It can run concurrently and before authentication or even request parsing completes, so it must not rely on a request context or transaction.
 CCF preserves the status and other headers, such as ``WWW-Authenticate`` and ``Retry-After``.
+If the encoder throws, CCF logs the failure and returns the original error as OData JSON.
 The choice applies to request limits and local ``RpcContext::set_error`` calls, including those on node and governance endpoints, so use a dedicated interface when clients require different formats.
 Responses explicitly constructed by an application and responses already encoded by a forwarding target are not rewritten.
 Return ``nullptr`` for the existing defaults, including OData JSON with authentication details.

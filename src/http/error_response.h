@@ -32,6 +32,12 @@ namespace ccf::http
         LOG_FAIL_FMT(
           "Error encoder failed, falling back to OData: {}", e.what());
       }
+      catch (...)
+      {
+        LOG_FAIL_FMT(
+          "Error encoder threw a non-standard exception, falling back to "
+          "OData");
+      }
     }
 
     nlohmann::json body = ODataErrorResponse{ODataError{
