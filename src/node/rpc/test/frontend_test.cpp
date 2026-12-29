@@ -2241,6 +2241,29 @@ TEST_CASE("Forwarding timeout" * doctest::test_suite("forwarding"))
   serialized::write(data, size, header);
   serialized::write(data, size, session_id);
   forwarder.recv_message(primary_id, late.data(), late.size());
+
+  // A failed send must also relinquish its command ID, without a timer.
+  struct ThrowingChannel : ChannelStubProxy
+  {
+    using ChannelStubProxy::send_encrypted;
+
+    bool send_encrypted(
+      const NodeId&,
+      NodeMsgType,
+      const std::vector<uint8_t>&,
+      const ForwardedCommandHeader_v3&)
+    {
+      throw std::runtime_error("Channel setup failed");
+    }
+  };
+
+  Forwarder<ThrowingChannel> failing(
+    responder, std::make_shared<ThrowingChannel>(), {});
+  REQUIRE_THROWS_AS(
+    failing.forward_command(ctx, primary_id, {}, timeout), std::runtime_error);
+  ccf::tasks::tick(timeout);
+  CHECK(ccf::tasks::get_main_job_board().get_task() == nullptr);
+  failing.recv_message(primary_id, late.data(), late.size());
 }
 
 TEST_CASE(

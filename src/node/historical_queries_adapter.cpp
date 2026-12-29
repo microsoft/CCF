@@ -381,7 +381,7 @@ namespace ccf::historical
   bool DeferredQuery::ready()
   {
     // The frontend can retry the endpoint both before and after the wait.
-    if (phase == Phase::Complete)
+    if (complete)
     {
       return true;
     }
@@ -390,13 +390,12 @@ namespace ccf::historical
     const bool expired =
       tasks::get_main_job_board().get_current_time() >= deadline;
     auto result =
-      cache->poll_deferred(handle, target.seqno, deadline, phase == Phase::New);
+      cache->poll_deferred(handle, target.seqno, deadline, removed_at);
     if (result.has_value() && !*result && !expired)
     {
-      phase = Phase::Pending;
       return false;
     }
-    phase = Phase::Complete;
+    complete = true;
     state = result.value_or(nullptr);
     timed_out = result.has_value() && !state;
     return true;

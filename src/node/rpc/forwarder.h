@@ -141,15 +141,31 @@ namespace ccf
         timeout_tasks.emplace(command_id, task);
       }
 
+      // A failed send or exception must not leave an unscheduled timeout.
+      struct PendingSend
+      {
+        Forwarder& owner;
+        ForwardedCommandId id;
+        bool submitted = false;
+
+        ~PendingSend()
+        {
+          if (!submitted)
+          {
+            std::scoped_lock guard(owner.timeout_tasks_lock);
+            owner.timeout_tasks.erase(id);
+          }
+        }
+      } pending{*this, command_id};
+
       ForwardedCommandHeader_v3 header(command_id, view_opt.value());
       if (!n2n_channels->send_encrypted(
             to, NodeMsgType::forwarded_msg, plain, header))
       {
-        std::scoped_lock guard(timeout_tasks_lock);
-        timeout_tasks.erase(command_id);
         return false;
       }
       ccf::tasks::add_delayed_task(task, timeout);
+      pending.submitted = true;
       return true;
     }
 

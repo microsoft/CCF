@@ -248,6 +248,7 @@ The default remains polling.
 On a cache miss the node pauses only the requesting HTTP session and releases the transaction.
 Once the state and receipt are ready, the node authenticates the request again and invokes the handler with a fresh read-only transaction.
 The timeout applies to receipt availability, not the time it takes to schedule the handler or wait for a subsequent consensus callback.
+Retrieval failures before the deadline remain failures even if the handler runs later; failures at or after the deadline count as timeouts.
 The transaction ID extractor runs again and must identify the same transaction.
 The adapter does not fetch additional service identity endorsements and requires forwarding to be disabled.
 The default error handler returns HTTP 504 on timeout and HTTP 500 on retrieval failure.

@@ -394,6 +394,8 @@ namespace ccf::historical
 
       RequestedStores my_stores;
       std::chrono::milliseconds expiry_at{};
+      // Shared only with a deferred waiter, which may run after eviction.
+      std::shared_ptr<std::chrono::milliseconds> removed_at;
 
       bool include_receipts = false;
 
@@ -1063,6 +1065,10 @@ namespace ccf::historical
       std::map<CompoundHandle, Request>::iterator it)
     {
       const auto& [handle, request] = *it;
+      if (request.removed_at)
+      {
+        *request.removed_at = tasks::get_main_job_board().get_current_time();
+      }
       for (const auto& [seqno, _] : request.my_stores)
       {
         maintenance.release(seqno);
@@ -1730,23 +1736,31 @@ namespace ccf::historical
 
     // Only the first lookup creates a request. Later checks must not renew
     // expiry or restart a failed/evicted request.
-    // An empty optional means failure, a null state means still fetching.
+    // An empty optional means failure before the deadline. A null state
+    // means no receipt was available in time (or we are still waiting).
     std::optional<StatePtr> poll_deferred(
       RequestHandle handle,
       SeqNo seqno,
       std::chrono::milliseconds deadline,
-      bool start)
+      std::shared_ptr<std::chrono::milliseconds>& removed_at)
     {
       std::scoped_lock guard(requests_lock);
       const CompoundHandle key{RequestNamespace::Deferred, handle};
       const SeqNoCollection seqnos(seqno, 0);
-      if (start)
+      if (!removed_at)
       {
-        prepare_request(key, seqnos, std::chrono::minutes(2), true);
+        auto& request =
+          prepare_request(key, seqnos, std::chrono::minutes(2), true);
+        removed_at = std::make_shared<std::chrono::milliseconds>();
+        request.removed_at = removed_at;
       }
       auto it = requests.find(key);
       if (it == requests.end())
       {
+        if (*removed_at >= deadline)
+        {
+          return StatePtr{};
+        }
         return std::nullopt;
       }
       const auto details = it->second.get_store_details(seqno);

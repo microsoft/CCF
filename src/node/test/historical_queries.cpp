@@ -2573,13 +2573,23 @@ TEST_CASE("Deferred historical HTTP requests")
     REQUIRE(writer.responses.size() == 2);
     CHECK(writer.responses.back().ends_with("receipt ready"));
   }
-  SUBCASE("Missing ledger entry")
+  SUBCASE("A missing entry before the deadline remains a failure")
   {
+    board.tick(99ms);
     cache->handle_no_entry(target);
     run(10ms);
     REQUIRE(writer.responses.size() == 1);
     CHECK(writer.responses.front().starts_with("HTTP/1.1 500"));
     CHECK(writer.responses.front().contains("HistoricalQueryFailed"));
+  }
+  SUBCASE("A missing entry at the deadline cannot replace a timeout")
+  {
+    board.tick(100ms);
+    cache->handle_no_entry(target);
+    run(0ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().starts_with("HTTP/1.1 504"));
+    CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
   }
   SUBCASE("A truncated supporting signature fails only the deferred caller")
   {
