@@ -16,6 +16,7 @@
 #include "node/rpc/network_identity_subsystem.h"
 #include "node/signature_cache_interface.h"
 #include "node/tx_receipt_impl.h"
+#include "tasks/task_system.h"
 
 namespace ccf
 {
@@ -356,7 +357,7 @@ namespace ccf::historical
     TxID target_,
     std::chrono::milliseconds timeout_) :
     cache(std::move(cache_)),
-    timeout(timeout_),
+    deadline(tasks::get_main_job_board().get_current_time() + timeout_),
     target(target_)
   {
     static std::atomic<RequestHandle> next_handle = 0;
@@ -374,23 +375,29 @@ namespace ccf::historical
     state = cache->StateCacheImpl::get_state_at(
       {RequestNamespace::Deferred, handle},
       target.seqno,
-      std::chrono::minutes(1));
+      std::chrono::minutes(2));
   }
 
-  bool DeferredQuery::ready(std::chrono::milliseconds elapsed)
+  std::chrono::milliseconds DeferredQuery::next_check() const
   {
-    if (elapsed >= timeout)
-    {
-      timed_out = true;
-      return true;
-    }
-    auto result = cache->poll_deferred(handle, target.seqno);
+    using namespace std::chrono_literals;
+    const auto remaining =
+      deadline - tasks::get_main_job_board().get_current_time();
+    return std::clamp(remaining, 0ms, 10ms);
+  }
+
+  bool DeferredQuery::ready()
+  {
+    // A delayed worker must not turn an on-time receipt into a timeout.
+    auto result = cache->poll_deferred(handle, target.seqno, deadline);
     if (!result.has_value())
     {
       return true;
     }
     state = *result;
-    return state != nullptr;
+    timed_out =
+      !state && tasks::get_main_job_board().get_current_time() >= deadline;
+    return state != nullptr || timed_out;
   }
 
   std::optional<ccf::TxID> txid_from_header(

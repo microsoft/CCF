@@ -2283,6 +2283,38 @@ TEST_CASE(
   REQUIRE(cache.store_slot_count() == 0);
 }
 
+TEST_CASE("Dropping the last historical secret waiter stops retries")
+{
+  auto state = create_and_init_state();
+  const auto target = write_transactions(*state.kv_store, 1);
+  const auto secret = rekey(*state.kv_store, state.ledger_secrets);
+  auto recovered = create_and_init_state(false);
+  auto tx = recovered.kv_store->create_read_only_tx();
+  ccf::LedgerSecretsMap secrets;
+  secrets.emplace(state.ledger_secrets->get_latest(tx));
+  recovered.ledger_secrets->restore_historical(std::move(secrets));
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  auto cache = std::make_shared<MaintenanceCache>(
+    *recovered.kv_store, recovered.ledger_secrets, reader);
+
+  {
+    ccf::historical::DeferredQuery query(cache, {2, target}, 100ms);
+    query.fetch();
+    REQUIRE(cache->get_store_at(0, target) == nullptr);
+    REQUIRE(cache->secret_waiter_count(secret) == 2);
+    REQUIRE(cache->drop_cached_states(0));
+    reader->writes.clear();
+    cache->tick(1s);
+    REQUIRE(reader->writes.size() == 1);
+    CHECK(reader->writes.front().from == secret);
+  }
+  reader->writes.clear();
+  cache->tick(1s);
+  CHECK(reader->writes.empty());
+  CHECK(cache->is_quiescent());
+  cache->check_invariants();
+}
+
 TEST_CASE("Deferred historical HTTP requests")
 {
   struct Writer : ccf::SessionWriter
@@ -2322,6 +2354,15 @@ TEST_CASE("Deferred historical HTTP requests")
       auto tx = store.create_read_only_tx();
       ccf::endpoints::ReadOnlyEndpointContext args(ctx, tx);
       adapter(args);
+      if (ctx->consensus_committed_func)
+      {
+        ctx->respond_on_commit = ccf::RpcContextImpl::RespondOnCommitInfo{
+          .tx_id = store.current_txid(),
+          .committed_func = std::move(ctx->consensus_committed_func),
+          .write_set_digest = {},
+          .commit_evidence = {},
+          .claims_digest = ccf::empty_claims()};
+      }
     }
   };
 
@@ -2337,17 +2378,28 @@ TEST_CASE("Deferred historical HTTP requests")
   ccf::AbstractNodeContext node;
   node.install_subsystem(cache);
   auto handler = std::make_shared<Handler>(store);
-  handler->adapter = ccf::historical::deferred_read_only_adapter(
-    [target](auto& args, auto result) {
-      validate_business_transaction(result, target);
-      args.rpc_ctx->set_response_body("receipt ready");
-    },
-    node,
-    [&store](auto view, auto seqno, auto& reason) {
-      return ccf::historical::is_tx_committed_v2(
-        store.get_consensus().get(), view, seqno, reason);
-    },
-    100ms);
+  bool wait_for_commit = false;
+  auto make_adapter = [&](std::chrono::milliseconds timeout) {
+    return ccf::historical::deferred_read_only_adapter(
+      [target, &wait_for_commit](auto& args, auto result) {
+        validate_business_transaction(result, target);
+        args.rpc_ctx->set_response_body("receipt ready");
+        if (wait_for_commit)
+        {
+          args.rpc_ctx->set_consensus_committed_function([](auto& info) {
+            info.rpc_ctx->set_response_body("commit callback");
+          });
+        }
+      },
+      node,
+      [&store](auto view, auto seqno, auto& reason) {
+        return ccf::historical::is_tx_committed_v2(
+          store.get_consensus().get(), view, seqno, reason);
+      },
+      timeout);
+  };
+  handler->adapter = make_adapter(100ms);
+  auto commits = std::make_shared<ccf::CommitCallbackSubsystem>();
   auto map = std::make_shared<ccf::RPCMap>();
   map->register_frontend<ccf::ActorsType::users>(handler);
   auto session = std::make_shared<http::HTTPServerSession>(
@@ -2358,7 +2410,7 @@ TEST_CASE("Deferred historical HTTP requests")
     std::vector<uint8_t>{},
     ccf::http::ParserConfiguration{},
     nullptr,
-    nullptr);
+    commits);
   auto& board = ccf::tasks::get_main_job_board();
   const auto run = [&board](auto elapsed) {
     board.tick(elapsed);
@@ -2395,6 +2447,57 @@ TEST_CASE("Deferred historical HTTP requests")
     REQUIRE(writer.responses.size() == 1);
     CHECK(writer.responses.front().starts_with("HTTP/1.1 504"));
     CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
+  }
+  SUBCASE("A receipt ready before a short deadline survives delayed dispatch")
+  {
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    handler->adapter = make_adapter(5ms);
+    session->handle_incoming_data({request.begin(), request.end()});
+    run(0ms);
+    run(1ms);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(4ms);
+    REQUIRE(writer.responses.size() == 2);
+    CHECK(writer.responses.back().ends_with("receipt ready"));
+  }
+  SUBCASE("A receipt arriving after the deadline is too late")
+  {
+    board.tick(101ms);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(0ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
+  }
+  SUBCASE("A deferred response still waits for a requested commit callback")
+  {
+    wait_for_commit = true;
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.empty());
+    CHECK(cache->request_count() == 0);
+    aft::ViewHistory history;
+    history.update(1, store.current_txid().view);
+    commits->on_commit(store.current_txid(), history);
+    run(0ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().ends_with("commit callback"));
+  }
+  SUBCASE("A second read cannot postpone the first reply")
+  {
+    session->handle_incoming_data({request.begin(), request.end()});
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
+    REQUIRE(cache->request_count() == 1);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 2);
+    CHECK(writer.responses.back().ends_with("receipt ready"));
   }
   SUBCASE("Missing ledger entry")
   {

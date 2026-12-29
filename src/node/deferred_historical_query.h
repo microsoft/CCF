@@ -12,7 +12,7 @@ namespace ccf::historical
   {
     std::shared_ptr<StateCache> cache;
     RequestHandle handle;
-    std::chrono::milliseconds timeout;
+    std::chrono::milliseconds deadline;
 
   public:
     const TxID target;
@@ -28,6 +28,7 @@ namespace ccf::historical
     DeferredQuery& operator=(const DeferredQuery&) = delete;
 
     void fetch();
-    bool ready(std::chrono::milliseconds elapsed);
+    std::chrono::milliseconds next_check() const;
+    bool ready();
   };
 }

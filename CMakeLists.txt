@@ -348,7 +348,7 @@ add_ccf_static_library(
     ${CCF_DIR}/src/node/historical_queries_utils.cpp
     ${CCF_DIR}/src/node/receipt.cpp
     ${CCF_DIR}/src/node/local_sealing.cpp
-  LINK_LIBS http_parser ccfcrypto ccf_kv
+  LINK_LIBS http_parser ccfcrypto ccf_kv ccf_tasks
 )
 
 # CCF task system library

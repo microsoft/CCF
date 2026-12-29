@@ -15,6 +15,7 @@
 #include "node/tx_receipt_impl.h"
 #include "service/tables/node_signature.h"
 #include "tasks/periodic_task_owner.h"
+#include "tasks/task_system.h"
 
 #include <algorithm>
 #include <format>
@@ -195,6 +196,7 @@ namespace ccf::historical
       size_t raw_size = 0;
       bool is_signature = false;
       TxReceiptImplPtr receipt = nullptr;
+      std::chrono::milliseconds receipt_ready_at = {};
       ccf::TxID transaction_id;
       bool has_commit_evidence = false;
 
@@ -233,6 +235,7 @@ namespace ccf::historical
       struct Consumers
       {
         std::map<CompoundHandle, uint8_t> roles;
+        size_t secret_waiters = 0;
       };
 
       std::map<ccf::SeqNo, Consumers> entries;
@@ -251,6 +254,10 @@ namespace ccf::historical
             return false;
           }
           roles |= mask;
+          if (role == Role::LedgerSecret)
+          {
+            ++consumers.secret_waiters;
+          }
           return true;
         }
         catch (const std::bad_alloc&)
@@ -280,6 +287,10 @@ namespace ccf::historical
           throw std::logic_error("Missing historical reply consumer role");
         }
         consumer_it->second &= ~mask;
+        if (role == Role::LedgerSecret)
+        {
+          --consumers.secret_waiters;
+        }
         if (consumer_it->second == 0)
         {
           consumers.roles.erase(consumer_it);
@@ -303,6 +314,12 @@ namespace ccf::historical
           }
         }
         return handles;
+      }
+
+      [[nodiscard]] bool has_secret_waiters(ccf::SeqNo seqno) const
+      {
+        const auto it = entries.find(seqno);
+        return it != entries.end() && it->second.secret_waiters != 0;
       }
     };
 
@@ -838,6 +855,8 @@ namespace ccf::historical
                       details->get_commit_evidence(),
                       details->claims_digest);
                   }
+                  details->receipt_ready_at =
+                    tasks::get_main_job_board().get_current_time();
                 }
 
                 if (should_fill.has_value() && seqno == *should_fill)
@@ -1069,6 +1088,17 @@ namespace ccf::historical
           *request.awaiting_ledger_secrets,
           handle,
           ReplyConsumerIndex::Role::LedgerSecret);
+        // Polling requests may leave a secret fetch running between calls.
+        // A deferred request has no next poll after its last waiter leaves.
+        if (
+          handle.first == RequestNamespace::Deferred &&
+          pending_secret == request.awaiting_ledger_secrets &&
+          !reply_consumers.has_secret_waiters(*request.awaiting_ledger_secrets))
+        {
+          pending_secret.reset();
+          // A direct store read can share this retry timer.
+          forget_pending_fetch_if_expired(*request.awaiting_ledger_secrets);
+        }
       }
       return requests.erase(it);
     }
@@ -1253,6 +1283,8 @@ namespace ccf::historical
           throw std::logic_error(
             std::format("Seqno {} is a signature of an unknown type", seqno));
         }
+        details->receipt_ready_at =
+          tasks::get_main_job_board().get_current_time();
       }
     }
 
@@ -1708,13 +1740,20 @@ namespace ccf::historical
 
     // Inspect without renewing expiry or restarting a failed/evicted request.
     // An empty optional means failure, a null state means still fetching.
-    std::optional<StatePtr> poll_deferred(RequestHandle handle, SeqNo seqno)
+    std::optional<StatePtr> poll_deferred(
+      RequestHandle handle, SeqNo seqno, std::chrono::milliseconds deadline)
     {
       std::scoped_lock guard(requests_lock);
       auto it = requests.find({RequestNamespace::Deferred, handle});
       if (it == requests.end())
       {
         return std::nullopt;
+      }
+      const auto details = it->second.get_store_details(seqno);
+      if (details && details->receipt && details->receipt_ready_at >= deadline)
+      {
+        // The deadline passed before the receipt was available.
+        return StatePtr{};
       }
       auto states = get_trusted_states(it->second, SeqNoCollection(seqno, 0));
       return states.empty() ? nullptr : states.front();

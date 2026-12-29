@@ -33,20 +33,88 @@ namespace http
     std::shared_ptr<HttpRpcContext> deferred;
     std::shared_ptr<ccf::RpcHandler> deferred_handler;
 
+    void complete_response(
+      const std::shared_ptr<HttpRpcContext>& ctx,
+      ccf::tasks::Resumable paused = nullptr)
+    {
+      // A consensus callback may outlive the historical request.
+      ctx->deferred_query.reset();
+      if (!ctx->respond_on_commit)
+      {
+        send_response(
+          ctx->get_response_http_status(),
+          ctx->get_response_headers(),
+          ctx->get_response_trailers(),
+          std::move(ctx->take_response_body()));
+        if (ctx->terminate_session)
+        {
+          close_session();
+        }
+        if (paused)
+        {
+          ccf::tasks::resume_task(paused);
+        }
+        return;
+      }
+
+      // Reuse the session pause when history was fetched asynchronously.
+      // Only the commit callback may resume it once registered.
+      auto info = std::move(*ctx->respond_on_commit);
+      ctx->respond_on_commit.reset();
+      const auto tx_id = info.tx_id;
+      commit_callbacks->add_callback(
+        tx_id,
+        [self = shared_from_this(), ctx, paused, info = std::move(info)](
+          ccf::TxID transaction_id, ccf::FinalTxStatus status) {
+          try
+          {
+            ccf::endpoints::CommittedTxInfo result{
+              .rpc_ctx = ctx,
+              .tx_id = transaction_id,
+              .status = status,
+              .write_set_digest = info.write_set_digest,
+              .commit_evidence = info.commit_evidence,
+              .claims_digest = info.claims_digest};
+            info.committed_func(result);
+            if (!self->closing())
+            {
+              send_response_impl(
+                *self,
+                ctx->get_response_http_status(),
+                ctx->get_response_headers(),
+                ctx->get_response_trailers(),
+                std::move(ctx->take_response_body()));
+            }
+          }
+          catch (const std::exception& e)
+          {
+            LOG_FAIL_FMT(
+              "Exception thrown while executing commit callback for {}: {}",
+              transaction_id.to_str(),
+              e.what());
+            ctx->terminate_session = true;
+          }
+          if (ctx->terminate_session)
+          {
+            self->close_session();
+          }
+          ccf::tasks::resume_task(paused);
+        });
+    }
+
     // At most one delayed task owns this RPC. Dropping the task on shutdown
     // releases its cache handle, without running application code.
     static void wait_for_history(
-      std::weak_ptr<ccf::ThreadedSession> session,
+      std::weak_ptr<HTTPServerSession> session,
       std::shared_ptr<HttpRpcContext> ctx,
       std::shared_ptr<ccf::RpcHandler> handler,
       ccf::tasks::Resumable paused,
-      bool close_after_response,
-      std::chrono::milliseconds start =
-        ccf::tasks::get_main_job_board().get_current_time())
+      bool close_after_response)
     {
+      const auto delay = ctx->deferred_query->next_check();
       ccf::tasks::add_delayed_task(
         ccf::tasks::make_basic_task(
-          [session, ctx, handler, paused, close_after_response, start]() {
+          [session, ctx, handler, paused, close_after_response]() {
             auto self = session.lock();
             if (!self || self->closing())
             {
@@ -55,12 +123,10 @@ namespace http
             }
             try
             {
-              const auto elapsed =
-                ccf::tasks::get_main_job_board().get_current_time() - start;
-              if (!ctx->deferred_query->ready(elapsed))
+              if (!ctx->deferred_query->ready())
               {
                 wait_for_history(
-                  session, ctx, handler, paused, close_after_response, start);
+                  session, ctx, handler, paused, close_after_response);
                 return;
               }
 
@@ -72,17 +138,10 @@ namespace http
                 if (close_after_response)
                 {
                   ctx->set_response_header("connection", "close");
+                  ctx->terminate_session = true;
                 }
-                send_response_impl(
-                  *self,
-                  ctx->get_response_http_status(),
-                  ctx->get_response_headers(),
-                  ctx->get_response_trailers(),
-                  std::move(ctx->take_response_body()));
-                if (ctx->terminate_session || close_after_response)
-                {
-                  self->close_session();
-                }
+                self->complete_response(ctx, paused);
+                return;
               }
             }
             catch (const std::exception& e)
@@ -93,7 +152,7 @@ namespace http
             ccf::tasks::resume_task(paused);
           },
           "Wait for historical state"),
-        std::chrono::milliseconds(10));
+        delay);
     }
 
   public:
@@ -124,12 +183,26 @@ namespace http
         {
           // Pause only this session. If more requests were pipelined in
           // this same buffer, close after the reply rather than reorder them.
-          wait_for_history(
-            weak_from_this(),
-            std::move(deferred),
-            std::move(deferred_handler),
-            ccf::tasks::pause_current_task(),
-            consumed < data.size());
+          auto ctx = std::move(deferred);
+          auto paused = ccf::tasks::pause_current_task();
+          if (deferred_handler)
+          {
+            wait_for_history(
+              std::static_pointer_cast<HTTPServerSession>(shared_from_this()),
+              std::move(ctx),
+              std::move(deferred_handler),
+              paused,
+              consumed < data.size());
+          }
+          else
+          {
+            if (consumed < data.size())
+            {
+              ctx->set_response_header("connection", "close");
+              ctx->terminate_session = true;
+            }
+            complete_response(ctx, paused);
+          }
         }
 
         return true;
@@ -270,80 +343,13 @@ namespace http
           return;
         }
 
-        const auto& respond_on_commit = rpc_ctx->respond_on_commit;
-        if (respond_on_commit.has_value())
+        if (rpc_ctx->respond_on_commit)
         {
-          const auto& info = respond_on_commit.value();
-          auto tx_id = info.tx_id;
-          auto committed_func = info.committed_func;
-          auto ws_digest = info.write_set_digest;
-          auto ce = info.commit_evidence;
-          auto claims = info.claims_digest;
-
-          // Block any future work from happening on this session, to
-          // maintain session consistency
-          ccf::tasks::Resumable paused_task = ccf::tasks::pause_current_task();
-
-          // shared_from_this returns a base session type
-          std::shared_ptr<ccf::ThreadedSession> self = shared_from_this();
-
-          // Register for a callback when this TxID is committed (or
-          // invalidated)
-          commit_callbacks->add_callback(
-            tx_id,
-            [self, rpc_ctx, paused_task, committed_func, ws_digest, ce, claims](
-              ccf::TxID transaction_id, ccf::FinalTxStatus status) {
-              try
-              {
-                // Build the context and let the handler modify the response
-                ccf::endpoints::CommittedTxInfo info{
-                  .rpc_ctx = rpc_ctx,
-                  .tx_id = transaction_id,
-                  .status = status,
-                  .write_set_digest = ws_digest,
-                  .commit_evidence = ce,
-                  .claims_digest = claims};
-                committed_func(info);
-
-                // Write the response
-                send_response_impl(
-                  *self,
-                  rpc_ctx->get_response_http_status(),
-                  rpc_ctx->get_response_headers(),
-                  rpc_ctx->get_response_trailers(),
-                  std::move(rpc_ctx->take_response_body()));
-              }
-              catch (const std::exception& e)
-              {
-                LOG_FAIL_FMT(
-                  "Exception thrown while executing commit callback for {}: {}",
-                  transaction_id.to_str(),
-                  e.what());
-                rpc_ctx->terminate_session = true;
-              }
-
-              if (rpc_ctx->terminate_session)
-              {
-                self->close_session();
-              }
-
-              // Resume processing work for this session
-              ccf::tasks::resume_task(paused_task);
-            });
+          deferred = std::move(rpc_ctx);
+          request_parser.pause_after_message();
+          return;
         }
-        else
-        {
-          send_response(
-            rpc_ctx->get_response_http_status(),
-            rpc_ctx->get_response_headers(),
-            rpc_ctx->get_response_trailers(),
-            std::move(rpc_ctx->take_response_body()));
-
-          if (rpc_ctx->terminate_session)
-          {
-            close_session();
-          }
-        }
+        complete_response(rpc_ctx);
       }
       catch (const std::exception& e)
       {
@@ -384,7 +390,10 @@ namespace http
         false /* Don't overwrite any existing content-length header */
       );
 
-      session.send_data(response.build_response());
+      // We are on the session's ordered task or hold its pause. Queue the
+      // write directly on the transport, before any buffered request can
+      // pause this session again.
+      session.send_data_thread(response.build_response());
       return true;
     }
 
