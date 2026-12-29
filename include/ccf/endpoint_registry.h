@@ -194,6 +194,15 @@ namespace ccf::endpoints
 
     ~EndpointRegistry() override = default;
 
+    /// Called on the application registry at startup, before init_handlers().
+    /// Return a thread-safe encoder for errors on this RPC interface, including
+    /// parser errors before dispatch, or nullptr to keep the default format.
+    [[nodiscard]] virtual http::ErrorEncoder get_error_encoder(
+      const ListenInterfaceID& /*interface_id*/) const
+    {
+      return nullptr;
+    }
+
     /** Create a new endpoint.
      *
      * Caller should set any additional properties on the returned Endpoint

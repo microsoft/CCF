@@ -61,6 +61,17 @@ namespace ccf
     std::string msg;
   };
 
+  namespace http
+  {
+    struct EncodedError
+    {
+      std::string content_type;
+      std::vector<uint8_t> body;
+    };
+
+    using ErrorEncoder = EncodedError (*)(const ErrorDetails&);
+  }
+
   namespace errors
   {
 #define ERROR(code) constexpr const char* code = #code;
@@ -90,6 +101,7 @@ namespace ccf
     // CCF-specific errors
     // client-facing:
     ERROR(SessionCapExhausted)
+    ERROR(EndpointNotAvailable)
     ERROR(FrontendNotOpen)
     ERROR(KeyNotFound)
     ERROR(NodeAlreadyRecovering)

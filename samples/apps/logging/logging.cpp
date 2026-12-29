@@ -2283,6 +2283,27 @@ namespace loggingapp
       openapi_info.document_version = "2.8.8";
     };
 
+    // SNIPPET_START: error_encoder
+    ccf::http::ErrorEncoder get_error_encoder(
+      const ccf::ListenInterfaceID& interface_id) const override
+    {
+      if (interface_id != "cbor_errors")
+      {
+        return nullptr;
+      }
+
+      return [](const ccf::ErrorDetails& error) -> ccf::http::EncodedError {
+        return {
+          ccf::http::headervalues::contenttype::CBOR,
+          nlohmann::json::to_cbor(
+            {{"status", static_cast<int>(error.status)},
+             {"code", error.code},
+             {"message", error.msg}})};
+      };
+    }
+
+    // SNIPPET_END: error_encoder
+
     void init_handlers() override
     {
       CommonEndpointRegistry::init_handlers();

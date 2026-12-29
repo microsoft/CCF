@@ -54,7 +54,8 @@ namespace ccf
     void send_timeout_error_response(
       NodeId to,
       size_t client_session_id,
-      const std::chrono::milliseconds& timeout)
+      const std::chrono::milliseconds& timeout,
+      http::ErrorEncoder encoder)
     {
       auto rpc_responder_shared = rpcresponder.lock();
       if (rpc_responder_shared)
@@ -63,13 +64,14 @@ namespace ccf
           client_session_id,
           false,
           ::http::error(
-            HTTP_STATUS_GATEWAY_TIMEOUT,
-            ccf::errors::ForwardingTimeout,
-            std::format(
-              "Request was forwarded to node {}, but no response was received "
-              "after {}ms",
-              to,
-              timeout.count())));
+            {.status = HTTP_STATUS_GATEWAY_TIMEOUT,
+             .code = ccf::errors::ForwardingTimeout,
+             .msg = std::format(
+               "Request was forwarded to node {}, but no response was received "
+               "after {}ms",
+               to,
+               timeout.count())},
+            encoder));
       }
     }
 
@@ -119,8 +121,13 @@ namespace ccf
         std::scoped_lock guard(timeout_tasks_lock);
         command_id = next_command_id++;
         auto task =
-          ccf::tasks::make_basic_task([this, to, client_session_id, timeout]() {
-            this->send_timeout_error_response(to, client_session_id, timeout);
+          ccf::tasks::make_basic_task([this,
+                                       to,
+                                       client_session_id,
+                                       timeout,
+                                       encoder = rpc_ctx->error_encoder]() {
+            this->send_timeout_error_response(
+              to, client_session_id, timeout, encoder);
           });
         timeout_tasks[command_id] = task;
         ccf::tasks::add_delayed_task(task, timeout);
