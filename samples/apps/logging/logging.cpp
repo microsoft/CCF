@@ -2844,18 +2844,36 @@ namespace loggingapp
                                 ccf::historical::StatePtr historical_state) {
         handle_get_cose_receipt(ctx, std::move(historical_state));
       };
+      const auto poll_receipt = ccf::historical::read_only_adapter_v5(
+        get_cose_receipt,
+        context,
+        is_tx_committed,
+        ccf::historical::ReceiptEndorsements::None);
+      const auto wait_for_receipt = ccf::historical::deferred_read_only_adapter(
+        get_cose_receipt, context, is_tx_committed, std::chrono::seconds(3));
       make_read_only_endpoint(
         "/log/public/cose_receipt",
         HTTP_GET,
-        ccf::historical::read_only_adapter_v5(
-          get_cose_receipt,
-          context,
-          is_tx_committed,
-          ccf::historical::ReceiptEndorsements::None),
+        [poll_receipt,
+         wait_for_receipt](ccf::endpoints::ReadOnlyEndpointContext& ctx) {
+          const auto query =
+            ccf::http::parse_query(ctx.rpc_ctx->get_request_query());
+          const auto wait = query.find("wait");
+          if (wait != query.end() && wait->second == "true")
+          {
+            wait_for_receipt(ctx);
+          }
+          else
+          {
+            poll_receipt(ctx);
+          }
+        },
         ccf::no_auth_required)
         .set_auto_schema<void, void>()
+        .add_query_parameter<bool>("wait", ccf::endpoints::OptionalParameter)
         .add_query_parameter<ccf::IdentityType>(
           ccf::IDENTITY_TYPE_QUERY_PARAM, ccf::endpoints::OptionalParameter)
+        .set_forwarding_required(ccf::endpoints::ForwardingRequired::Never)
         .set_redirection_strategy(ccf::endpoints::RedirectionStrategy::None)
         .install();
 

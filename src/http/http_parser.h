@@ -179,6 +179,7 @@ namespace http
     llhttp_settings_t settings;
     ccf::http::ParserConfiguration configuration;
     State state = DONE;
+    bool pause_at_end = false;
 
     std::vector<uint8_t> body_buf;
     ccf::http::HeaderMap headers;
@@ -214,12 +215,24 @@ namespace http
     }
 
   public:
-    void execute(const uint8_t* data, size_t size)
+    void pause_after_message()
+    {
+      pause_at_end = true;
+    }
+
+    size_t execute(const uint8_t* data, size_t size)
     {
       // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
       const auto* const data_char = reinterpret_cast<const char*>(data);
       auto err_no = llhttp_execute(&parser, data_char, size);
 
+      if (err_no == HPE_PAUSED && pause_at_end)
+      {
+        pause_at_end = false;
+        const auto consumed = llhttp_get_error_pos(&parser) - data_char;
+        llhttp_resume(&parser);
+        return consumed;
+      }
       if (err_no == HPE_PAUSED_UPGRADE)
       {
         // Assume Upgrade requests will be handled by caller inspecting headers,
@@ -234,6 +247,7 @@ namespace http
           llhttp_get_error_reason(&parser),
           llhttp_get_error_pos(&parser) - data_char));
       }
+      return size;
     }
 
     void append_body(const char* at, size_t length)
@@ -276,13 +290,14 @@ namespace http
 
     virtual void handle_completed_message() = 0;
 
-    void end_message()
+    int end_message()
     {
       if (state == IN_MESSAGE)
       {
         LOG_TRACE_FMT("Done with message");
         handle_completed_message();
         state = DONE;
+        return pause_at_end ? HPE_PAUSED : HPE_OK;
       }
       else
       {
@@ -401,8 +416,7 @@ namespace http
   static int on_msg_end(llhttp_t* parser)
   {
     auto* p = reinterpret_cast<Parser*>(parser->data);
-    p->end_message();
-    return HPE_OK;
+    return p->end_message();
   }
 
   // Request-specific

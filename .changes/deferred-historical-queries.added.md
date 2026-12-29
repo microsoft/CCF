@@ -1,0 +1,1 @@
+The [C++ historical query API](doc/build_apps/api.rst#historical-queries) adds `ccf::historical::deferred_read_only_adapter` to wait for a committed transaction and its receipt on the original HTTP request without holding a KV transaction or blocking a worker.

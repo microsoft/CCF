@@ -8,6 +8,7 @@
 #include "ccf/crypto/rsa_key_pair.h"
 #include "ccf/ds/join.h"
 #include "ccf/ds/locking.h"
+#include "ccf/historical_queries_adapter.h"
 #include "ccf/historical_queries_utils.h"
 #include "ccf/receipt.h"
 #include "consensus/test/ledger_stub.h"
@@ -19,6 +20,7 @@
 #include "kv/test/stub_consensus.h"
 #include "node/history.h"
 #include "node/identity.h"
+#include "node/rpc/http_session.h"
 #include "node/share_manager.h"
 #include "node/signature_cache_subsystem.h"
 
@@ -2279,6 +2281,173 @@ TEST_CASE(
   cache.tick(0ms);
   cache.check_invariants();
   REQUIRE(cache.store_slot_count() == 0);
+}
+
+TEST_CASE("Deferred historical HTTP requests")
+{
+  struct Writer : ccf::SessionWriter
+  {
+    std::vector<std::string> responses;
+
+    void write_outbound(int64_t, std::vector<uint8_t>&& bytes) override
+    {
+      responses.emplace_back(bytes.begin(), bytes.end());
+    }
+
+    void close_socket(int64_t) override {}
+  } writer;
+
+  struct Handler : ccf::RpcHandler
+  {
+    ccf::kv::Store& store;
+    ccf::endpoints::ReadOnlyEndpointFunction adapter;
+
+    Handler(ccf::kv::Store& store_) : store(store_) {}
+
+    void set_cmd_forwarder(std::shared_ptr<ccf::AbstractForwarder>) override {}
+
+    void open() override {}
+
+    bool is_open() override
+    {
+      return true;
+    }
+
+    void set_consensus_and_history(
+      ccf::kv::Consensus*, ccf::kv::TxHistory*) override
+    {}
+
+    void process(std::shared_ptr<ccf::RpcContextImpl> ctx) override
+    {
+      auto tx = store.create_read_only_tx();
+      ccf::endpoints::ReadOnlyEndpointContext args(ctx, tx);
+      adapter(args);
+    }
+  };
+
+  auto state = create_and_init_state();
+  auto& store = *state.kv_store;
+  const ccf::SeqNo signature = write_transactions_and_signature(store, 1);
+  const auto target = signature - 1;
+  auto ledger = construct_host_ledger(store.get_consensus());
+  auto cache = std::make_shared<MaintenanceCache>(
+    store,
+    state.ledger_secrets,
+    std::make_shared<consensus::test::StubLedgerReader>());
+  ccf::AbstractNodeContext node;
+  node.install_subsystem(cache);
+  auto handler = std::make_shared<Handler>(store);
+  handler->adapter = ccf::historical::deferred_read_only_adapter(
+    [target](auto& args, auto result) {
+      validate_business_transaction(result, target);
+      args.rpc_ctx->set_response_body("receipt ready");
+    },
+    node,
+    [&store](auto view, auto seqno, auto& reason) {
+      return ccf::historical::is_tx_committed_v2(
+        store.get_consensus().get(), view, seqno, reason);
+    },
+    100ms);
+  auto map = std::make_shared<ccf::RPCMap>();
+  map->register_frontend<ccf::ActorsType::users>(handler);
+  auto session = std::make_shared<http::HTTPServerSession>(
+    map,
+    1,
+    "test",
+    writer,
+    std::vector<uint8_t>{},
+    ccf::http::ParserConfiguration{},
+    nullptr,
+    nullptr);
+  auto& board = ccf::tasks::get_main_job_board();
+  const auto run = [&board](auto elapsed) {
+    board.tick(elapsed);
+    while (auto task = board.get_task())
+    {
+      task->do_task();
+    }
+  };
+  const auto request = std::format(
+    "GET /app/history HTTP/1.1\r\nx-ms-ccf-transaction-id: {}.{}\r\n\r\n",
+    store.get_consensus()->get_view(target),
+    target);
+  session->handle_incoming_data({request.begin(), request.end()});
+  run(0ms);
+  REQUIRE(writer.responses.empty());
+  REQUIRE(cache->request_count() == 1);
+
+  SUBCASE("One response only after both the entry and its receipt")
+  {
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    bool progressed = false;
+    board.add_task(ccf::tasks::make_basic_task([&]() { progressed = true; }));
+    run(10ms);
+    REQUIRE(progressed);
+    REQUIRE(writer.responses.empty());
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().ends_with("receipt ready"));
+  }
+  SUBCASE("Timeout")
+  {
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().starts_with("HTTP/1.1 504"));
+    CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
+  }
+  SUBCASE("Missing ledger entry")
+  {
+    cache->handle_no_entry(target);
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().starts_with("HTTP/1.1 500"));
+    CHECK(writer.responses.front().contains("HistoricalQueryFailed"));
+  }
+  SUBCASE("Invalid reply fails this request without dropping a polling caller")
+  {
+    REQUIRE(cache->get_state_at(0, target) == nullptr);
+    REQUIRE_FALSE(cache->handle_ledger_entry(target, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().contains("HistoricalQueryFailed"));
+    REQUIRE(cache->drop_cached_states(0));
+  }
+  SUBCASE("Pipelined requests cannot overtake a deferred response")
+  {
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    const auto pipeline = request + request;
+    session->handle_incoming_data({pipeline.begin(), pipeline.end()});
+    run(0ms);
+    REQUIRE(cache->request_count() == 1);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 2);
+    CHECK(writer.responses.back().ends_with("receipt ready"));
+    CHECK(writer.responses.back().contains("connection: close"));
+  }
+  SUBCASE("Disconnect cancels even with another request queued")
+  {
+    session->handle_incoming_data({request.begin(), request.end()});
+    session->on_disconnect();
+    run(10ms);
+    CHECK(writer.responses.empty());
+  }
+  SUBCASE("Abandoned delayed task releases the request without replying")
+  {
+    board.tick(10ms);
+    auto task = board.get_task();
+    REQUIRE(task);
+    task->shutdown();
+    CHECK(writer.responses.empty());
+  }
+
+  REQUIRE(cache->request_count() == 0);
+  const auto sent = writer.responses.size();
+  run(1s);
+  CHECK(writer.responses.size() == sent);
 }
 
 TEST_CASE("StateCache periodic tick")

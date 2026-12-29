@@ -665,6 +665,17 @@ namespace ccf
           e.what());
       }
 
+      if (ctx->deferred_query && ctx->response_is_pending)
+      {
+        if (ctx->should_apply_writes() && !ctx->terminate_session)
+        {
+          // Completion will re-enter the frontend with a fresh transaction.
+          return;
+        }
+        // A session consistency error takes precedence over deferral.
+        ctx->response_is_pending = false;
+        ctx->deferred_query.reset();
+      }
       const auto end_time = std::chrono::high_resolution_clock::now();
 
       if (endpoint != nullptr)

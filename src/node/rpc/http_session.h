@@ -8,9 +8,11 @@
 #include "http/http_responder.h"
 #include "http_rpc_context.h"
 #include "node/commit_callback_subsystem.h"
+#include "node/deferred_historical_query.h"
 #include "node/rpc/rpc_handler.h"
 #include "node/rpc/rpc_map.h"
 #include "node/rpc/session.h"
+#include "tasks/basic_task.h"
 
 #include <format>
 
@@ -28,6 +30,71 @@ namespace http
     std::shared_ptr<ErrorReporter> error_reporter;
     std::shared_ptr<ccf::CommitCallbackSubsystem> commit_callbacks;
     ccf::ListenInterfaceID interface_id;
+    std::shared_ptr<HttpRpcContext> deferred;
+    std::shared_ptr<ccf::RpcHandler> deferred_handler;
+
+    // At most one delayed task owns this RPC. Dropping the task on shutdown
+    // releases its cache handle, without running application code.
+    static void wait_for_history(
+      std::weak_ptr<ccf::ThreadedSession> session,
+      std::shared_ptr<HttpRpcContext> ctx,
+      std::shared_ptr<ccf::RpcHandler> handler,
+      ccf::tasks::Resumable paused,
+      bool close_after_response,
+      std::chrono::milliseconds start =
+        ccf::tasks::get_main_job_board().get_current_time())
+    {
+      ccf::tasks::add_delayed_task(
+        ccf::tasks::make_basic_task(
+          [session, ctx, handler, paused, close_after_response, start]() {
+            auto self = session.lock();
+            if (!self || self->closing())
+            {
+              ccf::tasks::resume_task(paused);
+              return;
+            }
+            try
+            {
+              const auto elapsed =
+                ccf::tasks::get_main_job_board().get_current_time() - start;
+              if (!ctx->deferred_query->ready(elapsed))
+              {
+                wait_for_history(
+                  session, ctx, handler, paused, close_after_response, start);
+                return;
+              }
+
+              ctx->response_is_pending = false;
+              ctx->reset_response();
+              handler->process(ctx);
+              if (!self->closing() && !ctx->response_is_pending)
+              {
+                if (close_after_response)
+                {
+                  ctx->set_response_header("connection", "close");
+                }
+                send_response_impl(
+                  *self,
+                  ctx->get_response_http_status(),
+                  ctx->get_response_headers(),
+                  ctx->get_response_trailers(),
+                  std::move(ctx->take_response_body()));
+                if (ctx->terminate_session || close_after_response)
+                {
+                  self->close_session();
+                }
+              }
+            }
+            catch (const std::exception& e)
+            {
+              LOG_FAIL_FMT("Failed to complete historical query: {}", e.what());
+              self->close_session();
+            }
+            ccf::tasks::resume_task(paused);
+          },
+          "Wait for historical state"),
+        std::chrono::milliseconds(10));
+    }
 
   public:
     HTTPServerSession(
@@ -52,7 +119,18 @@ namespace http
       // Catch request parsing errors and convert them to error responses
       try
       {
-        request_parser.execute(data.data(), data.size());
+        const auto consumed = request_parser.execute(data.data(), data.size());
+        if (deferred)
+        {
+          // Pause only this session. If more requests were pipelined in
+          // this same buffer, close after the reply rather than reorder them.
+          wait_for_history(
+            weak_from_this(),
+            std::move(deferred),
+            std::move(deferred_handler),
+            ccf::tasks::pause_current_task(),
+            consumed < data.size());
+        }
 
         return true;
       }
@@ -181,6 +259,12 @@ namespace http
 
         if (rpc_ctx->response_is_pending)
         {
+          if (rpc_ctx->deferred_query)
+          {
+            deferred = std::move(rpc_ctx);
+            deferred_handler = std::move(search);
+            request_parser.pause_after_message();
+          }
           // If the RPC is pending, hold the connection.
           LOG_TRACE_FMT("Pending");
           return;

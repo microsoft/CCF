@@ -107,6 +107,8 @@ namespace ccf
     ERROR(VoteAlreadyExists)
     ERROR(NodeCannotHandleRequest)
     ERROR(TransactionPendingOrUnknown)
+    ERROR(HistoricalQueryTimeout)
+    ERROR(HistoricalQueryFailed)
     ERROR(TransactionInvalid)
     ERROR(PrimaryNotFound)
     ERROR(BackupNotFound)

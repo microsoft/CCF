@@ -138,14 +138,20 @@ namespace ccf
     void on_close(::tcp::ConnID conn_id)
     {
       size_t to_release = 0;
+      std::shared_ptr<ccf::Session> session;
       {
         std::scoped_lock guard(conns_mutex);
         auto it = conns.find(conn_id);
         if (it != conns.end())
         {
           to_release = it->second.inbound_outstanding;
+          session = std::move(it->second.session);
           conns.erase(it);
         }
+      }
+      if (session)
+      {
+        session->on_disconnect();
       }
 
       // The transport only tears a connection down once its worker has

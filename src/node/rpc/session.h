@@ -131,6 +131,16 @@ namespace ccf
 
     virtual void send_data_thread(std::vector<uint8_t>&& data) = 0;
 
+    void on_disconnect() override
+    {
+      is_closing.store(true);
+    }
+
+    bool closing() const
+    {
+      return is_closing.load();
+    }
+
     void close_session() override
     {
       is_closing.store(true);

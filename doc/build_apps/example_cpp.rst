@@ -243,6 +243,14 @@ Most endpoints operate over the `current` state of the KV, but these historical 
 The adapter handles extracting the target :term:`Transaction ID` from the user's request, and interacting with the :ref:`Historical Queries API <build_apps/api:Historical Queries>` to asynchronously fetch this entry from the ledger.
 The deserialised and verified transaction is then presented to the handler code below, which performs reads and constructs a response like any other handler.
 
+To avoid client retries, the logging app uses :cpp:func:`ccf::historical::deferred_read_only_adapter` for ``GET /app/log/public/cose_receipt?wait=true``.
+The default remains polling.
+On a cache miss the node pauses only the requesting HTTP session and releases the transaction.
+Once the state and receipt are ready, the node authenticates the request again and invokes the handler with a fresh read-only transaction.
+The transaction ID extractor runs again and must identify the same transaction.
+The adapter does not fetch additional service identity endorsements and requires forwarding to be disabled.
+The default error handler returns HTTP 504 on timeout and HTTP 500 on retrieval failure.
+
 The handler passed to the adapter is very similar to a read-only endpoint definition, but receives a read-only :cpp:struct:`ccf::historical::State` rather than a transaction.
 
 .. literalinclude:: ../../samples/apps/logging/logging.cpp

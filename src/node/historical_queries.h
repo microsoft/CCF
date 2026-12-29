@@ -30,6 +30,7 @@ namespace ccf::historical
   {
     Application,
     System,
+    Deferred,
   };
 
   using CompoundHandle = std::pair<RequestNamespace, RequestHandle>;
@@ -52,8 +53,11 @@ struct std::formatter<ccf::historical::CompoundHandle>
     return std::format_to(
       ctx.out(),
       "[{}|{}]",
-      std::get<0>(p) == ccf::historical::RequestNamespace::Application ? "APP" :
-                                                                         "SYS",
+      std::get<0>(p) == ccf::historical::RequestNamespace::Application ?
+        "APP" :
+        std::get<0>(p) == ccf::historical::RequestNamespace::System ?
+        "SYS" :
+        "DEFERRED",
       std::get<1>(p));
   }
 };
@@ -1485,6 +1489,12 @@ namespace ccf::historical
       // previous historical ledger secret.
       update_awaited_secret(request);
 
+      return get_trusted_states(request, seqnos);
+    }
+
+    std::vector<StatePtr> get_trusted_states(
+      const Request& request, const SeqNoCollection& seqnos)
+    {
       std::vector<StatePtr> trusted_states;
 
       for (auto seqno : seqnos)
@@ -1696,6 +1706,31 @@ namespace ccf::historical
       return erase_request(handle);
     }
 
+    // Inspect without renewing expiry or restarting a failed/evicted request.
+    // An empty optional means failure, a null state means still fetching.
+    std::optional<StatePtr> poll_deferred(RequestHandle handle, SeqNo seqno)
+    {
+      std::scoped_lock guard(requests_lock);
+      auto it = requests.find({RequestNamespace::Deferred, handle});
+      if (it == requests.end())
+      {
+        return std::nullopt;
+      }
+      auto states = get_trusted_states(it->second, SeqNoCollection(seqno, 0));
+      return states.empty() ? nullptr : states.front();
+    }
+
+    void fail_deferred_requests(SeqNo seqno)
+    {
+      for (const auto& handle : reply_consumers.snapshot(seqno))
+      {
+        if (handle.first == RequestNamespace::Deferred)
+        {
+          erase_request(handle);
+        }
+      }
+    }
+
     bool handle_ledger_entry(ccf::SeqNo seqno, const std::vector<uint8_t>& data)
     {
       return handle_ledger_entry(seqno, data.data(), data.size());
@@ -1712,6 +1747,7 @@ namespace ccf::historical
         consumers = reply_consumers.snapshot(seqno);
         if (!deserialise_and_handle_secret_entry(seqno, data, size, consumers))
         {
+          fail_deferred_requests(seqno);
           return false;
         }
       }
@@ -1741,6 +1777,7 @@ namespace ccf::historical
 
       if (!validate_ledger_entry(seqno, store, deserialise_result))
       {
+        fail_deferred_requests(seqno);
         return false;
       }
 
@@ -1936,10 +1973,8 @@ namespace ccf::historical
 
       for (auto seqno = from_seqno; seqno <= to_seqno; ++seqno)
       {
-        // The host failed or refused to give this entry. Currently just
-        // forget about it and drop any requests which were looking for it -
-        // don't have a mechanism for remembering this failure and reporting it
-        // to users.
+        // Dropping the request signals failure to a deferred caller. Ordinary
+        // polling callers can still restart the fetch on their next request.
         const bool secret_missing = pending_secret == seqno;
         if (secret_missing || all_stores.contains(seqno))
         {

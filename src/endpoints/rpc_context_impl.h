@@ -8,6 +8,11 @@
 
 namespace ccf
 {
+  namespace historical
+  {
+    class DeferredQuery;
+  }
+
   // Partial implementation of RpcContext, private to the framework (not visible
   // to apps). Serves 2 purposes:
   // - Default implementation of simple methods accessing member fields
@@ -109,6 +114,7 @@ namespace ccf
 
     bool response_is_pending = false;
     bool terminate_session = false;
+    std::shared_ptr<historical::DeferredQuery> deferred_query;
 
     struct RespondOnCommitInfo
     {
