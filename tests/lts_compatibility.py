@@ -275,8 +275,12 @@ def verify_ledger_pq_signatures(ledger_dirs, pq_cert, expected_pq_endorsements):
     a self-endorsement, the last one signed by the key of `pq_cert`.
     """
     validator = ccf.ledger.LedgerValidator()
+    # By default, the ledger does not validate the offset table of each chunk
     ledger = ccf.ledger.Ledger(
-        ledger_dirs, committed_only=False, contiguous_suffix=True
+        ledger_dirs,
+        committed_only=False,
+        contiguous_suffix=True,
+        verification_level=ccf.ledger.VerificationLevel.FULL,
     )
     first_seqno = None
     pq_signatures = 0
