@@ -29,7 +29,7 @@ namespace ccf::historical
     DeferredQuery(const DeferredQuery&) = delete;
     DeferredQuery& operator=(const DeferredQuery&) = delete;
 
-    std::chrono::milliseconds next_check() const;
+    [[nodiscard]] std::chrono::milliseconds next_check() const;
     bool ready();
   };
 }

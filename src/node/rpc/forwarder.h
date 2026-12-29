@@ -145,7 +145,7 @@ namespace ccf
       struct PendingSend
       {
         Forwarder& owner;
-        ForwardedCommandId id;
+        ForwardedCommandId id = 0;
         bool submitted = false;
 
         ~PendingSend()

@@ -38,6 +38,11 @@ namespace http
     std::deque<std::vector<uint8_t>> buffered;
     size_t offset = 0;
 
+    std::weak_ptr<HTTPServerSession> weak_session()
+    {
+      return std::static_pointer_cast<HTTPServerSession>(shared_from_this());
+    }
+
     void send_rpc_response(const std::shared_ptr<HttpRpcContext>& ctx)
     {
       if (ctx->terminate_session)
@@ -71,7 +76,7 @@ namespace http
       const auto tx_id = info.tx_id;
       commit_callbacks->add_callback(
         tx_id,
-        [session = weak_from_this(), ctx, info = std::move(info)](
+        [session = weak_session(), ctx, info = std::move(info)](
           ccf::TxID transaction_id, ccf::FinalTxStatus status) {
           auto self = session.lock();
           try
@@ -86,7 +91,7 @@ namespace http
             info.committed_func(result);
             if (self && !self->closing())
             {
-              static_cast<HTTPServerSession&>(*self).send_rpc_response(ctx);
+              self->send_rpc_response(ctx);
             }
           }
           catch (const std::exception& e)
@@ -356,9 +361,7 @@ namespace http
           if (rpc_ctx->deferred_query)
           {
             wait_for_history(
-              std::static_pointer_cast<HTTPServerSession>(shared_from_this()),
-              std::move(rpc_ctx),
-              std::move(search));
+              weak_session(), std::move(rpc_ctx), std::move(search));
           }
           // If the RPC is pending, hold the connection.
           LOG_TRACE_FMT("Pending");

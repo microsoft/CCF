@@ -366,8 +366,16 @@ namespace ccf::historical
 
   DeferredQuery::~DeferredQuery()
   {
-    cache->StateCacheImpl::drop_cached_states(
-      {RequestNamespace::Deferred, handle});
+    try
+    {
+      cache->StateCacheImpl::drop_cached_states(
+        {RequestNamespace::Deferred, handle});
+    }
+    catch (const std::logic_error& e)
+    {
+      LOG_FAIL_FMT(
+        "Failed to release historical query {}: {}", handle, e.what());
+    }
   }
 
   std::chrono::milliseconds DeferredQuery::next_check() const

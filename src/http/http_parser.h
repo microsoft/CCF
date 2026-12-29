@@ -292,17 +292,14 @@ namespace http
 
     int end_message()
     {
-      if (state == IN_MESSAGE)
-      {
-        LOG_TRACE_FMT("Done with message");
-        handle_completed_message();
-        state = DONE;
-        return pause_at_end ? HPE_PAUSED : HPE_OK;
-      }
-      else
+      if (state != IN_MESSAGE)
       {
         throw std::runtime_error("Ending message, but not in a message");
       }
+      LOG_TRACE_FMT("Done with message");
+      handle_completed_message();
+      state = DONE;
+      return pause_at_end ? HPE_PAUSED : HPE_OK;
     }
 
     void header_field(const char* at, size_t length)
