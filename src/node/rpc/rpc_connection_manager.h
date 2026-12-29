@@ -858,6 +858,10 @@ namespace ccf
         return false;
       }
 
+      if (terminate_after_reply)
+      {
+        session->mark_closing();
+      }
       session->send_data(std::move(data));
       if (terminate_after_reply)
       {

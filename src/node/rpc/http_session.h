@@ -40,6 +40,11 @@ namespace http
 
     void send_rpc_response(const std::shared_ptr<HttpRpcContext>& ctx)
     {
+      if (ctx->terminate_session)
+      {
+        // The write can run on another worker before close_session().
+        mark_closing();
+      }
       send_response(
         ctx->get_response_http_status(),
         ctx->get_response_headers(),
@@ -339,7 +344,9 @@ namespace http
         search->process(rpc_ctx);
 
         ++outstanding_replies;
-        if (rpc_ctx->response_is_pending || rpc_ctx->respond_on_commit)
+        if (
+          rpc_ctx->response_is_pending || rpc_ctx->respond_on_commit ||
+          rpc_ctx->terminate_session)
         {
           waiting_for_reply = true;
           request_parser.pause_after_message();

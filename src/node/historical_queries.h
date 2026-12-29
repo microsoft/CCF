@@ -1447,6 +1447,18 @@ namespace ccf::historical
       ExpiryDuration seconds_until_expiry,
       bool include_receipts)
     {
+      std::scoped_lock guard(requests_lock);
+      const auto& request =
+        prepare_request(handle, seqnos, seconds_until_expiry, include_receipts);
+      return get_trusted_states(request, seqnos);
+    }
+
+    Request& prepare_request(
+      const CompoundHandle& handle,
+      const SeqNoCollection& seqnos,
+      ExpiryDuration seconds_until_expiry,
+      bool include_receipts)
+    {
       if (seqnos.empty())
       {
         throw std::logic_error(
@@ -1461,8 +1473,6 @@ namespace ccf::historical
           "first transaction is at seqno 1",
           ccf::SEQNO_UNKNOWN));
       }
-
-      std::scoped_lock guard(requests_lock);
 
       if (
         seconds_until_expiry > std::chrono::duration_cast<ExpiryDuration>(
@@ -1521,7 +1531,7 @@ namespace ccf::historical
       // previous historical ledger secret.
       update_awaited_secret(request);
 
-      return get_trusted_states(request, seqnos);
+      return request;
     }
 
     std::vector<StatePtr> get_trusted_states(
@@ -1738,13 +1748,23 @@ namespace ccf::historical
       return erase_request(handle);
     }
 
-    // Inspect without renewing expiry or restarting a failed/evicted request.
+    // Only the first lookup creates a request. Later checks must not renew
+    // expiry or restart a failed/evicted request.
     // An empty optional means failure, a null state means still fetching.
     std::optional<StatePtr> poll_deferred(
-      RequestHandle handle, SeqNo seqno, std::chrono::milliseconds deadline)
+      RequestHandle handle,
+      SeqNo seqno,
+      std::chrono::milliseconds deadline,
+      bool start)
     {
       std::scoped_lock guard(requests_lock);
-      auto it = requests.find({RequestNamespace::Deferred, handle});
+      const CompoundHandle key{RequestNamespace::Deferred, handle};
+      const SeqNoCollection seqnos(seqno, 0);
+      if (start)
+      {
+        prepare_request(key, seqnos, std::chrono::minutes(2), true);
+      }
+      auto it = requests.find(key);
       if (it == requests.end())
       {
         return std::nullopt;
@@ -1755,7 +1775,7 @@ namespace ccf::historical
         // The deadline passed before the receipt was available.
         return StatePtr{};
       }
-      auto states = get_trusted_states(it->second, SeqNoCollection(seqno, 0));
+      auto states = get_trusted_states(it->second, seqnos);
       return states.empty() ? nullptr : states.front();
     }
 
@@ -1964,7 +1984,7 @@ namespace ccf::historical
 
       auto seqno = from_seqno;
       bool all_accepted = true;
-      while (size > 0)
+      while (size >= ccf::kv::serialised_entry_header_size && seqno <= to_seqno)
       {
         const auto header =
           serialized::peek<ccf::kv::SerialisedEntryHeader>(data, size);
@@ -1978,7 +1998,7 @@ namespace ccf::historical
             seqno,
             whole_size,
             size);
-          return false;
+          break;
         }
         all_accepted &= handle_ledger_entry(seqno, data, whole_size);
         data += whole_size;
@@ -1986,7 +2006,7 @@ namespace ccf::historical
         ++seqno;
       }
 
-      if (seqno != to_seqno + 1)
+      if (size != 0 || seqno != to_seqno + 1)
       {
         LOG_FAIL_FMT(
           "Claimed ledger entries: [{}, {}), actual [{}, {}]",
@@ -1994,6 +2014,18 @@ namespace ccf::historical
           to_seqno,
           from_seqno,
           seqno);
+        // The prefix was processed normally. Only fail deferred callers
+        // waiting on the unread suffix; polling callers can still retry.
+        std::scoped_lock guard(requests_lock);
+        auto& pending = maintenance.pending_fetches;
+        auto it = pending.lower_bound(seqno);
+        while (it != pending.end() && it->first <= to_seqno)
+        {
+          const auto failed = it->first;
+          fail_deferred_requests(failed);
+          it = pending.upper_bound(failed);
+        }
+        return false;
       }
 
       return all_accepted;

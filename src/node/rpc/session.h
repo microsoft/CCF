@@ -131,7 +131,7 @@ namespace ccf
 
     virtual void send_data_thread(std::vector<uint8_t>&& data) = 0;
 
-    void on_disconnect() override
+    void mark_closing() override
     {
       is_closing.store(true);
     }
@@ -143,7 +143,7 @@ namespace ccf
 
     void close_session() override
     {
-      is_closing.store(true);
+      mark_closing();
 
       task_scheduler->add_action(ccf::tasks::make_basic_action(
         [self = shared_from_this()]() { self->close_session_thread(); }));

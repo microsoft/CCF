@@ -19,8 +19,9 @@ namespace ccf
     virtual void send_data(std::vector<uint8_t>&& data) = 0;
     virtual void close_session() = 0;
 
-    // Called by the transport, possibly concurrently with a session task.
-    virtual void on_disconnect() {}
+    // Stop accepting input on disconnect or before queuing a terminal reply.
+    // This may run concurrently with a session task.
+    virtual void mark_closing() {}
   };
 
   // Abstract output sink injected into Sessions: a Session hands its outbound

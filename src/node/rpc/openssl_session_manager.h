@@ -151,7 +151,7 @@ namespace ccf
       }
       if (session)
       {
-        session->on_disconnect();
+        session->mark_closing();
       }
 
       // The transport only tears a connection down once its worker has

@@ -2301,7 +2301,7 @@ TEST_CASE("Dropping the last historical secret waiter stops retries")
 
   {
     ccf::historical::DeferredQuery query(cache, {2, target}, 100ms);
-    query.fetch();
+    REQUIRE_FALSE(query.ready());
     REQUIRE(cache->get_store_at(0, target) == nullptr);
     REQUIRE(cache->secret_waiter_count(secret) == 2);
     REQUIRE(cache->drop_cached_states(0));
@@ -2419,7 +2419,20 @@ TEST_CASE("Deferred historical HTTP requests")
   auto commits = std::make_shared<ccf::CommitCallbackSubsystem>();
   auto map = std::make_shared<ccf::RPCMap>();
   map->register_frontend<ccf::ActorsType::users>(handler);
-  auto session = std::make_shared<http::HTTPServerSession>(
+
+  struct Session : http::HTTPServerSession
+  {
+    using HTTPServerSession::HTTPServerSession;
+    bool closing_at_send = false;
+
+    void send_data(std::vector<uint8_t>&& data) override
+    {
+      closing_at_send = closing();
+      HTTPServerSession::send_data(std::move(data));
+    }
+  };
+
+  auto session = std::make_shared<Session>(
     map,
     1,
     "test",
@@ -2454,6 +2467,8 @@ TEST_CASE("Deferred historical HTTP requests")
     REQUIRE(progressed);
     REQUIRE(writer.responses.empty());
     REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    // A truncated retry must not invalidate the already completed fetch.
+    REQUIRE_FALSE(cache->handle_ledger_entries(target, target, {}));
     run(10ms);
     REQUIRE(writer.responses.size() == 1);
     CHECK(writer.responses.front().ends_with("receipt ready"));
@@ -2481,9 +2496,15 @@ TEST_CASE("Deferred historical HTTP requests")
   }
   SUBCASE("A receipt arriving after the deadline is too late")
   {
+    ccf::historical::DeferredQuery late(
+      cache, {store.get_consensus()->get_view(target), target}, 100ms);
     board.tick(101ms);
     REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
     REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    // This request's first cache lookup sees a receipt made after its deadline.
+    REQUIRE(late.ready());
+    CHECK(late.timed_out);
+    CHECK_FALSE(late.state);
     run(0ms);
     REQUIRE(writer.responses.size() == 1);
     CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
@@ -2524,6 +2545,26 @@ TEST_CASE("Deferred historical HTTP requests")
     CHECK(writer.responses.front().starts_with("HTTP/1.1 500"));
     CHECK(writer.responses.front().contains("HistoricalQueryFailed"));
   }
+  SUBCASE("A truncated supporting signature fails only the deferred caller")
+  {
+    REQUIRE(cache->get_state_at(0, target) == nullptr);
+    auto batch = ledger.at(target);
+    const auto& sig = ledger.at(signature);
+    size_t bytes = ccf::kv::serialised_entry_header_size;
+    SUBCASE("Partial header")
+    {
+      --bytes;
+    }
+    SUBCASE("Missing body") {}
+    batch.insert(batch.end(), sig.begin(), sig.begin() + bytes);
+    REQUIRE_FALSE(cache->handle_ledger_entries(target, signature, batch));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().contains("HistoricalQueryFailed"));
+    REQUIRE(cache->handle_ledger_entry(signature, sig));
+    REQUIRE(cache->get_state_at(0, target) != nullptr);
+    REQUIRE(cache->drop_cached_states(0));
+  }
   SUBCASE("Invalid reply fails this request without dropping a polling caller")
   {
     REQUIRE(cache->get_state_at(0, target) == nullptr);
@@ -2562,9 +2603,22 @@ TEST_CASE("Deferred historical HTTP requests")
   SUBCASE("Disconnect cancels even with another request queued")
   {
     session->handle_incoming_data({request.begin(), request.end()});
-    session->on_disconnect();
+    session->mark_closing();
     run(10ms);
     CHECK(writer.responses.empty());
+  }
+  SUBCASE("A view change stops parsing before the final write is queued")
+  {
+    session->handle_incoming_data({request.begin(), request.end()});
+    auto consensus = std::static_pointer_cast<ccf::kv::test::StubConsensus>(
+      store.get_consensus());
+    ++consensus->current_view;
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().contains("SessionConsistencyLost"));
+    CHECK(session->closing_at_send);
   }
   SUBCASE("Abandoned delayed task releases the request without replying")
   {

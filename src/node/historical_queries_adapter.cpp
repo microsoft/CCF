@@ -370,14 +370,6 @@ namespace ccf::historical
       {RequestNamespace::Deferred, handle});
   }
 
-  void DeferredQuery::fetch()
-  {
-    state = cache->StateCacheImpl::get_state_at(
-      {RequestNamespace::Deferred, handle},
-      target.seqno,
-      std::chrono::minutes(2));
-  }
-
   std::chrono::milliseconds DeferredQuery::next_check() const
   {
     using namespace std::chrono_literals;
@@ -388,11 +380,13 @@ namespace ccf::historical
 
   bool DeferredQuery::ready()
   {
-    // Sample the clock before inspecting the cache. If expired, the lookup
-    // must see every receipt installed before the deadline.
+    // If expired, the lookup must see every receipt installed before the
+    // deadline. Never decide to time out from a pre-deadline cache snapshot.
     const bool expired =
       tasks::get_main_job_board().get_current_time() >= deadline;
-    auto result = cache->poll_deferred(handle, target.seqno, deadline);
+    auto result =
+      cache->poll_deferred(handle, target.seqno, deadline, !started);
+    started = true;
     if (!result.has_value())
     {
       return true;
@@ -699,7 +693,11 @@ namespace ccf::historical
               deferred_cache, target_tx_id, *timeout);
             try
             {
-              query->fetch();
+              if (!query->ready())
+              {
+                ctx->response_is_pending = true;
+                return;
+              }
             }
             catch (const std::exception& e)
             {
@@ -709,11 +707,6 @@ namespace ccf::historical
                 HistoricalQueryErrorCode::RetrievalFailed,
                 "Could not start historical query.",
                 args);
-              return;
-            }
-            if (!query->state)
-            {
-              ctx->response_is_pending = true;
               return;
             }
           }
