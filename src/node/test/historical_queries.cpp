@@ -2457,15 +2457,21 @@ TEST_CASE("Deferred historical HTTP requests")
     }
   };
 
-  auto session = std::make_shared<Session>(
-    map,
-    1,
-    "test",
-    writer,
-    ccf::crypto::make_verifier(cert)->cert_der(),
-    ccf::http::ParserConfiguration{},
-    nullptr,
-    commits);
+  constexpr size_t mib = 1024UL * 1024;
+  auto admission = std::make_shared<ccf::tls::InboundAdmission>(4 * mib);
+  const auto make_session = [&](int64_t id) {
+    return std::make_shared<Session>(
+      map,
+      id,
+      "test",
+      writer,
+      ccf::crypto::make_verifier(cert)->cert_der(),
+      ccf::http::ParserConfiguration{},
+      nullptr,
+      commits,
+      admission);
+  };
+  auto session = make_session(1);
   auto& board = ccf::tasks::get_main_job_board();
   const auto run = [&board](auto elapsed) {
     board.tick(elapsed);
@@ -2514,17 +2520,50 @@ TEST_CASE("Deferred historical HTTP requests")
   }
   SUBCASE("A waiting connection cannot retain the entire inbound budget")
   {
-    constexpr size_t limit = 1024UL * 1024;
-    session->handle_incoming_data(std::vector<uint8_t>(limit / 2));
-    session->handle_incoming_data(std::vector<uint8_t>(limit / 2));
+    session->handle_incoming_data(std::vector<uint8_t>(mib / 2));
+    session->handle_incoming_data(std::vector<uint8_t>(mib / 2));
     run(0ms);
     CHECK(writer.closes == 0);
     CHECK(writer.consumed == request.size());
     session->handle_incoming_data({'x'});
     run(10ms);
     CHECK(writer.closes == 1);
-    CHECK(writer.consumed == request.size() + limit + 1);
+    CHECK(writer.consumed == request.size() + mib + 1);
     CHECK(writer.responses.empty());
+    REQUIRE(admission->try_reserve_waiting(2 * mib));
+    admission->release_waiting(2 * mib);
+  }
+  SUBCASE("Waiting sessions can retain only half the shared inbound budget")
+  {
+    auto second = make_session(2);
+    auto third = make_session(3);
+    for (const auto& other : {second, third})
+    {
+      other->handle_incoming_data({request.begin(), request.end()});
+    }
+    session->handle_incoming_data(std::vector<uint8_t>(mib));
+    second->handle_incoming_data(std::vector<uint8_t>(mib));
+    run(0ms);
+    REQUIRE(writer.closes == 0);
+    third->handle_incoming_data({'x'});
+    run(0ms);
+    CHECK(third->closing());
+    CHECK(writer.closes == 1);
+    CHECK(writer.consumed == 3 * request.size() + 1);
+
+    // A new request can still run, and teardown frees both reservations.
+    auto active = make_session(4);
+    const std::string unknown = "GET /app/unknown HTTP/1.1\r\n\r\n";
+    active->handle_incoming_data({unknown.begin(), unknown.end()});
+    run(0ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().starts_with("HTTP/1.1 404"));
+    session.reset();
+    second.reset();
+    run(10ms);
+    CHECK(writer.responses.size() == 1);
+    REQUIRE(admission->try_reserve_waiting(2 * mib));
+    admission->release_waiting(2 * mib);
   }
   SUBCASE("One response only after both the entry and its receipt")
   {
@@ -2700,6 +2739,8 @@ TEST_CASE("Deferred historical HTTP requests")
     REQUIRE(writer.responses.size() == 3);
     CHECK(writer.responses.back() == "fwd");
     CHECK(writer.consumed == request.size() + pipeline.size());
+    REQUIRE(admission->try_reserve_waiting(2 * mib));
+    admission->release_waiting(2 * mib);
     REQUIRE(cache->request_count() == 1);
     REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
     REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));

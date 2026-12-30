@@ -13,6 +13,7 @@
 #include "node/rpc/rpc_map.h"
 #include "node/rpc/session.h"
 #include "tasks/basic_task.h"
+#include "tls/inbound_admission.h"
 
 #include <deque>
 #include <format>
@@ -30,6 +31,7 @@ namespace http
     std::shared_ptr<ccf::SessionContext> session_ctx;
     std::shared_ptr<ErrorReporter> error_reporter;
     std::shared_ptr<ccf::CommitCallbackSubsystem> commit_callbacks;
+    std::shared_ptr<ccf::tls::InboundAdmission> inbound_admission;
     ccf::ListenInterfaceID interface_id;
     // Only the ordered session task touches the parser and the input queue.
     // Keep the queue runnable for writes, including replies from the primary.
@@ -40,6 +42,13 @@ namespace http
     size_t buffered_bytes = 0;
     std::deque<std::vector<uint8_t>> buffered;
     size_t offset = 0;
+
+    void release_buffered(size_t size)
+    {
+      buffered_bytes -= size;
+      inbound_admission->release_waiting(size);
+      PlaintextSession::on_inbound_consumed(size);
+    }
 
     std::weak_ptr<HTTPServerSession> weak_session()
     {
@@ -162,15 +171,26 @@ namespace http
       std::vector<uint8_t> peer_cert,
       const ccf::http::ParserConfiguration& configuration,
       const std::shared_ptr<ErrorReporter>& error_reporter_,
-      const std::shared_ptr<ccf::CommitCallbackSubsystem>& commit_callbacks_) :
+      const std::shared_ptr<ccf::CommitCallbackSubsystem>& commit_callbacks_,
+      const std::shared_ptr<ccf::tls::InboundAdmission>& inbound_admission_) :
       ccf::PlaintextSession(session_id_, writer, std::move(peer_cert)),
       HTTPResponder(rpc_map_->get_error_encoder(interface_id_)),
       request_parser(*this, configuration),
       rpc_map(std::move(rpc_map_)),
       error_reporter(error_reporter_),
       commit_callbacks(commit_callbacks_),
+      inbound_admission(inbound_admission_),
       interface_id(std::move(interface_id_))
     {}
+
+    ~HTTPServerSession() override
+    {
+      // The transport reclaims the total inbound charge on disconnect.
+      if (buffered_bytes != 0)
+      {
+        inbound_admission->release_waiting(buffered_bytes);
+      }
+    }
 
     void handle_incoming_data_thread(std::vector<uint8_t>&& data) override
     {
@@ -178,18 +198,21 @@ namespace http
       {
         return;
       }
-      // Charge the entire retained vector, including any parsed prefix.
-      if (data.size() > MAX_BUFFERED_BYTES - buffered_bytes)
+      // Allocate the queue entry before reserving its full size, including
+      // any parsed prefix, so a failed allocation cannot strand a reservation.
+      const auto size = data.size();
+      buffered.push_back(std::move(data));
+      if (
+        size > MAX_BUFFERED_BYTES - buffered_bytes ||
+        !inbound_admission->try_reserve_waiting(size))
       {
         LOG_DEBUG_FMT("Closing HTTP session with too much pipelined input");
         buffered.clear();
-        PlaintextSession::on_inbound_consumed(buffered_bytes);
-        buffered_bytes = 0;
+        release_buffered(buffered_bytes);
         close_session();
         return;
       }
-      buffered.push_back(std::move(data));
-      buffered_bytes += buffered.back().size();
+      buffered_bytes += size;
     }
 
     void on_inbound_consumed(size_t bytes) override
@@ -221,8 +244,7 @@ namespace http
         parse(std::span(bytes).subspan(offset));
         if (offset == 0)
         {
-          buffered_bytes -= bytes.size();
-          PlaintextSession::on_inbound_consumed(bytes.size());
+          release_buffered(bytes.size());
           buffered.pop_front();
         }
       }
