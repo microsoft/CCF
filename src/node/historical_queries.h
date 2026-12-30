@@ -141,6 +141,14 @@ namespace ccf::historical
     return std::nullopt;
   }
 
+  // A waiter can run after eviction. Keep only its verified result and the
+  // time the receipt became available (or the time of failure).
+  struct DeferredResult
+  {
+    std::optional<State> state;
+    std::chrono::milliseconds completed_at{};
+  };
+
   class StateCacheImpl
   {
   protected:
@@ -394,8 +402,7 @@ namespace ccf::historical
 
       RequestedStores my_stores;
       std::chrono::milliseconds expiry_at{};
-      // Shared only with a deferred waiter, which may run after eviction.
-      std::shared_ptr<std::chrono::milliseconds> removed_at;
+      std::shared_ptr<DeferredResult> result_on_removal;
 
       bool include_receipts = false;
 
@@ -1065,9 +1072,24 @@ namespace ccf::historical
       std::map<CompoundHandle, Request>::iterator it)
     {
       const auto& [handle, request] = *it;
-      if (request.removed_at)
+      if (request.result_on_removal)
       {
-        *request.removed_at = tasks::get_main_job_board().get_current_time();
+        auto& result = *request.result_on_removal;
+        // Deferred requests always target a single transaction.
+        const auto details =
+          request.get_store_details(request.my_stores.begin()->first);
+        if (
+          details && details->current_stage == StoreStage::Trusted &&
+          details->receipt)
+        {
+          result.state.emplace(
+            details->store, details->receipt, details->transaction_id);
+          result.completed_at = details->receipt_ready_at;
+        }
+        else
+        {
+          result.completed_at = tasks::get_main_job_board().get_current_time();
+        }
       }
       for (const auto& [seqno, _] : request.my_stores)
       {
@@ -1742,24 +1764,28 @@ namespace ccf::historical
       RequestHandle handle,
       SeqNo seqno,
       std::chrono::milliseconds deadline,
-      std::shared_ptr<std::chrono::milliseconds>& removed_at)
+      std::shared_ptr<DeferredResult>& result_on_removal)
     {
       std::scoped_lock guard(requests_lock);
       const CompoundHandle key{RequestNamespace::Deferred, handle};
       const SeqNoCollection seqnos(seqno, 0);
-      if (!removed_at)
+      if (!result_on_removal)
       {
         auto& request =
           prepare_request(key, seqnos, std::chrono::minutes(2), true);
-        removed_at = std::make_shared<std::chrono::milliseconds>();
-        request.removed_at = removed_at;
+        result_on_removal = std::make_shared<DeferredResult>();
+        request.result_on_removal = result_on_removal;
       }
       auto it = requests.find(key);
       if (it == requests.end())
       {
-        if (*removed_at >= deadline)
+        if (result_on_removal->completed_at >= deadline)
         {
           return StatePtr{};
+        }
+        if (result_on_removal->state)
+        {
+          return std::make_shared<State>(*result_on_removal->state);
         }
         return std::nullopt;
       }

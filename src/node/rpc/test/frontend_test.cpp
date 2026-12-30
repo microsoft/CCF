@@ -2259,8 +2259,17 @@ TEST_CASE("Forwarding timeout" * doctest::test_suite("forwarding"))
 
   Forwarder<ThrowingChannel> failing(
     responder, std::make_shared<ThrowingChannel>(), {});
-  REQUIRE_THROWS_AS(
-    failing.forward_command(ctx, primary_id, {}, timeout), std::runtime_error);
+  bool caught = false;
+  try
+  {
+    failing.forward_command(ctx, primary_id, {}, timeout);
+  }
+  catch (const std::runtime_error& e)
+  {
+    caught = true;
+    CHECK(std::string_view(e.what()) == "Channel setup failed");
+  }
+  REQUIRE(caught);
   ccf::tasks::tick(timeout);
   CHECK(ccf::tasks::get_main_job_board().get_task() == nullptr);
   failing.recv_message(primary_id, late.data(), late.size());

@@ -7,13 +7,14 @@
 namespace ccf::historical
 {
   class StateCache;
+  struct DeferredResult;
 
   class DeferredQuery
   {
     std::shared_ptr<StateCache> cache;
     RequestHandle handle;
     std::chrono::milliseconds deadline;
-    std::shared_ptr<std::chrono::milliseconds> removed_at;
+    std::shared_ptr<DeferredResult> result_on_removal;
     bool complete = false;
 
   public:

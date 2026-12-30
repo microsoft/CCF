@@ -18,6 +18,9 @@
 #include "node/tx_receipt_impl.h"
 #include "tasks/task_system.h"
 
+#include <cstdio>
+#include <tuple>
+
 namespace ccf
 {
   nlohmann::json describe_receipt_v1(const TxReceiptImpl& receipt)
@@ -371,6 +374,13 @@ namespace ccf::historical
       cache->StateCacheImpl::drop_cached_states(
         {RequestNamespace::Deferred, handle});
     }
+    catch (const std::bad_alloc&)
+    {
+      // Formatting a log message can itself allocate. The cache still has
+      // its expiry entry if queuing released stores ran out of memory.
+      std::ignore =
+        std::fputs("Out of memory releasing historical query\n", stderr);
+    }
     catch (const std::logic_error& e)
     {
       LOG_FAIL_FMT(
@@ -398,7 +408,7 @@ namespace ccf::historical
     const bool expired =
       tasks::get_main_job_board().get_current_time() >= deadline;
     auto result =
-      cache->poll_deferred(handle, target.seqno, deadline, removed_at);
+      cache->poll_deferred(handle, target.seqno, deadline, result_on_removal);
     if (result.has_value() && !*result && !expired)
     {
       return false;

@@ -21,6 +21,7 @@
 #include "kv/test/stub_consensus.h"
 #include "node/history.h"
 #include "node/identity.h"
+#include "node/internal_tables_access.h"
 #include "node/rpc/frontend.h"
 #include "node/rpc/http_session.h"
 #include "node/share_manager.h"
@@ -2323,6 +2324,7 @@ TEST_CASE("Deferred historical HTTP requests")
   {
     std::vector<std::string> responses;
     size_t consumed = 0;
+    size_t closes = 0;
 
     void inbound_consumed(int64_t, size_t bytes) override
     {
@@ -2334,7 +2336,10 @@ TEST_CASE("Deferred historical HTTP requests")
       responses.emplace_back(bytes.begin(), bytes.end());
     }
 
-    void close_socket(int64_t) override {}
+    void close_socket(int64_t) override
+    {
+      ++closes;
+    }
   } writer;
 
   struct Configuration : ccf::NodeConfigurationStateInterface
@@ -2356,6 +2361,14 @@ TEST_CASE("Deferred historical HTTP requests")
 
   auto state = create_and_init_state();
   auto& store = *state.kv_store;
+  const auto cert = ccf::crypto::make_ec_key_pair()->self_sign(
+    "CN=Historical user", valid_from, valid_to);
+  ccf::UserId user;
+  {
+    auto tx = store.create_tx();
+    user = ccf::InternalTablesAccess::add_user(tx, {cert});
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
   const ccf::SeqNo signature = write_transactions_and_signature(store, 1);
   const auto target = signature - 1;
   auto ledger = construct_host_ledger(store.get_consensus());
@@ -2372,9 +2385,11 @@ TEST_CASE("Deferred historical HTTP requests")
   handler->open();
   bool wait_for_commit = false;
   bool compact_after_adapter = false;
+  size_t callbacks = 0;
   auto make_adapter = [&](std::chrono::milliseconds timeout) {
     return ccf::historical::deferred_read_only_adapter(
-      [target, &wait_for_commit](auto& args, auto result) {
+      [target, &wait_for_commit, &callbacks](auto& args, auto result) {
+        ++callbacks;
         validate_business_transaction(result, target);
         args.rpc_ctx->set_response_body("receipt ready");
         if (wait_for_commit)
@@ -2413,7 +2428,7 @@ TEST_CASE("Deferred historical HTTP requests")
           FAIL("Expected a compaction conflict");
         }
       },
-      ccf::no_auth_required)
+      {ccf::user_cert_auth_policy})
     .set_forwarding_required(ccf::endpoints::ForwardingRequired::Never)
     .install();
   registry
@@ -2447,7 +2462,7 @@ TEST_CASE("Deferred historical HTTP requests")
     1,
     "test",
     writer,
-    std::vector<uint8_t>{},
+    ccf::crypto::make_verifier(cert)->cert_der(),
     ccf::http::ParserConfiguration{},
     nullptr,
     commits);
@@ -2468,6 +2483,49 @@ TEST_CASE("Deferred historical HTTP requests")
   REQUIRE(writer.responses.empty());
   REQUIRE(cache->request_count() == 1);
 
+  SUBCASE("A revoked user cannot receive the historical result")
+  {
+    auto tx = store.create_tx();
+    ccf::InternalTablesAccess::remove_user(tx, user);
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().starts_with("HTTP/1.1 401"));
+    CHECK(callbacks == 0);
+  }
+  SUBCASE("A ready receipt survives eviction before dispatch")
+  {
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    SUBCASE("Evicted before the deadline") {}
+    SUBCASE("Evicted after the deadline")
+    {
+      board.tick(101ms);
+    }
+    cache->set_soft_cache_limit(0);
+    cache->tick(1ms);
+    REQUIRE(cache->request_count() == 0);
+    cache->check_invariants();
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().ends_with("receipt ready"));
+  }
+  SUBCASE("A waiting connection cannot retain the entire inbound budget")
+  {
+    constexpr size_t limit = 1024UL * 1024;
+    session->handle_incoming_data(std::vector<uint8_t>(limit / 2));
+    session->handle_incoming_data(std::vector<uint8_t>(limit / 2));
+    run(0ms);
+    CHECK(writer.closes == 0);
+    CHECK(writer.consumed == request.size());
+    session->handle_incoming_data({'x'});
+    run(10ms);
+    CHECK(writer.closes == 1);
+    CHECK(writer.consumed == request.size() + limit + 1);
+    CHECK(writer.responses.empty());
+  }
   SUBCASE("One response only after both the entry and its receipt")
   {
     REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
@@ -2541,6 +2599,9 @@ TEST_CASE("Deferred historical HTTP requests")
     REQUIRE(late.ready());
     CHECK(late.timed_out);
     CHECK_FALSE(late.state);
+    cache->set_soft_cache_limit(0);
+    cache->tick(1ms);
+    REQUIRE(cache->request_count() == 0);
     run(0ms);
     REQUIRE(writer.responses.size() == 1);
     CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
