@@ -109,6 +109,20 @@ def endorsed_service_key(endorsements, service_key):
     return key, begin, end
 
 
+# Verifiable data structure proofs header parameter of a COSE receipt
+COSE_RECEIPT_VDP = 396
+
+
+def verify_cose_receipt_of_txid(receipt, txid, signing_key):
+    """Verify that a COSE receipt is of txid, and signed by signing_key."""
+    # The claims digest is taken from the leaf, [write set digest, commit
+    # evidence, claims digest], whose commit evidence names txid
+    _, uhdr, _, _ = cbor2.loads(receipt).value
+    leaf = cbor2.loads(uhdr[COSE_RECEIPT_VDP][-1][0])[1]
+    assert leaf[1].startswith(f"ce:{txid}:"), (txid, leaf[1])
+    ccf.receipt.verify_cose(receipt, signing_key, leaf[2])
+
+
 def verify_cose_receipts_with_endorsements(node, txids, identity_type, service_key):
     """Verify the COSE receipts of txids through their endorsements chains.
     Return, by transaction, its chain length, if any, and whether it has a
@@ -138,12 +152,7 @@ def verify_cose_receipts_with_endorsements(node, txids, identity_type, service_k
                 continue
             assert r.status_code == http.HTTPStatus.OK, r
             receipt = r.body.data()
-            # The claims digest is taken from the leaf, [write set digest, commit
-            # evidence, claims digest], whose commit evidence names txid
-            _, uhdr, _, _ = cbor2.loads(receipt).value
-            leaf = cbor2.loads(uhdr[396][-1][0])[1]
-            assert leaf[1].startswith(f"ce:{txid}:"), (txid, leaf[1])
-            ccf.receipt.verify_cose(receipt, signing_key, leaf[2])
+            verify_cose_receipt_of_txid(receipt, txid, signing_key)
             r = client.get(
                 "/log/public/verify_cose_receipt",
                 receipt,
@@ -233,14 +242,15 @@ def verify_mldsa_cose_endorsement(endorsing_key_der, endorsement):
     return phdr, payload
 
 
-def verify_pq_endorsement_chain(ledger_paths, pq_service_cert, *, temp_dir):
+def verify_pq_endorsement_chain(ledger_paths, pq_service_cert, *, temp_dir=None):
     """Verify the PQ previous service identity endorsements written in a ledger,
     and return their number. Each is written with a CLASSICAL endorsement, by
     the opening of a service. The first is a self-endorsement, and each later
     one endorses the key of the one before over the epochs, and with the
     protected header except alg, of the CLASSICAL endorsement. The last is
     signed by the key of pq_service_cert, which is None for a service without
-    a PQ identity."""
+    a PQ identity. With temp_dir, each endorsement is also validated against
+    its CDDL schema, which requires the cddl tool."""
     ledger = ccf.ledger.Ledger(
         ledger_paths, committed_only=False, contiguous_suffix=True
     )
@@ -289,7 +299,8 @@ def verify_pq_endorsement_chain(ledger_paths, pq_service_cert, *, temp_dir):
             assert {k: v for k, v in phdr.items() if k != COSE_ALG_LABEL} == {
                 k: v for k, v in classical_phdr.items() if k != COSE_ALG_LABEL
             }, (phdr, classical_phdr)
-        validate_endorsement_schema(endorsement, temp_dir=temp_dir)
+        if temp_dir is not None:
+            validate_endorsement_schema(endorsement, temp_dir=temp_dir)
         pq_endorsements.append((seqno, pq))
 
     if pq_service_cert is None:
@@ -3598,7 +3609,19 @@ def run_recovery_partial_when_ledger_gap(args):
 def run_pq_endorsement_chain(args):
     """Recovers a service from its ledger, then from a snapshot signed by the
     identity before, and verifies that each service endorses the previous one
-    with its PQ key."""
+    with its PQ key. Each service is configured with another ML-DSA parameter
+    set, the last one with the default."""
+    parameter_sets = [
+        infra.crypto.MLDSAParameterSet.ML_DSA_44,
+        infra.crypto.MLDSAParameterSet.ML_DSA_87,
+        None,
+    ]
+
+    def check_parameter_set(network, configured):
+        expected = configured or infra.crypto.MLDSAParameterSet.ML_DSA_65
+        actual = infra.crypto.mldsa_parameter_set(get_pq_service_key(network))
+        assert actual == expected, (actual, expected)
+
     txs = app.LoggingTxs("user0")
     recovered_networks = []
     with infra.network.network(
@@ -3609,7 +3632,11 @@ def run_pq_endorsement_chain(args):
         txs=txs,
     ) as network:
         try:
+            args.service_mldsa_parameter_set = parameter_sets[0]
             network.start_and_open(args)
+            check_parameter_set(network, parameter_sets[0])
+            # One transaction of each service
+            txids = [network.txs.issue(network, number_txs=1)]
             primary, _ = network.find_primary()
             snapshot_trigger = primary.trigger_snapshot()
             committed_snapshots_dir = network.get_committed_snapshots(
@@ -3629,26 +3656,43 @@ def run_pq_endorsement_chain(args):
                 first_service_snapshots_dir,
             )
 
+            args.service_mldsa_parameter_set = parameter_sets[1]
             network = test_recover_service(
                 network,
                 args,
                 from_snapshot=False,
                 recovered_networks=recovered_networks,
             )
+            check_parameter_set(network, parameter_sets[1])
+            txids.append(network.txs.issue(network, number_txs=1))
             # The snapshot is verified with the endorsements written after it,
             # which include the PQ ones
+            args.service_mldsa_parameter_set = parameter_sets[2]
             network = test_recover_service(
                 network,
                 args,
                 snapshots_dir=first_service_snapshots_dir,
                 recovered_networks=recovered_networks,
             )
+            check_parameter_set(network, parameter_sets[2])
+            txids.append(network.txs.issue(network, number_txs=1))
             primary, _ = network.find_primary()
             for identity_type in ("CLASSICAL", "PQ"):
                 assert primary.check_log_for_error_message(
                     f"Validated 1 recovery snapshot {identity_type} "
                     "endorsement(s) in memory"
                 ), identity_type
+            # PQ receipts of the earlier services verify through endorsements
+            # signed with keys of other parameter sets
+            classical = verify_cose_receipts_with_endorsements(
+                primary, txids, "CLASSICAL", get_service_key(network)
+            )
+            pq = verify_cose_receipts_with_endorsements(
+                primary, txids, "PQ", get_pq_service_key(network)
+            )
+            assert pq == classical, (pq, classical)
+            # Each has a receipt, behind 2, 1 and no endorsement respectively
+            assert list(pq.values()) == [(2, True), (1, True), (None, True)], pq
             pq_service_cert = network.get_pq_service_certificate()
             network.stop_all_nodes()
         finally:
