@@ -54,7 +54,8 @@ namespace ccf
     void send_timeout_error_response(
       NodeId to,
       size_t client_session_id,
-      const std::chrono::milliseconds& timeout)
+      const std::chrono::milliseconds& timeout,
+      http::ErrorEncoder encoder)
     {
       auto rpc_responder_shared = rpcresponder.lock();
       if (rpc_responder_shared)
@@ -63,13 +64,14 @@ namespace ccf
           client_session_id,
           false,
           ::http::error(
-            HTTP_STATUS_GATEWAY_TIMEOUT,
-            ccf::errors::ForwardingTimeout,
-            std::format(
-              "Request was forwarded to node {}, but no response was received "
-              "after {}ms",
-              to,
-              timeout.count())));
+            {.status = HTTP_STATUS_GATEWAY_TIMEOUT,
+             .code = ccf::errors::ForwardingTimeout,
+             .msg = std::format(
+               "Request was forwarded to node {}, but no response was received "
+               "after {}ms",
+               to,
+               timeout.count())},
+            encoder));
       }
     }
 
@@ -125,19 +127,24 @@ namespace ccf
       {
         std::scoped_lock guard(timeout_tasks_lock);
         command_id = next_command_id++;
-        task = ccf::tasks::make_basic_task(
-          [this, command_id, to, client_session_id, timeout]() {
-            // Only the first of the timeout and the reply may advance the
-            // HTTP session to its next request.
+        task = ccf::tasks::make_basic_task([this,
+                                            command_id,
+                                            to,
+                                            client_session_id,
+                                            timeout,
+                                            encoder =
+                                              rpc_ctx->error_encoder]() {
+          // Only the first of the timeout and the reply may advance the
+          // HTTP session to its next request.
+          {
+            std::scoped_lock lock(timeout_tasks_lock);
+            if (timeout_tasks.erase(command_id) == 0)
             {
-              std::scoped_lock lock(timeout_tasks_lock);
-              if (timeout_tasks.erase(command_id) == 0)
-              {
-                return;
-              }
+              return;
             }
-            send_timeout_error_response(to, client_session_id, timeout);
-          });
+          }
+          send_timeout_error_response(to, client_session_id, timeout, encoder);
+        });
         timeout_tasks.emplace(command_id, task);
       }
 

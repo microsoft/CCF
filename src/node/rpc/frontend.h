@@ -130,11 +130,33 @@ namespace ccf
       auto interface_id = ctx->get_session_context()->interface_id;
       if (interface_id)
       {
+        // These rejections historically have no body on default interfaces.
+        auto reject = [&ctx](http_status status) {
+          if (ctx->error_encoder == nullptr)
+          {
+            ctx->set_response_status(status);
+          }
+          else if (status == HTTP_STATUS_SERVICE_UNAVAILABLE)
+          {
+            ctx->set_error(
+              status,
+              ccf::errors::EndpointNotAvailable,
+              "Endpoint unavailable on this interface.");
+          }
+          else
+          {
+            ctx->set_error(
+              status,
+              ccf::errors::InternalError,
+              "Missing node configuration.");
+          }
+          return false;
+        };
+
         auto* node_configuration = get_node_configuration_subsystem();
         if (node_configuration == nullptr)
         {
-          ctx->set_response_status(HTTP_STATUS_INTERNAL_SERVER_ERROR);
-          return false;
+          return reject(HTTP_STATUS_INTERNAL_SERVER_ERROR);
         }
 
         const auto& ncs = node_configuration->get();
@@ -191,8 +213,7 @@ namespace ccf
           }
           if (!ok)
           {
-            ctx->set_response_status(HTTP_STATUS_SERVICE_UNAVAILABLE);
-            return false;
+            return reject(HTTP_STATUS_SERVICE_UNAVAILABLE);
           }
         }
         else
@@ -208,8 +229,7 @@ namespace ccf
               "Request for {} rejected because the interface is unsecured and "
               "no accepted_endpoints have been configured.",
               endpoint->full_uri_path);
-            ctx->set_response_status(HTTP_STATUS_SERVICE_UNAVAILABLE);
-            return false;
+            return reject(HTTP_STATUS_SERVICE_UNAVAILABLE);
           }
         }
       }

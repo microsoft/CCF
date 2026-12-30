@@ -191,9 +191,17 @@ namespace ccf
       rpc_map->register_frontend<ccf::ActorsType::members>(
         std::make_unique<ccf::MemberRpcFrontend>(network, *context));
 
+      auto user_endpoints = ccf::make_user_endpoints(*context);
+      for (const auto& [name, _] : config.network.rpc_interfaces)
+      {
+        if (auto encoder = user_endpoints->get_error_encoder(name))
+        {
+          rpc_map->register_error_encoder(name, encoder);
+        }
+      }
       rpc_map->register_frontend<ccf::ActorsType::users>(
         std::make_unique<ccf::UserRpcFrontend>(
-          network, ccf::make_user_endpoints(*context), *context));
+          network, std::move(user_endpoints), *context));
 
       rpc_map->register_frontend<ccf::ActorsType::nodes>(
         std::make_unique<ccf::NodeRpcFrontend>(network, *context));

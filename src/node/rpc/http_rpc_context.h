@@ -14,29 +14,14 @@
 
 namespace http
 {
-  inline std::vector<uint8_t> error(ccf::ErrorDetails&& error)
-  {
-    nlohmann::json body = ccf::ODataErrorResponse{ccf::ODataError{
-      .code = std::move(error.code),
-      .message = std::move(error.msg),
-      .details = {}}};
-    const auto s = body.dump();
-
-    std::vector<uint8_t> data(s.begin(), s.end());
-    auto response = ::http::Response(error.status);
-
-    response.set_header(
-      ccf::http::headers::CONTENT_TYPE,
-      ccf::http::headervalues::contenttype::JSON);
-    response.set_body(&data);
-
-    return response.build_response();
-  }
-
   inline std::vector<uint8_t> error(
-    ccf::http_status status, const std::string& code, std::string&& msg)
+    ccf::ErrorDetails&& error, ccf::http::ErrorEncoder encoder)
   {
-    return error({.status = status, .code = code, .msg = std::move(msg)});
+    auto response = ::http::Response(error.status);
+    auto encoded = ccf::http::encode_error(encoder, std::move(error));
+    response.set_header(ccf::http::headers::CONTENT_TYPE, encoded.content_type);
+    response.set_body(&encoded.body);
+    return response.build_response();
   }
 
   class HttpRpcContext : public ccf::RpcContextImpl
