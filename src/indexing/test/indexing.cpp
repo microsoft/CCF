@@ -570,6 +570,11 @@ constexpr size_t multithread_tx_count = 100;
 constexpr size_t multithread_tx_count = 1'000;
 #endif
 
+// Readers pause between polls rather than spinning. std::mutex is not fair, so
+// readers which immediately re-take a strategy's lock starve the indexing
+// thread, most severely on many-core machines and under TSAN.
+const auto reader_poll_interval = 1ms;
+
 namespace
 {
   // Do the fetch for each ledger request written since handled_writes,
@@ -704,7 +709,7 @@ TEST_CASE(
       {
         break;
       }
-      std::this_thread::yield();
+      std::this_thread::sleep_for(reader_poll_interval);
     }
   };
 
@@ -718,7 +723,7 @@ TEST_CASE(
       {
         break;
       }
-      std::this_thread::yield();
+      std::this_thread::sleep_for(reader_poll_interval);
     }
   };
 
@@ -1239,7 +1244,7 @@ TEST_CASE(
         break;
       }
 
-      std::this_thread::yield();
+      std::this_thread::sleep_for(reader_poll_interval);
     }
   };
 
@@ -1255,7 +1260,7 @@ TEST_CASE(
         break;
       }
 
-      std::this_thread::yield();
+      std::this_thread::sleep_for(reader_poll_interval);
     }
   };
 
