@@ -1,0 +1,1 @@
+C++ applications can override `EndpointRegistry::get_error_encoder` to customize the content type and body of [HTTP errors](doc/build_apps/example_cpp.rst#custom-http-errors) per RPC interface, including request limits and authentication failures.

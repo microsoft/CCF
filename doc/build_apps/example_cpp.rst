@@ -85,6 +85,27 @@ The Logging example application simply has:
         :end-before: SNIPPET_END: private_table_access
         :dedent:
 
+Custom HTTP errors
+~~~~~~~~~~~~~~~~~~
+
+Override ``EndpointRegistry::get_error_encoder`` to select an error format by RPC interface name at startup, before ``init_handlers()`` runs.
+On the ``cbor_errors`` interface, the logging sample returns Concise Problem Details as required by `RFC 10103 Section 2 <https://www.rfc-editor.org/rfc/rfc10103.html#section-2>`_ and keeps the defaults on other interfaces.
+It uses ``<tav/cbor.hpp>`` to encode the error code as the title (integer key ``-1``) and the message as the detail (integer key ``-2``), both as CBOR text strings:
+
+.. literalinclude:: ../../samples/apps/logging/logging.cpp
+    :language: cpp
+    :start-after: SNIPPET_START: error_encoder
+    :end-before: SNIPPET_END: error_encoder
+    :dedent:
+
+The encoder receives the HTTP status, error code and message, and returns only a content type and body.
+It can run concurrently and before authentication or even request parsing completes, so it must not rely on a request context or transaction.
+CCF preserves the status and other headers, such as ``WWW-Authenticate`` and ``Retry-After``.
+If the encoder throws, CCF logs the failure and returns the original error as OData JSON.
+The choice applies to request limits and local ``RpcContext::set_error`` calls, including those on node and governance endpoints, so use a dedicated interface when clients require different formats.
+Responses explicitly constructed by an application and responses already encoded by a forwarding target are not rewritten.
+Return ``nullptr`` for the existing defaults, including OData JSON with authentication details.
+
 Application Endpoints
 ~~~~~~~~~~~~~~~~~~~~~
 

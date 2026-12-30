@@ -40,6 +40,7 @@ namespace http
       const std::shared_ptr<ErrorReporter>& error_reporter_,
       const std::shared_ptr<ccf::CommitCallbackSubsystem>& commit_callbacks_) :
       ccf::PlaintextSession(session_id_, writer, std::move(peer_cert)),
+      HTTPResponder(rpc_map_->get_error_encoder(interface_id_)),
       request_parser(*this, configuration),
       rpc_map(std::move(rpc_map_)),
       error_reporter(error_reporter_),
@@ -65,7 +66,7 @@ namespace http
 
         LOG_DEBUG_FMT("Request is too large: {}", e.what());
 
-        send_odata_error_response(ccf::ErrorDetails{
+        send_error_response(ccf::ErrorDetails{
           .status = HTTP_STATUS_PAYLOAD_TOO_LARGE,
           .code = ccf::errors::RequestBodyTooLarge,
           .msg = e.what()});
@@ -81,7 +82,7 @@ namespace http
 
         LOG_DEBUG_FMT("Request target is too long: {}", e.what());
 
-        send_odata_error_response(ccf::ErrorDetails{
+        send_error_response(ccf::ErrorDetails{
           .status = HTTP_STATUS_URI_TOO_LONG,
           .code = ccf::errors::RequestTargetTooLong,
           .msg = e.what()});
@@ -97,7 +98,7 @@ namespace http
 
         LOG_DEBUG_FMT("Request header is too large: {}", e.what());
 
-        send_odata_error_response(ccf::ErrorDetails{
+        send_error_response(ccf::ErrorDetails{
           .status = HTTP_STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE,
           .code = ccf::errors::RequestHeaderTooLarge,
           .msg = e.what()});
@@ -111,6 +112,16 @@ namespace http
           error_reporter->report_parsing_error(interface_id);
         }
         LOG_DEBUG_FMT("Error parsing HTTP request: {}", e.what());
+
+        if (error_encoder != nullptr)
+        {
+          send_error_response(ccf::ErrorDetails{
+            .status = HTTP_STATUS_BAD_REQUEST,
+            .code = ccf::errors::InvalidInput,
+            .msg = e.what()});
+          close_session();
+          return false;
+        }
 
         ccf::http::HeaderMap headers;
         headers[ccf::http::headers::CONTENT_TYPE] =
@@ -163,10 +174,11 @@ namespace http
         {
           rpc_ctx = std::make_shared<HttpRpcContext>(
             session_ctx, verb, url, std::move(headers), std::move(body));
+          rpc_ctx->error_encoder = error_encoder;
         }
         catch (std::exception& e)
         {
-          send_odata_error_response(ccf::ErrorDetails{
+          send_error_response(ccf::ErrorDetails{
             .status = HTTP_STATUS_INTERNAL_SERVER_ERROR,
             .code = ccf::errors::InternalError,
             .msg = std::format("Error constructing RpcContext: {}", e.what())});
@@ -263,7 +275,7 @@ namespace http
       }
       catch (const std::exception& e)
       {
-        send_odata_error_response(ccf::ErrorDetails{
+        send_error_response(ccf::ErrorDetails{
           .status = HTTP_STATUS_INTERNAL_SERVER_ERROR,
           .code = ccf::errors::InternalError,
           .msg = std::format("Exception: {}", e.what())});

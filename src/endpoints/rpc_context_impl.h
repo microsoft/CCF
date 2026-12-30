@@ -5,6 +5,7 @@
 #include "ccf/claims_digest.h"
 #include "ccf/endpoints/endpoint_context.h"
 #include "ccf/rpc_context.h"
+#include "http/error_response.h"
 
 namespace ccf
 {
@@ -64,24 +65,26 @@ namespace ccf
       return decoded_path_params;
     }
 
+    http::ErrorEncoder error_encoder = nullptr;
+
     void set_error(
       ccf::http_status status,
       const std::string& code,
       std::string&& msg,
       const std::vector<nlohmann::json>& details = {}) override
     {
-      nlohmann::json body = ccf::ODataErrorResponse{ccf::ODataError{
-        .code = code, .message = std::move(msg), .details = details}};
-      set_response_json(body, status);
+      auto encoded = http::encode_error(
+        error_encoder,
+        {.status = status, .code = code, .msg = std::move(msg)},
+        details);
+      set_response_status(status);
+      set_response_body(std::move(encoded.body));
+      set_response_header(http::headers::CONTENT_TYPE, encoded.content_type);
     }
 
     void set_error(ccf::ErrorDetails&& error) override
     {
-      nlohmann::json body = ccf::ODataErrorResponse{ccf::ODataError{
-        .code = std::move(error.code),
-        .message = std::move(error.msg),
-        .details = {}}};
-      set_response_json(body, error.status);
+      set_error(error.status, error.code, std::move(error.msg));
     }
 
     void set_response_json(

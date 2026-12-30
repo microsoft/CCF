@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
+#include "ccf/rpc_context.h"
 #include "ds/actors.h"
 #include "rpc_handler.h"
 
@@ -12,9 +13,22 @@ namespace ccf
   private:
     std::unordered_map<ccf::ActorsType, std::shared_ptr<ccf::RpcHandler>> map;
     std::map<std::string, ccf::ActorsType> actors_map;
+    std::map<ListenInterfaceID, http::ErrorEncoder> error_encoders;
 
   public:
     RPCMap() = default;
+
+    void register_error_encoder(
+      const ListenInterfaceID& id, http::ErrorEncoder encoder)
+    {
+      error_encoders.emplace(id, encoder);
+    }
+
+    http::ErrorEncoder get_error_encoder(const ListenInterfaceID& id) const
+    {
+      auto it = error_encoders.find(id);
+      return it == error_encoders.end() ? nullptr : it->second;
+    }
 
     template <ccf::ActorsType T>
     void register_frontend(std::shared_ptr<RpcHandler> handler_)

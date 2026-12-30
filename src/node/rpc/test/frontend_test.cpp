@@ -49,6 +49,62 @@ TEST_CASE("Unknown client HTTP status codes remain usable in diagnostics")
     "HTTP status 471");
 }
 
+TEST_CASE("Error encoding preserves response headers and HEAD semantics")
+{
+  ::http::HttpRpcContext ctx(nullptr, HTTP_HEAD, "/", {}, {});
+  ctx.error_encoder = [](const ccf::ErrorDetails&) -> ccf::http::EncodedError {
+    return {.content_type = "application/octet-stream", .body = {0, 1, 2}};
+  };
+  ctx.set_response_header(ccf::http::headers::RETRY_AFTER, "5");
+  ctx.set_error(ccf::ErrorDetails{
+    .status = HTTP_STATUS_SERVICE_UNAVAILABLE,
+    .code = ccf::errors::FrontendNotOpen,
+    .msg = "Not ready"});
+  CHECK(ctx.get_response_status() == HTTP_STATUS_SERVICE_UNAVAILABLE);
+  CHECK(ctx.get_response_body().empty());
+  const auto headers = ctx.get_response_headers();
+  CHECK(headers.at(ccf::http::headers::RETRY_AFTER) == "5");
+  CHECK(
+    headers.at(ccf::http::headers::CONTENT_TYPE) == "application/octet-stream");
+}
+
+TEST_CASE("Failed error encoding falls back to OData")
+{
+  ::http::HttpRpcContext ctx(nullptr, HTTP_GET, "/", {}, {});
+  SUBCASE("Throwing encoder")
+  {
+    ctx.error_encoder =
+      [](const ccf::ErrorDetails&) -> ccf::http::EncodedError {
+      throw std::runtime_error("Encoding failed");
+    };
+  }
+  SUBCASE("Encoder throws a non-standard exception")
+  {
+    ctx.error_encoder =
+      [](const ccf::ErrorDetails&) -> ccf::http::EncodedError {
+      struct EncodingFailure
+      {};
+      throw EncodingFailure{};
+    };
+  }
+  SUBCASE("Invalid content type")
+  {
+    ctx.error_encoder =
+      [](const ccf::ErrorDetails&) -> ccf::http::EncodedError {
+      return {.content_type = "text/plain\r\nextra: header", .body = {}};
+    };
+  }
+  ctx.set_error(
+    HTTP_STATUS_BAD_REQUEST, ccf::errors::InvalidInput, "Bad input");
+  CHECK(ctx.get_response_status() == HTTP_STATUS_BAD_REQUEST);
+  CHECK(
+    ctx.get_response_headers().at(ccf::http::headers::CONTENT_TYPE) ==
+    ccf::http::headervalues::contenttype::JSON);
+  const auto body = nlohmann::json::parse(ctx.get_response_body());
+  CHECK(body["error"]["code"] == ccf::errors::InvalidInput);
+  CHECK(body["error"]["message"] == "Bad input");
+}
+
 template <typename Registry>
 class TSimpleFrontend : public RpcFrontend
 {

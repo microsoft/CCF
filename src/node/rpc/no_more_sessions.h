@@ -22,7 +22,7 @@ namespace ccf
     void handle_incoming_data_thread(std::vector<uint8_t>&& /*data*/) override
     {
       // The transport already terminated TLS, so we can respond immediately.
-      Base::send_odata_error_response(ccf::ErrorDetails{
+      Base::send_error_response(ccf::ErrorDetails{
         .status = HTTP_STATUS_SERVICE_UNAVAILABLE,
         .code = ccf::errors::SessionCapExhausted,
         .msg =
