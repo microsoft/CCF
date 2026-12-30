@@ -3076,6 +3076,49 @@ def run_recovery_cose_only_network(args):
         LOG.success("COSE-only network recovered as COSE-only")
 
 
+def run_recovery_after_rekeys(args):
+    """
+    A node recovered from a snapshot taken after a ledger rekey does not hold the
+    earlier ledger secrets, so must fetch them to serve older private entries.
+    """
+    txs = app.LoggingTxs("user0")
+    with infra.network.network(
+        args.nodes,
+        args.binary_dir,
+        args.debug_nodes,
+        pdb=args.pdb,
+        txs=txs,
+    ) as network:
+        network.start_and_open(args)
+        ref_msg = get_and_verify_historical_receipt(network, None)
+
+        # The snapshot provides the current and previous secrets. After three
+        # rekeys, the oldest is only reached via another which must be fetched.
+        for _ in range(3):
+            primary, _ = network.find_primary()
+            network.consortium.trigger_ledger_rekey(primary)
+            network.txs.issue(network, number_txs=1)
+
+        recovered_networks = []
+        try:
+            recovered = test_recover_service(
+                network,
+                args,
+                from_snapshot=True,
+                isolate_latest_snapshot=True,
+                recovered_networks=recovered_networks,
+            )
+            get_and_verify_historical_receipt(recovered, ref_msg)
+            recovered.stop_all_nodes()
+        finally:
+            for recovered_network in reversed(recovered_networks):
+                recovered_network.stop_all_nodes(
+                    skip_verification=True,
+                    check_file_invariants=False,
+                    skip_verify_chunking=True,
+                )
+
+
 def run_recovery_cose_only(args):
     """Run all COSE-only recovery test scenarios."""
     run_recovery_after_cose_upgrade(args)
@@ -3882,6 +3925,15 @@ checked. Note that the key for each logging message is unique (per table).
         package="samples/apps/logging/logging",
         nodes=infra.e2e_args.nodes(cr.args, 2),
         ledger_chunk_bytes="1B",
+        snapshot_tx_interval=30,
+    )
+
+    cr.add(
+        "recovery_after_rekeys",
+        run_recovery_after_rekeys,
+        package="samples/apps/logging/logging",
+        nodes=infra.e2e_args.min_nodes(cr.args, f=0),
+        ledger_chunk_bytes="50KB",
         snapshot_tx_interval=30,
     )
 
