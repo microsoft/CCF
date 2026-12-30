@@ -456,7 +456,7 @@ private def becameCandidate (node : NodeID) (state : NodeState) : IO NodeState :
     }
   stateEvent "become_candidate" node candidate [configurations candidate]
   let mut state := candidate
-  if hasQuorum candidate.activeConfigurations candidate.votesGranted
+  if hasQuorum candidate.signedActiveConfigurations candidate.votesGranted
       ∧ Not (candidate.isRetiredCommitted node) then
     state ← becameLeader node candidate
   while (← nextSent isVoteRequest).isSome do
@@ -471,7 +471,7 @@ private def timedOut (node : NodeID) (pre : NodeState) : IO NodeState := do
         role := .preVoteCandidate, primaryKnown := false, preVotesGranted := {node}
     }
   stateEvent "become_pre_vote_candidate" node state [configurations state]
-  if hasQuorum state.activeConfigurations state.preVotesGranted then
+  if hasQuorum state.signedActiveConfigurations state.preVotesGranted then
     becameCandidate node state
   else
     while (← nextSent isPreVoteRequest).isSome do
@@ -614,7 +614,7 @@ private def received (node source : NodeID) (message : Message) (pre : NodeState
         && response.term == pre.currentTerm
         && response.voteGranted then
         let state := { pre with votesGranted := insert source pre.votesGranted }
-        if hasQuorum state.activeConfigurations state.votesGranted
+        if hasQuorum state.signedActiveConfigurations state.votesGranted
             ∧ Not (state.isRetiredCommitted node) then
           becameLeader node state
         else
@@ -632,7 +632,7 @@ private def received (node source : NodeID) (message : Message) (pre : NodeState
         && response.term == pre.currentTerm
         && response.voteGranted then
         let state := { pre with preVotesGranted := insert source pre.preVotesGranted }
-        if hasQuorum state.activeConfigurations state.preVotesGranted then
+        if hasQuorum state.signedActiveConfigurations state.preVotesGranted then
           becameCandidate node state
         else
           return state
