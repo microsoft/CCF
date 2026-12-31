@@ -107,9 +107,27 @@ namespace ccf::js::extensions
 
           auto length_val = sub_context.get_property(func.val, "length");
           uint32_t length = 0;
-          if (JS_ToUint32(ctx, &length, length_val.val) < 0)
+          if (
+            length_val.is_exception() ||
+            JS_ToUint32(sub_context, &length, length_val.val) < 0)
           {
-            return ccf::js::core::constants::Exception;
+            const auto reason = sub_context.error_message().first;
+
+            if (sub_context.interrupt_data.request_timed_out)
+            {
+              jsctx.interrupt_data.request_timed_out = true;
+              JS_ThrowInternalError(
+                ctx, "%s took too long to evaluate", path.c_str());
+              JS_SetUncatchableException(ctx, 1);
+              return ccf::js::core::constants::Exception;
+            }
+
+            const auto err = std::format(
+              "{} exports function {} with invalid length: {}",
+              path,
+              fn_name,
+              reason);
+            return JS_ThrowTypeError(ctx, "%s", err.c_str());
           }
 
           auto plural_arg = [](size_t n) { return n == 1 ? "arg" : "args"; };

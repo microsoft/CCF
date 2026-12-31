@@ -1364,6 +1364,87 @@ public:
   }
 };
 
+TEST_CASE("Constitution length coercion stays in the sub-context")
+{
+  const auto constitution = R"!!!(`
+export function validate(input) {}
+export function resolve(proposal, proposerId, votes) {}
+export function apply(proposal, proposerId) {}
+
+const keys = [];
+const sink = {};
+for (let i = 0; i < 4096; ++i) {
+  const key = "sub_runtime_atom_" + i;
+  keys.push(key);
+  sink[key] = i;
+}
+
+Object.defineProperty(apply, "length", {
+  value: {
+    valueOf() {
+      const result = { [keys[4095]]: 1 };
+      Object.defineProperty(result, keys[4095], { writable: false });
+      return result;
+    }
+  }
+});
+`)!!!";
+
+  const auto error = call_validate_constitution(constitution);
+  REQUIRE(error.has_value());
+  REQUIRE(str_contains(
+    error,
+    "exports function apply with 0 args, expected 2 args (proposal, "
+    "proposerId)"));
+}
+
+TEST_CASE("Constitution length errors stay in the sub-context")
+{
+  SUBCASE("property getter exception")
+  {
+    const auto constitution = R"!!!(`
+export function validate(input) {}
+export function resolve(proposal, proposerId, votes) {}
+export function apply(proposal, proposerId) {}
+
+Object.defineProperty(apply, "length", {
+  get() {
+    throw new Error("length getter failed");
+  }
+});
+`)!!!";
+
+    const auto error = call_validate_constitution(constitution);
+    REQUIRE(error.has_value());
+    REQUIRE(str_contains(error, "invalid length"));
+    REQUIRE(str_contains(error, "length getter failed"));
+    REQUIRE_FALSE(str_contains(error, "[unsupported type]"));
+  }
+
+  SUBCASE("coercion exception")
+  {
+    const auto constitution = R"!!!(`
+export function validate(input) {}
+export function resolve(proposal, proposerId, votes) {}
+export function apply(proposal, proposerId) {}
+
+Object.defineProperty(apply, "length", {
+  value: {
+    valueOf() {
+      throw new Error("length coercion failed");
+    }
+  }
+});
+`)!!!";
+
+    const auto error = call_validate_constitution(constitution);
+    REQUIRE(error.has_value());
+    REQUIRE(str_contains(error, "invalid length"));
+    REQUIRE(str_contains(error, "length coercion failed"));
+    REQUIRE_FALSE(str_contains(error, "[unsupported type]"));
+  }
+}
+
 TEST_CASE("Constitution validation")
 {
   {
@@ -1690,15 +1771,9 @@ for (;;) {}
 
   {
     INFO("timeout cannot be caught by the calling constitution");
-    const auto constitution = R"!!!(`
-export function validate(input) {}
-export function resolve(proposal, proposerId, votes) {}
-export function apply(proposal, proposerId) {}
-for (;;) {}
-`)!!!";
-
-    // Wrap the call in a try/catch which would otherwise swallow the error
-    const auto module_suffix = R"!!!(
+    const auto check_uncatchable = [&](const std::string& constitution) {
+      // Wrap the call in a try/catch which would otherwise swallow the error
+      const auto module_suffix = R"!!!(
 export function call_validate_catching () {
   try {
     return call_validate();
@@ -1708,24 +1783,52 @@ export function call_validate_catching () {
 }
 )!!!";
 
-    ccf::js::core::Context ctx(TxAccess::GOV_RO);
-    ctx.add_extension(std::make_shared<ccf::js::extensions::GovExtension>());
-    const auto module =
-      std::format(
-        "export function call_validate () {{\n"
-        "  let constitution = {};\n"
-        "  return ccf.gov.validateConstitution(constitution);\n"
-        "}}",
-        constitution) +
-      module_suffix;
-    auto func = ctx.get_exported_function(
-      module, "call_validate_catching", "/path/to/constitution");
-    const auto result = ctx.call_with_rt_options(
-      func, {}, options, ccf::js::core::RuntimeLimitsPolicy::NONE);
-    REQUIRE(result.is_exception());
-    REQUIRE(ctx.interrupt_data.request_timed_out);
-    auto [reason, trace] = ctx.error_message();
-    REQUIRE(str_contains(reason, "took too long to evaluate"));
+      ccf::js::core::Context ctx(TxAccess::GOV_RO);
+      ctx.add_extension(std::make_shared<ccf::js::extensions::GovExtension>());
+      const auto module =
+        std::format(
+          "export function call_validate () {{\n"
+          "  let constitution = {};\n"
+          "  return ccf.gov.validateConstitution(constitution);\n"
+          "}}",
+          constitution) +
+        module_suffix;
+      auto func = ctx.get_exported_function(
+        module, "call_validate_catching", "/path/to/constitution");
+      const auto result = ctx.call_with_rt_options(
+        func, {}, options, ccf::js::core::RuntimeLimitsPolicy::NONE);
+      REQUIRE(result.is_exception());
+      REQUIRE(ctx.interrupt_data.request_timed_out);
+      const auto reason = ctx.error_message().first;
+      REQUIRE(str_contains(reason, "took too long to evaluate"));
+    };
+
+    SUBCASE("module evaluation")
+    {
+      check_uncatchable(R"!!!(`
+export function validate(input) {}
+export function resolve(proposal, proposerId, votes) {}
+export function apply(proposal, proposerId) {}
+for (;;) {}
+`)!!!");
+    }
+
+    SUBCASE("length coercion")
+    {
+      check_uncatchable(R"!!!(`
+export function validate(input) {}
+export function resolve(proposal, proposerId, votes) {}
+export function apply(proposal, proposerId) {}
+
+Object.defineProperty(apply, "length", {
+  value: {
+    valueOf() {
+      for (;;) {}
+    }
+  }
+});
+`)!!!");
+    }
   }
 
   {

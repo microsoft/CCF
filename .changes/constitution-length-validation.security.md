@@ -1,0 +1,1 @@
+`ccf.gov.validateConstitution` now keeps function arity coercion within the isolated proposal runtime and safely propagates coercion errors and execution-time exhaustion, preventing malformed `set_constitution` proposals from corrupting the governance runtime.
