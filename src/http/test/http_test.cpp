@@ -33,7 +33,7 @@ std::string to_lowercase(std::string s)
 }
 
 // Production parsing rejects conflicting Content-Length and Transfer-Encoding
-// headers. These test-only parsers exercise llhttp's chunked precedence path.
+// headers. These test-only parsers exercise the chunked precedence path.
 class LenientChunkedLengthRequestParser : public http::RequestParser
 {
 public:
@@ -42,7 +42,7 @@ public:
     const ccf::http::ParserConfiguration& config) :
     http::RequestParser(proc, config)
   {
-    llhttp_set_lenient_chunked_length(&parser, 1);
+    set_lenient_chunked_length(true);
   }
 };
 
@@ -52,7 +52,7 @@ public:
   explicit LenientChunkedLengthResponseParser(http::ResponseProcessor& proc) :
     http::ResponseParser(proc)
   {
-    llhttp_set_lenient_chunked_length(&parser, 1);
+    set_lenient_chunked_length(true);
   }
 };
 
@@ -245,6 +245,103 @@ DOCTEST_TEST_CASE("Invalid quoted chunk extensions")
     DOCTEST_CHECK_THROWS_WITH(
       p.execute(req.data(), req.size()), doctest::Contains("HPE_STRICT"));
     DOCTEST_CHECK(sp.received.empty());
+  }
+}
+
+DOCTEST_TEST_CASE("Smuggling defenses and header limits")
+{
+  {
+    DOCTEST_INFO("Conflicting Transfer-Encoding and Content-Length rejected");
+    http::SimpleRequestProcessor sp;
+    http::RequestParser p(sp);
+    const auto req = s_to_v(
+      "POST / HTTP/1.1\r\n"
+      "Transfer-Encoding: chunked\r\n"
+      "Content-Length: 4\r\n\r\n"
+      "4\r\nbody\r\n0\r\n\r\n");
+    DOCTEST_CHECK_THROWS_WITH(
+      p.execute(req.data(), req.size()),
+      doctest::Contains("HPE_UNEXPECTED_CONTENT_LENGTH"));
+    DOCTEST_CHECK(sp.received.empty());
+  }
+
+  {
+    DOCTEST_INFO("Duplicate Content-Length rejected");
+    http::SimpleRequestProcessor sp;
+    http::RequestParser p(sp);
+    const auto req = s_to_v(
+      "POST / HTTP/1.1\r\n"
+      "Content-Length: 4\r\n"
+      "Content-Length: 4\r\n\r\n"
+      "body");
+    DOCTEST_CHECK_THROWS_WITH(
+      p.execute(req.data(), req.size()),
+      doctest::Contains("HPE_UNEXPECTED_CONTENT_LENGTH"));
+    DOCTEST_CHECK(sp.received.empty());
+  }
+
+  {
+    DOCTEST_INFO("Header key, value, and count limits");
+    ccf::http::ParserConfiguration config;
+    config.max_header_size = "8B";
+    config.max_headers_count = 2;
+
+    {
+      http::SimpleRequestProcessor sp;
+      http::RequestParser p(sp, config);
+      const auto req = s_to_v("GET / HTTP/1.1\r\n123456789: ok\r\n\r\n");
+      DOCTEST_CHECK_THROWS_AS(
+        p.execute(req.data(), req.size()),
+        http::RequestHeaderTooLargeException);
+    }
+
+    {
+      http::SimpleRequestProcessor sp;
+      http::RequestParser p(sp, config);
+      const auto req = s_to_v("GET / HTTP/1.1\r\nkey: 123456789\r\n\r\n");
+      DOCTEST_CHECK_THROWS_AS(
+        p.execute(req.data(), req.size()),
+        http::RequestHeaderTooLargeException);
+    }
+
+    {
+      http::SimpleRequestProcessor sp;
+      http::RequestParser p(sp, config);
+      const auto req = s_to_v("GET / HTTP/1.1\r\na: 1\r\nb: 2\r\nc: 3\r\n\r\n");
+      DOCTEST_CHECK_THROWS_AS(
+        p.execute(req.data(), req.size()),
+        http::RequestHeaderTooLargeException);
+    }
+  }
+
+  {
+    DOCTEST_INFO("Chunked trailers delivered in headers");
+    http::SimpleRequestProcessor sp;
+    http::RequestParser p(sp);
+    const auto req = s_to_v(
+      "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+      "4\r\nbody\r\n0\r\nX-Trailer: done\r\n\r\n");
+    DOCTEST_REQUIRE_NOTHROW(p.execute(req.data(), req.size()));
+    DOCTEST_REQUIRE(sp.received.size() == 1);
+    DOCTEST_CHECK(sp.received.front().body == s_to_v("body"));
+    const auto it = sp.received.front().headers.find("x-trailer");
+    DOCTEST_REQUIRE(it != sp.received.front().headers.end());
+    DOCTEST_CHECK(it->second == "done");
+  }
+
+  {
+    DOCTEST_INFO("Upgrade header request delivers headers cleanly");
+    http::SimpleRequestProcessor sp;
+    http::RequestParser p(sp);
+    const auto req = s_to_v(
+      "GET /ws HTTP/1.1\r\n"
+      "Connection: Upgrade\r\n"
+      "Upgrade: websocket\r\n\r\n");
+    DOCTEST_REQUIRE_NOTHROW(p.execute(req.data(), req.size()));
+    DOCTEST_REQUIRE(sp.received.size() == 1);
+    const auto it = sp.received.front().headers.find("upgrade");
+    DOCTEST_REQUIRE(it != sp.received.front().headers.end());
+    DOCTEST_CHECK(it->second == "websocket");
   }
 }
 

@@ -16,6 +16,7 @@ if(NOT NM_RESULT EQUAL 0)
 endif()
 
 set(HAS_TAV_EXPORT FALSE)
+set(HAS_HTTP_EXPORT FALSE)
 string(REPLACE "\n" ";" NM_LINES "${NM_OUTPUT}")
 foreach(LINE IN LISTS NM_LINES)
   string(STRIP "${LINE}" LINE)
@@ -30,12 +31,14 @@ foreach(LINE IN LISTS NM_LINES)
   set(SYMBOL "${CMAKE_MATCH_1}")
   if(SYMBOL STREQUAL "tav_error_free")
     set(HAS_TAV_EXPORT TRUE)
-  elseif(NOT SYMBOL MATCHES "^tav_")
+  elseif(SYMBOL STREQUAL "ccf_rs_http_parser_execute")
+    set(HAS_HTTP_EXPORT TRUE)
+  elseif(NOT SYMBOL MATCHES "^(tav_|ccf_rs_)")
     message(FATAL_ERROR "Unexpected global symbol in ${OBJECT}: ${SYMBOL}")
   endif()
 endforeach()
 
-if(NOT HAS_TAV_EXPORT)
+if(NOT HAS_TAV_EXPORT OR NOT HAS_HTTP_EXPORT)
   message(
     FATAL_ERROR
     "Expected ccf-rs C ABI exports are missing from ${OBJECT}"
