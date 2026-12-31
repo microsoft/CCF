@@ -190,15 +190,15 @@ namespace http
     // parsed, so that their size and count remain bounded, but never stored:
     // trailers must not be merged into the header section
     bool in_trailers = false;
-    size_t discarded_trailers_count = 0;
+
+    // Field lines of the current message, in both sections. headers.size()
+    // cannot bound them, as it does not grow for a repeated name or a trailer
+    size_t field_lines_count = 0;
 
     void complete_header()
     {
-      if (in_trailers)
-      {
-        ++discarded_trailers_count;
-      }
-      else
+      ++field_lines_count;
+      if (!in_trailers)
       {
         headers.emplace(partial_parsed_header);
       }
@@ -284,7 +284,7 @@ namespace http
         partial_parsed_header.first.clear();
         partial_parsed_header.second.clear();
         in_trailers = false;
-        discarded_trailers_count = 0;
+        field_lines_count = 0;
       }
       else
       {
@@ -313,7 +313,7 @@ namespace http
     {
       const auto max_headers_count = configuration.max_headers_count.value_or(
         ccf::http::default_max_headers_count);
-      if (headers.size() + discarded_trailers_count >= max_headers_count)
+      if (field_lines_count >= max_headers_count)
       {
         throw RequestHeaderTooLargeException(std::format(
           "Too many headers (max number allowed: {})", max_headers_count));

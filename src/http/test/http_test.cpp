@@ -874,6 +874,12 @@ DOCTEST_TEST_CASE("Header count limit")
     rejected = "GET / HTTP/1.1\r\nA:\r\nB:\r\nC:\r\nD:\r\n\r\n";
   }
 
+  DOCTEST_SUBCASE("Repeated names")
+  {
+    accepted = "GET / HTTP/1.1\r\nA:\r\nA: 1\r\nA:\r\n\r\n";
+    rejected = "GET / HTTP/1.1\r\nA:\r\nA: 1\r\nA:\r\nA: 1\r\n\r\n";
+  }
+
   DOCTEST_SUBCASE("Trailers")
   {
     const std::string prefix =
