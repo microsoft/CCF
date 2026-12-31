@@ -224,7 +224,7 @@ class RPCInterface(Interface):
     )
     redirections: RedirectionConfig | None = field(default_factory=RedirectionConfig)
     app_protocol: str = field(default_factory=lambda: "HTTP1")
-    tls_mode: str = "Compatible"
+    tls_mode: str = "RequirePQ"
 
     def apply_args(self, args):
         self.max_open_sessions_soft = args.max_open_sessions
@@ -419,12 +419,14 @@ if __name__ == "__main__":
         default_interface["redirections"]["to_primary"]["target"]["role"] == "primary"
     )
     assert default_interface["redirections"]["to_backup"]["target"]["role"] == "backup"
-    assert "tls_mode" not in default_interface
-    assert RPCInterface.from_json(default_interface).tls_mode == "Compatible"
+    assert default_interface["tls_mode"] == "RequirePQ"
+    assert RPCInterface.from_json(default_interface).tls_mode == "RequirePQ"
 
-    pq_interface = RPCInterface(tls_mode="RequirePQ")
-    test_roundtrip(pq_interface)
-    assert RPCInterface.to_json(pq_interface)["tls_mode"] == "RequirePQ"
+    compatible_interface = RPCInterface(tls_mode="Compatible")
+    test_roundtrip(compatible_interface)
+    compatible_json = RPCInterface.to_json(compatible_interface)
+    assert "tls_mode" not in compatible_json
+    assert RPCInterface.from_json(compatible_json).tls_mode == "Compatible"
 
     legacy_interface = RPCInterface(redirections=None)
     test_roundtrip(legacy_interface)

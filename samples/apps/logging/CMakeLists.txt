@@ -11,11 +11,14 @@ if(NOT TARGET "ccf")
   find_package(${CCF_PROJECT} REQUIRED)
 endif()
 
-add_ccf_app(logging SRCS logging.cpp create_tx_claims_digest.cpp ../main.cpp)
+add_ccf_app(
+  logging
+  SRCS logging.cpp create_tx_claims_digest.cpp ../get_tls_policy.cpp ../main.cpp
+)
 
 add_ccf_app(
-  logging_pq
-  SRCS logging.cpp create_tx_claims_digest.cpp get_tls_policy_pq.cpp ../main.cpp
+  logging_compatible
+  SRCS logging.cpp create_tx_claims_digest.cpp ../main.cpp
 )
 
 add_ccf_app(
@@ -24,6 +27,7 @@ add_ccf_app(
     logging.cpp
     create_tx_claims_digest.cpp
     get_ledger_sign_mode_cose.cpp
+    ../get_tls_policy.cpp
     ../main.cpp
 )
 
@@ -33,5 +37,6 @@ add_ccf_app(
     logging.cpp
     create_tx_claims_digest.cpp
     get_ledger_sign_mode_cose_allow_join_dual.cpp
+    ../get_tls_policy.cpp
     ../main.cpp
 )

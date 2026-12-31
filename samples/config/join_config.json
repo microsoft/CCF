@@ -3,6 +3,7 @@
     "node_to_node_tls_interface": { "bind_address": "127.0.0.1:8081" },
     "rpc_interfaces": {
       "primary_rpc_interface": {
+        "tls_mode": "RequirePQ",
         "bind_address": "127.0.0.1:8080",
         "published_address": "ccf.dummy.com:12345",
         "max_open_sessions_soft": 1000,

@@ -13,5 +13,8 @@ endif()
 
 add_ccf_app(
   programmability
-  SRCS programmability.cpp ${CCF_DIR}/samples/apps/main.cpp
+  SRCS
+    programmability.cpp
+    ${CCF_DIR}/samples/apps/get_tls_policy.cpp
+    ${CCF_DIR}/samples/apps/main.cpp
 )

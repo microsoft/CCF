@@ -136,6 +136,7 @@ def run(args):
 
 if __name__ == "__main__":
     args = infra.e2e_args.cli_args()
-    args.package = "samples/apps/logging/logging"
+    args.package = "samples/apps/logging/logging_compatible"
     args.nodes = infra.e2e_args.min_nodes(args, f=0)
+    args.nodes[0].get_primary_interface().tls_mode = "Compatible"
     run(args)

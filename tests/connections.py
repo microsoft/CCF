@@ -69,6 +69,7 @@ def run_unsecured_connection_cap_test(args):
             endorsement=infra.interfaces.Endorsement(
                 infra.interfaces.EndorsementAuthority.Unsecured
             ),
+            tls_mode="Compatible",
             accepted_endpoints=["/node/version"],
         )
 
@@ -130,6 +131,7 @@ def run_removed_quic_tests(args):
         node_spec.rpc_interfaces["removed_quic"] = infra.interfaces.RPCInterface(
             host="127.0.0.1",
             transport="udp",
+            tls_mode="Compatible",
             app_protocol="QUIC",
         )
 
@@ -511,14 +513,14 @@ if __name__ == "__main__":
     cr.add(
         "unsecured_caps",
         run_unsecured_connection_cap_test,
-        package="samples/apps/logging/logging",
+        package="samples/apps/logging/logging_compatible",
         nodes=infra.e2e_args.nodes(cr.args, 1),
     )
 
     cr.add(
         "removed_quic",
         run_removed_quic_tests,
-        package="samples/apps/logging/logging",
+        package="samples/apps/logging/logging_compatible",
         nodes=infra.e2e_args.nodes(cr.args, 1),
     )
 
