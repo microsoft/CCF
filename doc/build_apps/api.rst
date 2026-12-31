@@ -141,6 +141,9 @@ This metadata and temporary reply snapshots add memory overhead beyond the cache
 .. doxygenfunction:: ccf::historical::read_only_adapter_v5
    :project: CCF
 
+.. doxygenfunction:: ccf::historical::deferred_read_only_adapter
+   :project: CCF
+
 .. doxygenfunction:: ccf::historical::read_write_adapter_v5
    :project: CCF
 

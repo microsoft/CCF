@@ -51,6 +51,28 @@ namespace ccf::tls
       return pending.load(std::memory_order_relaxed);
     }
 
+    // Waiting sessions retain a subset of the bytes already charged by
+    // queued(). Leave at least half the budget for input that can make
+    // progress.
+    [[nodiscard]] bool try_reserve_waiting(size_t n)
+    {
+      auto used = waiting.load(std::memory_order_relaxed);
+      while (n <= (limit / 2) - used)
+      {
+        if (waiting.compare_exchange_weak(
+              used, used + n, std::memory_order_relaxed))
+        {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    void release_waiting(size_t n)
+    {
+      waiting.fetch_sub(n, std::memory_order_relaxed);
+    }
+
     // Bytes have been handed to a session and are not yet processed.
     void queued(size_t n)
     {
@@ -124,6 +146,7 @@ namespace ccf::tls
     }
 
     std::atomic<size_t> pending{0};
+    std::atomic<size_t> waiting{0};
     const size_t limit;
     // Only so that a sustained overload does not log on every crossing.
     std::atomic<bool> reported_saturated{false};

@@ -1131,8 +1131,15 @@ def test_cose_receipt_schema(network, args):
     with primary.client("user0") as client:
         receipts = {}
         for identity_type, service_key in service_keys.items():
-            r = get_historical(
-                client, f"/log/public/cose_receipt?identity_type={identity_type}", txid
+            # The ignored Upgrade must not swallow the next GET on this client.
+            r = client.get(
+                f"/log/public/cose_receipt?identity_type={identity_type}&wait=true",
+                headers={
+                    infra.clients.CCF_TX_ID_HEADER: txid,
+                    "Connection": "Upgrade",
+                    "Upgrade": "websocket",
+                },
+                log_capture=[],
             )
             assert r.status_code == http.HTTPStatus.OK, r
             cbor_proof = r.body.data()

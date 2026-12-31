@@ -2242,6 +2242,7 @@ TEST_CASE("Forwarding timeout" * doctest::test_suite("forwarding"))
       bool terminate_after_reply,
       std::vector<uint8_t>&& data) override
     {
+      CHECK(response.empty());
       session_id = id;
       terminate_session = terminate_after_reply;
       response = std::move(data);
@@ -2287,6 +2288,47 @@ TEST_CASE("Forwarding timeout" * doctest::test_suite("forwarding"))
     body["error"]["message"] ==
     "Request was forwarded to node n[primary], but no response was received "
     "after 50ms");
+
+  // A late reply must not complete the next request on the same session.
+  ForwardedResponseHeader_v3 header(0, false);
+  std::vector<uint8_t> late(sizeof(header) + sizeof(session_id));
+  auto* data = late.data();
+  auto size = late.size();
+  serialized::write(data, size, header);
+  serialized::write(data, size, session_id);
+  forwarder.recv_message(primary_id, late.data(), late.size());
+
+  // A failed send must also relinquish its command ID, without a timer.
+  struct ThrowingChannel : ChannelStubProxy
+  {
+    using ChannelStubProxy::send_encrypted;
+
+    bool send_encrypted(
+      const NodeId&,
+      NodeMsgType,
+      const std::vector<uint8_t>&,
+      const ForwardedCommandHeader_v3&)
+    {
+      throw std::runtime_error("Channel setup failed");
+    }
+  };
+
+  Forwarder<ThrowingChannel> failing(
+    responder, std::make_shared<ThrowingChannel>(), {});
+  bool caught = false;
+  try
+  {
+    failing.forward_command(ctx, primary_id, {}, timeout);
+  }
+  catch (const std::runtime_error& e)
+  {
+    caught = true;
+    CHECK(std::string_view(e.what()) == "Channel setup failed");
+  }
+  REQUIRE(caught);
+  ccf::tasks::tick(timeout);
+  CHECK(ccf::tasks::get_main_job_board().get_task() == nullptr);
+  failing.recv_message(primary_id, late.data(), late.size());
 }
 
 TEST_CASE(

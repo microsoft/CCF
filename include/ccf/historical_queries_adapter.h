@@ -42,6 +42,8 @@ namespace ccf::historical
     TransactionInvalid,
     TransactionIdMissing,
     TransactionPartiallyReady,
+    Timeout,
+    RetrievalFailed,
   };
 
   using ErrorHandler = std::function<void(
@@ -106,6 +108,23 @@ namespace ccf::historical
     ccf::AbstractNodeContext& node_context,
     const CheckHistoricalTxStatus& available,
     ReceiptEndorsements endorsements,
+    const ReadOnlyTxIDExtractor& extractor = txid_from_header,
+    const ReadOnlyErrorHandler& ehandler = default_error_handler);
+
+  /** Wait for a committed transaction and its receipt (without service
+   * endorsements) on the original HTTP request. Register on a read-only
+   * endpoint with forwarding disabled. On a cache miss CCF releases the
+   * transaction, then re-authenticates and runs the adapter with a fresh
+   * transaction on completion. The extractor must return the same TxID.
+   * The error handler receives Timeout if the deadline expires, or
+   * RetrievalFailed if the cache cannot return the requested state.
+   * The timeout must be positive and at most one minute.
+   */
+  ccf::endpoints::ReadOnlyEndpointFunction deferred_read_only_adapter(
+    const HandleReadOnlyHistoricalQuery& f,
+    ccf::AbstractNodeContext& node_context,
+    const CheckHistoricalTxStatus& available,
+    std::chrono::milliseconds timeout,
     const ReadOnlyTxIDExtractor& extractor = txid_from_header,
     const ReadOnlyErrorHandler& ehandler = default_error_handler);
 

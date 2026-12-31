@@ -179,6 +179,7 @@ namespace http
     llhttp_settings_t settings;
     ccf::http::ParserConfiguration configuration;
     State state = DONE;
+    bool pause_at_end = false;
 
     std::vector<uint8_t> body_buf;
     ccf::http::HeaderMap headers;
@@ -214,19 +215,39 @@ namespace http
     }
 
   public:
-    void execute(const uint8_t* data, size_t size)
+    void pause_after_message()
+    {
+      pause_at_end = true;
+    }
+
+    size_t execute(const uint8_t* data, size_t size)
     {
       // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
       const auto* const data_char = reinterpret_cast<const char*>(data);
       auto err_no = llhttp_execute(&parser, data_char, size);
 
-      if (err_no == HPE_PAUSED_UPGRADE)
+      // CCF ignores Upgrade requests. After a message-complete pause,
+      // llhttp can report the upgrade before reading any of this buffer.
+      while (err_no == HPE_PAUSED_UPGRADE)
       {
-        // Assume Upgrade requests will be handled by caller inspecting headers,
-        // so we can instantly resume the parser.
+        const auto* next = llhttp_get_error_pos(&parser);
         llhttp_resume_after_upgrade(&parser);
+        if (
+          llhttp_get_type(&parser) != HTTP_REQUEST || next == data_char + size)
+        {
+          return size;
+        }
+        err_no = llhttp_execute(&parser, next, (data_char + size) - next);
       }
-      else if (err_no != HPE_OK)
+
+      if (err_no == HPE_PAUSED && pause_at_end)
+      {
+        pause_at_end = false;
+        const auto consumed = llhttp_get_error_pos(&parser) - data_char;
+        llhttp_resume(&parser);
+        return consumed;
+      }
+      if (err_no != HPE_OK)
       {
         throw std::runtime_error(std::format(
           "HTTP parsing failed ({}: {}) around byte {}",
@@ -234,6 +255,7 @@ namespace http
           llhttp_get_error_reason(&parser),
           llhttp_get_error_pos(&parser) - data_char));
       }
+      return size;
     }
 
     void append_body(const char* at, size_t length)
@@ -276,18 +298,16 @@ namespace http
 
     virtual void handle_completed_message() = 0;
 
-    void end_message()
+    int end_message()
     {
-      if (state == IN_MESSAGE)
-      {
-        LOG_TRACE_FMT("Done with message");
-        handle_completed_message();
-        state = DONE;
-      }
-      else
+      if (state != IN_MESSAGE)
       {
         throw std::runtime_error("Ending message, but not in a message");
       }
+      LOG_TRACE_FMT("Done with message");
+      handle_completed_message();
+      state = DONE;
+      return pause_at_end ? HPE_PAUSED : HPE_OK;
     }
 
     void header_field(const char* at, size_t length)
@@ -401,8 +421,7 @@ namespace http
   static int on_msg_end(llhttp_t* parser)
   {
     auto* p = reinterpret_cast<Parser*>(parser->data);
-    p->end_message();
-    return HPE_OK;
+    return p->end_message();
   }
 
   // Request-specific

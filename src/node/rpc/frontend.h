@@ -685,6 +685,17 @@ namespace ccf
           e.what());
       }
 
+      if (ctx->deferred_query && ctx->response_is_pending)
+      {
+        if (ctx->get_response_status() < 400 && !ctx->terminate_session)
+        {
+          // Completion will re-enter the frontend with a fresh transaction.
+          return;
+        }
+        // Endpoint and session errors take precedence over deferral.
+        ctx->response_is_pending = false;
+        ctx->deferred_query.reset();
+      }
       const auto end_time = std::chrono::high_resolution_clock::now();
 
       if (endpoint != nullptr)
@@ -986,6 +997,11 @@ namespace ccf
           // If the endpoint has already been executed, the effects of its
           // execution should be dropped
           ctx->reset_response();
+          if (ctx->deferred_query)
+          {
+            // Only defer again if the retried endpoint requests it.
+            ctx->response_is_pending = false;
+          }
         }
 
         if (!tables.is_ready())

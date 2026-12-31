@@ -15,6 +15,7 @@
 #include "node/tx_receipt_impl.h"
 #include "service/tables/node_signature.h"
 #include "tasks/periodic_task_owner.h"
+#include "tasks/task_system.h"
 
 #include <algorithm>
 #include <format>
@@ -30,6 +31,7 @@ namespace ccf::historical
   {
     Application,
     System,
+    Deferred,
   };
 
   using CompoundHandle = std::pair<RequestNamespace, RequestHandle>;
@@ -52,8 +54,11 @@ struct std::formatter<ccf::historical::CompoundHandle>
     return std::format_to(
       ctx.out(),
       "[{}|{}]",
-      std::get<0>(p) == ccf::historical::RequestNamespace::Application ? "APP" :
-                                                                         "SYS",
+      std::get<0>(p) == ccf::historical::RequestNamespace::Application ?
+        "APP" :
+        std::get<0>(p) == ccf::historical::RequestNamespace::System ?
+        "SYS" :
+        "DEFERRED",
       std::get<1>(p));
   }
 };
@@ -136,6 +141,14 @@ namespace ccf::historical
     return std::nullopt;
   }
 
+  // A waiter can run after eviction. Keep only its verified result and the
+  // time the receipt became available (or the time of failure).
+  struct DeferredResult
+  {
+    std::optional<State> state;
+    std::chrono::milliseconds completed_at{};
+  };
+
   class StateCacheImpl
   {
   protected:
@@ -191,6 +204,7 @@ namespace ccf::historical
       size_t raw_size = 0;
       bool is_signature = false;
       TxReceiptImplPtr receipt = nullptr;
+      std::chrono::milliseconds receipt_ready_at = {};
       ccf::TxID transaction_id;
       bool has_commit_evidence = false;
 
@@ -229,6 +243,7 @@ namespace ccf::historical
       struct Consumers
       {
         std::map<CompoundHandle, uint8_t> roles;
+        size_t secret_waiters = 0;
       };
 
       std::map<ccf::SeqNo, Consumers> entries;
@@ -247,6 +262,10 @@ namespace ccf::historical
             return false;
           }
           roles |= mask;
+          if (role == Role::LedgerSecret)
+          {
+            ++consumers.secret_waiters;
+          }
           return true;
         }
         catch (const std::bad_alloc&)
@@ -276,6 +295,10 @@ namespace ccf::historical
           throw std::logic_error("Missing historical reply consumer role");
         }
         consumer_it->second &= ~mask;
+        if (role == Role::LedgerSecret)
+        {
+          --consumers.secret_waiters;
+        }
         if (consumer_it->second == 0)
         {
           consumers.roles.erase(consumer_it);
@@ -299,6 +322,12 @@ namespace ccf::historical
           }
         }
         return handles;
+      }
+
+      [[nodiscard]] bool has_secret_waiters(ccf::SeqNo seqno) const
+      {
+        const auto it = entries.find(seqno);
+        return it != entries.end() && it->second.secret_waiters != 0;
       }
     };
 
@@ -373,6 +402,7 @@ namespace ccf::historical
 
       RequestedStores my_stores;
       std::chrono::milliseconds expiry_at{};
+      std::shared_ptr<DeferredResult> result_on_removal;
 
       bool include_receipts = false;
 
@@ -834,6 +864,8 @@ namespace ccf::historical
                       details->get_commit_evidence(),
                       details->claims_digest);
                   }
+                  details->receipt_ready_at =
+                    tasks::get_main_job_board().get_current_time();
                 }
 
                 if (should_fill.has_value() && seqno == *should_fill)
@@ -1040,6 +1072,25 @@ namespace ccf::historical
       std::map<CompoundHandle, Request>::iterator it)
     {
       const auto& [handle, request] = *it;
+      if (request.result_on_removal)
+      {
+        auto& result = *request.result_on_removal;
+        // Deferred requests always target a single transaction.
+        const auto details =
+          request.get_store_details(request.my_stores.begin()->first);
+        if (
+          details && details->current_stage == StoreStage::Trusted &&
+          details->receipt)
+        {
+          result.state.emplace(
+            details->store, details->receipt, details->transaction_id);
+          result.completed_at = details->receipt_ready_at;
+        }
+        else
+        {
+          result.completed_at = tasks::get_main_job_board().get_current_time();
+        }
+      }
       for (const auto& [seqno, _] : request.my_stores)
       {
         maintenance.release(seqno);
@@ -1065,6 +1116,17 @@ namespace ccf::historical
           *request.awaiting_ledger_secrets,
           handle,
           ReplyConsumerIndex::Role::LedgerSecret);
+        // Polling requests may leave a secret fetch running between calls.
+        // A deferred request has no next poll after its last waiter leaves.
+        if (
+          handle.first == RequestNamespace::Deferred &&
+          pending_secret == request.awaiting_ledger_secrets &&
+          !reply_consumers.has_secret_waiters(*request.awaiting_ledger_secrets))
+        {
+          pending_secret.reset();
+          // A direct store read can share this retry timer.
+          forget_pending_fetch_if_expired(*request.awaiting_ledger_secrets);
+        }
       }
       return requests.erase(it);
     }
@@ -1249,6 +1311,8 @@ namespace ccf::historical
           throw std::logic_error(
             std::format("Seqno {} is a signature of an unknown type", seqno));
         }
+        details->receipt_ready_at =
+          tasks::get_main_job_board().get_current_time();
       }
     }
 
@@ -1411,6 +1475,18 @@ namespace ccf::historical
       ExpiryDuration seconds_until_expiry,
       bool include_receipts)
     {
+      std::scoped_lock guard(requests_lock);
+      const auto& request =
+        prepare_request(handle, seqnos, seconds_until_expiry, include_receipts);
+      return get_trusted_states(request, seqnos);
+    }
+
+    Request& prepare_request(
+      const CompoundHandle& handle,
+      const SeqNoCollection& seqnos,
+      ExpiryDuration seconds_until_expiry,
+      bool include_receipts)
+    {
       if (seqnos.empty())
       {
         throw std::logic_error(
@@ -1425,8 +1501,6 @@ namespace ccf::historical
           "first transaction is at seqno 1",
           ccf::SEQNO_UNKNOWN));
       }
-
-      std::scoped_lock guard(requests_lock);
 
       if (
         seconds_until_expiry > std::chrono::duration_cast<ExpiryDuration>(
@@ -1485,6 +1559,12 @@ namespace ccf::historical
       // previous historical ledger secret.
       update_awaited_secret(request);
 
+      return request;
+    }
+
+    std::vector<StatePtr> get_trusted_states(
+      const Request& request, const SeqNoCollection& seqnos)
+    {
       std::vector<StatePtr> trusted_states;
 
       for (auto seqno : seqnos)
@@ -1512,26 +1592,6 @@ namespace ccf::historical
       }
 
       return trusted_states;
-    }
-
-    // Used when we received an invalid entry, to drop any requests which were
-    // asking for it. Only requests interested in this specific seqno are
-    // dropped; all_stores is shared by every request, so its contents say
-    // nothing about which requests are waiting for this entry.
-    void delete_all_interested_requests(ccf::SeqNo seqno)
-    {
-      auto request_it = requests.begin();
-      while (request_it != requests.end())
-      {
-        if (request_it->second.is_interested_in(seqno))
-        {
-          request_it = erase_request(request_it);
-        }
-        else
-        {
-          ++request_it;
-        }
-      }
     }
 
     std::vector<ccf::kv::ReadOnlyStorePtr> states_to_stores(
@@ -1696,6 +1756,60 @@ namespace ccf::historical
       return erase_request(handle);
     }
 
+    // Only the first lookup creates a request. Later checks must not renew
+    // expiry or restart a failed/evicted request.
+    // An empty optional means failure before the deadline. A null state
+    // means no receipt was available in time (or we are still waiting).
+    std::optional<StatePtr> poll_deferred(
+      RequestHandle handle,
+      SeqNo seqno,
+      std::chrono::milliseconds deadline,
+      std::shared_ptr<DeferredResult>& result_on_removal)
+    {
+      std::scoped_lock guard(requests_lock);
+      const CompoundHandle key{RequestNamespace::Deferred, handle};
+      const SeqNoCollection seqnos(seqno, 0);
+      if (!result_on_removal)
+      {
+        auto& request =
+          prepare_request(key, seqnos, std::chrono::minutes(2), true);
+        result_on_removal = std::make_shared<DeferredResult>();
+        request.result_on_removal = result_on_removal;
+      }
+      auto it = requests.find(key);
+      if (it == requests.end())
+      {
+        if (result_on_removal->completed_at >= deadline)
+        {
+          return StatePtr{};
+        }
+        if (result_on_removal->state)
+        {
+          return std::make_shared<State>(*result_on_removal->state);
+        }
+        return std::nullopt;
+      }
+      const auto details = it->second.get_store_details(seqno);
+      if (details && details->receipt && details->receipt_ready_at >= deadline)
+      {
+        // The deadline passed before the receipt was available.
+        return StatePtr{};
+      }
+      auto states = get_trusted_states(it->second, seqnos);
+      return states.empty() ? nullptr : states.front();
+    }
+
+    void fail_deferred_requests(SeqNo seqno)
+    {
+      for (const auto& handle : reply_consumers.snapshot(seqno))
+      {
+        if (handle.first == RequestNamespace::Deferred)
+        {
+          erase_request(handle);
+        }
+      }
+    }
+
     bool handle_ledger_entry(ccf::SeqNo seqno, const std::vector<uint8_t>& data)
     {
       return handle_ledger_entry(seqno, data.data(), data.size());
@@ -1712,6 +1826,7 @@ namespace ccf::historical
         consumers = reply_consumers.snapshot(seqno);
         if (!deserialise_and_handle_secret_entry(seqno, data, size, consumers))
         {
+          fail_deferred_requests(seqno);
           return false;
         }
       }
@@ -1741,6 +1856,7 @@ namespace ccf::historical
 
       if (!validate_ledger_entry(seqno, store, deserialise_result))
       {
+        fail_deferred_requests(seqno);
         return false;
       }
 
@@ -1888,7 +2004,7 @@ namespace ccf::historical
 
       auto seqno = from_seqno;
       bool all_accepted = true;
-      while (size > 0)
+      while (size >= ccf::kv::serialised_entry_header_size && seqno <= to_seqno)
       {
         const auto header =
           serialized::peek<ccf::kv::SerialisedEntryHeader>(data, size);
@@ -1902,7 +2018,7 @@ namespace ccf::historical
             seqno,
             whole_size,
             size);
-          return false;
+          break;
         }
         all_accepted &= handle_ledger_entry(seqno, data, whole_size);
         data += whole_size;
@@ -1910,7 +2026,7 @@ namespace ccf::historical
         ++seqno;
       }
 
-      if (seqno != to_seqno + 1)
+      if (size != 0 || seqno != to_seqno + 1)
       {
         LOG_FAIL_FMT(
           "Claimed ledger entries: [{}, {}), actual [{}, {}]",
@@ -1918,6 +2034,18 @@ namespace ccf::historical
           to_seqno,
           from_seqno,
           seqno);
+        // The prefix was processed normally. Only fail deferred callers
+        // waiting on the unread suffix; polling callers can still retry.
+        std::scoped_lock guard(requests_lock);
+        auto& pending = maintenance.pending_fetches;
+        auto it = pending.lower_bound(seqno);
+        while (it != pending.end() && it->first <= to_seqno)
+        {
+          const auto failed = it->first;
+          fail_deferred_requests(failed);
+          it = pending.upper_bound(failed);
+        }
+        return false;
       }
 
       return all_accepted;
@@ -1936,19 +2064,28 @@ namespace ccf::historical
 
       for (auto seqno = from_seqno; seqno <= to_seqno; ++seqno)
       {
-        // The host failed or refused to give this entry. Currently just
-        // forget about it and drop any requests which were looking for it -
-        // don't have a mechanism for remembering this failure and reporting it
-        // to users.
         const bool secret_missing = pending_secret == seqno;
         if (secret_missing || all_stores.contains(seqno))
         {
-          delete_all_interested_requests(seqno);
+          // A late miss must not discard a completed deferred read. Polling
+          // handles retain their existing invalidation behaviour.
+          const bool pending = maintenance.pending_fetches.contains(seqno);
+          for (const auto& handle : reply_consumers.snapshot(seqno))
+          {
+            if (pending || handle.first != RequestNamespace::Deferred)
+            {
+              erase_request(handle);
+            }
+          }
           if (secret_missing)
           {
             pending_secret.reset();
           }
-          all_stores.erase(seqno);
+          auto it = all_stores.find(seqno);
+          if (it != all_stores.end() && it->second.expired())
+          {
+            all_stores.erase(it);
+          }
           maintenance.pending_fetches.erase(seqno);
         }
       }

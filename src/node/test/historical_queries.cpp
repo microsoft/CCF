@@ -8,6 +8,8 @@
 #include "ccf/crypto/rsa_key_pair.h"
 #include "ccf/ds/join.h"
 #include "ccf/ds/locking.h"
+#include "ccf/endpoints/common_auth_policies.h"
+#include "ccf/historical_queries_adapter.h"
 #include "ccf/historical_queries_utils.h"
 #include "ccf/receipt.h"
 #include "consensus/test/ledger_stub.h"
@@ -19,6 +21,9 @@
 #include "kv/test/stub_consensus.h"
 #include "node/history.h"
 #include "node/identity.h"
+#include "node/internal_tables_access.h"
+#include "node/rpc/frontend.h"
+#include "node/rpc/http_session.h"
 #include "node/share_manager.h"
 #include "node/signature_cache_subsystem.h"
 
@@ -2279,6 +2284,534 @@ TEST_CASE(
   cache.tick(0ms);
   cache.check_invariants();
   REQUIRE(cache.store_slot_count() == 0);
+}
+
+TEST_CASE("Dropping the last historical secret waiter stops retries")
+{
+  auto state = create_and_init_state();
+  const auto target = write_transactions(*state.kv_store, 1);
+  const auto secret = rekey(*state.kv_store, state.ledger_secrets);
+  auto recovered = create_and_init_state(false);
+  auto tx = recovered.kv_store->create_read_only_tx();
+  ccf::LedgerSecretsMap secrets;
+  secrets.emplace(state.ledger_secrets->get_latest(tx));
+  recovered.ledger_secrets->restore_historical(std::move(secrets));
+  auto reader = std::make_shared<consensus::test::StubLedgerReader>();
+  auto cache = std::make_shared<MaintenanceCache>(
+    *recovered.kv_store, recovered.ledger_secrets, reader);
+
+  {
+    ccf::historical::DeferredQuery query(cache, {2, target}, 100ms);
+    REQUIRE_FALSE(query.ready());
+    REQUIRE(cache->get_store_at(0, target) == nullptr);
+    REQUIRE(cache->secret_waiter_count(secret) == 2);
+    REQUIRE(cache->drop_cached_states(0));
+    reader->writes.clear();
+    cache->tick(1s);
+    REQUIRE(reader->writes.size() == 1);
+    CHECK(reader->writes.front().from == secret);
+  }
+  reader->writes.clear();
+  cache->tick(1s);
+  CHECK(reader->writes.empty());
+  CHECK(cache->is_quiescent());
+  cache->check_invariants();
+}
+
+TEST_CASE("Deferred historical HTTP requests")
+{
+  struct Writer : ccf::SessionWriter
+  {
+    std::vector<std::string> responses;
+    size_t consumed = 0;
+    size_t closes = 0;
+
+    void inbound_consumed(int64_t, size_t bytes) override
+    {
+      consumed += bytes;
+    }
+
+    void write_outbound(int64_t, std::vector<uint8_t>&& bytes) override
+    {
+      responses.emplace_back(bytes.begin(), bytes.end());
+    }
+
+    void close_socket(int64_t) override
+    {
+      ++closes;
+    }
+  } writer;
+
+  struct Configuration : ccf::NodeConfigurationStateInterface
+  {
+    ccf::CCFConfig config;
+    nlohmann::json data;
+    ccf::NodeConfigurationState state{config, data, {}, true};
+
+    Configuration()
+    {
+      config.network.rpc_interfaces["test"] = {};
+    }
+
+    const ccf::NodeConfigurationState& get() override
+    {
+      return state;
+    }
+  };
+
+  auto state = create_and_init_state();
+  auto& store = *state.kv_store;
+  const auto cert = ccf::crypto::make_ec_key_pair()->self_sign(
+    "CN=Historical user", valid_from, valid_to);
+  ccf::UserId user;
+  {
+    auto tx = store.create_tx();
+    user = ccf::InternalTablesAccess::add_user(tx, {cert});
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+  }
+  const ccf::SeqNo signature = write_transactions_and_signature(store, 1);
+  const auto target = signature - 1;
+  auto ledger = construct_host_ledger(store.get_consensus());
+  auto cache = std::make_shared<MaintenanceCache>(
+    store,
+    state.ledger_secrets,
+    std::make_shared<consensus::test::StubLedgerReader>());
+  ccf::AbstractNodeContext node;
+  node.install_subsystem(cache);
+  node.install_subsystem(std::make_shared<Configuration>());
+  ccf::endpoints::EndpointRegistry registry("app");
+  auto handler = std::make_shared<ccf::RpcFrontend>(store, registry, node);
+  handler->set_consensus_and_history(store.get_consensus().get(), nullptr);
+  handler->open();
+  bool wait_for_commit = false;
+  bool compact_after_adapter = false;
+  size_t callbacks = 0;
+  auto make_adapter = [&](std::chrono::milliseconds timeout) {
+    return ccf::historical::deferred_read_only_adapter(
+      [target, &wait_for_commit, &callbacks](auto& args, auto result) {
+        ++callbacks;
+        validate_business_transaction(result, target);
+        args.rpc_ctx->set_response_body("receipt ready");
+        if (wait_for_commit)
+        {
+          args.tx.template ro<ccf::Configuration>(ccf::Tables::CONFIGURATION);
+          args.rpc_ctx->set_consensus_committed_function([](auto& info) {
+            info.rpc_ctx->set_response_body("commit callback");
+          });
+        }
+      },
+      node,
+      [&store](auto view, auto seqno, auto& reason) {
+        return ccf::historical::is_tx_committed_v2(
+          store.get_consensus().get(), view, seqno, reason);
+      },
+      timeout);
+  };
+  auto adapter = make_adapter(100ms);
+  registry
+    .make_read_only_endpoint(
+      "/history",
+      HTTP_GET,
+      [&](auto& args) {
+        if (!wait_for_commit)
+        {
+          args.rpc_ctx->set_apply_writes(false);
+        }
+        adapter(args);
+        if (compact_after_adapter)
+        {
+          compact_after_adapter = false;
+          write_transactions(store, 1);
+          store.compact(store.current_version());
+          ccf::tasks::tick(50ms);
+          args.tx.template ro<NumToString>("public:data")->get(0);
+          FAIL("Expected a compaction conflict");
+        }
+      },
+      {ccf::user_cert_auth_policy})
+    .set_forwarding_required(ccf::endpoints::ForwardingRequired::Never)
+    .install();
+  registry
+    .make_read_only_endpoint(
+      "/pending",
+      HTTP_GET,
+      [](auto& args) {
+        std::static_pointer_cast<ccf::RpcContextImpl>(args.rpc_ctx)
+          ->response_is_pending = true;
+      },
+      ccf::no_auth_required)
+    .install();
+  auto commits = std::make_shared<ccf::CommitCallbackSubsystem>();
+  auto map = std::make_shared<ccf::RPCMap>();
+  map->register_frontend<ccf::ActorsType::users>(handler);
+
+  struct Session : http::HTTPServerSession
+  {
+    using HTTPServerSession::HTTPServerSession;
+    bool closing_at_send = false;
+
+    void send_data(std::vector<uint8_t>&& data) override
+    {
+      closing_at_send = closing();
+      HTTPServerSession::send_data(std::move(data));
+    }
+  };
+
+  constexpr size_t mib = 1024UL * 1024;
+  auto admission = std::make_shared<ccf::tls::InboundAdmission>(4 * mib);
+  const auto make_session = [&](int64_t id) {
+    return std::make_shared<Session>(
+      map,
+      id,
+      "test",
+      writer,
+      ccf::crypto::make_verifier(cert)->cert_der(),
+      ccf::http::ParserConfiguration{},
+      nullptr,
+      commits,
+      admission);
+  };
+  auto session = make_session(1);
+  auto& board = ccf::tasks::get_main_job_board();
+  const auto run = [&board](auto elapsed) {
+    board.tick(elapsed);
+    while (auto task = board.get_task())
+    {
+      task->do_task();
+    }
+  };
+  const auto request = std::format(
+    "GET /app/history HTTP/1.1\r\nx-ms-ccf-transaction-id: {}.{}\r\n\r\n",
+    store.get_consensus()->get_view(target),
+    target);
+  session->handle_incoming_data({request.begin(), request.end()});
+  run(0ms);
+  REQUIRE(writer.responses.empty());
+  REQUIRE(cache->request_count() == 1);
+
+  SUBCASE("Ignoring Upgrade on a deferred request preserves the next GET")
+  {
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    const auto upgrade = request.substr(0, request.size() - 2) +
+      "Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+    const std::string next = "GET /app/unknown HTTP/1.1\r\n\r\n";
+    bool pipelined = false;
+    SUBCASE("Next GET sent after the response") {}
+    SUBCASE("Next GET in the same buffer")
+    {
+      pipelined = true;
+    }
+    const auto input = pipelined ? upgrade + next : upgrade;
+    session->handle_incoming_data({input.begin(), input.end()});
+    run(0ms);
+    REQUIRE(writer.responses.size() == 1);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    if (!pipelined)
+    {
+      REQUIRE(writer.responses.size() == 2);
+      session->handle_incoming_data({next.begin(), next.end()});
+      run(0ms);
+    }
+    REQUIRE(writer.responses.size() == 3);
+    CHECK(writer.responses[1].ends_with("receipt ready"));
+    CHECK(writer.responses[2].starts_with("HTTP/1.1 404"));
+    CHECK(writer.consumed == request.size() + upgrade.size() + next.size());
+  }
+  SUBCASE("A revoked user cannot receive the historical result")
+  {
+    auto tx = store.create_tx();
+    ccf::InternalTablesAccess::remove_user(tx, user);
+    REQUIRE(tx.commit() == ccf::kv::CommitResult::SUCCESS);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().starts_with("HTTP/1.1 401"));
+    CHECK(callbacks == 0);
+  }
+  SUBCASE("A ready receipt survives eviction before dispatch")
+  {
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    SUBCASE("Evicted before the deadline") {}
+    SUBCASE("Evicted after the deadline")
+    {
+      board.tick(101ms);
+    }
+    cache->set_soft_cache_limit(0);
+    cache->tick(1ms);
+    REQUIRE(cache->request_count() == 0);
+    cache->check_invariants();
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().ends_with("receipt ready"));
+  }
+  SUBCASE("A waiting connection cannot retain the entire inbound budget")
+  {
+    session->handle_incoming_data(std::vector<uint8_t>(mib / 2));
+    session->handle_incoming_data(std::vector<uint8_t>(mib / 2));
+    run(0ms);
+    CHECK(writer.closes == 0);
+    CHECK(writer.consumed == request.size());
+    session->handle_incoming_data({'x'});
+    run(10ms);
+    CHECK(writer.closes == 1);
+    CHECK(writer.consumed == request.size() + mib + 1);
+    CHECK(writer.responses.empty());
+    REQUIRE(admission->try_reserve_waiting(2 * mib));
+    admission->release_waiting(2 * mib);
+  }
+  SUBCASE("Waiting sessions can retain only half the shared inbound budget")
+  {
+    auto second = make_session(2);
+    auto third = make_session(3);
+    for (const auto& other : {second, third})
+    {
+      other->handle_incoming_data({request.begin(), request.end()});
+    }
+    session->handle_incoming_data(std::vector<uint8_t>(mib));
+    second->handle_incoming_data(std::vector<uint8_t>(mib));
+    run(0ms);
+    REQUIRE(writer.closes == 0);
+    third->handle_incoming_data({'x'});
+    run(0ms);
+    CHECK(third->closing());
+    CHECK(writer.closes == 1);
+    CHECK(writer.consumed == 3 * request.size() + 1);
+
+    // A new request can still run, and teardown frees both reservations.
+    auto active = make_session(4);
+    const std::string unknown = "GET /app/unknown HTTP/1.1\r\n\r\n";
+    active->handle_incoming_data({unknown.begin(), unknown.end()});
+    run(0ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().starts_with("HTTP/1.1 404"));
+    session.reset();
+    second.reset();
+    run(10ms);
+    CHECK(writer.responses.size() == 1);
+    REQUIRE(admission->try_reserve_waiting(2 * mib));
+    admission->release_waiting(2 * mib);
+  }
+  SUBCASE("One response only after both the entry and its receipt")
+  {
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    bool progressed = false;
+    board.add_task(ccf::tasks::make_basic_task([&]() { progressed = true; }));
+    run(10ms);
+    REQUIRE(progressed);
+    REQUIRE(writer.responses.empty());
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    // A truncated retry must not invalidate the already completed fetch.
+    REQUIRE_FALSE(cache->handle_ledger_entries(target, target, {}));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().ends_with("receipt ready"));
+  }
+  SUBCASE("Timeout")
+  {
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().starts_with("HTTP/1.1 504"));
+    CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
+  }
+  SUBCASE("A stale ledger miss cannot discard a deferred receipt")
+  {
+    REQUIRE(cache->get_state_at(0, target) == nullptr);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    cache->handle_no_entry_range(target, signature);
+    CHECK_FALSE(cache->drop_cached_states(0));
+    cache->check_invariants();
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().ends_with("receipt ready"));
+  }
+  SUBCASE("A KV retry preserves the pending query and its deadline")
+  {
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    compact_after_adapter = true;
+    session->handle_incoming_data({request.begin(), request.end()});
+    run(0ms);
+    REQUIRE_FALSE(compact_after_adapter);
+    REQUIRE(writer.responses.size() == 1);
+    REQUIRE(cache->request_count() == 1);
+    run(50ms);
+    REQUIRE(writer.responses.size() == 2);
+    CHECK(writer.responses.back().contains("HistoricalQueryTimeout"));
+  }
+  SUBCASE("A receipt ready before a short deadline survives delayed dispatch")
+  {
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    adapter = make_adapter(5ms);
+    session->handle_incoming_data({request.begin(), request.end()});
+    run(0ms);
+    run(1ms);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(4ms);
+    REQUIRE(writer.responses.size() == 2);
+    CHECK(writer.responses.back().ends_with("receipt ready"));
+  }
+  SUBCASE("A receipt arriving after the deadline is too late")
+  {
+    ccf::historical::DeferredQuery late(
+      cache, {store.get_consensus()->get_view(target), target}, 100ms);
+    board.tick(101ms);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    // This request's first cache lookup sees a receipt made after its deadline.
+    REQUIRE(late.ready());
+    CHECK(late.timed_out);
+    CHECK_FALSE(late.state);
+    cache->set_soft_cache_limit(0);
+    cache->tick(1ms);
+    REQUIRE(cache->request_count() == 0);
+    run(0ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
+  }
+  SUBCASE("A deferred response still waits for a requested commit callback")
+  {
+    wait_for_commit = true;
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.empty());
+    CHECK(cache->request_count() == 0);
+    aft::ViewHistory history;
+    history.update(1, store.current_txid().view);
+    commits->on_commit(store.current_txid(), history);
+    run(0ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().ends_with("commit callback"));
+  }
+  SUBCASE("A second read cannot postpone the first reply")
+  {
+    session->handle_incoming_data({request.begin(), request.end()});
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
+    REQUIRE(cache->request_count() == 1);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 2);
+    CHECK(writer.responses.back().ends_with("receipt ready"));
+  }
+  SUBCASE("A missing entry before the deadline remains a failure")
+  {
+    board.tick(99ms);
+    cache->handle_no_entry(target);
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().starts_with("HTTP/1.1 500"));
+    CHECK(writer.responses.front().contains("HistoricalQueryFailed"));
+  }
+  SUBCASE("A missing entry at the deadline cannot replace a timeout")
+  {
+    board.tick(100ms);
+    cache->handle_no_entry(target);
+    run(0ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().starts_with("HTTP/1.1 504"));
+    CHECK(writer.responses.front().contains("HistoricalQueryTimeout"));
+  }
+  SUBCASE("A truncated supporting signature fails only the deferred caller")
+  {
+    REQUIRE(cache->get_state_at(0, target) == nullptr);
+    auto batch = ledger.at(target);
+    const auto& sig = ledger.at(signature);
+    size_t bytes = ccf::kv::serialised_entry_header_size;
+    SUBCASE("Partial header")
+    {
+      --bytes;
+    }
+    SUBCASE("Missing body") {}
+    batch.insert(batch.end(), sig.begin(), sig.begin() + bytes);
+    REQUIRE_FALSE(cache->handle_ledger_entries(target, signature, batch));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().contains("HistoricalQueryFailed"));
+    REQUIRE(cache->handle_ledger_entry(signature, sig));
+    REQUIRE(cache->get_state_at(0, target) != nullptr);
+    REQUIRE(cache->drop_cached_states(0));
+  }
+  SUBCASE("Invalid reply fails this request without dropping a polling caller")
+  {
+    REQUIRE(cache->get_state_at(0, target) == nullptr);
+    REQUIRE_FALSE(cache->handle_ledger_entry(target, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().contains("HistoricalQueryFailed"));
+    REQUIRE(cache->drop_cached_states(0));
+  }
+  SUBCASE("A local history request cannot overtake a forwarded response")
+  {
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    const auto pipeline =
+      "GET /app/unknown HTTP/1.1\r\n\r\nGET /app/pending HTTP/1.1\r\n\r\n" +
+      request;
+    session->handle_incoming_data({pipeline.begin(), pipeline.end()});
+    run(0ms);
+    REQUIRE(writer.responses.size() == 2);
+    CHECK(writer.responses.back().starts_with("HTTP/1.1 404"));
+    REQUIRE(cache->request_count() == 0);
+    CHECK(writer.consumed == request.size());
+    // Forwarded responses arrive via Session::send_data.
+    session->send_data({'f', 'w', 'd'});
+    run(0ms);
+    REQUIRE(writer.responses.size() == 3);
+    CHECK(writer.responses.back() == "fwd");
+    CHECK(writer.consumed == request.size() + pipeline.size());
+    REQUIRE(admission->try_reserve_waiting(2 * mib));
+    admission->release_waiting(2 * mib);
+    REQUIRE(cache->request_count() == 1);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 4);
+    CHECK(writer.responses.back().ends_with("receipt ready"));
+  }
+  SUBCASE("Disconnect cancels even with another request queued")
+  {
+    session->handle_incoming_data({request.begin(), request.end()});
+    session->mark_closing();
+    run(10ms);
+    CHECK(writer.responses.empty());
+  }
+  SUBCASE("A view change stops parsing before the final write is queued")
+  {
+    session->handle_incoming_data({request.begin(), request.end()});
+    auto consensus = std::static_pointer_cast<ccf::kv::test::StubConsensus>(
+      store.get_consensus());
+    ++consensus->current_view;
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    REQUIRE(writer.responses.size() == 1);
+    CHECK(writer.responses.front().contains("SessionConsistencyLost"));
+    CHECK(session->closing_at_send);
+  }
+  SUBCASE("Abandoned delayed task releases the request without replying")
+  {
+    board.tick(10ms);
+    auto task = board.get_task();
+    REQUIRE(task);
+    task->shutdown();
+    CHECK(writer.responses.empty());
+  }
+
+  REQUIRE(cache->request_count() == 0);
+  const auto sent = writer.responses.size();
+  run(1s);
+  CHECK(writer.responses.size() == sent);
 }
 
 TEST_CASE("StateCache periodic tick")

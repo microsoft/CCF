@@ -9,10 +9,17 @@
 #include "ccf/rpc_context.h"
 #include "ccf/service/tables/service.h"
 #include "crypto/cose.h"
+#include "endpoints/rpc_context_impl.h"
 #include "kv/kv_types.h"
+#include "node/deferred_historical_query.h"
+#include "node/historical_queries.h"
 #include "node/rpc/network_identity_subsystem.h"
 #include "node/signature_cache_interface.h"
 #include "node/tx_receipt_impl.h"
+#include "tasks/task_system.h"
+
+#include <cstdio>
+#include <tuple>
 
 namespace ccf
 {
@@ -348,6 +355,70 @@ namespace ccf::endpoints
 
 namespace ccf::historical
 {
+  DeferredQuery::DeferredQuery(
+    std::shared_ptr<StateCache> cache_,
+    TxID target_,
+    std::chrono::milliseconds timeout_) :
+    cache(std::move(cache_)),
+    deadline(tasks::get_main_job_board().get_current_time() + timeout_),
+    target(target_)
+  {
+    static std::atomic<RequestHandle> next_handle = 0;
+    handle = next_handle++;
+  }
+
+  DeferredQuery::~DeferredQuery()
+  {
+    try
+    {
+      cache->StateCacheImpl::drop_cached_states(
+        {RequestNamespace::Deferred, handle});
+    }
+    catch (const std::bad_alloc&)
+    {
+      // Formatting a log message can itself allocate. The cache still has
+      // its expiry entry if queuing released stores ran out of memory.
+      std::ignore =
+        std::fputs("Out of memory releasing historical query\n", stderr);
+    }
+    catch (const std::logic_error& e)
+    {
+      LOG_FAIL_FMT(
+        "Failed to release historical query {}: {}", handle, e.what());
+    }
+  }
+
+  std::chrono::milliseconds DeferredQuery::next_check() const
+  {
+    using namespace std::chrono_literals;
+    const auto remaining =
+      deadline - tasks::get_main_job_board().get_current_time();
+    return std::clamp(remaining, 0ms, 10ms);
+  }
+
+  bool DeferredQuery::ready()
+  {
+    // The frontend can retry the endpoint both before and after the wait.
+    if (complete)
+    {
+      return true;
+    }
+    // If expired, the lookup must see every receipt installed before the
+    // deadline. Never decide to time out from a pre-deadline cache snapshot.
+    const bool expired =
+      tasks::get_main_job_board().get_current_time() >= deadline;
+    auto result =
+      cache->poll_deferred(handle, target.seqno, deadline, result_on_removal);
+    if (result.has_value() && !*result && !expired)
+    {
+      return false;
+    }
+    complete = true;
+    state = result.value_or(nullptr);
+    timed_out = result.has_value() && !state;
+    return true;
+  }
+
   std::optional<ccf::TxID> txid_from_header(
     endpoints::CommandEndpointContext& args)
   {
@@ -426,6 +497,22 @@ namespace ccf::historical
         args.rpc_ctx->set_response_body(std::move(reason));
         break;
       }
+      case HistoricalQueryErrorCode::Timeout:
+      {
+        args.rpc_ctx->set_error(
+          HTTP_STATUS_GATEWAY_TIMEOUT,
+          ccf::errors::HistoricalQueryTimeout,
+          std::move(reason));
+        break;
+      }
+      case HistoricalQueryErrorCode::RetrievalFailed:
+      {
+        args.rpc_ctx->set_error(
+          HTTP_STATUS_INTERNAL_SERVER_ERROR,
+          ccf::errors::HistoricalQueryFailed,
+          std::move(reason));
+        break;
+      }
       default:
       {
         LOG_FAIL_FMT(
@@ -495,7 +582,8 @@ namespace ccf::historical
       const CheckHistoricalTxStatus& available,
       const TTxIDExtractor& extractor,
       const TErrorHandler& ehandler,
-      ReceiptEndorsements endorsements)
+      ReceiptEndorsements endorsements,
+      std::optional<std::chrono::milliseconds> timeout = std::nullopt)
     {
       const auto requested = [endorsements](ReceiptEndorsements kind) {
         return (std::to_underlying(endorsements) & std::to_underlying(kind)) !=
@@ -505,11 +593,19 @@ namespace ccf::historical
       const auto cose_endorsements = requested(ReceiptEndorsements::COSE);
 
       auto& state_cache = node_context.get_historical_state();
+      auto deferred_cache =
+        timeout ? node_context.get_subsystem<StateCache>() : nullptr;
+      if (timeout && !deferred_cache)
+      {
+        throw std::logic_error("Historical cache does not support deferral");
+      }
       auto network_identity_subsystem =
         node_context.get_subsystem<NetworkIdentitySubsystemInterface>();
 
       return [f,
               &state_cache,
+              timeout,
+              deferred_cache,
               network_identity_subsystem,
               available,
               extractor,
@@ -597,6 +693,66 @@ namespace ccf::historical
               args);
             return;
           }
+        }
+
+        if (timeout)
+        {
+          auto ctx = std::dynamic_pointer_cast<RpcContextImpl>(args.rpc_ctx);
+          if (
+            !ctx || !ctx->get_session_context()->interface_id.has_value() ||
+            ctx->get_session_context()->is_forwarded)
+          {
+            ehandler(
+              HistoricalQueryErrorCode::InternalError,
+              "Deferred historical queries require a local HTTP session.",
+              args);
+            return;
+          }
+
+          auto& query = ctx->deferred_query;
+          if (!query)
+          {
+            query = std::make_shared<DeferredQuery>(
+              deferred_cache, target_tx_id, *timeout);
+          }
+          try
+          {
+            if (!query->ready())
+            {
+              ctx->response_is_pending = true;
+              return;
+            }
+          }
+          catch (const std::exception& e)
+          {
+            LOG_FAIL_FMT("Historical query failed: {}", e.what());
+            query.reset();
+            ehandler(
+              HistoricalQueryErrorCode::RetrievalFailed,
+              "Could not retrieve historical state.",
+              args);
+            return;
+          }
+          if (query->timed_out)
+          {
+            ehandler(
+              HistoricalQueryErrorCode::Timeout,
+              "Timed out waiting for historical state and receipt.",
+              args);
+          }
+          else if (
+            !query->state || query->state->transaction_id != target_tx_id)
+          {
+            ehandler(
+              HistoricalQueryErrorCode::RetrievalFailed,
+              "Could not retrieve the requested historical state and receipt.",
+              args);
+          }
+          else
+          {
+            f(args, query->state);
+          }
+          return;
         }
 
         // We need a handle to determine whether this request is the 'same' as a
@@ -709,5 +865,33 @@ namespace ccf::historical
       ccf::endpoints::EndpointFunction,
       ccf::endpoints::EndpointContext>(
       f, node_context, available, extractor, ehandler, endorsements);
+  }
+
+  ccf::endpoints::ReadOnlyEndpointFunction deferred_read_only_adapter(
+    const HandleReadOnlyHistoricalQuery& f,
+    ccf::AbstractNodeContext& node_context,
+    const CheckHistoricalTxStatus& available,
+    std::chrono::milliseconds timeout,
+    const ReadOnlyTxIDExtractor& extractor,
+    const ReadOnlyErrorHandler& ehandler)
+  {
+    if (
+      timeout <= std::chrono::milliseconds::zero() ||
+      timeout > std::chrono::minutes(1))
+    {
+      throw std::invalid_argument(
+        "Historical query timeout must be in (0, 1min]");
+    }
+    return _adapter_v5<
+      HandleReadOnlyHistoricalQuery,
+      ccf::endpoints::ReadOnlyEndpointFunction,
+      ccf::endpoints::ReadOnlyEndpointContext>(
+      f,
+      node_context,
+      available,
+      extractor,
+      ehandler,
+      ReceiptEndorsements::None,
+      timeout);
   }
 }
