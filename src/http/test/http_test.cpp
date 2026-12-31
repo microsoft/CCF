@@ -762,6 +762,150 @@ DOCTEST_TEST_CASE("Multiple requests")
   }
 }
 
+static void execute_split(
+  http::Parser& p, const std::string& data, size_t chunk_size)
+{
+  for (size_t done = 0; done < data.size(); done += chunk_size)
+  {
+    const auto next = std::min(chunk_size, data.size() - done);
+    p.execute(reinterpret_cast<const uint8_t*>(data.data()) + done, next);
+  }
+}
+
+DOCTEST_TEST_CASE("Empty header values")
+{
+  const std::string req =
+    "GET /app/x HTTP/1.1\r\n"
+    "Auth:\r\n"
+    "orization: Bearer split\r\n"
+    "X-Empty: \t \r\n"
+    "Authorization: Bearer real\r\n"
+    "\r\n";
+
+  http::SimpleRequestProcessor sp;
+  http::RequestParser p(sp);
+
+  DOCTEST_SUBCASE("All at once")
+  {
+    execute_split(p, req, req.size());
+  }
+
+  DOCTEST_SUBCASE("Byte-by-byte")
+  {
+    execute_split(p, req, 1);
+  }
+
+  DOCTEST_REQUIRE(sp.received.size() == 1);
+  const auto& headers = sp.received.front().headers;
+  const ccf::http::HeaderMap expected = {
+    {"auth", ""},
+    {"orization", "Bearer split"},
+    {"x-empty", ""},
+    {"authorization", "Bearer real"}};
+  DOCTEST_CHECK(headers == expected);
+
+  // Headers are unchanged by the re-serialisation done when forwarding
+  const auto forwarded = std::format(
+    "GET /app/x HTTP/1.1\r\n{}\r\n", http::get_header_string(headers));
+  http::SimpleRequestProcessor forwarded_sp;
+  http::RequestParser forwarded_p(forwarded_sp);
+  execute_split(forwarded_p, forwarded, forwarded.size());
+  DOCTEST_REQUIRE(forwarded_sp.received.size() == 1);
+  DOCTEST_CHECK(forwarded_sp.received.front().headers == headers);
+}
+
+DOCTEST_TEST_CASE("Chunked trailers are discarded")
+{
+  const std::string req =
+    "POST /first HTTP/1.1\r\n"
+    "Transfer-Encoding: chunked\r\n"
+    "\r\n"
+    "1\r\nz\r\n"
+    "0\r\n"
+    "Authorization: Bearer trailer\r\n"
+    "X-Empty-Trailer:\r\n"
+    "X-Last-Trailer: 1\r\n"
+    "\r\n"
+    "GET /second HTTP/1.1\r\n"
+    "Authorization: Bearer second\r\n"
+    "\r\n";
+
+  http::SimpleRequestProcessor sp;
+  http::RequestParser p(sp);
+
+  DOCTEST_SUBCASE("All at once")
+  {
+    execute_split(p, req, req.size());
+  }
+
+  DOCTEST_SUBCASE("Byte-by-byte")
+  {
+    execute_split(p, req, 1);
+  }
+
+  DOCTEST_REQUIRE(sp.received.size() == 2);
+
+  const ccf::http::HeaderMap expected_first = {
+    {"transfer-encoding", "chunked"}};
+  DOCTEST_CHECK(sp.received.front().url == "/first");
+  DOCTEST_CHECK(sp.received.front().headers == expected_first);
+  sp.received.pop();
+
+  const ccf::http::HeaderMap expected_second = {
+    {"authorization", "Bearer second"}};
+  DOCTEST_CHECK(sp.received.front().url == "/second");
+  DOCTEST_CHECK(sp.received.front().headers == expected_second);
+}
+
+DOCTEST_TEST_CASE("Header count limit")
+{
+  ccf::http::ParserConfiguration config;
+  config.max_headers_count = 3;
+
+  http::SimpleRequestProcessor sp;
+  http::RequestParser p(sp, config);
+
+  std::string accepted;
+  std::string rejected;
+
+  DOCTEST_SUBCASE("Empty headers")
+  {
+    accepted = "GET / HTTP/1.1\r\nA:\r\nB:\r\nC:\r\n\r\n";
+    rejected = "GET / HTTP/1.1\r\nA:\r\nB:\r\nC:\r\nD:\r\n\r\n";
+  }
+
+  DOCTEST_SUBCASE("Trailers")
+  {
+    const std::string prefix =
+      "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n";
+    accepted = prefix + "A: 1\r\nB: 2\r\n\r\n";
+    rejected = prefix + "A: 1\r\nB: 2\r\nC: 3\r\n\r\n";
+  }
+
+  execute_split(p, accepted, accepted.size());
+  DOCTEST_CHECK(sp.received.size() == 1);
+
+  DOCTEST_CHECK_THROWS_AS(
+    execute_split(p, rejected, rejected.size()),
+    http::RequestHeaderTooLargeException);
+  DOCTEST_CHECK(sp.received.size() == 1);
+}
+
+DOCTEST_TEST_CASE("Messages without headers")
+{
+  http::SimpleRequestProcessor request_sp;
+  http::RequestParser request_p(request_sp);
+  execute_split(request_p, "GET / HTTP/1.1\r\n\r\n", 1);
+  DOCTEST_REQUIRE(request_sp.received.size() == 1);
+  DOCTEST_CHECK(request_sp.received.front().headers.empty());
+
+  http::SimpleResponseProcessor response_sp;
+  http::ResponseParser response_p(response_sp);
+  execute_split(response_p, "HTTP/1.1 204 No Content\r\n\r\n", 1);
+  DOCTEST_REQUIRE(response_sp.received.size() == 1);
+  DOCTEST_CHECK(response_sp.received.front().headers.empty());
+}
+
 DOCTEST_TEST_CASE("Method parsing")
 {
   http::SimpleRequestProcessor sp;
