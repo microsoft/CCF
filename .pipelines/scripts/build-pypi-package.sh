@@ -3,7 +3,7 @@
 # Licensed under the Apache 2.0 License.
 
 set -euo pipefail
-set -x
+# Keep shell tracing (set -x) disabled to avoid logging credentials in authenticated index URLs.
 
 case "${BUILD_SOURCEBRANCH:-}" in
     refs/tags/ccf-*)
@@ -13,6 +13,14 @@ case "${BUILD_SOURCEBRANCH:-}" in
         exit 1
         ;;
 esac
+
+if [[ -z "${PIP_INDEX_URL:-}" ]]; then
+    echo "PIP_INDEX_URL must be set by PipAuthenticate before building the release wheel" >&2
+    exit 1
+fi
+
+# uv does not read pip's index configuration.
+export UV_INDEX_URL="$PIP_INDEX_URL"
 
 output_dir=${BUILD_SOURCESDIRECTORY:-$PWD}/out
 mkdir -p "$output_dir"
