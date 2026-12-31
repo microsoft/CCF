@@ -6,10 +6,12 @@
 #include "ccf/crypto/verifier.h"
 #include "ccf/ds/locking.h"
 #include "ccf/kv/tx.h"
+#include "ccf/node/tls_policy.h"
 #include "ccf/service/tables/nodes.h"
 #include "ccf/service/tables/self_healing_open.h"
 #include "ccf/tx_id.h"
 #include "http_client/curl.h"
+#include "http_client/pq_policy.h"
 #include "node_state.h"
 #include "tasks/basic_task.h"
 #include "tasks/task_system.h"
@@ -640,6 +642,10 @@ namespace ccf
 
         // Send a timeout to the internal handlers
         http_client::UniqueCURL curl_handle;
+        if (tls_policy().node_to_node == TLSMode::RequirePQ)
+        {
+          http_client::require_pq_key_exchange(curl_handle);
+        }
 
         const auto cert = node_state->get_self_signed_certificate();
         const auto privkey_pem = node_state->node_sign_kp->private_key_pem();
@@ -707,6 +713,10 @@ namespace ccf
     record_trace_send(endpoint, target.name, request);
 
     http_client::UniqueCURL curl_handle;
+    if (tls_policy().node_to_node == TLSMode::RequirePQ)
+    {
+      http_client::require_pq_key_exchange(curl_handle);
+    }
 
     // disable SSL verification as no confidential information is sent
     curl_handle.set_opt(CURLOPT_SSL_VERIFYHOST, 0L);

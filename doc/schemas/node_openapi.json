@@ -612,6 +612,9 @@
           },
           "redirections": {
             "$ref": "#/components/schemas/NodeInfoNetwork_v2__NetInterface__Redirections"
+          },
+          "tls_mode": {
+            "$ref": "#/components/schemas/TLSMode"
           }
         },
         "required": [
@@ -896,6 +899,13 @@
         "pattern": "^[0-9]+(B|KB|MB|GB|TB|PB)?$",
         "type": "string"
       },
+      "TLSMode": {
+        "enum": [
+          "Compatible",
+          "RequirePQ"
+        ],
+        "type": "string"
+      },
       "TransactionId": {
         "pattern": "^[0-9]+\\.[0-9]+$",
         "type": "string"
@@ -991,7 +1001,7 @@
   "info": {
     "description": "This API provides public, uncredentialed access to service and node state.",
     "title": "CCF Public Node API",
-    "version": "5.0.11"
+    "version": "5.0.12"
   },
   "openapi": "3.0.0",
   "paths": {

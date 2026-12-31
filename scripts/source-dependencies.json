@@ -34,7 +34,7 @@
     "tracing": ["ccf-api", "ds", "msgpack"],
     "uv": [],
     "http": ["ccf-api", "crypto", "ds"],
-    "http_client": ["ccf-api", "ds", "uv"],
+    "http_client": ["ccf-api", "ds", "tls", "uv"],
     "snapshots": ["ccf-api", "ds", "http", "http_client"],
     "indexing": ["ccf-api", "crypto", "ds", "kv", "node", "tasks"],
     "ledger": [],

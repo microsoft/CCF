@@ -246,6 +246,7 @@ async def main():
 
         ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ssl_context.load_cert_chain(cert_path, key_path)
+        ssl_context.set_ecdh_curve("secp384r1")
 
         tls_site = web.TCPSite(runner, base_addr, 0, ssl_context=ssl_context)
         await tls_site.start()

@@ -21,6 +21,8 @@
 #include <format>
 #include <future>
 #include <poll.h>
+#include <set>
+#include <string_view>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -30,6 +32,22 @@ using namespace std::chrono_literals;
 namespace
 {
   using ccf::crypto::OpenSSL::CHECK1;
+
+  bool has_pq_key_exchange(SSL* ssl)
+  {
+    if (SSL_version(ssl) != TLS1_3_VERSION)
+    {
+      return false;
+    }
+    const auto* name = SSL_get0_group_name(ssl);
+    if (name == nullptr)
+    {
+      return false;
+    }
+    const std::string_view group(name);
+    return group == "SecP384r1MLKEM1024" || group == "SecP256r1MLKEM768" ||
+      group == "X25519MLKEM768";
+  }
 
   struct LoopRunner
   {
@@ -286,10 +304,15 @@ namespace
       const Identity* identity,
       std::string_view protocol = "ccf-consensus/1",
       int version = TLS1_3_VERSION,
-      std::optional<int> recv_buf_size = std::nullopt)
+      std::optional<int> recv_buf_size = std::nullopt,
+      const std::string& groups = {})
     {
       CHECK1(SSL_CTX_set_min_proto_version(context, version));
       CHECK1(SSL_CTX_set_max_proto_version(context, version));
+      if (!groups.empty())
+      {
+        CHECK1(SSL_CTX_set1_groups_list(context, groups.c_str()));
+      }
       ccf::crypto::OpenSSL::Unique_BIO ca_bio(service.cert);
       ccf::crypto::OpenSSL::Unique_X509 ca(ca_bio, true);
       CHECK1(X509_STORE_add_cert(SSL_CTX_get_cert_store(context), ca));
@@ -991,6 +1014,78 @@ TEST_CASE("NodeTLS discards pending callbacks on failed establishment")
   {
     check_discarded(ccf::forwarded_msg);
   }
+}
+
+TEST_CASE("NodeTLS requires PQ key exchange with existing service credentials")
+{
+  Fixture f;
+  TestNodeTLS strict{
+    "127.0.0.1",
+    0,
+    Fixture::MAX_FRAME_SIZE,
+    10s,
+    std::nullopt,
+    "",
+    ccf::tls::TrafficKeyPolicy{},
+    ccf::TLSMode::RequirePQ};
+  strict.set_identity(f.service.cert, f.bob.key, f.bob.cert);
+  strict.set_handler(f.received);
+  uv_run(uv_default_loop(), UV_RUN_NOWAIT);
+  LoopRunner loop;
+
+  SUBCASE("PQ peer delivers application data")
+  {
+    Peer peer(
+      strict.port(),
+      f.service,
+      &f.alice,
+      "ccf-consensus/1",
+      TLS1_3_VERSION,
+      std::nullopt,
+      "X25519MLKEM768");
+    REQUIRE(peer.connect());
+    CHECK(has_pq_key_exchange(peer.ssl));
+    peer.send(frame(f.alice.id(), ccf::consensus_msg, consensus_payload()));
+    REQUIRE(f.received->wait(1));
+  }
+  SUBCASE("classical-only group is refused before application data")
+  {
+    Peer peer(
+      strict.port(),
+      f.service,
+      &f.alice,
+      "ccf-consensus/1",
+      TLS1_3_VERSION,
+      std::nullopt,
+      "P-384");
+    CHECK_FALSE(peer.connect());
+    CHECK(f.received->snapshot().empty());
+  }
+  SUBCASE("outgoing ClientHello offers only approved hybrid groups")
+  {
+    StalledServer peer{f.alice};
+    const auto message =
+      frame(f.bob.id(), ccf::consensus_msg, consensus_payload());
+    REQUIRE(send_frame(
+      strict, peer.address(), f.alice.id(), ccf::consensus_msg, message));
+    peer.accept();
+    const auto group_count = SSL_get1_groups(peer.ssl, nullptr);
+    REQUIRE(group_count == 3);
+    std::vector<int> groups(static_cast<size_t>(group_count));
+    REQUIRE(SSL_get1_groups(peer.ssl, groups.data()) == group_count);
+    std::set<std::string> offered;
+    for (const auto group : groups)
+    {
+      const auto* name = SSL_group_to_name(peer.ssl, group);
+      REQUIRE(name != nullptr);
+      offered.emplace(name);
+    }
+    const std::set<std::string> expected{
+      "SecP384r1MLKEM1024", "SecP256r1MLKEM768", "X25519MLKEM768"};
+    CHECK(offered == expected);
+    CHECK(peer.read_exact(message.size()) == message);
+  }
+  strict.stop();
 }
 
 TEST_CASE("NodeTLS enforces mutual authentication and strict ALPN/TLS1.3")

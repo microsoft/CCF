@@ -224,6 +224,7 @@ class RPCInterface(Interface):
     )
     redirections: RedirectionConfig | None = field(default_factory=RedirectionConfig)
     app_protocol: str = field(default_factory=lambda: "HTTP1")
+    tls_mode: str = "Compatible"
 
     def apply_args(self, args):
         self.max_open_sessions_soft = args.max_open_sessions
@@ -266,6 +267,8 @@ class RPCInterface(Interface):
             "http_configuration": http_config,
             "endorsement": Endorsement.to_json(interface.endorsement),
         }
+        if interface.tls_mode != "Compatible":
+            r["tls_mode"] = interface.tls_mode
         if interface.public_host:
             r["published_address"] = make_address(
                 interface.public_host, interface.public_port or 0
@@ -284,6 +287,7 @@ class RPCInterface(Interface):
     def from_json(json):
         interface = RPCInterface()
         interface.transport = json.get("protocol", DEFAULT_TRANSPORT_PROTOCOL)
+        interface.tls_mode = json.get("tls_mode", "Compatible")
         interface.host, interface.port = split_netloc(json.get("bind_address"))
         LOG.warning(
             f"Converted {json.get('bind_address')} to {interface.host} and {interface.port}"
@@ -415,6 +419,12 @@ if __name__ == "__main__":
         default_interface["redirections"]["to_primary"]["target"]["role"] == "primary"
     )
     assert default_interface["redirections"]["to_backup"]["target"]["role"] == "backup"
+    assert "tls_mode" not in default_interface
+    assert RPCInterface.from_json(default_interface).tls_mode == "Compatible"
+
+    pq_interface = RPCInterface(tls_mode="RequirePQ")
+    test_roundtrip(pq_interface)
+    assert RPCInterface.to_json(pq_interface)["tls_mode"] == "RequirePQ"
 
     legacy_interface = RPCInterface(redirections=None)
     test_roundtrip(legacy_interface)

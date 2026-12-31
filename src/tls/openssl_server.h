@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 License.
 #pragma once
 
+#include "tls/groups.h"
 #include "tls/openssl_connection_engine.h"
 
 #include <arpa/inet.h>
@@ -65,6 +66,7 @@ namespace ccf::tls
 
       // UNSECURED interface: no TLS at all, raw socket reads and writes.
       bool plaintext = false;
+      bool require_pq_key_exchange = false;
 
       // Close a connection after this much inactivity. nullopt keeps idle
       // connections open indefinitely.
@@ -105,6 +107,7 @@ namespace ccf::tls
     OnClose on_close;
     OnAccept on_accept;
     bool plaintext;
+    bool require_pq_key_exchange;
     decltype(Config::context_factory) context_factory;
     std::optional<std::chrono::milliseconds> tcp_user_timeout;
     uv_poll_t* listen_poll = nullptr;
@@ -248,9 +251,7 @@ namespace ccf::tls
       // approved classical groups as fallbacks
       if (
         SSL_CTX_set1_groups_list(
-          c,
-          "?SecP384r1MLKEM1024:?SecP256r1MLKEM768:?X25519MLKEM768:"
-          "P-521:P-384:P-256") != 1)
+          c, require_pq_key_exchange ? HYBRID_GROUPS : COMPATIBLE_GROUPS) != 1)
       {
         return fail("SSL_CTX_set1_groups_list");
       }
@@ -274,6 +275,13 @@ namespace ccf::tls
       if (!load_cert_key(c, cert_pem, key_pem))
       {
         return fail("loading certificate and key");
+      }
+      if (require_pq_key_exchange)
+      {
+        if (SSL_CTX_set_min_proto_version(c, TLS1_3_VERSION) != 1)
+        {
+          return fail("PQ key exchange policy");
+        }
       }
       return {c.release(), SSL_CTX_free};
     }
@@ -510,9 +518,14 @@ namespace ccf::tls
       on_close(std::move(on_close_)),
       on_accept(std::move(on_accept_)),
       plaintext(config.plaintext),
+      require_pq_key_exchange(config.require_pq_key_exchange),
       context_factory(std::move(config.context_factory)),
       tcp_user_timeout(config.tcp_user_timeout)
     {
+      if (plaintext && require_pq_key_exchange)
+      {
+        throw std::invalid_argument("PQ key exchange requires a TLS listener");
+      }
       OpenSSLConnectionEngine::Config engine_config{
         .loop = loop,
         .idle_timeout = config.idle_timeout,

@@ -7,6 +7,7 @@
 #include "ccf/ds/net_address.h"
 #include "ccf/http_configuration.h"
 #include "ccf/service/operator_feature.h"
+#include "ccf/tls_mode.h"
 
 #include <format>
 #include <string>
@@ -134,6 +135,9 @@ namespace ccf
 
       std::optional<Redirections> redirections = std::nullopt;
 
+      /// Per-interface TLS requirement, validated against application policy.
+      TLSMode tls_mode = TLSMode::Compatible;
+
       bool operator==(const NetInterface& other) const
       {
         return bind_address == other.bind_address &&
@@ -146,7 +150,7 @@ namespace ccf
           accepted_endpoints == other.accepted_endpoints &&
           forwarding_timeout_ms == other.forwarding_timeout_ms &&
           enabled_operator_features == other.enabled_operator_features &&
-          redirections == other.redirections;
+          redirections == other.redirections && tls_mode == other.tls_mode;
       }
     };
 
@@ -191,7 +195,8 @@ namespace ccf
     accepted_endpoints,
     forwarding_timeout_ms,
     enabled_operator_features,
-    redirections);
+    redirections,
+    tls_mode);
   DECLARE_JSON_TYPE_WITH_OPTIONAL_FIELDS(
     NodeInfoNetwork_v2::NodeToNodeInterface);
   DECLARE_JSON_REQUIRED_FIELDS(

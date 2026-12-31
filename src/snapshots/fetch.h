@@ -8,6 +8,7 @@
 #include "ds/internal_logger.h"
 #include "http/http_builder.h"
 #include "http_client/curl.h"
+#include "http_client/pq_policy.h"
 
 #include <algorithm>
 #include <charconv>
@@ -235,13 +236,18 @@ namespace ccf::snapshots
     const std::string& peer_address,
     const std::vector<uint8_t>& peer_ca,
     size_t max_size,
-    std::optional<size_t> since_seqno = std::nullopt)
+    std::optional<size_t> since_seqno = std::nullopt,
+    bool require_pq_key_exchange = false)
   {
     try
     {
       ccf::http_client::UniqueCURL curl_easy;
       curl_easy.set_blob_opt(
         CURLOPT_CAINFO_BLOB, peer_ca.data(), peer_ca.size());
+      if (require_pq_key_exchange)
+      {
+        http_client::require_pq_key_exchange(curl_easy);
+      }
 
       auto response_body =
         std::make_unique<ccf::http_client::ResponseBody>(max_size);
@@ -518,7 +524,8 @@ namespace ccf::snapshots
     size_t max_attempts,
     size_t retry_delay_ms,
     size_t max_size,
-    std::optional<size_t> since_seqno = std::nullopt)
+    std::optional<size_t> since_seqno = std::nullopt,
+    bool require_pq_key_exchange = false)
   {
     for (size_t attempt = 0; attempt < max_attempts; ++attempt)
     {
@@ -534,8 +541,8 @@ namespace ccf::snapshots
         std::this_thread::sleep_for(std::chrono::milliseconds(retry_delay_ms));
       }
 
-      auto response =
-        try_fetch_from_peer(peer_address, peer_ca, max_size, since_seqno);
+      auto response = try_fetch_from_peer(
+        peer_address, peer_ca, max_size, since_seqno, require_pq_key_exchange);
       if (response.has_value())
       {
         return response;

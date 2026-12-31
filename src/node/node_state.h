@@ -14,6 +14,7 @@
 #include "ccf/js/core/context.h"
 #include "ccf/kv/tx.h"
 #include "ccf/node/start_type.h"
+#include "ccf/node/tls_policy.h"
 #include "ccf/pal/attestation_sev_snp.h"
 #include "ccf/pal/platform.h"
 #include "ccf/pal/snp_ioctl.h"
@@ -32,6 +33,7 @@
 #include "history.h"
 #include "http/http_parser.h"
 #include "http_client/curl.h"
+#include "http_client/pq_policy.h"
 #include "js/global_class_ids.h"
 #include "network_state.h"
 #include "node/commit_callback_subsystem.h"
@@ -181,7 +183,9 @@ namespace ccf
           service_cert,
           join_config.fetch_snapshot_max_attempts,
           join_config.fetch_snapshot_retry_interval.count_ms(),
-          join_config.fetch_snapshot_max_size.count_bytes());
+          join_config.fetch_snapshot_max_size.count_bytes(),
+          std::nullopt,
+          tls_policy().node_to_node == TLSMode::RequirePQ);
 
         // Ensure the in-flight task reference is cleared when this
         // task completes, regardless of outcome, so that a subsequent
@@ -374,7 +378,8 @@ namespace ccf
           bf.max_attempts,
           bf.retry_interval.count_ms(),
           bf.max_size.count_bytes(),
-          since_seqno);
+          since_seqno,
+          tls_policy().node_to_node == TLSMode::RequirePQ);
 
         if (latest_peer_snapshot.has_value())
         {
@@ -1860,6 +1865,7 @@ namespace ccf
       start_type = start_type_;
 
       config = config_;
+      LOG_INFO_FMT("Code TLS policy: {}", nlohmann::json(tls_policy()).dump());
       startup_inputs = resolve_startup_inputs(config, start_type);
       if (config.sealing_recovery.has_value())
       {
@@ -2090,6 +2096,10 @@ namespace ccf
         startup_inputs.join_service_cert.data(),
         startup_inputs.join_service_cert.size());
       curl_handle.set_opt(CURLOPT_CAPATH, nullptr);
+      if (tls_policy().node_to_node == TLSMode::RequirePQ)
+      {
+        http_client::require_pq_key_exchange(curl_handle);
+      }
 
       // Bound each attempt so a stalled connection is eventually abandoned,
       // releasing the single-in-flight gate above so the periodic join timer

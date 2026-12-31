@@ -14,6 +14,11 @@ endif()
 add_ccf_app(logging SRCS logging.cpp create_tx_claims_digest.cpp ../main.cpp)
 
 add_ccf_app(
+  logging_pq
+  SRCS logging.cpp create_tx_claims_digest.cpp get_tls_policy_pq.cpp ../main.cpp
+)
+
+add_ccf_app(
   logging_cose_only
   SRCS
     logging.cpp
