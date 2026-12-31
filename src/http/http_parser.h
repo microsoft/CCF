@@ -226,6 +226,20 @@ namespace http
       const auto* const data_char = reinterpret_cast<const char*>(data);
       auto err_no = llhttp_execute(&parser, data_char, size);
 
+      // CCF ignores Upgrade requests. After a message-complete pause,
+      // llhttp can report the upgrade before reading any of this buffer.
+      while (err_no == HPE_PAUSED_UPGRADE)
+      {
+        const auto* next = llhttp_get_error_pos(&parser);
+        llhttp_resume_after_upgrade(&parser);
+        if (
+          llhttp_get_type(&parser) != HTTP_REQUEST || next == data_char + size)
+        {
+          return size;
+        }
+        err_no = llhttp_execute(&parser, next, (data_char + size) - next);
+      }
+
       if (err_no == HPE_PAUSED && pause_at_end)
       {
         pause_at_end = false;
@@ -233,13 +247,7 @@ namespace http
         llhttp_resume(&parser);
         return consumed;
       }
-      if (err_no == HPE_PAUSED_UPGRADE)
-      {
-        // Assume Upgrade requests will be handled by caller inspecting headers,
-        // so we can instantly resume the parser.
-        llhttp_resume_after_upgrade(&parser);
-      }
-      else if (err_no != HPE_OK)
+      if (err_no != HPE_OK)
       {
         throw std::runtime_error(std::format(
           "HTTP parsing failed ({}: {}) around byte {}",

@@ -2489,6 +2489,37 @@ TEST_CASE("Deferred historical HTTP requests")
   REQUIRE(writer.responses.empty());
   REQUIRE(cache->request_count() == 1);
 
+  SUBCASE("Ignoring Upgrade on a deferred request preserves the next GET")
+  {
+    run(100ms);
+    REQUIRE(writer.responses.size() == 1);
+    const auto upgrade = request.substr(0, request.size() - 2) +
+      "Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+    const std::string next = "GET /app/unknown HTTP/1.1\r\n\r\n";
+    bool pipelined = false;
+    SUBCASE("Next GET sent after the response") {}
+    SUBCASE("Next GET in the same buffer")
+    {
+      pipelined = true;
+    }
+    const auto input = pipelined ? upgrade + next : upgrade;
+    session->handle_incoming_data({input.begin(), input.end()});
+    run(0ms);
+    REQUIRE(writer.responses.size() == 1);
+    REQUIRE(cache->handle_ledger_entry(target, ledger.at(target)));
+    REQUIRE(cache->handle_ledger_entry(signature, ledger.at(signature)));
+    run(10ms);
+    if (!pipelined)
+    {
+      REQUIRE(writer.responses.size() == 2);
+      session->handle_incoming_data({next.begin(), next.end()});
+      run(0ms);
+    }
+    REQUIRE(writer.responses.size() == 3);
+    CHECK(writer.responses[1].ends_with("receipt ready"));
+    CHECK(writer.responses[2].starts_with("HTTP/1.1 404"));
+    CHECK(writer.consumed == request.size() + upgrade.size() + next.size());
+  }
   SUBCASE("A revoked user cannot receive the historical result")
   {
     auto tx = store.create_tx();

@@ -267,6 +267,7 @@ The deserialised and verified transaction is then presented to the handler code 
 To avoid client retries, the logging app uses :cpp:func:`ccf::historical::deferred_read_only_adapter` for ``GET /app/log/public/cose_receipt?wait=true``.
 The default remains polling.
 On a cache miss the node pauses only the requesting HTTP session and releases the transaction.
+CCF ignores HTTP ``Upgrade`` requests and continues to process subsequent HTTP requests on the same connection.
 While a reply is pending, CCF closes the connection if buffering further pipelined input would exceed 1 MiB on that connection or half the node's inbound budget across all waiting connections (8 MiB of 16 MiB).
 Once the state and receipt are ready, the node authenticates the request again and invokes the handler with a fresh read-only transaction.
 The timeout applies to receipt availability, not the time it takes to schedule the handler or wait for a subsequent consensus callback.
