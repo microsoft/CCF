@@ -119,6 +119,7 @@ namespace http
   static int on_url(llhttp_t* parser, const char* at, size_t length);
   static int on_header_field(llhttp_t* parser, const char* at, size_t length);
   static int on_header_value(llhttp_t* parser, const char* at, size_t length);
+  static int on_header_value_complete(llhttp_t* parser);
   static int on_headers_complete(llhttp_t* parser);
   static int on_body(llhttp_t* parser, const char* at, size_t length);
   static int on_msg_end(llhttp_t* parser);
@@ -185,9 +186,22 @@ namespace http
 
     std::pair<std::string, std::string> partial_parsed_header;
 
+    // Field lines after the header section are chunked trailers. They are
+    // parsed, so that their size and count remain bounded, but never stored:
+    // trailers must not be merged into the header section
+    bool in_trailers = false;
+
+    // Field lines of the current message, in both sections. headers.size()
+    // cannot bound them, as it does not grow for a repeated name or a trailer
+    size_t field_lines_count = 0;
+
     void complete_header()
     {
-      headers.emplace(partial_parsed_header);
+      ++field_lines_count;
+      if (!in_trailers)
+      {
+        headers.emplace(partial_parsed_header);
+      }
       partial_parsed_header.first.clear();
       partial_parsed_header.second.clear();
     }
@@ -205,6 +219,7 @@ namespace http
       settings.on_message_begin = on_msg_begin;
       settings.on_header_field = on_header_field;
       settings.on_header_value = on_header_value;
+      settings.on_header_value_complete = on_header_value_complete;
       settings.on_headers_complete = on_headers_complete;
       settings.on_body = on_body;
       settings.on_message_complete = on_msg_end;
@@ -266,6 +281,10 @@ namespace http
         state = IN_MESSAGE;
         body_buf.clear();
         headers.clear();
+        partial_parsed_header.first.clear();
+        partial_parsed_header.second.clear();
+        in_trailers = false;
+        field_lines_count = 0;
       }
       else
       {
@@ -292,14 +311,9 @@ namespace http
 
     void header_field(const char* at, size_t length)
     {
-      if (!partial_parsed_header.second.empty())
-      {
-        complete_header();
-      }
-
       const auto max_headers_count = configuration.max_headers_count.value_or(
         ccf::http::default_max_headers_count);
-      if (headers.size() >= max_headers_count)
+      if (field_lines_count >= max_headers_count)
       {
         throw RequestHeaderTooLargeException(std::format(
           "Too many headers (max number allowed: {})", max_headers_count));
@@ -338,9 +352,16 @@ namespace http
       }
     }
 
-    void headers_complete()
+    // llhttp signals the end of every field line, including those with an empty
+    // value. This is the only point at which a header is known to be complete.
+    void header_value_complete()
     {
       complete_header();
+    }
+
+    void headers_complete()
+    {
+      in_trailers = true;
 
       // If the Content-Length header advertises a body larger than the
       // configured maximum, reject the message immediately rather than
@@ -381,6 +402,13 @@ namespace http
   {
     auto* p = reinterpret_cast<Parser*>(parser->data);
     p->header_value(at, length);
+    return HPE_OK;
+  }
+
+  static int on_header_value_complete(llhttp_t* parser)
+  {
+    auto* p = reinterpret_cast<Parser*>(parser->data);
+    p->header_value_complete();
     return HPE_OK;
   }
 
