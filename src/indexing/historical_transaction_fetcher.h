@@ -24,9 +24,9 @@ namespace ccf::indexing
     {
       ccf::kv::ApplyResult result = ccf::kv::ApplyResult::FAIL;
       ccf::ClaimsDigest claims_digest;
-      bool has_commit_evidence = false;
+      std::optional<ccf::crypto::Sha256Hash> commit_evidence_digest;
       auto store = historical_cache->deserialise_ledger_entry(
-        seqno, data, size, result, claims_digest, has_commit_evidence);
+        seqno, data, size, result, claims_digest, commit_evidence_digest);
       if (store != nullptr && result != ccf::kv::ApplyResult::FAIL)
       {
         return store;

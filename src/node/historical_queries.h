@@ -6,6 +6,7 @@
 #include "ccf/historical_queries_interface.h"
 #include "consensus/ledger_enclave_types.h"
 #include "ds/ccf_assert.h"
+#include "kv/claims.h"
 #include "kv/store.h"
 #include "node/cose_common.h"
 #include "node/encryptor.h"
@@ -199,6 +200,7 @@ namespace ccf::historical
     {
       StoreStage current_stage = StoreStage::Fetching;
       ccf::crypto::Sha256Hash entry_digest;
+      ccf::crypto::Sha256Hash leaf;
       ccf::ClaimsDigest claims_digest;
       ccf::kv::StorePtr store = nullptr;
       size_t raw_size = 0;
@@ -834,7 +836,18 @@ namespace ccf::historical
                 // the order in which entries arrive or which other requests
                 // share this store. In particular, signature transactions
                 // keep the receipt formed from their own signature.
-                if (details->receipt == nullptr)
+                if (
+                  details->receipt == nullptr &&
+                  tree.get_leaf(seqno) != details->leaf)
+                {
+                  // Never describe an entry with a proof for a different one.
+                  // The request stays incomplete.
+                  LOG_FAIL_FMT(
+                    "Signature at {} covers a different entry at {}",
+                    sig_details->transaction_id.seqno,
+                    seqno);
+                }
+                else if (details->receipt == nullptr)
                 {
                   auto proof = tree.get_proof(seqno);
 
@@ -1245,8 +1258,11 @@ namespace ccf::historical
       ccf::SeqNo seqno,
       bool is_signature,
       ccf::ClaimsDigest&& claims_digest,
-      bool has_commit_evidence)
+      const std::optional<ccf::crypto::Sha256Hash>& commit_evidence_digest)
     {
+      const auto leaf =
+        ccf::entry_leaf(entry_digest, commit_evidence_digest, claims_digest);
+
       // Only full deserialisation verifies the GCM tag and reads both domains.
       details->current_stage = StoreStage::Trusted;
       if (pending_secret == seqno)
@@ -1258,9 +1274,10 @@ namespace ccf::historical
       {
         maintenance.pending_fetches.erase(seqno);
       }
-      details->has_commit_evidence = has_commit_evidence;
+      details->has_commit_evidence = commit_evidence_digest.has_value();
 
       details->entry_digest = entry_digest;
+      details->leaf = leaf;
       if (!claims_digest.empty())
       {
         details->claims_digest = std::move(claims_digest);
@@ -1845,14 +1862,14 @@ namespace ccf::historical
 
       ccf::kv::ApplyResult deserialise_result = ccf::kv::ApplyResult::FAIL;
       ccf::ClaimsDigest claims_digest;
-      bool has_commit_evidence = false;
+      std::optional<ccf::crypto::Sha256Hash> commit_evidence_digest;
       auto store = deserialise_ledger_entry(
         seqno,
         data,
         size,
         deserialise_result,
         claims_digest,
-        has_commit_evidence);
+        commit_evidence_digest);
 
       if (!validate_ledger_entry(seqno, store, deserialise_result))
       {
@@ -1873,7 +1890,7 @@ namespace ccf::historical
         seqno,
         deserialise_result == ccf::kv::ApplyResult::PASS_SIGNATURE,
         std::move(claims_digest),
-        has_commit_evidence);
+        commit_evidence_digest);
       details->raw_size = size;
       process_store_consumers(seqno, consumers);
       // A supporting reply can outlive its last accounting reference.
@@ -1893,7 +1910,7 @@ namespace ccf::historical
     {
       ccf::kv::ApplyResult result = ccf::kv::ApplyResult::FAIL;
       ccf::ClaimsDigest claims_digest;
-      bool has_commit_evidence = false;
+      std::optional<ccf::crypto::Sha256Hash> commit_evidence_digest;
       // A rekey stores the old secret in an entry encrypted with that same
       // secret, so we can't decrypt it yet. After a recovery, we already have
       // the entry's key, so authenticate it in full.
@@ -1904,7 +1921,7 @@ namespace ccf::historical
         size,
         result,
         claims_digest,
-        has_commit_evidence,
+        commit_evidence_digest,
         missing_entry_key);
       if (!validate_ledger_entry(seqno, store, result))
       {
@@ -2097,7 +2114,7 @@ namespace ccf::historical
       size_t size,
       ccf::kv::ApplyResult& result,
       ccf::ClaimsDigest& claims_digest,
-      bool& has_commit_evidence,
+      std::optional<ccf::crypto::Sha256Hash>& commit_evidence_digest,
       bool public_only = false)
     {
       // Create a new store and try to deserialise this entry into it
@@ -2132,9 +2149,8 @@ namespace ccf::historical
         result = exec->apply(track_deletes_on_missing_keys_v);
         claims_digest = std::move(exec->consume_claims_digest());
 
-        auto commit_evidence_digest =
+        commit_evidence_digest =
           std::move(exec->consume_commit_evidence_digest());
-        has_commit_evidence = commit_evidence_digest.has_value();
       }
       catch (const std::exception& e)
       {
